@@ -110,17 +110,25 @@ def policy_transition(previous:Policy,current:Policy,*,verified_structural:froze
     return 'equivalent-structural-append'
 
 
+def _changed_paths_by_path(first,second) -> tuple[str,...]:
+    return tuple(sorted(p for p in first.keys()|second.keys() if first.get(p)!=second.get(p)))
+
+
 def changed_paths(before,after) -> tuple[str,...]:
     first={e['path']:e for e in canonical_entries(before)}
     second={e['path']:e for e in canonical_entries(after)}
-    return tuple(sorted(p for p in first.keys()|second.keys() if first.get(p)!=second.get(p)))
+    return _changed_paths_by_path(first,second)
 
 
 def verify_scope(before,after,approved:frozenset[str]) -> tuple[str,...]:
     for path in approved: require(logical_path(path)==path,'invalid-scope-path')
     first={e['path']:e for e in canonical_entries(before)}
     second={e['path']:e for e in canonical_entries(after)}
-    changed=changed_paths(before,after)
+    if type(before) in (list,tuple) and type(after) in (list,tuple):
+        changed=_changed_paths_by_path(first,second)
+    else:
+        # Keep the historical second iteration for other iterable inputs.
+        changed=changed_paths(before,after)
     require(set(changed)<=approved,'outside-scope-change')
     opaque={p for p,e in (*first.items(),*second.items()) if e['kind']!='regular'}
     require(not any(p==q or p.startswith(q+'/') or q.startswith(p+'/') for p in approved for q in opaque),

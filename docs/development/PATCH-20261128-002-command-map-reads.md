@@ -1,0 +1,17 @@
+# Command-scoped map node parsing
+
+The Owner selected the bounded map-reader optimization after its macOS prototype and plan review. The product change is under verification on the reviewed 0.6.0 source base. Acceptance and release qualification are pending.
+
+The CLI owns a fresh cache for each invocation. Small records use the full reference, freshly loaded bytes and trie prefix as their key. At most 64 successful parses of up to 16 KiB each are retained. Each validated node contains at most 16 pairs. Each caller gets its own list. Load, traversal and entry budgets, and the canonical root comparison retain their original positions. Expired or absent command scopes use the ordinary parser. No changes to record formats, commands, approvals or workspace observation are required.
+
+The plan review required confirming that the parser depends only on the inputs and fixed schema, has no traversal side effects and returns immutable elements. Those checks were met. A separate owner per command and explicit expiry cover nested calls, exceptions and previously copied contexts. The existing traversal and load still enforce budgets on hits.
+
+Verification covers byte, reference and prefix identity, refusal on a failed load, entry and byte budgets, independent return lists, non-byte and oversized inputs, LRU eviction, uncached failures, and command lifetime. Functional evidence and performance results apply to the exact candidate. Full qualification should use the integrated source and the applicable regression and platform checks. This internal implementation does not change user instructions.
+
+Before result review, 26 focused tests passed in each of the ordinary and parent-optimized modes. The suites cover map traversal and audit, the command cache, and ordinary Work. An import indentation error in the first local edit was corrected before freezing the comparison. The baseline copies of both modified modules match the reviewed source revision.
+
+In four interleaved pairs on fresh 32-file synthetic workspaces, the managed CLI path averaged 7.897 s from plan through submit on the baseline and 7.341 s with the change. All eight submissions contained exactly the expected file and bytes. Both cases used the same packaged interpreter and runtime dependencies. The source comparison selected the two measured modules directly and excluded the native launcher, initial project connection, and interactive waits. It does not establish a platform-wide or large-repository speedup.
+
+A dry application of the two source changes to the local 0.6.1 source reference succeeded using two lines of patch context. The original three-line context included an adjacent changed worker-command predicate. No integration build or 0.6.1 runtime was exercised by this check.
+
+The static result review raised a conditional question about reference equality. ObjectRef includes kind, version, size and digest in equality and hashing. The final test also checks refusal with the same digest and a different kind, version or size. A non-tuple prefix uses the ordinary parser. The final focused run passed 27 tests in each Python mode. In the final four-pair comparison, mean plan-through-submit time changed from 9.048 s to 8.183 s. The uninstrumented comparison and the separate parse-count diagnostic both verified the submitted file and bytes. Integration regression, Windows timing and Owner result acceptance remain open.

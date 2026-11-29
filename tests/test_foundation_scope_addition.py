@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from colvia.cli import dispatch, parser
 from colvia.codec import RecordError
+from colvia.platforms.posix import ObservationBudget
 from colvia.presentation import human
 from colvia.records import link
 from test_foundation_work import WorkFixture
@@ -30,6 +31,31 @@ class ScopeCommands:
 
 
 class ScopeTests(ScopeCommands, WorkFixture, TestCase):
+    def test_scope_amendment_keeps_ordinary_observation_budget(self):
+        self.start()
+        self.note()
+        preview = self.preview('--create', 'more.md')
+        self.approve(preview['receipt'], '--create', 'more.md')
+        (self.root / 'more.md').write_text('approved addition')
+        saved = self.store.head('work:report')
+        observe = self.workspace.observe
+        for cutoff in (1, 2):
+            calls = []
+            def limited(**kwargs):
+                calls.append(bool(kwargs.get('plan_budget')))
+                budget = self.workspace.budget
+                if len(calls) == cutoff:
+                    budget = ObservationBudget(1, budget.read_bytes)
+                with patch.object(self.workspace, 'budget', budget):
+                    return observe(**kwargs)
+            with self.subTest(cutoff=cutoff), patch.object(self.workspace, 'observe', limited):
+                with self.assertRaisesRegex(RecordError, 'observation-entry-limit'):
+                    self.submit(operation=f'amended-{cutoff}')
+            self.assertEqual(calls, [False] * cutoff)
+            self.assertEqual(self.store.head('work:report'), saved)
+            self.assertFalse(self.store.has_active_imports())
+        self.assertEqual(self.submit(operation='amended-fits')['state'], 'review')
+
     def test_mixed_scope_preserves_note_originals_and_protects_submission(self):
         a,b,c = [self.root/p for p in ('report.md','table.md','appendix.md')]
         a.write_text('original A')

@@ -206,7 +206,7 @@ class ManagedEntry:
             return raw.decode('utf-8')
     def git(self):
         return configured_git(self.home)
-    def workspace(self,root,*,readonly):
+    def workspace(self,root,*,readonly,allow_registration=True):
         from .cli import read_locator
         from .connection_boundary import workspace_topology
         self.lease.check();git=self.git();topology=workspace_topology(root,git)
@@ -232,7 +232,7 @@ class ManagedEntry:
                 raise ConnectionBoundaryError('connection-move-review-required',topology.root.path)
             registrations=connections.registrations(topology);resolution=resolve(locator,binding,topology,registrations)
             if resolution.registration_required:
-                require(not readonly,'workspace-registration-required')
+                require(not readonly and allow_registration,'workspace-registration-required')
                 from .project_setup import ProjectSetup
                 from .connection_boundary import check_connection_boundary
                 with ProjectSetup(self.home,git,runtime_lease=self.lease).management():

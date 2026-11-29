@@ -20,7 +20,7 @@ from .connection import Connections
 from .records import (check_previous_submission, observation_identity, application_registry,operation_closure,record,link,encode_observation,
                       decode_policy,text,head_summary,submission_input)
 from .storage.sqlite import SnapshotBudget, _token, fresh_view_reads, reuse_operation_reads
-from .tree import read_tree
+from .tree import read_tree, submission_tree_delta
 
 
 _CARRY_CONTEXT=object()
@@ -73,11 +73,11 @@ class WorkService:
             sizes.append(entry['size'])
         return sizes
 
-    def _validate_head(self,ref,load):
+    def _validate_head(self,ref,load,*,observed_entries=None):
         with getattr(self.store, 'immutable_reads', nullcontext)():
-            return self._validate_head_records(ref, load)
+            return self._validate_head_records(ref, load, observed_entries)
 
-    def _validate_head_records(self,ref,load):
+    def _validate_head_records(self,ref,load,observed_entries):
         validate_closure([ref],load,self.registry,self.closure)
         head,plan,_,_=head_summary(ref,load);planref=plan.ref
         common=lambda obj:require(all(obj.payload[k]==plan.payload[k] for k in ('work','workspace')),'work-reference-mismatch')
@@ -94,7 +94,7 @@ class WorkService:
         resultref=link(head,'result')
         if resultref is not None:
             result=self._object(resultref,load);common(result)
-            sizes+=self._validate_result(self._object(link(result,'plan'),load),result,load)
+            sizes+=self._validate_result(self._object(link(result,'plan'),load),result,load,observed_entries=observed_entries)
         from .composition import validate_context
         validate_context(head,plan,self._object(resultref,load) if resultref else None,load,validate_capture=self._validate_capture)
         submission_size(sizes)
@@ -115,7 +115,7 @@ class WorkService:
                         link(binding,'plan')==planref and binding.payload['work']==plan.payload['work'] and
                         binding.payload['source']==plan.payload['workspace'],'worker-decision-authorization-mismatch')
 
-    def _validate_result(self,plan,result,load):
+    def _validate_result(self,plan,result,load,*,observed_entries=None):
         common=lambda obj:require(all(obj.payload[k]==plan.payload[k] for k in ('work','workspace')),'work-reference-mismatch')
         common(result);require(link(result,'plan')==plan.ref,'submission-plan-mismatch')
         approval=self._object(link(result,'approval'),load);common(approval)
@@ -131,6 +131,11 @@ class WorkService:
                                anchors=(observation_identity(baseline),observation_identity(observed))),
                 'observation-context-changed')
         after=read_tree(link(observed,'tree'),load)
+        if observed_entries is not None:
+            # Bind the complete reconstructed result (including mode) to the live
+            # observation, independently of the code that selected changed nodes.
+            require(after == sorted(observed_entries, key=lambda entry: entry['path']),
+                    'submission-observation-mismatch')
         changed=verify_scope(entries,after,scope)
         require(list(changed)==result.payload['changed'],'submission-change-mismatch')
         require({c['name'] for c in result.payload['checks']}==set(plan.payload['checks']) and
@@ -160,7 +165,7 @@ class WorkService:
         self._validate_head(ref,captured_load)
 
     def _publish(self,operation,work,expected,head_pair,objects=(),*,import_id=None,recheck=lambda:None,
-                 pinned=None,pinned_root=None,descriptor_only=False):
+                 pinned=None,pinned_root=None,descriptor_only=False,plan_owner=None,observed_entries=None):
         ref,raw=head_pair
         workspace_ref,_,_=self.workspace.verify()
         project_ref=self.store.head(PROJECT_KEY)
@@ -173,13 +178,14 @@ class WorkService:
             if pinned_root is not None:require(load.root().ref==pinned_root,'attribution-heads-changed')
             from .group_guard import guard as group_guard
             group_guard(load,work,'ordinary',previous=expected,candidate=ref)
-            self._validate_head(ref,load)
+            self._validate_head(ref,load,observed_entries=observed_entries)
             from .composition import validate_transition
             candidate,plan,result,_=head_summary(ref,load)
             validate_transition(expected,candidate,plan,result,load)
             recheck()
         self.store.commit_heads(operation=operation,expected={work_key(work):expected},changes={work_key(work):ref},
-            objects=[*objects,(ref,raw)],import_id=import_id,validate=validate,descriptor_only=descriptor_only)
+            objects=[*objects,(ref,raw)],import_id=import_id,validate=validate,descriptor_only=descriptor_only,
+            **({'_plan_owner':plan_owner} if plan_owner is not None else {}))
         return ref
 
     @reuse_operation_reads
@@ -193,25 +199,45 @@ class WorkService:
         for path in scope:
             folded=path.casefold()
             require(not any(p in ('.git','.colvia') for p in folded.split('/')) and folded!='.colvia-link.json','managed-path-not-editable')
-        prior=self.store.head(work_key(work))
-        if prior is not None:
-            _,previous=self._head(work)
-            require(previous.payload['phase']=='planned' and replace_receipt==self._receipt('approve',work,prior),'work-already-exists')
-        workspace_ref,observed=self.workspace.observe(protected=frozenset(scope))
-        verify_scope(observed.snapshot.entries,observed.snapshot.entries,frozenset(scope))
-        self.store.begin_import(operation,'ordinary-plan')
-        before,objects,total=self.workspace.capture(scope,observed,operation)
-        observation,extra=encode_observation(observed,workspace_ref,self.store,operation);objects.extend(extra)
-        payload=dict(work=work,workspace=self.workspace.workspace,title=title,goal=goal,scope=scope,checks=list(checks),excludes=list(excludes))
-        planref,raw=record('work.plan',payload,{'baseline':('integrity',observation),'before':('integrity',before)})
-        objects.append((planref,raw));head=self._head_record(planref,payload,'planned',previous=prior)
-        self._publish(operation,work,prior,head,objects,import_id=operation,recheck=lambda:self._recheck_observation(observed,frozenset(scope)))
-        return self.plan_review(work)
+        from . import plan_preparation as prep
+        from .tree import build_tree
+        payload = prep.plan_payload(work, self.workspace.workspace, title, goal, scope, checks, excludes)
+        request = prep.digest([payload, replace_receipt])
+        replay = prep.replay(self, operation, payload, replace_receipt)
+        if replay is not None:
+            return replay
+        observation_options = self._plan_observation_options()
+        with self.store.check_interrupted_plan(operation,request) as previous_owner:
+            prior=self.store.head(work_key(work))
+            if prior is not None:
+                _,previous=self._head(work)
+                require(previous.payload['phase']=='planned' and replace_receipt==self._receipt('approve',work,prior),'work-already-exists')
+            workspace_ref,observed=self.workspace.observe(protected=frozenset(scope),**observation_options)
+            verify_scope(observed.snapshot.entries,observed.snapshot.entries,frozenset(scope))
+            tree = build_tree(observed.snapshot.entries)
+            baseline = prep.baseline_id(self.store, observed, workspace_ref, tree, prior)
+        with self.store.plan_attempt(operation, request, baseline, previous_owner) as owner:
+            before,objects,_=self.workspace.capture(scope,observed,operation)
+            observation,extra=encode_observation(observed,workspace_ref,self.store,operation,tree=tree)
+            objects.extend(extra)
+            planref,raw=record('work.plan',payload,{'baseline':('integrity',observation),'before':('integrity',before)})
+            objects.append((planref,raw));head=self._head_record(planref,payload,'planned',previous=prior)
+            direct = prep.publication_objects(self.store,operation,owner,objects,head)
+            self._publish(operation,work,prior,head,direct,import_id=operation,plan_owner=owner,
+                          pinned={workspace_key(self.workspace.workspace):workspace_ref},
+                          recheck=lambda:self._recheck_observation(observed,frozenset(scope),**observation_options))
+        with self.store._read_snapshot() as view:
+            if view.head(work_key(work)) == head[0]:
+                return self._plan_review_result(head[0],self._object(planref,view.load))
+        return prep.replay(self,operation,payload,replace_receipt)
 
     @fresh_view_reads
     def plan_review(self,work):
         ref,head=self._head(work);require(head.payload['phase']=='planned','plan-not-awaiting-approval')
-        plan=self._object(link(head,'plan'))
+        return self._plan_review_result(ref,self._object(link(head,'plan')))
+
+    def _plan_review_result(self,ref,plan):
+        work=plan.payload['work']
         return dict(work=work,title=plan.payload['title'],goal=plan.payload['goal'],scope=plan.payload['scope'],
                     checks=plan.payload['checks'],excludes=plan.payload['excludes'],state='planned',
                     receipt=self._receipt('approve',work,ref),
@@ -231,10 +257,13 @@ class WorkService:
             return self.start(operation='op-' + uuid4().hex, work=work, expected_approval_head=approved_ref)
         return dict(work=work,state='approved')
 
-    def _observe_from_plan(self,plan,extra=(),*,reuse_middle=False,descriptor_only=False):
+    def _plan_observation_options(self):
+        return {'plan_budget': True} if hasattr(self.workspace, 'plan_budget') else {}
+
+    def _observe_from_plan(self,plan,extra=(),*,reuse_middle=False,descriptor_only=False,**observation_options):
         baseline,entries=self._baseline(plan)
         registration,current=self.workspace.observe(protected=frozenset(e['path'] for e in entries)|frozenset(plan.payload['scope'])|frozenset(extra),
-            previous_containers=frozenset(baseline.payload['containers']),reuse_middle=reuse_middle)
+            previous_containers=frozenset(baseline.payload['containers']),reuse_middle=reuse_middle,**observation_options)
         from dataclasses import asdict
         now={k:asdict(v) if (v:=getattr(current.topology,k)) is not None else None for k in ROLES}
         require(contexts_match(baseline.payload,now,ROLES,load=self.store.load,
@@ -250,9 +279,9 @@ class WorkService:
         require([[p,list(v)] for p,v in current.opaque]==baseline.payload['opaque'],'opaque-context-changed')
         return baseline,entries,current
 
-    def _recheck_observation(self,observed,scope=frozenset()):
+    def _recheck_observation(self,observed,scope=frozenset(),**observation_options):
         _,now=self.workspace.observe(protected=frozenset(e['path'] for e in observed.snapshot.entries)|scope,
-            previous_containers=observed.structural.containers,previous_policy=observed.policy)
+            previous_containers=observed.structural.containers,previous_policy=observed.policy,**observation_options)
         require(now.snapshot.entries==observed.snapshot.entries and now.topology==observed.topology and
                 now.opaque==observed.opaque,'workspace-observation-changed')
 
@@ -262,15 +291,16 @@ class WorkService:
         if expected_approval_head is not None:
             require(ref == expected_approval_head, 'stale-plan-receipt')
         planref=link(head,'plan');plan=self._object(planref)
-        _,entries,current=self._observe_from_plan(plan,reuse_middle=True,descriptor_only=True)
+        options=self._plan_observation_options()
+        _,entries,current=self._observe_from_plan(plan,reuse_middle=True,descriptor_only=True,**options)
         require(tuple(entries)==current.snapshot.entries,'plan-baseline-changed')
         newhead=self._head_record(planref,plan.payload,'active',approval=link(head,'approval'),previous=ref)
         self._publish(operation,work,ref,newhead,descriptor_only=True,
-                      recheck=lambda:self._recheck_observation(current,frozenset(plan.payload['scope'])))
+                      recheck=lambda:self._recheck_observation(current,frozenset(plan.payload['scope']),**options))
         return dict(work=work,state='active')
 
     @contextmanager
-    def _prepare_submission(self,*,operation,work,summary,checks,expected_active_head=None,expected_scope=None):
+    def _prepare_submission(self,*,operation,work,summary,checks,expected_active_head=None,expected_scope=None,ordinary=False):
         ref,head=self._head(work);require(head.payload['phase']=='active','work-not-active')
         if expected_active_head is not None:
             require(ref==expected_active_head,'worker-active-head-changed')
@@ -278,11 +308,21 @@ class WorkService:
         from .rework import attribution,select
         prior=self._object(link(head,'result')) if link(head,'result') else None
         carried=attribution(prior,self.store.load)
-        _,entries,current=self._observe_from_plan(plan,carried,reuse_middle=True)
+        plain_approval = ordinary and not carried and link(head, 'approval').version == 1
+        options = self._plan_observation_options() if plain_approval else {}
+        baseline,_,current=self._observe_from_plan(plan,carried,reuse_middle=True,**options)
         if expected_scope is not None:
             observed=tuple(e for e in current.snapshot.entries if e['path'] in scope)
             require(observed==tuple(expected_scope),'worker-result-observation-changed')
         entries,adopted,pinned,pinned_root=select(self,head,plan,current)
+        if options and adopted:
+            # A revision can acquire its first peer attribution during selection.
+            # Prove the same input under the ordinary limit before importing, and
+            # use that limit again inside the publication transaction.
+            options = {}
+            _, _, strict = self._observe_from_plan(plan, carried, reuse_middle=True)
+            require(strict == current, 'workspace-observation-changed')
+            current = strict
         changed=verify_scope(entries,current.snapshot.entries,scope)
         submission_input(summary,checks)
         require({c['name'] for c in checks}==set(plan.payload['checks']) and
@@ -291,7 +331,13 @@ class WorkService:
         with self.store.import_attempt(operation,'ordinary-result'):
             after,objects,total=self.workspace.capture(scope,current,operation)
             workspace_ref,_,_=self.workspace.verify()
-            observed,extra=encode_observation(current,workspace_ref,self.store,operation);objects.extend(extra)
+            delta_tree = None
+            if plain_approval and not adopted:
+                paths = set(changed)
+                replacements = {e['path']: e for e in current.snapshot.entries if e['path'] in paths}
+                delta_tree = submission_tree_delta(link(baseline, 'tree'), self.store.load,
+                                                   replacements.values(), paths - replacements.keys())
+            observed,extra=encode_observation(current,workspace_ref,self.store,operation,tree=delta_tree);objects.extend(extra)
             previous=link(head,'result');revision=1 if previous is None else self._object(previous).payload['revision']+1
             links={'plan':('decision',planref),'approval':('decision',link(head,'approval')),
                    'observation':('integrity',observed),'after':('integrity',after),'previous':('provenance',previous)}
@@ -301,14 +347,17 @@ class WorkService:
             result,raw=record('work.submission',dict(work=work,workspace=self.workspace.workspace,revision=revision,summary=summary,
                 checks=checks,changed=list(changed)),links,version=2 if adopted else 1)
             objects.append((result,raw));newhead=self._head_record(planref,plan.payload,'review',approval=link(head,'approval'),result=result,previous=ref)
-            yield dict(expected=ref,head=newhead,objects=objects,current=current,scope=scope,pinned=pinned,pinned_root=pinned_root)
+            yield dict(expected=ref,head=newhead,objects=objects,current=current,scope=scope,pinned=pinned,pinned_root=pinned_root,
+                       observation_options=options,delta_tree_used=delta_tree is not None)
 
     @reuse_operation_reads
     def submit(self,*,operation,work,summary,checks,expected_active_head=None,expected_scope=None):
         with self._prepare_submission(operation=operation,work=work,summary=summary,checks=checks,
-                expected_active_head=expected_active_head,expected_scope=expected_scope) as prepared:
+                expected_active_head=expected_active_head,expected_scope=expected_scope,ordinary=True) as prepared:
             self._publish(operation,work,prepared['expected'],prepared['head'],prepared['objects'],import_id=operation,
-                recheck=lambda:self._recheck_observation(prepared['current'],prepared['scope']),pinned=prepared['pinned'],pinned_root=prepared['pinned_root'])
+                recheck=lambda:self._recheck_observation(prepared['current'],prepared['scope'],**prepared['observation_options']),
+                pinned=prepared['pinned'],pinned_root=prepared['pinned_root'],
+                observed_entries=prepared['current'].snapshot.entries if prepared['delta_tree_used'] else None)
         return self.review(work)
 
     def _result_expected(self,plan,result):

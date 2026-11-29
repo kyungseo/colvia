@@ -128,6 +128,8 @@ You can ask short questions and look up files within the access already granted.
 
 Try “Update the list-work example in the README to use the current command.” If the example has one verifiable correction, your agent can make it within your project rules and granted access. An independent edit needs no Work when there’s no separate review, record or handoff to keep. For a change to an existing result, continue in the same Work within its approved scope. [Small corrections and follow-up edits](manual/en/work.md#without-work)
 
+To change one existing text or CSV file in a supported Git project, you can edit a separate copy and review it before applying it. [Choose a managed single-file Work](manual/en/work.md#managed-single-file).
+
 ### Pick up a coding task
 
 > “Show me what changed since the file-upload update I accepted and what I need to review again. Did we test resuming an interrupted upload?”

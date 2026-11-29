@@ -1,5 +1,7 @@
 """Approved peer additions do not hide unrelated changes during rework."""
 import unittest
+from unittest.mock import patch
+from colvia.platforms.posix import ObservationBudget
 from colvia.codec import RecordError
 from colvia.records import link
 from colvia.rework import attribution
@@ -23,6 +25,57 @@ class ReworkTests(WorkFixture,unittest.TestCase):
         self.assertEqual(other,self.service.view('other'))
         with self.assertRaisesRegex(RecordError,'stale-result-receipt'):
             self.service.accept(operation='old',work='report',receipt=first['receipt'],statement='수락')
+
+    def test_new_and_carried_attribution_keep_ordinary_observation_budget(self):
+        self.scenario()
+        small = ObservationBudget(1, self.workspace.budget.read_bytes)
+        original_budget = self.workspace.budget
+        for stage in ('new', 'carried'):
+            saved = self.store.head('work:report')
+            peer = self.store.head('work:other')
+            for cutoff in (1, 2):
+                strict_checks = 0
+                observe = self.workspace.observe
+
+                def limit_at_check(**kwargs):
+                    nonlocal strict_checks
+                    if not kwargs.get('plan_budget'):
+                        strict_checks += 1
+                    budget = small if strict_checks == cutoff else original_budget
+                    with patch.object(self.workspace, 'budget', budget):
+                        return observe(**kwargs)
+
+                with self.subTest(stage=stage, cutoff=cutoff), patch.object(self.workspace, 'observe', limit_at_check):
+                    with self.assertRaisesRegex(RecordError, 'observation-entry-limit'):
+                        self.submit(operation=f'{stage}-limited-{cutoff}')
+                self.assertEqual(strict_checks, cutoff)
+                self.assertEqual(self.store.head('work:report'), saved)
+                self.assertEqual(self.store.head('work:other'), peer)
+                self.assertFalse(self.store.has_active_imports())
+                self.assertEqual((self.root / 'other.md').read_text(), 'other result')
+            submitted = self.submit(operation=f'{stage}-fits')
+            self.assertEqual(set(attribution(self.result(), self.store.load)), {'other.md'})
+            if stage == 'new':
+                self.service.revise(operation='revise-again', work='report', receipt=submitted['receipt'],
+                                    statement='Edit the report again')
+                (self.root / 'report.md').write_text('third')
+
+    def test_new_attribution_refuses_drift_before_ordinary_budget_proof(self):
+        self.scenario()
+        saved = self.store.head('work:report')
+        peer = self.store.head('work:other')
+        observe = self.workspace.observe
+        def change_report(**kwargs):
+            if not kwargs.get('plan_budget'):
+                (self.root / 'report.md').write_text('edited during selection')
+            return observe(**kwargs)
+        with patch.object(self.workspace, 'observe', change_report):
+            with self.assertRaisesRegex(RecordError, 'workspace-observation-changed'):
+                self.submit(operation='changed-during-selection')
+        self.assertEqual(self.store.head('work:report'), saved)
+        self.assertEqual(self.store.head('work:other'), peer)
+        self.assertFalse(self.store.has_active_imports())
+        self.assertEqual((self.root / 'report.md').read_text(), 'edited during selection')
 
     def test_unsubmitted_addition_is_not_attributed(self):
         self.scenario();(self.root/'unknown.md').write_text('not submitted');before=self.store.root().ref

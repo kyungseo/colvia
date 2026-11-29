@@ -239,6 +239,74 @@ class WorkerService:
         port=self.port_factory(self.destination.root,self.authority)
         with port.exclusion():return self._run(operation,application,port,event)
 
+    def recover(self, *, operation, application, receipt, statement, actor='owner', authority='human'):
+        """Finish only an already reserved request. A terminal replay reads records only."""
+        from hashlib import sha256
+        from .codec import canonical_bytes
+
+        self._operation(operation)
+        key = application_key(application)
+
+        def recorded():
+            ref = self.store.head(key)
+            require(ref is not None and ref.kind == 'worker.effect', 'worker-reservation-required')
+            effect, binding, _ = self._effect(ref, self.store.load)
+            work = binding.payload['work']
+            require(binding.payload['application'] == application, 'worker-effect-binding-mismatch')
+            require(receipt == self.source._receipt('apply-and-accept', work, binding.ref),
+                    'stale-worker-application-receipt')
+            auth = self._object(link(effect, 'authorization'))
+            require((authority, actor, statement) == tuple(auth.payload[k] for k in ('authority','actor','statement')),
+                    'worker-recovery-authorization-mismatch')
+            require(effect.payload['state'] in ('pending', 'completed'), 'worker-application-cancelled')
+            return effect, binding
+
+        def completed(effect, binding):
+            work = binding.payload['work']
+            _, selected = self.source._head(work)
+            head, _, result, decision = head_summary(selected.ref, self.store.load)
+            require(head.payload['phase'] == 'completed' and result is not None
+                    and result.ref == link(binding, 'result') and decision is not None
+                    and decision.payload['action'] == 'accept', 'worker-acceptance-selection-changed')
+            original = self._object(link(binding, 'source_head'))
+            if original.payload['phase'] == 'review':
+                require(link(decision, 'authorization') == link(effect, 'authorization'),
+                        'worker-acceptance-selection-changed')
+            else:
+                require(decision.ref == link(original, 'decision'), 'worker-acceptance-selection-changed')
+            return dict(application=application, work=work, state='completed',
+                        result=result.ref.sha256, decision=decision.ref.sha256,
+                        authorization=link(effect, 'authorization').sha256)
+
+        effect, binding = recorded()
+        if effect.payload['state'] == 'completed':
+            return completed(effect, binding)
+        port = self.port_factory(self.destination.root, self.authority)
+        with port.exclusion(create=False):
+            effect, binding = recorded()
+            if effect.payload['state'] == 'pending':
+                # A new durable head starts a new series of CAS operations even
+                # if the caller repeats exactly the same command after a crash.
+                key_bytes = canonical_bytes([operation, effect.ref.sha256])
+                attempt = 'recover-' + sha256(key_bytes).hexdigest()[:32]
+                self._run(attempt, application, port, lambda stage: None,
+                          verified=self._verified_indices(effect))
+                effect, binding = recorded()
+            return completed(effect, binding)
+
+    def _verified_indices(self, effect):
+        indices = set()
+        previous = link(effect, 'progress')
+        count = 0
+        while previous is not None:
+            count += 1
+            require(count <= 100000 and previous.kind == 'worker.progress', 'invalid-effect-progress')
+            progress = self._object(previous)
+            require(progress.payload['application'] == effect.payload['application'], 'invalid-effect-progress')
+            indices.add(progress.payload['index'])
+            previous = link(progress, 'previous')
+        return indices
+
     def _next(self,effect,state,*,progress=None):
         return record('worker.effect',dict(application=effect.payload['application'],state=state),
             {'binding':('decision',link(effect,'binding')),'authorization':('decision',link(effect,'authorization')),'manifest':('integrity',link(effect,'manifest')),
@@ -277,13 +345,17 @@ class WorkerService:
         require(view.head(application_key(effect.payload['application']))==effect.ref,'worker-effect-selection-changed')
         self._live(binding,view,source=False);validate_authorization(link(effect,'authorization'),view,live=True)
 
-    def _run(self,operation,application,port,event):
+    def _run(self,operation,application,port,event,*,verified=frozenset()):
         effect,binding,parts=self._pending(application)
         # Every re-entry first proves the original dependencies. Read-only checks
         # do not clear the durable pending state on a failure.
         self._pending_dependencies(effect,binding)
-        self._check_files(port,effect,binding,parts)
+        states = self._check_files(port,effect,binding,parts)
+        require(all(i < len(states) and states[i] == 'post' for i in verified),
+                'worker-terminal-state-mismatch')
         for i in range(len(parts[-1])):
+            if i in verified:
+                continue
             try:
                 port.apply_one(self._manifest(effect),i,before_effect=lambda:(self._pending_dependencies(effect,binding),self._check_files(port,effect,binding,parts)),event=event)
             except OSError:raise RecordError('effect-outcome-unknown') from None

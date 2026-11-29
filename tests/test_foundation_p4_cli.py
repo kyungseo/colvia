@@ -44,6 +44,39 @@ class WorkerCommandTests(WorkerFixture,unittest.TestCase):
         with contextlib.redirect_stdout(output):code=main(['--root',str(self.child),'--json','worker','--destination',self.destination.workspace,'view','apply-report'],entry=entry)
         self.assertEqual(0,code,output.getvalue());self.assertEqual('apply-report',json.loads(output.getvalue())['application'])
 
+    def test_exact_recovery_from_destination_survives_lost_reply(self):
+        self.source_result()
+        preview = self.prepare()
+        self.interrupt('before-completion', preview)
+        args = self.command_args('recover','apply-report','--receipt',preview['receipt'],
+                                 '--statement','이 결과를 적용하고 수락해')
+        destination = self.destination
+        installed = self.root/'report.md'
+        inode = installed.stat().st_ino
+        pending = self.store.head('effect:pending')
+        root = self.store.root().ref
+        from colvia.codec import RecordError
+        from colvia.records import link
+        args.actor = 'different'
+        with self.assertRaisesRegex(RecordError, 'worker-recovery-authorization-mismatch'):
+            dispatch(args, self.store, destination)
+        self.assertEqual(root, self.store.root().ref)
+        args.actor = 'owner'
+        done = dispatch(args, self.store, destination)
+        self.assertEqual('completed', done['state'])
+        head = self.source._head('source')[1]
+        self.assertEqual(link(head, 'decision').sha256, done['decision'])
+        self.assertEqual(link(head, 'result').sha256, done['result'])
+        terminal = self.store.head('application:apply-report')
+        self.assertEqual(link(self.source._object(pending),'progress'),
+                         link(self.source._object(terminal),'progress'))
+        root = self.store.root().ref
+        self.assertEqual(done, dispatch(args, self.store, destination))
+        self.assertEqual(root, self.store.root().ref)
+        self.assertIsNone(self.store.head('effect:pending'))
+        self.assertEqual(inode, installed.stat().st_ino)
+        self.assertEqual(b'worker result\n', installed.read_bytes())
+
     def test_recovery_guidance_does_not_claim_rollback_or_show_internal_paths(self):
         for code in ('effect-path-unknown','effect-destination-occupied','worker-outside-scope-change','worker-cancel-requires-all-pre'):
             text=failure(code);self.assertLess(len(text),180);self.assertNotIn(code,text);self.assertNotIn('/Users/',text)

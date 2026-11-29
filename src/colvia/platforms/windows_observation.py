@@ -33,12 +33,14 @@ class Observer:
             return NativeLocation(str(path),*self.identity(info))
 
     @contextmanager
-    def opened(self,path,*,read=False,opaque=False):
+    def opened(self,path,*,read=False,opaque=False,spellings=None):
         a=self.api
-        with a.ancestors(path),a.opened(path,access=0x80000080 if read else 0x80,share=1) as h:
-            info=a.state(h,path,opaque_symlink=opaque)
+        ancestors = a.ancestors(path) if spellings is None else a.ancestors(path, spellings=spellings)
+        spelling_options = {} if spellings is None else {'path_spelling': spellings}
+        with ancestors,a.opened(path,access=0x80000080 if read else 0x80,share=1,**spelling_options) as h:
+            info=a.state(h,path,opaque_symlink=opaque,**spelling_options)
             yield h,info
-            require(a.state(h,path,opaque_symlink=opaque)==info,'file-observation-changed')
+            require(a.state(h,path,opaque_symlink=opaque,**spelling_options)==info,'file-observation-changed')
 
     def names(self,path,limit):
         names=[];aliases=set()
@@ -50,11 +52,11 @@ class Observer:
                 aliases.add(name.casefold());names.append(entry.name)
         return sorted(names,key=lambda x:x.encode('utf-8'))
 
-    def regular(self,path,info,*,limit,cancelled,algorithm=None,mode='100644'):
+    def regular(self,path,info,*,limit,cancelled,algorithm=None,mode='100644',spellings=None):
         used=0;digest=hashlib.sha256();blob=hashlib.new(algorithm) if algorithm else None
         require(not info.get('symlink') and not info['directory'] and info['size']<=limit,'observation-byte-limit')
         if blob is not None:blob.update(b'blob '+str(info['size']).encode()+b'\0')
-        with self.opened(path,read=True) as (h,current):
+        with self.opened(path,read=True,spellings=spellings) as (h,current):
             require(current==info,'file-observation-changed')
             with self.files._stream_handle(h) as stream:
                 while raw:=stream.read(1024*1024):
@@ -111,7 +113,7 @@ class Observer:
         def visit(directory,parts,depth):
             nonlocal visited,used,metadata
             require(depth<=128,'observation-depth-limit')
-            with self.opened(directory) as (_,dinfo):
+            with self.opened(directory,spellings=spellings) as (_,dinfo):
                 require(dinfo['directory'],'workspace-not-directory');names=self.names(directory,budget.entries-visited)
                 for name in names:
                     require(not cancelled(),'observation-cancelled')
@@ -123,7 +125,7 @@ class Observer:
                     root_git_marker=git_marker and not parts
                     # The listing has already refused case-fold collisions.
                     boundary='.git' if root_git_marker and native not in boundaries else native
-                    with self.opened(path,opaque=True) as (_,info):
+                    with self.opened(path,opaque=True,spellings=spellings) as (_,info):
                         if boundary in boundaries:
                             require(not any(p==logical or p.startswith(logical+'/') or
                                             (root_git_marker and p.partition('/')[0].casefold()=='.git')
@@ -149,14 +151,20 @@ class Observer:
                             visit(path,(*parts,name),depth+1);continue
                         else:
                             if not (admit(logical) or logical in protected):continue
-                            entry,blob=self.regular(path,info,limit=budget.read_bytes-used,cancelled=cancelled,algorithm=git_algorithm,mode=modes.get(logical,'100644'))
+                            entry,blob=self.regular(path,info,limit=budget.read_bytes-used,cancelled=cancelled,algorithm=git_algorithm,mode=modes.get(logical,'100644'),spellings=spellings)
                             used+=entry['size'];entry=dict(path=logical,**entry)
                         metadata+=len(canonical_bytes(entry));require(metadata<=512*1024*1024,'observation-metadata-limit')
                         entries.append(entry);stamps.append(itemstamp)
                         if blob is not None:blobs.append((logical,blob))
                 require(names==self.names(directory,len(names)),'directory-observation-changed')
-        visit(root,(),0);require(self.location(root)==root_location,'root-observation-changed')
-        return Snapshot(root_location,tuple(canonical_entries(entries)),tuple(stamps),used,tuple(inventory),tuple(blobs))
+        factory = getattr(type(self.api), 'observation_spellings', None)
+        spellings = self.api.observation_spellings() if factory is not None else None
+        try:
+            visit(root,(),0);require(self.location(root)==root_location,'root-observation-changed')
+            return Snapshot(root_location,tuple(canonical_entries(entries)),tuple(stamps),used,tuple(inventory),tuple(blobs))
+        finally:
+            if spellings is not None:
+                spellings.clear()
 
     def resolve_selected(self,root,path,*,verify_path=False):
         require(logical_path(path)==path,'invalid-scope-path');directory=Path(root)

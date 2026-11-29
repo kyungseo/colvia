@@ -70,6 +70,42 @@ def _followup_text(value):
 
 
 def human(value):
+    if 'enabled' in value and 'message' in value and 'receipt' in value:
+        return value['message']+'\n'+('이미 전환했습니다.' if value['enabled'] else '전환을 선택할 때만 enable을 실행하세요.')+'\n영수증 · '+value['receipt']
+    if value.get('kind')=='managed-permission-choice':
+        snap=value['snapshot']
+        return '\n'.join(['권한 변경 결과 확인 · '+_printable(snap['path']),
+                          '현재 권한 · '+_printable(snap['current_sddl']),
+                          '원래 권한 · '+_printable(snap['planned_sddl']),
+                          '현재 권한을 유지하면 파일은 그대로 두고 수락 없이 마칩니다.',
+                          '유지 영수증 · '+value['receipts']['keep'],
+                          '동시 권한 변경을 보존하는 자동 복원은 현재 지원하지 않습니다.'])
+    if value.get('kind')=='managed-work':
+        lines=[_printable(value['title'])+' · '+value['state'],
+               '편집 대상 · '+display_path(value['target']), '명시적 기준 · '+display_path(value['dependency']),
+               '확인할 것 · '+_printable(value['check'])]
+        if 'edit_folder' in value:lines.append('편집 폴더 · '+display_path(value['edit_folder']))
+        if 'submission' in value:
+            lines.extend(['작업자가 보고한 검사 · '+_printable(value['reported_check']),
+                          '제출본 · '+value['submission'], '본문 SHA-256 · '+value['sha256']])
+            if value['content'] is not None:lines.append(_printable(value['content']))
+        if 'receipt' in value:
+            lines.append('영수증 · '+value['receipt'])
+        if 'reserved_statement' in value:
+            lines.append('예약된 수락 문구 · '+_printable(value['reserved_statement']))
+            if value.get('next_action') == 'choose-whether-to-restore':
+                lines.append('복구본을 보존했습니다. 수락 기록은 0건입니다.')
+                lines.append(_printable(value['question']))
+                lines.append('복원하려면 같은 영수증과 수락 문구로 managed restore를 실행하세요. 기다리려면 창을 닫아도 됩니다.')
+            else:
+                lines.append('원래 프로젝트에서 같은 영수증과 수락 문구로 재개하세요.')
+                lines.append('권한 변경 결과가 불명하면 managed permission-preview로 해당 파일의 권한을 확인하세요.')
+        if value['state']=='permission-kept':
+            lines.append('현재 파일과 권한을 유지했습니다. 수락 기록은 0건입니다.')
+        if value['state']=='restored':
+            lines.append('원본이 복원됐습니다. 바뀐 조건을 확인한 뒤 새 계획으로 다시 검토하세요.')
+        if 'decision' in value:lines.append('수락 기록 · '+value['decision'])
+        return '\n'.join(lines)
     if value.get('kind') == 'work-group':
         lines=[_printable(value['title'])+' · '+_printable(value['next_action']),
                '수락 기록 · '+str(value['accepted'])+'건',
@@ -392,6 +428,10 @@ MESSAGES={
  'effect-evacuated-file-missing':'중단 복구에 필요한 원본 파일을 찾지 못했습니다. 자동으로 재생성하거나 적용을 완료하지 않습니다.',
  'worker-destination-baseline-changed':'대상 폴더의 시작 내용이 이 결과의 기준과 다릅니다. 현재 파일을 보존하고 두 작업의 기준부터 맞춰야 합니다.',
  'worker-destination-has-active-work':'대상 폴더에서 다른 작업이 진행 중이거나 검토를 기다리고 있습니다. 그 작업을 먼저 확인해 주세요.',
+ 'worker-reservation-required':'반영 예약 기록이 없습니다. 원본과 준비 파일을 보존하고 적용 현황을 확인하세요.',
+ 'worker-application-cancelled':'이미 취소한 반영 요청입니다. 원본과 제출본을 확인하세요.',
+ 'worker-recovery-authorization-mismatch':'처음 승인한 사람, 권한 또는 수락 문구가 다릅니다. 원래 승인 내용을 확인하세요.',
+ 'worker-acceptance-selection-changed':'수락 기록이 이 반영 요청의 제출본과 일치하는지 확인할 수 없습니다. 원래 기록을 확인하세요.',
  'worker-source-selection-changed':'적용 대상으로 확인했던 결과의 상태가 바뀌었습니다. 최신 결과를 다시 확인해 주세요.',
  'worker-policy-context-mismatch':'두 작업 폴더의 파일 관측 규칙이 다릅니다. 설정을 확인하기 전에는 결과를 자동 적용할 수 없습니다.',
  'worker-cancel-requires-all-pre':'이미 적용된 부분이 있어 단순 취소할 수 없습니다. 현재 파일을 보존하고 중단된 적용의 상태부터 확인해 주세요.',
