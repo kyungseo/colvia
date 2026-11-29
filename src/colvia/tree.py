@@ -102,38 +102,128 @@ def _path_hash(path: str) -> bytes:
     return hashlib.sha256(path.encode('utf-8')).digest()
 
 
-def _build(entries: list[dict], path_hash: Callable[[str], bytes]) -> TreeObjects:
+def _leaf_pair(entries):
+    if len(entries) <= LEAF_ENTRIES:
+        try:
+            return encode_envelope('tree.leaf', 1, dict(path_rule=PATH_RULE, links={}, entries=entries))
+        except RecordError as exc:
+            if exc.code != 'metadata-size-limit':
+                raise
+    return None
+
+
+def _branch_pair(children):
+    keys = sorted(children)
+    edges = tuple(Edge('integrity', children[key]) for key in keys)
+    return encode_envelope('tree.branch', 1, dict(path_rule=PATH_RULE, buckets=keys,
+                           links={'children': list(range(len(keys)))}), edges)
+
+
+def _build(entries: list[dict], path_hash: Callable[[str], bytes], *, depth=0) -> TreeObjects:
     objects = {}
 
-    def emit(kind, payload, edges=()):
-        ref, raw = encode_envelope(kind, 1, payload, edges)
+    def emit(pair):
+        ref, raw = pair
         objects[ref] = raw
         return ref
 
     def node(group, depth):
-        if len(group) <= LEAF_ENTRIES:
-            try:
-                return emit('tree.leaf', dict(path_rule=PATH_RULE, links={}, entries=group))
-            except RecordError as exc:
-                if exc.code != 'metadata-size-limit':
-                    raise
+        pair = _leaf_pair(group)
+        if pair is not None:
+            return emit(pair)
         require(depth < TRIE_DEPTH, 'tree-prefix-overflow')
         buckets = {}
         for entry in group:
             digest = path_hash(entry['path'])
             require(type(digest) is bytes and len(digest) == 32, 'invalid-path-hash')
             buckets.setdefault(digest[depth], []).append(entry)
-        keys = sorted(buckets)
-        edges = tuple(Edge('integrity', node(buckets[key], depth + 1)) for key in keys)
-        return emit('tree.branch', dict(path_rule=PATH_RULE, links={'children': list(range(len(keys)))},
-                                       buckets=keys), edges)
+        return emit(_branch_pair({key: node(bucket, depth + 1) for key, bucket in buckets.items()}))
 
-    root = node(entries, 0)
+    root = node(entries, depth)
     return TreeObjects(root, tuple(sorted(objects.items(), key=lambda pair: pair[0].sha256)))
 
 
 def build_tree(entries: Iterable[dict]) -> TreeObjects:
     return _build(canonical_entries(entries), _path_hash)
+
+
+def submission_tree_delta(root, load, replacements, deletions):
+    """Path-copy a verified baseline using the delta from full scope validation.
+
+    The caller validates both complete path sets (including cross-bucket aliases)
+    before calling. Publication independently validates the complete result.
+    Only reachable changed nodes are returned as direct publication inputs.
+    """
+    edits = {entry['path']: entry for entry in canonical_entries(replacements)}
+    for path in deletions:
+        require(logical_path(path) == path and path not in edits, 'conflicting-edit')
+        edits[path] = None
+    pending = {}
+    baseline_refs = {root}
+
+    def load_node(ref):
+        raw = pending[ref] if ref in pending else load(ref)
+        return decode_envelope(ref, raw)
+
+    def compact(children):
+        # A canonical child branch cannot fit in a leaf even by itself.
+        if len(children) > LEAF_ENTRIES or any(ref.kind != 'tree.leaf' for ref in children.values()):
+            return None
+        entries = []
+        for ref in children.values():
+            entries.extend(load_node(ref).payload['entries'])
+            if len(entries) > LEAF_ENTRIES:
+                return None
+        return _leaf_pair(canonical_entries(entries))
+
+    def update(ref, depth, changes):
+        node = load_node(ref) if ref is not None else None
+        if node is None or ref.kind == 'tree.leaf':
+            entries = {e['path']: e for e in node.payload['entries']} if node else {}
+            for path, entry in changes.items():
+                if entry is None:
+                    require(path in entries, 'unknown-deletion')
+                    del entries[path]
+                else:
+                    entries[path] = entry
+            if depth and not entries:
+                return None
+            subtree = _build(canonical_entries(entries.values()), _path_hash, depth=depth)
+            if subtree.root != ref:
+                pending.update(subtree.objects)
+            return subtree.root
+
+        require(ref.kind == 'tree.branch' and depth < TRIE_DEPTH, 'invalid-branch')
+        children = dict(zip(node.payload['buckets'], (edge.ref for edge in node.edges), strict=True))
+        baseline_refs.update(children.values())
+        buckets = {}
+        for path, entry in changes.items():
+            buckets.setdefault(_path_hash(path)[depth], {})[path] = entry
+        for key, bucket in buckets.items():
+            child = update(children.get(key), depth + 1, bucket)
+            if child is None:
+                del children[key]
+            else:
+                children[key] = child
+        if depth and not children:
+            return None
+        new_ref, raw = compact(children) or _branch_pair(children)
+        if new_ref != ref:
+            pending[new_ref] = raw
+        return new_ref
+
+    result = update(root, 0, edits) if edits else root
+    # A merge can discard newly built descendants. Keep them out of the input
+    # budget without looking up every object in the published baseline.
+    reachable = {}
+    stack = [result]
+    while stack:
+        ref = stack.pop()
+        if ref in pending and ref not in baseline_refs and ref not in reachable:
+            reachable[ref] = pending[ref]
+            if ref.kind == 'tree.branch':
+                stack.extend(edge.ref for edge in load_node(ref).edges)
+    return TreeObjects(result, tuple(sorted(reachable.items(), key=lambda pair: pair[0].sha256)))
 
 
 def read_tree(root: ObjectRef, load: Callable[[ObjectRef], bytes]) -> list[dict]:

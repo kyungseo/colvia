@@ -30,6 +30,62 @@ class WindowsStorageContractTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError, 'windows-path-alias'):
             local_path(r'C:\report\\NuL.txt')
 
+    def test_observation_reuses_only_successful_exact_spellings(self):
+        from colvia.storage import windows
+
+        class ChangingPath:
+            value = r'C:\work\A'
+
+            def __fspath__(self):
+                return self.value
+
+        source = ChangingPath()
+        spelling = windows.API.observation_spellings()
+        with patch.object(windows, '_admitted_path', wraps=windows._admitted_path) as admit:
+            self.assertEqual(spelling(source), source.value)
+            self.assertEqual(spelling(source), source.value)
+            self.assertEqual(admit.call_count, 1)
+            source.value = r'C:\work\a'
+            self.assertEqual(spelling(source), source.value)
+            self.assertEqual(admit.call_count, 2)
+            source.value = r'C:\work\NUL'
+            for _ in range(2):
+                with self.assertRaisesRegex(RecordError, 'windows-path-alias'):
+                    spelling(source)
+            self.assertEqual(admit.call_count, 4)
+            spelling.clear()
+            spelling(r'C:\work\a')
+            self.assertEqual(admit.call_count, 5)
+
+    def test_observation_spelling_after_capacity_still_validates(self):
+        from colvia.storage import windows
+
+        for prefix in ('a', 'a' * 225):
+            with self.subTest(prefix_length=len(prefix)):
+                spelling = windows.API.observation_spellings()
+                for index in range(4100):
+                    path = 'C:\\' + prefix + str(index)
+                    self.assertEqual(spelling(path), path)
+                # Long paths hit the nominal byte budget before the entry cap.
+                self.assertLessEqual(len(spelling._known), 4096)
+                self.assertLessEqual(spelling._utf16_bytes, 2 * 1024 * 1024)
+                first = 'C:' + chr(92) + prefix + '0'
+                self.assertNotIn(first, spelling._known)
+                self.assertEqual(spelling._utf16_bytes, sum(
+                    len(key.encode('utf-16-le')) + len(value.encode('utf-16-le'))
+                    for key, value in spelling._known.items()))
+                late = 'C:' + chr(92) + prefix + 'late-entry'
+                with patch.object(windows, '_admitted_path', wraps=windows._admitted_path) as admit:
+                    for _ in range(2):
+                        self.assertEqual(spelling(late), late)
+                    self.assertEqual(admit.call_count, 1)
+                    self.assertEqual(spelling(first), first)
+                    self.assertEqual(admit.call_count, 2)
+                    for _ in range(2):
+                        with self.assertRaisesRegex(RecordError, 'windows-path-alias'):
+                            spelling(r'C:\NUL')
+                    self.assertEqual(admit.call_count, 4)
+
     def test_native_unicode_spelling_is_preserved_not_renamed(self):
         native='C:\\e\u0301\\record'
         self.assertEqual(native,local_path(native))

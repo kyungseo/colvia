@@ -1,6 +1,9 @@
 """Persistent canonical maps for roots and heads, independent of SQL indexes."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import unicodedata
 from typing import Callable, Iterable
@@ -13,6 +16,7 @@ MAP_LIMIT = 1_000_000
 MAP_BYTES_LIMIT = 512 * 1024 * 1024
 LEAF_LIMIT = 16
 DEPTH_LIMIT = 16
+_NODE_CACHE_BYTES = 16 * 1024
 
 
 def _key(key):
@@ -63,7 +67,43 @@ def build_map(items: Iterable[tuple[str, ObjectRef]]) -> MapObjects:
     return MapObjects(root, tuple(sorted(objects.items(), key=lambda p:p[0].sha256)))
 
 
+class _CommandNodes:
+    def __init__(self):
+        self.lookup = lru_cache(maxsize=64)(_immutable_node)
+
+
+_command_nodes = ContextVar("colvia_command_nodes", default=None)
+
+
+@contextmanager
+def command_map_reads():
+    """Share successful small-node parses only within this CLI invocation."""
+    nodes = _CommandNodes()
+    token = _command_nodes.set(nodes)
+    try:
+        yield
+    finally:
+        # A copied context may outlive its command.
+        nodes.lookup.cache_clear()
+        nodes.lookup = None
+        _command_nodes.reset(token)
+
+
 def _node(ref, raw, prefix):
+    nodes = _command_nodes.get()
+    lookup = nodes.lookup if nodes is not None else None
+    if lookup is None or type(raw) is not bytes or len(raw) > _NODE_CACHE_BYTES or type(prefix) is not tuple:
+        return _parse_node(ref, raw, prefix)
+    leaf, items = lookup(ref, raw, prefix)
+    return leaf, list(items)
+
+
+def _immutable_node(ref, raw, prefix):
+    leaf, items = _parse_node(ref, raw, prefix)
+    return leaf, tuple(items)
+
+
+def _parse_node(ref, raw, prefix):
     require(ref.kind in ('map.leaf', 'map.branch') and ref.version == 1, 'unknown-required-map-kind')
     obj = decode_envelope(ref, raw)
     leaf = ref.kind == 'map.leaf'

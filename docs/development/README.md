@@ -384,6 +384,12 @@ None created by this proposal. Allocate a plain development record ID only when 
 
 ## Authorized Development Records
 
+- [Managed single-Work recovery](FEAT-20261129-001-managed-work-recovery.md) — Original-folder recovery and the managed editing contract.
+
+- [Command-scoped map node parsing](PATCH-20261128-002-command-map-reads.md) — Reuse validated small nodes within one CLI command.
+- [Windows path spelling checks in a one-file Work](PATCH-20261128-001-one-file-windows-observation.md) — Bounded string reuse during full observation.
+- [Large one-file Work submission](FEAT-20261127-100-large-one-file-submission.md) — Finite observation budget and incremental submission tree publication.
+
 - [FEAT-20261102-001 — Resume the same Work after interruption](FEAT-20261102-001-resume-interruption-view.md#owner-수락과-work-완료--2026-11-02) — Done. On 2026-11-02 the Owner accepted the specified scope and limits. Git, installation, and publication remain separate decisions.
 
 - [CHORE-20261027-001 — Public History Preparation](CHORE-20261027-001-public-history-preparation.md#owner-acceptance-and-work-done--2026-10-27): Done after Owner acceptance of R1 and its remaining review limits on 2026-10-27; Git actions remain separate.

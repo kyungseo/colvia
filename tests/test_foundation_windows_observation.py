@@ -19,7 +19,7 @@ class IdentityDouble:
     @contextmanager
     def opened(self,path,**kwargs):
         Path(path).lstat();yield Path(path)
-    def state(self,h,path,*,opaque_symlink=False):
+    def state(self,h,path,*,opaque_symlink=False,path_spelling=None):
         s=h.lstat();link=stat.S_ISLNK(s.st_mode)
         require(not link or opaque_symlink,'windows-reparse-or-changing-file')
         return dict(identity=(s.st_dev,str(s.st_ino),0),directory=stat.S_ISDIR(s.st_mode),symlink=link,
@@ -47,6 +47,55 @@ class WindowsObservationTests(unittest.TestCase):
         self.assertEqual((expected,),view.entries)
         self.assertEqual(view.entries,self.port.selected(self.root,{'report.md','absent'},byte_limit=100,modes=modes))
         self.assertEqual(hashlib.sha1(b'blob 11\0unchanged\r\n').hexdigest(),view.git_blobs[0][1])
+
+    def test_spellings_expire_on_success_and_native_refusal(self):
+        from colvia.storage.windows import API
+
+        class RecordingAPI(IdentityDouble):
+            def __init__(self):
+                self.caches = []
+                self.refuse = False
+                self.leaf_events = []
+
+            def observation_spellings(self):
+                cache = API.observation_spellings()
+                self.caches.append(cache)
+                return cache
+
+            @contextmanager
+            def opened(self, path, **kwargs):
+                self.leaf_events.append(('open', path, kwargs.get('path_spelling')))
+                with super().opened(path, **kwargs) as handle:
+                    yield handle
+
+            def state(self, handle, path, *, opaque_symlink=False, path_spelling=None):
+                self.leaf_events.append(('state', path, path_spelling))
+                return super().state(handle, path, opaque_symlink=opaque_symlink)
+
+            @contextmanager
+            def ancestors(self, path, *, spellings=None):
+                if spellings is not None:
+                    spellings(r'C:\synthetic')
+                    if self.refuse:
+                        raise RecordError('windows-parent-not-directory')
+                with super().ancestors(path):
+                    yield
+
+        api = RecordingAPI()
+        self.port.api = api
+        self.snapshot()
+        leaf = self.root / 'report.md'
+        self.assertEqual(
+            [(kind, api.caches[0]) for kind in ('open', 'state', 'open', 'state', 'state', 'state')],
+            [(kind, memo) for kind, path, memo in api.leaf_events if path == leaf])
+        api.refuse = True
+        with self.assertRaisesRegex(RecordError, 'windows-parent-not-directory'):
+            self.snapshot()
+        self.assertEqual(len(api.caches), 2)
+        self.assertIsNot(*api.caches)
+        for cache in api.caches:
+            self.assertEqual(cache._known, {})
+            self.assertEqual(cache._utf16_bytes, 0)
 
     def test_distinct_native_unicode_aliases_refuse_logical_collapse(self):
         @contextmanager

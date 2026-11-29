@@ -163,6 +163,16 @@ To revise an earlier result after working on something else, tell the agent what
 
 You can review and accept such a revision in the workspace where you made it. Applying it to a different workspace is outside the current scope.
 
+<a id="managed-single-file" name="managed-single-file"></a>
+
+### Edit a single file in a separate folder
+
+Use this option when a change depends on just two files, such as `quote.csv` and its format definition `schema.txt`. Ordinary Work remains available without converting the project. Read the project notice before you enable managed Work. After conversion, older launchers cannot open even existing Works in this project. Other projects keep their current settings.
+
+1. Use the primary Git checkout. Name one existing tracked file to edit and one distinct tracked file it depends on, both directly under the project root. Each must be a plain, non-executable file of at most 4 MiB, with a lowercase `.txt` or `.csv` extension. Use a short ASCII filename such as the examples above. A linked worktree or a project with a root `.gitignore` or `.gitattributes` is outside this flow. Use ordinary Work if your project needs those settings.
+2. Ask your agent to show the target, dependency and check. Once you approve, edit only the file in the folder that Colvia provides. Submit from the same Work and inspect the submitted content. Accept the exact submission you reviewed to apply it to the original project. Unrelated edits stay in place. If a declared input has changed, check the new state before approving another attempt.
+3. On Windows, if the file is present after an interruption but the permission change has an unknown outcome, ask for the permission preview for that Work. Choosing to keep it leaves the current file and permissions in place and ends the Work with zero acceptances. Retrying the same choice returns the same result. Automatic restoration of the original permissions in this case is unsupported. If the file is missing, follow the separate recovery prompt when offered. An external deletion can leave the path empty and the Work pending.
+
 <a id="scope-change" name="scope-change"></a>
 
 ### When files outside the approved scope are needed

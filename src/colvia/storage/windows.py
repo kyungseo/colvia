@@ -20,7 +20,11 @@ _DOS_DEVICE_STEMS = frozenset({
 
 
 def local_path(value):
-    s=os.fspath(value);p=PureWindowsPath(s)
+    return _admitted_path(os.fspath(value))
+
+
+def _admitted_path(s):
+    p=PureWindowsPath(s)
     require(type(s) is str and len(p.drive)==2 and p.drive[1]==':' and p.root and
             not s.startswith(('\\\\','//')) and len(s.encode('utf-16-le'))//2<248,'windows-local-path-required')
     for part in p.parts[1:]:
@@ -33,7 +37,40 @@ def local_path(value):
     return str(p)
 
 
+class _PathSpellings:
+    """Reuse admitted strings only within the caller's current observation."""
+
+    def __init__(self):
+        self._known = {}
+        self._utf16_bytes = 0
+
+    def __call__(self, value):
+        raw = os.fspath(value)
+        if type(raw) is not str:
+            return _admitted_path(raw)
+        known = self._known.get(raw)
+        if known is not None:
+            return known
+        admitted = _admitted_path(raw)
+        size = len(raw.encode('utf-16-le')) + len(admitted.encode('utf-16-le'))
+        if len(self._known) >= 4096 or self._utf16_bytes + size > 2 * 1024 * 1024:
+            # Walking the next directory should benefit from its own recent spellings.
+            self.clear()
+        # Admission already limits each path to fewer than 248 UTF-16 units.
+        self._known[raw] = admitted
+        self._utf16_bytes += size
+        return admitted
+
+    def clear(self):
+        self._known.clear()
+        self._utf16_bytes = 0
+
+
 class API:
+    @staticmethod
+    def observation_spellings():
+        return _PathSpellings()
+
     def __init__(self):
         require(sys.platform=='win32','windows-native-unavailable')
         from ctypes import wintypes as W
@@ -99,26 +136,33 @@ class API:
         error=self.GetSecurityInfo(h,1,5,C.byref(owner),None,C.byref(acl),None,C.byref(sd))
         if error:raise C.WinError(error)
         try:
-            require(owner.value and self.sid_text(owner)==self.sid and acl.value,'windows-store-not-private')
-            control=self.W.WORD();revision=self.W.DWORD();self.ok(self.GetSecurityDescriptorControl(sd,C.byref(control),C.byref(revision)))
-            if directory:require(control.value&0x1000,'windows-private-dacl-not-protected')
-            a=C.cast(acl,C.POINTER(self.ACL)).contents;require(0<a.count<=32,'windows-store-not-private');allowed=0
-            for i in range(a.count):
-                ace=C.c_void_p();self.ok(self.GetAce(acl,i,C.byref(ace)))
-                header=C.string_at(ace,4);require(header[0]==0 and not header[1]&0x08,'windows-store-not-private')
-                require(self.sid_text(ace.value+8)==self.sid,'windows-store-not-private')
-                allowed|=C.cast(ace.value+4,C.POINTER(self.W.DWORD)).contents.value
-            require(allowed&0x1f01ff==0x1f01ff,'windows-store-not-private')
+            self.check_private_descriptor(sd, owner, acl, directory=directory)
         finally:self.LocalFree(sd)
+
+    def check_private_descriptor(self, sd, owner, acl, *, directory=False,
+                                 permission_error='windows-store-not-private'):
+        require(owner.value and self.sid_text(owner)==self.sid and acl.value,permission_error)
+        control=self.W.WORD();revision=self.W.DWORD();self.ok(self.GetSecurityDescriptorControl(sd,C.byref(control),C.byref(revision)))
+        if directory:require(control.value&0x1000,'windows-private-dacl-not-protected')
+        a=C.cast(acl,C.POINTER(self.ACL)).contents;require(0<a.count<=32,permission_error);allowed=0
+        for i in range(a.count):
+            ace=C.c_void_p();self.ok(self.GetAce(acl,i,C.byref(ace)))
+            header=C.string_at(ace,4);require(header[0]==0 and not header[1]&0x08,permission_error)
+            require(self.sid_text(ace.value+8)==self.sid,permission_error)
+            allowed|=C.cast(ace.value+4,C.POINTER(self.W.DWORD)).contents.value
+        require(allowed&0x1f01ff==0x1f01ff,permission_error)
+
     @contextmanager
-    def opened(self,path,*,access=0x20080,share=3,disposition=3,security=None):
-        h=self.CreateFileW(local_path(path),access,share,security,disposition,0x02200000,None)
+    def opened(self,path,*,access=0x20080,share=3,disposition=3,security=None,path_spelling=None):
+        spell = local_path if path_spelling is None else path_spelling
+        h=self.CreateFileW(spell(path),access,share,security,disposition,0x02200000,None)
         if h==self.invalid:raise C.WinError(C.get_last_error())
         try:yield h
         finally:self.close(h)
-    def state(self,h,path,*,opaque_symlink=False):
+    def state(self,h,path,*,opaque_symlink=False,path_spelling=None):
+        spell = local_path if path_spelling is None else path_spelling
         fs=C.create_unicode_buffer(32);self.ok(self.GetVolumeInformationByHandleW(h,None,0,None,None,None,fs,len(fs)))
-        require(fs.value=='NTFS' and self.GetDriveTypeW(PureWindowsPath(local_path(path)).anchor)==3,'windows-local-ntfs-required')
+        require(fs.value=='NTFS' and self.GetDriveTypeW(PureWindowsPath(spell(path)).anchor)==3,'windows-local-ntfs-required')
         tag,id_,s,b=self.Tag(),self.Id(),self.Standard(),self.Basic()
         for kind,value in ((9,tag),(18,id_),(1,s),(0,b)):
             self.ok(self.GetFileInformationByHandleEx(h,kind,C.byref(value),C.sizeof(value)))
@@ -126,10 +170,14 @@ class API:
         require(not s.deleted and tag.attributes==b.attributes and
                 ((not reparse and not tag.tag) or (opaque_symlink and reparse and tag.tag==0xa000000c)),
                 'windows-reparse-or-changing-file')
-        self.check_final_path(h,path)
+        if path_spelling is None:
+            self.check_final_path(h,path)
+        else:
+            self.check_final_path(h,path,path_spelling=path_spelling)
         return dict(identity=(int(id_.volume),bytes(id_.identifier).hex(),int(b.creation)),directory=bool(s.directory),
                     links=int(s.links),size=int(s.size),write=int(b.write),change=int(b.change),symlink=reparse)
-    def check_final_path(self,h,path):
+    def check_final_path(self,h,path,*,path_spelling=None):
+        spell = local_path if path_spelling is None else path_spelling
         # Admitted DOS paths are under 248 UTF-16 units. Allow the final-path
         # prefix and terminator without clearing the maximum buffer every time.
         name=C.create_unicode_buffer(260)
@@ -138,14 +186,19 @@ class API:
             name=C.create_unicode_buffer(32768)
             n=self.GetFinalPathNameByHandleW(h,name,len(name),0)
         require(0<n<len(name) and name.value.startswith('\\\\?\\') and
-                name.value[4:].casefold()==local_path(path).casefold(),'windows-final-path-mismatch')
+                name.value[4:].casefold()==spell(path).casefold(),'windows-final-path-mismatch')
 
     @contextmanager
-    def ancestors(self,path):
-        path=PureWindowsPath(local_path(path))
+    def ancestors(self,path,*,spellings=None):
+        spell = local_path if spellings is None else spellings
+        path=PureWindowsPath(spell(path))
+        options = {} if spellings is None else {'path_spelling': spellings}
         with ExitStack() as stack:
             for parent in reversed(path.parents):
-                h=stack.enter_context(self.opened(str(parent)));s=self.state(h,str(parent));require(s['directory'],'windows-parent-not-directory')
+                name = str(parent)
+                handle = stack.enter_context(self.opened(name, **options))
+                info = self.state(handle, name, **options)
+                require(info['directory'],'windows-parent-not-directory')
             yield
 
 

@@ -18,6 +18,7 @@ class LocalWorkspace:
         self.store=store;self.root=Path(root);self.workspace=workspace
         self.locator_reader=locator_reader;self.git=git
         self.budget=budget or ObservationBudget(100000,2*1024*1024*1024)
+        self.plan_budget=budget or ObservationBudget(125000,self.budget.read_bytes)
         self.connections=Connections(store)
 
     def topology(self):
@@ -80,7 +81,7 @@ class LocalWorkspace:
                 topology.root==registration.root,'workspace-location-changed')
         return (reference,topology,registrations),locator
 
-    def observe(self,*,reuse_middle=False,**options):
+    def observe(self,*,reuse_middle=False,plan_budget=False,**options):
         stamp = None
         if reuse_middle and type(self) is LocalWorkspace:
             inputs = self.store,self.root,self.workspace,self.git,self.locator_reader
@@ -88,7 +89,7 @@ class LocalWorkspace:
             (reference,topology,registrations),locator = self._verify()
         else:
             reference,topology,registrations = self.verify()
-        result=observe(self.root,self.budget,git=self.git,registrations=registrations,**options)
+        result=observe(self.root,self.plan_budget if plan_budget else self.budget,git=self.git,registrations=registrations,**options)
         require(result.topology==topology,'workspace-observation-changed')
         if stamp is None:
             self.verify()

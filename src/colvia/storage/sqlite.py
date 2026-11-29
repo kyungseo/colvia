@@ -5,6 +5,7 @@ adapter. SQL projections are never accepted in place of a verified root/map.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import ExitStack,contextmanager,nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -27,6 +28,9 @@ from ..maps import build_map, map_get, map_update
 SCHEMA_VERSION = 1
 BATCH_BYTES = 4 * 1024 * 1024
 BATCH_OBJECTS = 64
+PUBLICATION_METADATA_BYTES = 16 * 1024 * 1024
+PLAN_TREE_BYTES = 128 * 1024 * 1024
+PLAN_TREE_OBJECTS = 200_000
 BUSY_SECONDS = 5
 _PROCESS_LOCKS = weakref.WeakValueDictionary()
 _PROCESS_LOCKS_GUARD = threading.Lock()
@@ -811,10 +815,177 @@ class GenerationStore:
                 self._put(ref,raw,published=False)
                 self.db.execute('INSERT OR IGNORE INTO claims VALUES(?,?)',(import_id,ref.sha256))
 
+    def automatic_plan_operation(self, base, request):
+        """Skip only a matching, definitely abandoned attempt with no recorded operation."""
+        with self._transaction():
+            root = self._root()
+            for attempt in range(16):
+                operation = base if attempt == 0 else f'{base}-{attempt}'
+                row = self.db.execute('SELECT owner,state FROM imports WHERE id=?', (operation,)).fetchone()
+                if row is None or row['state'] != 'abandoned' or not row['owner'].startswith('plan1.' + request + '.'):
+                    return operation
+                recorded = map_get(root.operations, operation, self._load)
+                projected = self.db.execute('SELECT 1 FROM operations WHERE id=?', (operation,)).fetchone()
+                require((recorded is None) == (projected is None), 'operation-index-mismatch')
+                if recorded is not None:
+                    return operation
+        raise RecordError('plan-auto-attempt-limit')
+
+    def verify_recorded_plan_owner(self, operation, request):
+        """An older writer can record a different command under a manually reused ID."""
+        from ..plan_preparation import owner_pid, process_present
+        with self._transaction():
+            row = self.db.execute('SELECT state,owner FROM imports WHERE id=?', (operation,)).fetchone()
+        if row is None or not row['owner'].startswith('plan1.'):
+            return  # Restored history or a pre-feature plan: verify the recorded transition.
+        owner = row['owner']
+        require(owner.startswith('plan1.' + request + '.'), 'plan-request-conflict')
+        if row['state'] == 'published':
+            return
+        require(row['state'] == 'active', 'plan-preparation-closed')
+        require(not process_present(owner_pid(owner)), 'plan-request-busy')
+        # Publication of our own plan would atomically close this exact row.
+        # Only retire the displaced preparation; preserve the recorded operation.
+        with self._transaction(write=True):
+            require(map_get(self._root().operations, operation, self._load) is not None,
+                    'operation-index-mismatch')
+            changed = self.db.execute(
+                "UPDATE imports SET state='abandoned' WHERE id=? AND owner=? AND state='active'",
+                (operation, owner))
+            require(changed.rowcount == 1, 'plan-request-conflict')
+        raise RecordError('plan-preparation-closed')
+
+    @contextmanager
+    def check_interrupted_plan(self, operation, request):
+        from ..plan_preparation import owner_pid, process_present
+        prefix = 'plan1.' + request + '.'
+        with self._transaction():
+            row = self.db.execute('SELECT owner,state FROM imports WHERE id=?', (operation,)).fetchone()
+        previous = None
+        if row is not None:
+            previous = row['owner']
+            require(previous.startswith(prefix), 'plan-request-conflict')
+            require(row['state'] != 'abandoned', 'plan-preparation-closed')
+            require(row['state'] == 'active', 'plan-request-conflict')
+            require(not process_present(owner_pid(previous)), 'plan-request-busy')
+
+        try:
+            yield previous
+        except RecordError as exc:
+            if previous and not isinstance(exc,StorageError) and exc.code != 'store-outcome-unknown':
+                try:
+                    self._abandon_current_import(operation,previous)
+                    exc.preparation_state = 'abandoned'
+                except (RecordError,OSError):
+                    exc.preparation_state = 'unconfirmed'
+            raise
+
+    @contextmanager
+    def plan_attempt(self, operation, request, baseline, previous):
+        """Acquire an attempt only if the inspected, stopped owner's row still matches."""
+        owner = 'plan1.' + request + '.' + baseline + '.' + str(os.getpid())
+        _token(operation); _token(owner)
+        mismatch = False
+        with self._transaction(write=True):
+            require(map_get(self._root().operations,operation,self._load) is None and
+                    self.db.execute('SELECT 1 FROM operations WHERE id=?',(operation,)).fetchone() is None,
+                    'operation-already-recorded')
+            if previous is None:
+                added = self.db.execute('INSERT OR IGNORE INTO imports VALUES(?,?,?)', (operation,owner,'active'))
+                require(added.rowcount == 1, 'plan-request-busy')
+            else:
+                mismatch = previous.rsplit('.',1)[0] != owner.rsplit('.',1)[0]
+                changed = self.db.execute(
+                    "UPDATE imports SET owner=?,state=? WHERE id=? AND owner=? AND state='active'",
+                    (owner, 'abandoned' if mismatch else 'active', operation, previous))
+                require(changed.rowcount == 1, 'plan-request-busy')
+        require(not mismatch, 'plan-baseline-changed')
+        try:
+            yield owner
+        except RecordError as exc:
+            if not isinstance(exc, StorageError) and exc.code != 'store-outcome-unknown':
+                try:
+                    if self.operation_result(operation) is None:
+                        self._abandon_current_import(operation, owner)
+                        exc.preparation_state = 'abandoned'
+                except (RecordError, OSError):
+                    exc.preparation_state = 'unconfirmed'
+            raise
+
+    def _check_plan_capacity(self):
+        from ..plan_preparation import owner_pid, process_present
+        active = "FROM imports WHERE state='active' AND owner GLOB 'plan1.*'"
+
+        def revision():
+            return self.db.total_changes, self.db.execute('PRAGMA data_version').fetchone()[0]
+
+        for _ in range(2):
+            with self._transaction(write=True):
+                count, size = self.db.execute(
+                    "SELECT count(*),coalesce(sum(size),0) FROM objects "
+                    "WHERE published=0 AND kind IN ('tree.leaf','tree.branch')").fetchone()
+                slots = min((1_000_000 - count) // PLAN_TREE_OBJECTS,
+                            (512 * 1024 * 1024 - size) // PLAN_TREE_BYTES)
+                require(slots >= 1, 'plan-staging-capacity')
+                attempts = self.db.execute('SELECT count(*) ' + active).fetchone()[0]
+                if attempts <= slots:
+                    return
+                observed = revision()
+                owners = Counter(owner_pid(row[0]) for row in self.db.execute('SELECT owner ' + active))
+
+            # Only a positive observation of absence releases future capacity.
+            # Existing objects and claims stay charged. Never wait for the OS under the writer lock.
+            for pid, reservations in owners.items():
+                if pid == os.getpid():
+                    continue
+                try:
+                    present = process_present(pid)
+                except (RecordError, OSError):
+                    continue
+                if not present:
+                    attempts -= reservations
+                    if attempts <= slots:
+                        break
+
+            with self._transaction(write=True):
+                # A takeover, publication or another admission's staged bytes invalidate the sample.
+                if revision() == observed:
+                    require(attempts <= slots, 'plan-staging-capacity')
+                    return
+        raise RecordError('plan-staging-capacity')
+
+    def stage_plan_tree(self, operation, owner, objects):
+        """Store this plan's v1 tree without making any new object public."""
+        require(len(objects) <= PLAN_TREE_OBJECTS and
+                sum(len(raw) for _,raw in objects) <= PLAN_TREE_BYTES, 'plan-tree-staging-limit')
+        self._check_plan_capacity()
+        batch = []
+        size = 0
+
+        def flush():
+            with self._transaction(write=True):
+                row = self.db.execute("SELECT owner FROM imports WHERE id=? AND state='active'", (operation,)).fetchone()
+                require(row is not None and row['owner'] == owner, 'plan-request-conflict')
+                for ref, raw in batch:
+                    self._put(ref,raw,published=False)
+                    self.db.execute('INSERT OR IGNORE INTO claims VALUES(?,?)',(operation,ref.sha256))
+
+        for ref, raw in objects:
+            require(ref.version == 1 and ref.kind in ('tree.leaf','tree.branch') and len(raw) <= BATCH_BYTES,
+                    'invalid-plan-tree-batch')
+            if batch and (len(batch) == BATCH_OBJECTS or size + len(raw) > BATCH_BYTES):
+                flush()
+                batch.clear()
+                size = 0
+            batch.append((ref,raw))
+            size += len(raw)
+        if batch:
+            flush()
+
     def commit_heads(self, *, operation: str, expected: dict[str,ObjectRef|None],
                      changes: dict[str,ObjectRef|None], objects: Iterable[tuple[ObjectRef,bytes]]=(),
                      import_id: str|None=None, validate: Callable[[Callable[[ObjectRef],bytes]],None],
-                     descriptor_only=False, _rebind=False, _no_active_imports=False):
+                     descriptor_only=False, _rebind=False, _no_active_imports=False, _plan_owner=None):
         """Rebase unrelated heads, but refuse any changed expected/shared dependency.
 
         The application supplies one fixed operation validator; it must validate
@@ -833,12 +1004,17 @@ class GenerationStore:
             verify_object(ref,raw); decode_envelope(ref,raw)
             require(ref not in incoming or incoming[ref]==raw,'object-collision')
             incoming[ref]=raw; size+=len(raw)
-            require(size<=16*1024*1024,'publication-metadata-limit')
+            require(size<=PUBLICATION_METADATA_BYTES,'publication-metadata-limit')
+        if _plan_owner is not None:
+            require(import_id == operation and _plan_owner.startswith('plan1.'), 'invalid-plan-import')
+        def claim_for(ref):
+            tree = _plan_owner is not None and ref.version == 1 and ref.kind in ('tree.branch','tree.leaf')
+            return import_id if ref.kind == 'body.chunk' or tree else None
+
         def load(ref):
             if ref in incoming:
                 return incoming[ref]
-            # Only body chunks can carry staged import claims.
-            return self.load(ref, import_id=import_id if ref.kind == 'body.chunk' else None)
+            return self.load(ref, import_id=claim_for(ref))
         # Hash/semantic verification is paged before the short publication lock.
         # The final transaction rechecks the exact heads, generation, immutable
         # object identities and import claims. No body bytes are rewritten there.
@@ -878,7 +1054,7 @@ class GenerationStore:
                 if ref.kind=='body.chunk' and descriptor_only:
                     self._chunk_identity(ref)
                     continue
-                raw=incoming[ref] if ref in incoming else self._load_guarded(ref, import_id)
+                raw=incoming[ref] if ref in incoming else self._load_guarded(ref, claim_for(ref))
                 if ref.kind!='body.chunk':
                     published=ref not in incoming and self._dependency_published(ref)
                     metadata+=len(raw); require(metadata<=512*1024*1024,'publication-closure-limit')
@@ -898,11 +1074,18 @@ class GenerationStore:
             for key,ref in view.reads.items():
                 require(map_get(old.heads,key,self._load)==ref,'head-conflict')
             require(map_get(old.operations,operation,self._load) is None,'operation-already-recorded')
+            if _plan_owner is None:
+                reserved = self.db.execute(
+                    "SELECT 1 FROM imports WHERE id=? AND state='active' AND owner GLOB 'plan1.*'",
+                    (operation,)).fetchone()
+                require(reserved is None,'plan-request-conflict')
             for key,ref in expected.items():
                 require(map_get(old.heads,key,self._load)==ref,'head-conflict')
             if import_id is not None:
-                row=self.db.execute('SELECT state FROM imports WHERE id=?',(import_id,)).fetchone()
+                row=self.db.execute('SELECT state,owner FROM imports WHERE id=?',(import_id,)).fetchone()
                 require(row is not None and row['state']=='active','import-not-active')
+                if _plan_owner is not None or row['owner'].startswith('plan1.'):
+                    require(row['owner']==_plan_owner,'plan-request-conflict')
             for ref in seen:
                 if ref in incoming:
                     self._put(ref,incoming[ref],published=True)
@@ -910,7 +1093,7 @@ class GenerationStore:
                     row=self.db.execute('SELECT kind,version,size,digest,published FROM objects WHERE digest=?',
                                         (ref.sha256,)).fetchone()
                     require(row is not None and _row_ref(row)==ref,'object-unavailable')
-                    require(row['published'] or (import_id is not None and self.db.execute(
+                    require(row['published'] or (claim_for(ref) is not None and self.db.execute(
                         'SELECT 1 FROM claims WHERE import_id=? AND digest=?',(import_id,ref.sha256)).fetchone()),
                         'object-unpublished')
                     if not row['published']:

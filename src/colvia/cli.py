@@ -6,6 +6,7 @@ from .adapters.git import Git,discover,read_file
 from .binding import Locator
 from .guide_topics import TOPIC_NAMES
 from .codec import RecordError,require
+from .maps import command_map_reads
 from .planning import Planning,page_heads
 from .presentation import human,failure
 from .records import head_summary
@@ -152,12 +153,37 @@ def parser(*,managed=False):
         start=execution.add_parser('start');start.add_argument('run');start.add_argument('--receipt',required=True);start.add_argument('--statement',required=True)
     execution.add_parser('view').add_argument('run')
     cancel_execution=execution.add_parser('cancel');cancel_execution.add_argument('run')
+    managed_work=sub.add_parser('managed').add_subparsers(dest='action',required=True)
+    managed_work.add_parser('notice')
+    for name in ('enable','approve','apply','restore'):
+        action=managed_work.add_parser(name)
+        if name!='enable':action.add_argument('work')
+        action.add_argument('--receipt',required=True)
+        action.add_argument('--statement',required=True)
+    mp=managed_work.add_parser('plan')
+    mp.add_argument('work')
+    for field in ('target','dependency','title','check'):
+        mp.add_argument('--'+field,required=True)
+    managed_work.add_parser('permission-preview').add_argument('work')
+    resolve=managed_work.add_parser('permission-choose')
+    resolve.add_argument('work')
+    resolve.add_argument('--choice',choices=('keep','restore'),required=True)
+    resolve.add_argument('--receipt',required=True)
+    ms=managed_work.add_parser('submit')
+    ms.add_argument('work')
+    ms.add_argument('--reported',required=True)
+    managed_work.add_parser('view').add_argument('work')
     worker=sub.add_parser('worker');worker.add_argument('--destination',required=True)
     workers=worker.add_subparsers(dest='action',required=True)
     prepare=workers.add_parser('prepare');prepare.add_argument('application');prepare.add_argument('--work',required=True)
     for name in ('preview','view','resume','cancel'):workers.add_parser(name).add_argument('application')
-    execute=workers.add_parser('execute');execute.add_argument('application');execute.add_argument('--receipt',required=True)
-    execute.add_argument('--statement',required=True);execute.add_argument('--actor',default='owner');execute.add_argument('--authority-kind',choices=('human','delegated'),default='human')
+    for name in ('execute', 'recover'):
+        action = workers.add_parser(name)
+        action.add_argument('application')
+        action.add_argument('--receipt', required=True)
+        action.add_argument('--statement', required=True)
+        action.add_argument('--actor', default='owner')
+        action.add_argument('--authority-kind', choices=('human','delegated'), default='human')
     grant=workers.add_parser('grant');grant.add_argument('work');grant.add_argument('--owner',required=True);grant.add_argument('--delegate',required=True)
     grant.add_argument('--statement',required=True);grant.add_argument('--revoke',action='store_true')
     grouped=sub.add_parser('group');grouped.add_argument('--destination',required=True)
@@ -431,16 +457,48 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         if args.action=='accept':return grouped.execute(operation=operation,group=args.group_name,application=args.application,request=args.request,receipt=args.receipt,statement=args.statement,actor=args.actor)
         if args.action in ('approve','dissolve'):return getattr(grouped,args.action)(operation=operation,group=args.group_name,receipt=args.receipt,statement=args.statement)
         return getattr(grouped,args.action)(operation=operation,group=args.group_name)
+    if args.group=='managed':
+        from .managed_work import ManagedWork
+        require(authority is not None,'effects-authority-required')
+        service=ManagedWork(store,workspace,authority)
+        if args.action=='permission-preview':return service.permission_choice(operation,args.work)
+        if args.action=='permission-choose':return service.permission_choice(operation,args.work,args.choice,args.receipt)
+        if args.action=='notice':return service.notice()
+        if args.action=='view':return service.view(args.work)
+        if args.action=='plan':return service.plan(operation,args.work,args.target,args.dependency,args.title,args.check)
+        if args.action=='submit':return service.submit(operation,args.work,args.reported)
+        if args.action=='enable':return service.enable(operation,args.receipt,args.statement)
+        return getattr(service,args.action)(operation,args.work,args.receipt,args.statement)
     if args.group=='worker':
         from .worker import WorkerService
         _,registration,_=workspace.connections.workspace(args.destination)
         target=LocalWorkspace(store,Path(registration.root.path),args.destination,git=workspace.git,
             locator_reader=lambda:read_locator(registration.root.path,workspace.git))
+        if args.action in ('recover', 'view') and workspace.workspace == args.destination:
+            # Recovery can start in the original project after the editor exits.
+            # Resolve the source from the reserved application in this authority.
+            from .worker import application_key
+            from .records import link
+            ref = store.head(application_key(args.application))
+            require(ref is not None, 'worker-application-not-found')
+            if ref.kind == 'worker.effect':
+                binding = service._object(link(service._object(ref), 'binding'))
+            else:
+                require(args.action == 'view' and ref.kind == 'worker.binding', 'worker-reservation-required')
+                binding = service._object(ref)
+            require(binding.payload['destination'] == workspace.workspace, 'worker-wrong-workspace')
+            source_id = binding.payload['source']
+            _, source_registration, _ = workspace.connections.workspace(source_id)
+            source_root = Path(source_registration.root.path)
+            source = LocalWorkspace(store, source_root, source_id, git=workspace.git,
+                                    locator_reader=lambda:read_locator(source_root,workspace.git))
+            service = WorkService(store, source)
         worker=WorkerService(service,target,authority=effect_authority(args,authority))
         if args.action=='grant':return worker.grant(operation=operation,work=args.work,owner=args.owner,delegate=args.delegate,statement=args.statement,revoke=args.revoke)
         if args.action=='prepare':return worker.prepare(operation=operation,application=args.application,work=args.work)
         if args.action in ('preview','view'):return getattr(worker,args.action)(args.application)
-        if args.action=='execute':return worker.execute(operation=operation,application=args.application,receipt=args.receipt,statement=args.statement,actor=args.actor,authority=args.authority_kind)
+        if args.action in ('execute','recover'):
+            return getattr(worker,args.action)(operation=operation,application=args.application,receipt=args.receipt,statement=args.statement,actor=args.actor,authority=args.authority_kind)
         return getattr(worker,args.action)(operation=operation,application=args.application)
     if args.group=='candidate':
         if args.action=='list':return planning.candidates(limit=args.limit,cursor=parse_cursor(args.cursor),display=display)
@@ -476,6 +534,7 @@ def parse_cursor(value):
 
 
 def command_readonly(args):
+    if args.group=='managed':return args.action in ('notice','view')
     if args.group == 'dependency':
         return args.action in ('show','history','preview')
     if args.group == 'project' and args.action == 'status':
@@ -483,13 +542,16 @@ def command_readonly(args):
     return (args.group=='group' and args.action in ('view','content','workers-plan')) or (args.group=='git-integration' and args.action=='show') or args.group in ('operation','backup') or (args.group=='configuration' and args.action in ('show','preview')) or (args.group=='delivery' and args.action in ('view','preview','details')) or (args.group=='execution' and args.action in ('view','resolve-preview')) or (args.group=='composition' and args.action=='rebind-preview') or (args.group=='worker' and args.action in ('view','preview')) or (args.group=='ordinary' and args.action in ('view','review','plan-review','list','content','history','scope-preview','lifecycle-preview')) or (args.group=='candidate' and args.action in ('list','ranked','priority-preview','priority-history')) or (args.group=='followup' and args.choice is None)
 
 
+@command_map_reads()
 def main(argv=None,*,entry=None):
     command_parser = parser(managed=entry is not None)
     args, extras = command_parser.parse_known_args(argv)
     if extras and args.group != 'guide':
         command_parser.error('unrecognized arguments: ' + ' '.join(extras))
     store = None
-    args.operation=args.operation or 'op-'+uuid.uuid4().hex
+    auto_plan = args.operation is None and args.group == 'ordinary' and args.action == 'plan'
+    if not auto_plan:
+        args.operation=args.operation or 'op-'+uuid.uuid4().hex
     try:
         # Only the ordinary and grouped Work routes carry the Windows proof to
         # workspace open. Release it before forwarding to lifecycle commands.
@@ -533,7 +595,17 @@ def main(argv=None,*,entry=None):
             def locator_reader():return read_locator(args.root,git)
             workspace=LocalWorkspace(store,Path(args.root),args.workspace,git=git,locator_reader=locator_reader)
         else:
-            authority,store,workspace=entry.workspace(Path(args.root),readonly=readonly)
+            if (args.group == 'worker' and args.action == 'recover') or (args.group=='managed' and not readonly):
+                authority,store,workspace=entry.workspace(Path(args.root),readonly=False,allow_registration=False)
+            else:
+                authority,store,workspace=entry.workspace(Path(args.root),readonly=readonly)
+        if auto_plan:
+            from .plan_preparation import digest, plan_payload
+            scope = sorted(args.path)
+            base = 'plan-' + digest([store.project,store.instance,store.generation,workspace.workspace,
+                args.work,args.title,args.goal,scope,args.check,args.exclude,args.replace_receipt])
+            payload = plan_payload(args.work,workspace.workspace,args.title,args.goal,scope,args.check,args.exclude)
+            args.operation = store.automatic_plan_operation(base, digest([payload,args.replace_receipt]))
         if entry is not None and args.group=='configuration':
             from .configuration import enabled
             current=enabled(store)
@@ -600,6 +672,18 @@ def main(argv=None,*,entry=None):
         if isinstance(exc,StorageError):value['storage_diagnostic']=dict(exc.diagnostic)
         from .rework import SubmissionBlocked
         if isinstance(exc,SubmissionBlocked):value["details"]=exc.details
+        if args.group=='ordinary' and args.action=='plan':
+            if args.operation is not None:
+                value['operation']=args.operation
+            if code=='plan-auto-attempt-limit':
+                value['message']='이 계획의 자동 시도 16회가 모두 종료됐습니다. 원인을 확인하고 새 --operation 값으로 요청하세요.'
+            elif code in ('plan-preparation-closed','plan-baseline-changed') or getattr(exc,'preparation_state',None)=='abandoned':
+                if auto_plan:
+                    value['message']+=' 원인을 확인한 뒤 같은 계획 명령으로 다시 시도하세요.'
+                else:
+                    value['message']+=' 현재 파일과 요청을 확인한 뒤 새 --operation 값으로 계획을 다시 요청하세요.'
+            elif code=='plan-request-busy':
+                value['message']+=' 같은 계획 요청의 기존 실행이 종료된 뒤 다시 확인하세요.'
         if args.group=='group':
             value['work_group']=args.group_name
             value['recovery_command']='group --destination '+args.destination+' view '+args.group_name
@@ -625,7 +709,7 @@ def main(argv=None,*,entry=None):
         elif args.group=='delivery' and args.action in ('run','finish-execution'):
             value['recovery_command']='delivery view '+args.delivery
             value['message']+=' 전달 상태를 확인하세요: '+value['recovery_command']+'; 아직 진행 중인 전달의 시작 전 종료 또는 닫힌 실행은 delivery finish-execution '+args.delivery+'로 정리할 수 있습니다.'
-        elif 'unknown' in code:
+        elif 'unknown' in code and args.operation is not None:
             value['operation']=args.operation;value['message']+=' 확인할 실행: '+args.operation
         print(json.dumps(value,ensure_ascii=False) if args.json else human(value))
         return 2
@@ -637,6 +721,8 @@ def main(argv=None,*,entry=None):
         elif args.group=='worker' and getattr(args,'application',None):
             value=dict(error='command-outcome-unknown',application=args.application,recovery_command='worker --destination '+args.destination+' view '+args.application,
                 message='적용 결과를 확정하지 못했습니다. 같은 요청을 반복하지 말고 적용 현황을 확인하세요: worker --destination '+args.destination+' view '+args.application)
+        elif auto_plan and args.operation is None:
+            value=dict(error='command-outcome-unknown',message='요청 식별을 완료하지 못했습니다. 같은 계획 명령으로 기록을 확인하세요.')
         else:
             value=dict(error='command-outcome-unknown',operation=args.operation,
                        message='처리를 확정하지 못했습니다. 재실행 전에 상태와 실행 기록을 확인해 주세요. 확인할 실행: '+args.operation)
