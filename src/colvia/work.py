@@ -20,7 +20,7 @@ from .connection_identity import contexts_match, ROLES
 from .connection import Connections
 from .records import (check_previous_submission, observation_identity, application_registry,operation_closure,record,link,encode_observation,
                       decode_policy,text,head_summary,submission_input)
-from .storage.sqlite import SnapshotBudget, _token, fresh_view_reads, reuse_operation_reads
+from .storage.sqlite import SnapshotBudget, ValidationView, _token, fresh_view_reads, reuse_operation_reads
 from .tree import read_tree, submission_tree_delta
 
 
@@ -95,7 +95,11 @@ class WorkService:
         resultref=link(head,'result')
         if resultref is not None:
             result=self._object(resultref,load);common(result)
-            sizes+=self._validate_result(self._object(link(result,'plan'),load),result,load,observed_entries=observed_entries)
+            result_plan = self._object(link(result,'plan'),load)
+            # A published revision may still refer to a different plan.
+            verified = (baseline, entries) if type(load) is ValidationView and result_plan.ref == planref else None
+            sizes += self._validate_result(result_plan, result, load, observed_entries=observed_entries,
+                                           verified_baseline=verified)
         from .composition import validate_context
         validate_context(head,plan,self._object(resultref,load) if resultref else None,load,validate_capture=self._validate_capture)
         submission_size(sizes)
@@ -116,14 +120,19 @@ class WorkService:
                         link(binding,'plan')==planref and binding.payload['work']==plan.payload['work'] and
                         binding.payload['source']==plan.payload['workspace'],'worker-decision-authorization-mismatch')
 
-    def _validate_result(self,plan,result,load,*,observed_entries=None):
+    def _validate_result(self,plan,result,load,*,observed_entries=None,verified_baseline=None):
         common=lambda obj:require(all(obj.payload[k]==plan.payload[k] for k in ('work','workspace')),'work-reference-mismatch')
         common(result);require(link(result,'plan')==plan.ref,'submission-plan-mismatch')
         approval=self._object(link(result,'approval'),load);common(approval)
         require(link(approval,'plan')==plan.ref,'approval-plan-mismatch')
-        baseline,original=self._baseline(plan,load);scope=frozenset(plan.payload['scope'])
-        from .rework import effective_entries
-        entries=effective_entries(self,plan,result,load)
+        baseline, original = verified_baseline if verified_baseline is not None else self._baseline(plan,load)
+        scope = frozenset(plan.payload['scope'])
+        # A v1 submission uses the original plan entries. Attribution needs its own proof.
+        if type(load) is ValidationView and result.ref.version == 1:
+            entries = original
+        else:
+            from .rework import effective_entries
+            entries = effective_entries(self,plan,result,load)
         before_sizes=self._body_map(scope,original,link(plan,'before'),load);sizes=[]
         observed=self._object(link(result,'observation'),load)
         require(link(observed,'workspace')==link(baseline,'workspace'),'submission-workspace-mismatch')
