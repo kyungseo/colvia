@@ -44,7 +44,7 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
         from .platforms.windows_directory import DirectoryObservationUnavailable
         from .platforms.windows_plan_inventory import topology_key
         if topology_key(topology) != plan_inventory.topology or plain_repository is not None:
-            raise DirectoryObservationUnavailable()
+            raise DirectoryObservationUnavailable('topology-or-mode')
         native_options['plan_inventory'] = plan_inventory
     opaque={};opaque_state={};opaque_bytes=0
     if topology.kind=='plain' or plain_repository is not None:
@@ -58,14 +58,14 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
             topology = Topology('plain', native.root)
         policy=Policy((),(),'plain-observation-v1')
         if plan_inventory is not None and policy.digest != plan_inventory.policy_digest:
-            raise DirectoryObservationUnavailable()
+            raise DirectoryObservationUnavailable('policy-changed')
         result=snapshot(actual_root,budget,boundaries=proof.boundaries,protected=protected,cancelled=cancelled,
                         reject_nested_git=True,reject_nested_colvia=True,**native_options)
         require(discover(root,git)==native,'project-topology-changed')
     else:
         proof=prove(topology,registrations,previous_containers=previous_containers,protected=protected)
         if plan_inventory is not None and proof.boundaries != plan_inventory.boundaries:
-            raise DirectoryObservationUnavailable()
+            raise DirectoryObservationUnavailable('boundary-changed')
         index=git.index(actual_root)
         for indexed in index.values():
             if indexed.mode=='160000':
@@ -78,7 +78,7 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
         native=[s.native_path for s in inventory.inventory if not stat.S_ISDIR(s.mode)]
         policy=git.policy(topology,inventory.inventory,info_path=info_path)
         if plan_inventory is not None and policy.digest != plan_inventory.policy_digest:
-            raise DirectoryObservationUnavailable()
+            raise DirectoryObservationUnavailable('policy-changed')
         ignored=git.ignored(actual_root,native)
         admitted={logical_path(p) for p in native}-ignored|set(index)|set(protected)
         result=snapshot(actual_root,ObservationBudget(budget.entries,budget.read_bytes-opaque_bytes),admit=lambda p:p in admitted,protected=protected,

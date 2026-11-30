@@ -115,14 +115,14 @@ class Observer:
                 return directory_stamps(self.api,listing_handle,native,self.identity(info)[0],limit)
             with self.api.opened(path,access=1,share=1,**options) as handle:
                 if self.api.state(handle,path,**options) != info:
-                    raise DirectoryObservationUnavailable()
+                    raise DirectoryObservationUnavailable('directory-identity')
                 return directory_stamps(self.api,handle,native,self.identity(info)[0],limit)
         except RecordError as exc:
             if exc.code in ('observation-entry-limit', 'path-collision'):
                 raise
-            raise DirectoryObservationUnavailable() from exc
+            raise DirectoryObservationUnavailable('directory-state') from exc
         except OSError as exc:
-            raise DirectoryObservationUnavailable() from exc
+            raise DirectoryObservationUnavailable('directory-read') from exc
 
     @contextmanager
     def _visit_directory(self, path, native, limit, spellings, held):
@@ -158,7 +158,7 @@ class Observer:
         require(all(logical_path(p)==p and mode in ('100644','100755') for p,mode in modes.items()),'invalid-file-mode')
         entries=[];stamps=[];inventory=[];blobs=[];visited=0;used=0;metadata=0;aliases=set()
         if plan_inventory is not None and (git_algorithm is not None or opaque_entries or root_location != plan_inventory.root):
-            raise DirectoryObservationUnavailable()
+            raise DirectoryObservationUnavailable('root-or-observation-mode')
         record_attributes = remember_inventory or plan_inventory is not None
 
         def append(entry, itemstamp, blob=None):
@@ -203,7 +203,7 @@ class Observer:
                                 (stat.S_ISDIR(seen.mode) and not structural and
                                  (prior is None or (seen.mode,seen.file_id,seen.attributes) !=
                                                   (prior.mode,prior.file_id,prior.attributes)))):
-                            raise DirectoryObservationUnavailable()
+                            raise DirectoryObservationUnavailable('structure-or-reparse')
                         included = logical in protected or admit(logical)
                         reusable_entry = (candidate is not None and candidate['kind']=='regular' and
                                           candidate['size']==seen.size and
@@ -236,7 +236,7 @@ class Observer:
                             comparable = ((seen.volume,seen.file_id,seen.mode,seen.attributes) ==
                                           (itemstamp.volume,itemstamp.file_id,itemstamp.mode,itemstamp.attributes))
                             if not comparable:
-                                raise DirectoryObservationUnavailable()
+                                raise DirectoryObservationUnavailable('listing-handle-mismatch')
                         inventory.append(itemstamp)
                         if native in opaque_entries:
                             pair,entry=opaque_entries[native]
@@ -260,7 +260,7 @@ class Observer:
                     final_listing = self._directory_stamps(directory,native_directory,dinfo,limit,spellings)
                     require(listed.keys() == final_listing.keys(), 'directory-observation-changed')
                     if listed != final_listing:
-                        raise DirectoryObservationUnavailable()
+                        raise DirectoryObservationUnavailable('listing-changed')
         factory = getattr(type(self.api), 'observation_spellings', None)
         spellings = self.api.observation_spellings() if factory is not None else None
         try:
@@ -268,7 +268,7 @@ class Observer:
             if plan_inventory is not None:
                 directories = {s.native_path for s in inventory if stat.S_ISDIR(s.mode)}
                 if any(stat.S_ISDIR(s.mode) and path not in directories for path,s in plan_inventory.stamps.items()):
-                    raise DirectoryObservationUnavailable()
+                    raise DirectoryObservationUnavailable('directory-missing')
             return Snapshot(root_location,tuple(canonical_entries(entries)),tuple(stamps),used,tuple(inventory),tuple(blobs))
         finally:
             if spellings is not None:

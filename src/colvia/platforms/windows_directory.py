@@ -3,6 +3,7 @@ import ctypes as C
 from dataclasses import dataclass
 import stat
 import struct
+import sys
 
 from ..codec import require
 from .posix import NativeStamp
@@ -10,6 +11,19 @@ from .posix import NativeStamp
 
 class DirectoryObservationUnavailable(Exception):
     """The caller must use its existing full observation for this checkpoint."""
+
+    def __init__(self, reason="directory-listing-unavailable"):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def report_full_fallback(reason):
+    # Diagnostics must never change the outcome, including when stderr is closed.
+    try:
+        if sys.stderr is not None:
+            sys.stderr.write("colvia: full-observation fallback: " + reason + "\n")
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
