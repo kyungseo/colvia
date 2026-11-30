@@ -10,20 +10,17 @@ Colvia를 사용할 운영체제 계정에 한 번 설치한 뒤, 해당 계정�
 
 - Codex 또는 Claude Code를 설치하고 로그인하세요.
 - 사용 중인 운영체제와 에이전트가 [지원 환경](reference.md#environments)에 해당하는지 확인하세요.
-- 운영체제의 실행 허용, 알림 허용, Codex·Claude 구독 로그인은 사용자가 직접 해야 할 수 있습니다. 이는 전용 Python 준비와 별개입니다.
+- 운영체제의 실행 허용, 알림 허용, Codex·Claude 구독 로그인은 사용자가 직접 해야 할 수 있습니다. 설치 명령은 Colvia 실행에 필요한 Python을 준비합니다.
 
 <a id="install" name="install"></a>
 
 ## 설치하기
 
-[공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 이후 절차는 [업데이트와 중단 복구](maintenance.md#update)에서 확인할 수 있습니다.
-
-체험을 마친 뒤에는 [기록을 보존하며 제거](maintenance.md#uninstall)하거나 [이 계정의 연결과 기록까지 완전 제거](maintenance.md#remove-all)할 수 있습니다.
-
 Windows에서는 시작 메뉴에서 일반 PowerShell을 표준 사용자로 열어 설치 명령을 실행하세요. 앱 전용 셸에서 설치 위치를 확인할 수 없다는 안내가 나오면 일반 PowerShell에서 이어가세요. 디스크 공간이 부족하다는 안내가 나오면 표시된 필요 공간과 여유 공간을 확인하세요.
 
-<a id="check-installed-version" name="check-installed-version"></a>
+[공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 이후 절차는 [업데이트와 중단 복구](maintenance.md#update)에서 확인할 수 있습니다.
 
+<a id="check-installed-version" name="check-installed-version"></a>
 
 ### 설치한 버전 확인하기
 
@@ -41,6 +38,8 @@ Windows의 일반 PowerShell
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") status
 ```
 
+체험을 마친 뒤에는 [기록을 보존하며 제거](maintenance.md#uninstall)하거나 [이 계정의 연결과 기록까지 완전 제거](maintenance.md#remove-all)할 수 있습니다.
+
 <a id="connect" name="connect"></a>
 
 ## 프로젝트 폴더 연결하기
@@ -50,7 +49,7 @@ Windows의 일반 PowerShell
 > 이 폴더에 Colvia를 연결해 주세요.
 
 - Git을 쓰지 않는 폴더: 일반 폴더로 연결할 수 있습니다. 첫 연결 때 Git 사용 여부를 묻는다면 “일반 폴더로 쓸게요” 또는 “이 폴더에서 Git도 시작할게요”라고 답하세요. [Git을 함께 시작하는 조건과 변경 내용](#first-git)을 확인하세요. 다만 Git 저장소 안의 하위 폴더는 그 저장소의 일부로 처리되어 따로 연결할 수 없으니, Git 저장소 밖의 폴더를 쓰세요.
-- 이미 Git을 쓰는 폴더: 같은 계정의 Colvia에 등록한 Git을 사용할 수 있습니다. 아직 등록하지 않았다면 연결 미리보기가 멈추고 먼저 등록하도록 안내합니다. 이때 [등록 내용을 확인하고 승인](git.md#git-register)한 뒤 연결 미리보기를 요청하세요. Git 등록은 계정의 Colvia 설치에, 프로젝트 연결은 선택한 폴더에 적용됩니다.
+- 이미 Git을 쓰는 폴더: 같은 계정의 Colvia에 등록한 Git을 사용할 수 있습니다. Colvia가 쓸 Git 실행 파일을 아직 등록하지 않았다면 연결 미리보기가 멈추고 먼저 등록하도록 안내합니다. 이때 [등록 내용을 확인하고 승인](git.md#git-register)한 뒤 연결 미리보기를 요청하세요. Git 등록은 계정의 Colvia 설치에, 프로젝트 연결은 선택한 폴더에 적용됩니다.
 
 연결 미리보기에서 대상 폴더, 추가할 실행기와 안내, 기록 저장 위치를 확인한 뒤 승인하세요. 기존 프로젝트 규칙을 사용하고, 필요한 경우 에이전트 지침에 Colvia 안내를 덧붙입니다.
 
@@ -79,7 +78,7 @@ Git을 선택하면 연결 미리보기에서 폴더 위치와 새 로컬 저장
 
 ### 연결이 중단됐을 때
 
-승인한 뒤 연결이 중단되면 에이전트에게 같은 작업 번호로 연결을 이어 달라고 요청하세요. Git도 함께 시작하는 연결이라면, Colvia가 프로젝트 연결 파일의 적용을 준비하기 전에 “연결 예약을 취소하고 다시 보여 주세요”라고 해도 됩니다. 이미 만든 Git 저장소와 계정에 등록한 Git은 그대로 남습니다.
+승인한 뒤 연결이 중단되면 에이전트에게 같은 명령 실행 ID로 연결을 이어 달라고 요청하세요. Git도 함께 시작하는 연결이라면, Colvia가 프로젝트 연결 파일의 적용을 준비하기 전에 “연결을 취소하고 다시 미리보기해 주세요”라고 해도 됩니다. 이미 만든 Git 저장소와 계정에 등록한 Git은 그대로 남습니다.
 
 <a id="access" name="access"></a>
 
@@ -91,7 +90,7 @@ Git을 선택하면 연결 미리보기에서 폴더 위치와 새 로컬 저장
 - 파일이나 기록 폴더를 읽고 쓸 수 없는 경우
 - Colvia가 승인 범위 밖의 변경을 거부한 경우
 
-앱이나 CLI에서 필요한 경로만 허용할 수 있다면 그 방법을 사용하세요. 필요한 경로에만 권한을 줄 방법을 확인할 수 없다면 해당 변경을 멈추고, 어디서 막혔는지와 다음에 할 수 있는 일을 확인하세요. 확인하는 동안 파일 접근은 필요한 경로로 제한하고, 시험 기능은 꺼 둔 채 진행하세요.
+앱이나 CLI에서 필요한 경로만 허용할 수 있다면 그 방법을 사용하세요. 필요한 경로에만 권한을 줄 방법을 확인할 수 없다면 해당 변경을 멈추고, 어디서 막혔는지와 다음에 할 수 있는 일을 확인하세요. 확인하는 동안 파일 접근을 필요한 경로로 제한하고 시험 기능은 꺼 두세요. [현재 Preview가 확인한 환경과 실행 방법](reference.md#environments)을 참고하세요.
 
 에이전트에 따라 작업 폴더뿐 아니라 Colvia 기록 폴더의 접근을 허용해야 할 수 있습니다. 확인한 구성은 [지원 환경](reference.md#environments)에 있습니다.
 

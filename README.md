@@ -38,10 +38,10 @@ For one Work, ask the agent in your current chat. First, read the plan it propos
 
 First, sign in to the Codex or Claude Code app or CLI you use.
 
-1. In the operating-system account that will use Colvia, copy and run the command for your platform from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. On Windows, open regular PowerShell from the Start menu as a standard user. When setup completes, [check the installed version](manual/en/install.md#check-installed-version).
+1. Sign in to the operating-system account that will use Colvia. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your platform from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. When setup completes, [check the installed version](manual/en/install.md#check-installed-version).
 2. Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. Open the folder in Codex or Claude Code and ask, “Connect this folder to Colvia.”
 
-   If you are connecting a Git repository, start at its root. If Git is not registered yet, the connection preview stops and asks you to register it first. [Review and approve the registration](manual/en/git.md#git-register), then ask for the connection preview.
+   If you are connecting a Git repository, start at its root. If you have not registered the Git executable that Colvia will use, the connection preview stops and asks you to register it first. [Review and approve the registration](manual/en/git.md#git-register), then ask for the connection preview.
 
    Review the folder, the files Colvia will add, and where it will keep the records. Approve the connection if the preview looks right. When the first connection offers a Git choice, you can keep using a regular folder or start using Git. If you start without Git, finish any open Work before you [switch to Git and keep your records](manual/en/git.md#adopt-git).
 3. After connecting the folder, use the same chat to describe what you want and how you’ll know it works. For example, you could say, “Please build a to-do app. I want to add tasks, mark them complete, and still see them when I reopen the app.” The agent proposes one plan covering the files it will create or change and how it will check that the app works. In an existing project, it also consults the README and project rules. If the scope looks right, approve the plan in one go.
@@ -126,7 +126,7 @@ Before the first submission, you can [approve extra files in the same Work](manu
 
 You can ask short questions and look up files within the access already granted.
 
-Try “Update the list-work example in the README to use the current command.” If the example has one verifiable correction, your agent can make it within your project rules and granted access. An independent edit needs no Work when there’s no separate review, record or handoff to keep. For a change to an existing result, continue in the same Work within its approved scope. [Small corrections and follow-up edits](manual/en/work.md#without-work)
+Try “Update the list-work example in the README to use the current command.” If there’s one clear correction you can verify right away, the agent can make it within your project rules and granted access. Use a Work if the change needs separate review, a retained result or a handoff. For a change to an existing result, continue in the same Work within its approved scope. [Small corrections and follow-up edits](manual/en/work.md#without-work)
 
 To change one existing text or CSV file in a supported Git project, you can edit a separate copy and review it before applying it. [Choose a managed single-file Work](manual/en/work.md#managed-single-file).
 
@@ -154,7 +154,7 @@ Ask “Why did we remove the market estimate from the proposal?” You can find 
 
 ### What should I tackle next?
 
-Set priorities for the work you’d like to tackle first. After accepting a result, choose what to work on next. If a task depends on another result, link the two Works so the task waits until that result is accepted.
+Save things you might do later as candidates. Set priorities for the work you’d like to tackle first. After accepting a result, choose what to work on next. If a task depends on another result, link the two Works so the task waits until that result is accepted.
 
 | What to decide | Example question | Example instruction |
 | --- | --- | --- |
@@ -162,7 +162,7 @@ Set priorities for the work you’d like to tackle first. After accepting a resu
 | Next step after acceptance | What did we decide to do next? | Draft an invitation. |
 | A result another task needs | What is the email waiting for? | Link the cover email to acceptance of the proposal. |
 
-You still decide when to start the work. If the reviewer reopens the accepted proposal for changes, the email goes back to waiting for acceptance. [Work dependencies](manual/en/work.md#work-dependencies) · [Candidate priority](manual/en/work.md#candidate-priority)
+You decide when to start the work. If the reviewer reopens the accepted proposal for changes, the email goes back to waiting for acceptance. [Work dependencies](manual/en/work.md#work-dependencies) · [Candidate priority](manual/en/work.md#candidate-priority)
 
 ## Break larger tasks into smaller pieces
 
@@ -175,13 +175,15 @@ flowchart TD
     A -->|"Two independent Works at once"| C["Coordinator assigns separate workers"]
 ```
 
-To run two independent Works at once, ask “Run the CSV generation and download button in parallel.” Ask the agent in your current chat to propose two scopes with no overlapping files. Review and approve both scopes before the coordinator starts a worker in each separate working folder. To review and apply the two results as a group, use separate registered working folders and a separate destination in the same Git repository, with matching starting files and Git settings.
+To run two independent Works at once, ask “Run the CSV generation and download button in parallel.” Ask the agent in your current chat to propose two scopes with no overlapping files. Review and approve both scopes before the coordinator starts a worker in each separate working folder.
+
+To review and apply the two results as a group, use separate registered working folders and a separate destination in the same Git repository, with matching starting files and Git settings.
 
 **Choose when to check in.** With human in the loop (HITL), the agent waits for you at the stages you agree to. With human on the loop (HOTL), approve the file scope, checks and stop conditions up front, then let the agent continue within those limits until a stop condition or final review. You can choose either approach for one Work or for parallel Works. In a new chat, ask the agent to check later instructions and reuse the approval for each Work whose goal, files, checks and exclusions still apply. Approve a changed scope before that Work continues. Review the exact submissions and check results before deciding whether to accept and apply them. [Example: resume approved Works](manual/en/work.md#resume-approved-work)
 
 On macOS, a coordinator in Claude Code CLI or Codex CLI starts workers from the same CLI in separate, restricted folders and collects their submissions. To start workers, you need to be signed in to the CLI. You may also be asked to approve tool use. In the workflow we verified, one coordinator runs **up to two worker sessions at a time**. The coordinator has a separate session and does not count toward the two workers. For three tasks, it starts two and starts the third after collecting one result.
 
-On native Windows 11 x64, you can start two workers with one scope approval. For two Claude workers or one Claude and one Codex worker, review the assignments in Claude Code CLI and approve the one-time Bash request. For two Codex workers, ask Codex for the split and approve both scopes in the Colvia console. Each submission returns to its own Work for review with the file-based integration checks.
+On a physical Windows 11 x64 device, you can start two workers with one scope approval. For two Claude workers or one Claude and one Codex worker, review the assignments in Claude Code CLI and approve the one-time Bash request. For two Codex workers, ask Codex for the split and approve both scopes in the Colvia console. Each submission returns to its own Work for review with the file-based integration checks.
 
 Claude Code CLI and Codex CLI run the workers. Colvia records their submissions, runs the integration checks, and applies the accepted results.
 
@@ -239,7 +241,7 @@ Colvia keeps plans, approvals, submissions, and decisions in the operating syste
 
 To stop using Colvia in a project, ask your agent, “Show me how Colvia would disconnect this folder.” [Disconnecting the project](manual/en/maintenance.md#disconnect) preserves your files and Work records. If you plan to reconnect and continue the work later, [back up the records](manual/en/records.md#backup) before disconnecting. To remove the installation and keep your records, ask your agent to show a removal preview or follow the [removal and reinstall instructions](manual/en/maintenance.md#uninstall).
 
-Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia checks changes in the files it tracks against the approved scope and stops the submission if it finds a change outside that scope. Before recording ordinary Work acceptance, Colvia compares the current files in that Work’s folder with the submission you reviewed. If the files have changed, review the changes and submit again. Review check results and any Git integration separately.
+Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia compares changes in the files covered by the check with the approved scope and stops the submission if it finds a change outside that scope. Before recording ordinary Work acceptance, Colvia compares the current files in that Work’s folder with the submission you reviewed. If the files have changed, review the changes and submit again. Review check results and any Git integration separately.
 
 Messages and materials you share with an agent follow the AI service’s data handling settings.
 
@@ -252,9 +254,9 @@ Messages and materials you share with an agent follow the AI service’s data ha
 
 Colvia Preview supports **macOS on Apple Silicon and Windows 11 on x64 and ARM64**, with **the Codex and Claude Code CLI and desktop apps**. Depending on the app, CLI and permission mode, you may need to grant separate access to the project and Colvia record folders. See [supported environments](manual/en/reference.md#environments) for installation, update and access requirements.
 
-Automatic worker launch is available on macOS and native Windows 11 x64 with the [CLI combinations and approval steps in the Work manual](manual/en/work.md#grouped-acceptance). On macOS and Windows 11 x64, you can accept and apply 2–8 submissions together. On Windows 11 ARM64, you accept and apply submissions individually.
+Automatic worker launch is available on macOS and physical Windows 11 x64 devices. See the [Work manual for CLI combinations, approvals, and grouped acceptance](manual/en/work.md#grouped-acceptance).
 
-Linux is outside the current support range. Start work in your usual Codex or Claude Code chat. Direct agent invocation is disabled, and simultaneous team editing is unsupported.
+Linux is outside the current support range. Start work in your usual Codex or Claude Code chat. Colvia does not start an agent directly for document work. Simultaneous team editing is unsupported.
 
 <a id="what-we-want-to-improve"></a>
 

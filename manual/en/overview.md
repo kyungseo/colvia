@@ -59,7 +59,7 @@ If [an out-of-scope change blocks submission](work.md#review), your files stay i
 
 A [result notification](maintenance.md#notifications) opens the Work for review. Read the submission and decide whether to accept it. To [commit an accepted result to Git](git.md#git-integration), review the proposed changes and the current staging state, then approve the commit separately.
 
-Starting in v0.2.0, Colvia checks for known credential patterns and protected paths when you prepare a commit through Colvia. [What the credential check covers](git.md#git-credential-check)
+Colvia checks for known credential patterns and protected paths when you prepare a commit through Colvia. [What the credential check covers](git.md#git-credential-check)
 
 <a id="work" name="work"></a>
 
@@ -113,8 +113,8 @@ As a result:
 
 ## What Colvia does not do
 
-- **It does not control file access.** Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia checks changes in the files it tracks against the approved scope and stops the submission if it finds a change outside that scope.
-- **It does not run agents itself.** Colvia’s direct agent execution is disabled in the current Preview.
+- **It does not control file access.** Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia compares changes in the files covered by the check with the approved scope and stops the submission if it finds a change outside that scope.
+- **It does not run agents itself.** Start document work in your usual Codex or Claude Code session.
 - **It does not coordinate concurrent editing by several agents.** Keeping several Works is different from letting several agents edit the same files concurrently.
 - **It does not put results into Git automatically.** You review the changes to commit and the staging state, then approve separately.
 - **It does not handle your conversations.** Messages and materials you share with an agent follow the AI service’s data handling settings.

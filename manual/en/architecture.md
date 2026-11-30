@@ -10,13 +10,9 @@ Read when needed · [The Git boundary](#git-boundary) · [Installation and updat
 
 ## Three things to know first
 
-1. **Colvia does not run the agent for you.** Your usual Codex or Claude Code does the work and calls Colvia commands when it needs to. Colvia’s own direct agent execution is disabled in this Preview.
+1. **Colvia does not run the agent for you.** Your usual Codex or Claude Code does the work and calls Colvia commands when it needs to.
 2. **Records live outside the project folder.** Approvals, submissions and decisions are kept in a per-project SQLite database in the operating system’s user-data directory. The project folder holds only the launcher, connection information and guidance.
 3. **Decisions are separated by kind.** Scope approval, result acceptance, Git integration and notification never stand in for one another. The whole structure is arranged to keep that separation.
-
-A progress note before the first submission is a separate SQLite record linked to the active Work. Saving changes the latest-note reference while preserving plan approval, submission and acceptance records.
-
-An additional approval links the previous active Work to the effective plan. The original plan and retained contents stay intact. Earlier notes compare only the files observed for that note. An amendment during revision also identifies the exact submission, its plan and the request that returned it. Each submission keeps the plan and approval used for that revision.
 
 <a id="overview" name="overview"></a>
 
@@ -306,6 +302,10 @@ stateDiagram-v2
 | Ask for changes | You | The revision request. The original scope, checks and previous submission are kept |
 
 At submission, Colvia observes the working folder again and refuses the submission if the observed files include changes outside the approved scope. At acceptance, it compares the current files with the submission you reviewed once more. An accepted Work can be archived; its contents, decisions and follow-up links remain readable afterward.
+
+A progress note before the first submission is a separate SQLite record linked to the active Work. Saving changes the latest-note reference while preserving plan approval, submission and acceptance records.
+
+An additional approval links the previous active Work to the effective plan. The original plan and retained contents stay intact. Earlier notes compare only the files observed for that note. An amendment during revision also identifies the exact submission, its plan and the request for changes. Each submission keeps the plan and approval used for that revision.
 
 Discarding or replacing unfinished Work keeps its records readable. The replacement keeps its own approval. [Switching and replacement](work.md#work-lifecycle)
 

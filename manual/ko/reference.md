@@ -31,9 +31,11 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 
 <a id="execution-readiness" name="execution-readiness"></a>
 
-### 문서 실행 준비 상태 확인
+<a id="문서-실행-준비-상태-확인"></a>
 
-현재 Preview에서 Colvia의 에이전트 직접 호출 기능은 비활성입니다. 설치된 실행기의 `execution readiness`로 현재 설정을 확인할 수 있습니다. 이 명령은 프로젝트 기록을 열거나 모델을 시작하지 않습니다. 필요한 파일이 바뀌었거나 없다면 표시된 상태를 확인하세요.
+### Colvia의 문서 작업 실행 설정 확인
+
+Colvia는 현재 Preview에서 문서를 작성하거나 고치기 위해 에이전트를 직접 실행하지 않습니다. 설치된 실행기의 `execution readiness`로 현재 설정을 확인할 수 있습니다. 이 명령은 프로젝트 기록을 열거나 모델을 시작하지 않습니다. 필요한 파일이 바뀌었거나 없다면 표시된 상태를 확인하세요.
 
 <a id="locations" name="locations"></a>
 
@@ -58,7 +60,7 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 | `operations/` | 설치·업데이트·연결 같은 관리 작업의 진행 기록과 제거할 때 옮겨 둔 설치 파일 |
 | `trust/` | 업데이트 검증에 쓰는 신뢰 정보 |
 
-이 폴더의 파일을 직접 고치거나 지우지 마세요. 복구가 필요하면 [업데이트와 중단 복구](maintenance.md#update-recovery)의 절차를 사용하세요. 에이전트가 기록을 읽고 쓰려면 앱이나 CLI에서 이 폴더의 접근을 허용해야 할 수 있습니다. 설치 제거를 마치고 계정 기록까지 버릴 때는 [임시 수동 삭제 안내](maintenance.md#remove-all)를 따르세요.
+이 폴더의 파일을 직접 고치거나 지우지 마세요. 복구가 필요하면 [업데이트와 중단 복구](maintenance.md#update-recovery)의 절차를 사용하세요. 에이전트가 기록을 읽고 쓰려면 앱이나 CLI에서 이 폴더의 접근을 허용해야 할 수 있습니다. 설치 제거를 마치고 계정 기록까지 버릴 때는 [이 계정의 연결과 기록까지 완전 제거](maintenance.md#remove-all)를 따르세요.
 
 ### 프로젝트 폴더
 
@@ -84,7 +86,7 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 | --- | --- |
 | `guide` | 짧은 시작 안내를 엽니다. 제출·수락은 `guide work`, 중단 후 복구는 `guide recovery`처럼 필요한 주제를 붙여 읽을 수 있습니다. 두 방식 모두 프로젝트 기록을 열지 않고 설치본에서 검증한 안내를 읽습니다. |
 | `project status` | 현재 Work에서 내 검토와 다음 행동을 보여 줍니다. 일부만 표시하면 더 볼 수 있습니다. |
-| `ordinary list` | 현재 목록에서 보관·폐기 항목을 숨깁니다. `--list-mode current`, `archived`, `all`을 선택할 수 있습니다. JSON 무옵션은 기존 전체 목록입니다. |
+| `ordinary list` | 현재 목록에서 보관·폐기 항목을 숨깁니다. `--list-mode current`, `archived`, `all`을 선택할 수 있습니다. `--json`으로 목록 종류를 지정하지 않으면 전체 목록을 반환합니다. |
 | `ordinary lifecycle-preview` · `ordinary lifecycle-apply` | [중단·재개·폐기·대체](work.md#work-lifecycle) |
 | `ordinary view`, `ordinary review`, `ordinary content` | Work의 상태, 검토할 제출본, 보관된 본문을 봅니다. |
 | `ordinary progress` | 첫 제출 전에 진행 메모를 저장합니다. |
@@ -110,7 +112,7 @@ ordinary scope-preview WORK_ID --edit table.md --create appendix.md --reason "Ap
 ordinary scope-apply WORK_ID --edit table.md --create appendix.md --reason "Appendix" --check "Sources" --receipt RECEIPT --statement "Approved"
 ```
 
-첫 제출 전 메모는 `--json ordinary view WORK_ID`에서 받은 `progress_receipt`를 사용합니다. `first_project_note`가 참이면 첫 저장 전 구버전 호환 조건을 알려 주세요. 각 항목은 최대 2,048자의 한 줄입니다. 승인 경로 중 앞의 128개 파일까지 비교하며 한도 밖의 경로나 읽을 수 없는 파일은 확인 불가로 표시합니다.
+첫 제출 전 메모는 `--json ordinary view WORK_ID`에서 받은 `progress_receipt`를 사용합니다. `first_project_note: true`는 이 프로젝트에 첫 메모를 저장하기 전이라는 표시입니다. 처음 저장하기 전에 [구버전 호환 조건](work.md#progress-note)을 확인하세요. 각 항목은 최대 2,048자의 한 줄입니다. 승인 경로 중 앞의 128개 파일까지 비교하며 한도 밖의 경로나 읽을 수 없는 파일은 확인 불가로 표시합니다.
 
 ```text
 ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remaining "…" --next-action "…"
@@ -129,7 +131,7 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 | `update-rollback-preview`, `update-rollback` | 새 런타임을 선택하기 전에 중단된 업데이트에서 바꾼 설치 파일을 되돌립니다. 이전 버전으로 되돌리는(downgrade) 명령이 아닙니다. |
 | `--finish-plain-work ordinary list`, `--finish-plain-work backup export` (프로젝트 실행기) | 직접 Git을 초기화한 원래 폴더에서 기록 조회·백업 및 기존 Work 마무리. [Git 안내](git.md#adopt-git) |
 | `git-transition-preview ROOT`, `git-transition-apply`, `git-transition-cancel OPERATION`, `git-transition-resume-preview OPERATION`, `git-transition-resume OPERATION` | 쓰던 일반 폴더의 Git 전환을 미리보고 승인한 뒤 같은 ID로 재개합니다. 변경된 파일·스테이징은 재개 미리보기에서 다시 확인합니다. [Git](git.md#adopt-git) |
-| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | 폴더를 연결합니다. 새 로컬 저장소를 만들려면 `connect-preview ROOT --init-git`으로 미리보세요. 등록한 Git이 없으면 `--git-executable 절대경로`를 추가해 계정 등록도 함께 확인합니다. 승인한 계획·확인값·승인 문구·작업 번호로 `connect`를 실행하고, 중단되면 `connect-resume 작업번호`로 이어갑니다. 연결 파일 적용 준비 전에는 `connect-cancel 작업번호`로 예약을 취소할 수 있습니다. |
+| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | 폴더를 연결합니다. 새 로컬 저장소를 만들려면 `connect-preview ROOT --init-git`으로 미리보세요. 등록한 Git이 없으면 `--git-executable 절대경로`를 추가해 계정 등록도 함께 확인합니다. 승인한 계획·확인값·승인 문구·명령 실행 ID로 `connect`를 실행하고, 중단되면 `connect-resume OPERATION_ID`로 이어갑니다. 연결 파일 적용 준비 전에는 `connect-cancel OPERATION_ID`로 연결을 취소할 수 있습니다. |
 | `detach-preview`, `detach` | 프로젝트 연결을 해제합니다. |
 | `move-preview`, `move-apply`, `move-status`, `move-resume` | 옮긴 폴더에 기존 연결을 이어 줍니다. |
 | `git-register-preview`, `git-register` | 사용할 Git 실행 파일을 등록합니다. |
@@ -149,9 +151,10 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 | 계획 | 에이전트가 제안한 목표·파일 범위·검사·제외 항목. 기록하면 범위에 든 기존 파일의 본문이 보관됩니다. |
 | 범위 승인 | 그 계획으로 일을 맡기겠다는 사용자의 결정 |
 | 제출본 | 에이전트가 검토용으로 제출한 결과. 바뀐 본문과 검사 결과를 담습니다. |
+| 판 | 제출본의 순서와 구별을 나타내는 이름. 예를 들어 두 번째 제출본은 2판입니다. |
 | 수락 | 읽어 본 그 제출본을 받아들이겠다는 사용자의 결정. Git 커밋이나 배포를 뜻하지 않습니다. |
 | 수정 요청 | 제출본을 고쳐 달라는 결정. 같은 Work에서 이어갑니다. |
-| 후보 | 나중에 할 수 있는 일로 저장해 둔 항목. 저장만으로 실행 권한이 생기지 않습니다. |
+| 후보 | 나중에 할 수 있는 일로 저장해 둔 항목. 저장해도 그 일이 승인되거나 시작되지는 않습니다. |
 | 후속 선택 | Work 뒤에 무엇을 할지에 대한 기록. 후보, 다른 Work, 후속 없음, 미정을 구분합니다. |
 | 하위 Work | 큰 목표를 나눈 바로 아래 Work. 각 결과와 상위 결과를 따로 수락합니다. |
 | 격리 폴더 | 같은 저장소에 등록한 별도 Git 작업 폴더(worktree) |

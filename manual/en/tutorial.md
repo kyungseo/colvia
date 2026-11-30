@@ -6,8 +6,6 @@ Install Colvia, connect a folder, and try writing a customer inquiry report or b
 
 [Install and connect](#install-and-connect) · [Customer inquiry report](#customer-inquiry-report) · [Team to-do web app](#team-to-do-web-app) · [What to try next](#what-to-try-next)
 
-Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](work.md#progress-note)
-
 ## What you’ll use
 
 | Part | What it does |
@@ -21,15 +19,17 @@ Colvia records each task you scope and review as a **Work**. Granting file or co
 ## Install and connect
 
 1. On macOS with Apple Silicon or Windows 11 on x64 or ARM64, open Codex or Claude Code and confirm you’re signed in. See the [platform and agent access requirements](reference.md#environments) for your setup.
-2. Copy and run the command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). On Windows, open regular PowerShell from the Start menu as a standard user. Check the installed version when setup completes. [Installation and connection guide](install.md)
+2. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Check the installed version when setup completes. [Installation and connection guide](install.md)
 3. Create a local practice folder and open it in Codex or Claude Code. You can also connect an existing project. For a Git repository, open its root. Ask:
 
    > Connect this folder to Colvia.
 
-4. If the folder is a Git repository and Git is not registered yet, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview again.
+4. If the folder is a Git repository and you have not registered the Git executable Colvia will use, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview again.
 
    In the preview, check the folder, the files Colvia will add, and where it will store the records. Approve the connection if those details are right. If the app or CLI blocks access, [check the permissions it needs](install.md#access). For this exercise, choose “Use a regular folder” unless you want Git.
 5. In the current chat, tell the agent what you want to do in a sentence or two. If you’ve already shared a goal, the agent can use it and your project rules to propose a plan. In an empty folder, you could start with “I’d like to make a team to-do app.”
+
+Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](work.md#progress-note)
 
 Pick either exercise to start. If you try both, install Colvia once and connect a new folder for each exercise.
 
@@ -80,7 +80,7 @@ If Colvia blocks a submission, ask which file caused it and why. Existing edits 
 
 ### The next day, pick up from a change request
 
-While you are reviewing a submitted report, ask your agent, “Add one actual inquiry as an example for each complaint.” Open a new chat in the same project and ask, “What did I ask the agent to change in the report?” You can find the report you read and the change you requested. If you already accepted it, keep that decision and skip this exercise.
+If you’ve already accepted the report, keep that decision and skip this exercise. While you are reviewing a submitted report, ask your agent, “Add one actual inquiry as an example for each complaint.” Open a new chat in the same project and ask, “What did I ask the agent to change in the report?” You can find the report you read and the change you requested.
 
 Once the agent submits revision 2 of the report, read the examples and decide whether to accept it. In a new chat, you can also [start with the work awaiting review](work.md#project-status).
 
