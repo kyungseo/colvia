@@ -70,17 +70,21 @@ class CLITests(unittest.TestCase):
 from unittest.mock import patch
 sys.path.insert(0,sys.argv.pop(1))
 from colvia.cli import main
+native_error=int(sys.argv.pop(1))
 original=os.open
 def guarded(path,*args,**kwargs):
     if path=='source.csv' and kwargs.get('dir_fd') is not None:
-        raise PermissionError(errno.EACCES,'fixture denied',path)
+        error = PermissionError(errno.EACCES,'fixture denied',path)
+        if native_error:
+            error.winerror = native_error
+        raise error
     return original(path,*args,**kwargs)
 with patch('colvia.platforms.posix.os.open',side_effect=guarded):
     raise SystemExit(main())
 """
         prefix=list(self.prefix);prefix[4]=script
-        for machine in (True,False):
-            result=subprocess.run(prefix+(['--json'] if machine else [])+[
+        for native_error,machine in ((0,True),(5,False),(32,True),(32,False),(33,True)):
+            result=subprocess.run(prefix[:6]+[str(native_error)]+prefix[6:]+(['--json'] if machine else [])+[
                 'ordinary','submit','report','--summary','draft',
                 '--passed','원본 보존::same','--passed','집계 대조::five'],
                 capture_output=True,text=True,timeout=20)
@@ -90,6 +94,8 @@ with patch('colvia.platforms.posix.os.open',side_effect=guarded):
             if machine:self.assertEqual('access-denied',json.loads(result.stdout)['error'])
             for misleading in ('기록 폴더','허용해 주세요','변경하지 않았','작업이 없습니다',str(self.home),'fixture denied'):
                 self.assertNotIn(misleading,message)
+            self.assertEqual(native_error == 32, '다른 프로그램이 파일을 사용 중' in message)
+            self.assertEqual(native_error != 32, '접근 권한' in message)
             self.assertIn('현재 상태',message)
             self.assertEqual(before,self.call('ordinary','view','report'))
         self.assertEqual('draft',(self.root/'report.md').read_text())

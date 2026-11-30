@@ -652,7 +652,10 @@ def main(argv=None,*,entry=None):
         if entry is not None and args.group=='execution' and args.action=='readiness' and isinstance(exc,OSError) and not isinstance(exc,PermissionError):code='document-assets-inspection-failed'
         if not isinstance(exc,(RecordError,PermissionError)) and ((args.group=='execution' and args.action in ('start','resolve')) or (args.group=='delivery' and args.action in ('run','finish-execution'))):code=args.group+'-outcome-unknown'
         from .presentation import credential_finding_detail, display_path
-        value=dict(error=code,message=failure(code))
+        message = failure(code)
+        if code == 'access-denied' and isinstance(exc, PermissionError) and getattr(exc, 'winerror', None) == 32:
+            message = failure('file-in-use')
+        value=dict(error=code,message=message)
         from .scope_addition import PathRefusal
         if isinstance(exc, PathRefusal):
             value['path'] = exc.path
