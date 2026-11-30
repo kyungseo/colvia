@@ -36,7 +36,7 @@
 <text x="73" y="32" class="colt" font-size="12" font-weight="600" text-anchor="middle">Colvia</text>
 
 <text x="118" y="29" class="ink" font-size="14" dominant-baseline="central">승인·제출·수락 기록 · 통합 검사 · 원래 폴더 반영</text>
-<text x="888" y="29" class="mut" font-size="14" text-anchor="end" dominant-baseline="central">macOS · Claude Code CLI</text>
+<text x="888" y="29" class="mut" font-size="14" text-anchor="end" dominant-baseline="central">macOS · Claude Code CLI · Codex CLI</text>
 
 <path d="M146 137 H166" class="ln" marker-end="url(#ah)"/>
 <path d="M326 137 H340" class="ln"/>
