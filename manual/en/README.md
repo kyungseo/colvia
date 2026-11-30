@@ -20,7 +20,7 @@ This guide covers Colvia Preview. It explains how to approve a work scope in Cod
 ## Returning to a project
 
 - If you left a note before the first submission, [compare it with the files as they are now](work.md#progress-note).
-- Ask “What needs my attention today?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
+- Ask “What needs my attention?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
 
 ## Using Colvia
 

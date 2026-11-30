@@ -44,14 +44,14 @@ After a trial, you can [uninstall and keep your records](maintenance.md#uninstal
 
 ## Connect a project folder
 
-Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. After installation, open the folder in Codex or Claude Code and ask the following. If you are connecting a Git repository, start at its root.
+Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. After installation, open the folder in Codex or Claude Code and ask the following. To connect a Git repository, open its top-level folder. It contains a hidden `.git` entry and usually has the repository’s name.
 
 > Connect this folder to Colvia.
 
 - A folder without Git: you can connect it as a regular folder. If the first connection offers a Git choice, answer “Use a regular folder” or “Start using Git here.” See [the conditions and changes for starting Git](#first-git). A subfolder inside a Git repository counts as part of that repository and can’t be connected on its own, so use a folder outside any Git repository.
-- An existing Git repository: you can use Git already registered with Colvia for the same account. If you have not registered the Git executable Colvia will use, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview. Git registration applies to the account’s Colvia installation; the project connection applies to the selected folder.
+- An existing Git repository: you can use Git already registered with Colvia for the same account. If you have not registered the Git executable Colvia will use, your agent will ask you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview. Git registration applies to the account’s Colvia installation; the project connection applies to the selected folder.
 
-In the connection preview, check the folder, the launcher and guidance Colvia will add, and where it will store records. Then approve the connection. Colvia uses your existing project rules and appends its guidance to the agent instructions where applicable.
+In the connection preview your agent shows in the chat, check the folder, the launcher and guidance Colvia will add, and where it will store records. Then approve the connection. Colvia uses your existing project rules and appends its guidance to the agent instructions where applicable.
 
 Once connected, [start with what you want to do](work.md#start).
 

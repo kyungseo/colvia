@@ -20,7 +20,7 @@ Colvia Preview 사용 안내입니다. Codex나 Claude Code에서 작업 범위�
 ## 다시 프로젝트를 열었다면
 
 - 첫 제출 전에 남긴 메모가 있다면 [마지막 메모와 지금 파일을 비교](work.md#progress-note)하세요.
-- “오늘 내가 볼 건 뭐지?”라고 물으면 [검토할 일과 수정 요청](work.md#project-status)을 구분해 볼 수 있습니다. [어떤 판을 보고 결정했는지](work.md#decision-history), [다른 작업이 무엇을 기다리는지](work.md#work-dependencies)도 확인할 수 있습니다.
+- “오늘 내가 챙길 일이 뭐야?”라고 물으면 [검토할 일과 수정 요청](work.md#project-status)을 구분해 볼 수 있습니다. [어떤 판을 보고 결정했는지](work.md#decision-history), [다른 작업이 무엇을 기다리는지](work.md#work-dependencies)도 확인할 수 있습니다.
 
 ## 사용하기
 
