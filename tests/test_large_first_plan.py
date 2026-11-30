@@ -18,7 +18,7 @@ from colvia.binding import Locator, ProjectBinding, WorkspaceRegistration
 from colvia.codec import RecordError, canonical_bytes
 from colvia.connection import Connections
 from colvia.graph import AuditBudget
-from colvia.records import application_registry
+from colvia.records import application_registry, link
 from colvia.storage import sqlite
 from colvia.storage.authority import Authority
 from colvia.work import WorkService, work_key
@@ -232,6 +232,143 @@ class LargeFirstPlanTests(GitFixture,unittest.TestCase):
         self.assertEqual(request(),first)
         self.assertEqual(self.store.root().ref,root)
         self.assertEqual(first['state'],'planned')
+
+    def test_first_plan_recheck_is_selected_once_and_never_for_replay_or_replacement(self):
+        workspace = self.work.workspace
+        observe = workspace.observe
+        checks = []
+        marker = object()
+
+        def observe_as_test_platform(**options):
+            checks.append((options.pop('remember_inventory',False),options.pop('plan_inventory',None)))
+            return observe(**options)
+
+        with (
+            patch.object(self.work,'_windows_plan_inventory',return_value=True),
+            patch.object(workspace,'observe',side_effect=observe_as_test_platform),
+            patch('colvia.platforms.windows_plan_inventory.for_plan_recheck',return_value=marker) as hint,
+            patch('colvia.platforms.windows_plan_inventory.remember') as remember,
+        ):
+            first = self.resume(allow_fast_plan_recheck=True)
+            self.assertEqual(checks,[(True,None),(False,marker)])
+            hint.assert_called_once()
+            remember.assert_called_once()
+            self.assertIs(hint.call_args.args[1],remember.call_args.args[3])
+            checks.clear()
+
+            self.assertEqual(self.resume(allow_fast_plan_recheck=True),first)
+            with self.assertRaisesRegex(RecordError,'plan-request-conflict'):
+                self.resume(goal='Different goal',allow_fast_plan_recheck=True)
+            self.assertEqual(checks,[])
+
+            changed = self.resume(operation='replacement',title='Replacement',
+                                  replace_receipt=first['receipt'],allow_fast_plan_recheck=True)
+            self.assertEqual(changed['title'],'Replacement')
+            self.assertEqual(checks,[(True,None),(False,None)])
+            hint.assert_called_once()
+
+    def test_first_plan_rejects_hint_before_observing_or_publishing(self):
+        workspace = self.work.workspace
+        hint = object()
+        with (
+            patch.object(self.work, '_plan_observation_options', return_value={'plan_inventory': hint}),
+            patch.object(workspace, 'observe', wraps=workspace.observe) as observe,
+        ):
+            with self.assertRaisesRegex(RecordError, 'full-observation-required'):
+                self.resume(allow_fast_plan_recheck=True)
+            observe.assert_not_called()
+        self.assertIsNone(self.store.head(work_key('edit')))
+        self.assertIsNone(self.store.operation_result('initial'))
+
+    def test_workspace_retries_only_an_unavailable_fast_observation(self):
+        from types import SimpleNamespace
+        from colvia.observe import observe
+        from colvia.platforms.windows_directory import DirectoryObservationUnavailable
+
+        workspace = self.work.workspace
+        reference, _, _ = workspace.verify()
+        hint = SimpleNamespace(workspace=reference)
+        expected = workspace.observe()
+
+        def observe_with_unavailable_listing(*args, **options):
+            if 'plan_inventory' in options:
+                raise DirectoryObservationUnavailable()
+            return observe(*args, **options)
+
+        with patch('colvia.workspace.observe', side_effect=observe_with_unavailable_listing) as observation:
+            self.assertEqual(workspace.observe(plan_inventory=hint), expected)
+            self.assertEqual(['plan_inventory' in call.kwargs for call in observation.call_args_list],
+                             [True, False])
+
+        with patch('colvia.workspace.observe', side_effect=RecordError('directory-observation-changed')) as observation:
+            with self.assertRaisesRegex(RecordError, 'directory-observation-changed'):
+                workspace.observe(plan_inventory=hint)
+            observation.assert_called_once()
+
+    def _start_for_submit(self):
+        plan = self.resume()
+        self.work.approve(operation='approve', work='edit', receipt=plan['receipt'],
+                          statement='Approve this file')
+        self.work.start(operation='start', work='edit')
+        (self.root/'report.md').write_bytes(b'approved edit\n')
+
+    def test_final_submit_rejects_a_misrouted_hint_without_publishing(self):
+        from contextlib import contextmanager
+
+        self._start_for_submit()
+        prepare = self.work._prepare_submission
+        workspace = self.work.workspace
+
+        @contextmanager
+        def prepare_with_bad_final_options(**arguments):
+            with prepare(**arguments) as prepared:
+                prepared['observation_options']['plan_inventory'] = object()
+                yield prepared
+
+        with (
+            patch.object(self.work, '_prepare_submission', side_effect=prepare_with_bad_final_options),
+            patch.object(workspace, 'observe', wraps=workspace.observe) as observe,
+        ):
+            with self.assertRaisesRegex(RecordError, 'full-observation-required'):
+                self.work.submit(operation='submit', work='edit', summary='Approved edit',
+                                 checks=[dict(name='Read report', status='passed', detail='Exact bytes')])
+            observe.assert_called_once()
+        _, head = self.work._head('edit')
+        self.assertEqual(head.payload['phase'], 'active')
+        self.assertIsNone(link(head, 'result'))
+        self.assertIsNone(self.store.operation_result('submit'))
+
+    def test_final_submit_checks_body_when_fast_listing_would_still_match(self):
+        self._start_for_submit()
+        peer = self.root/'file-7.txt'
+        workspace = self.work.workspace
+        observe = workspace.observe
+        selected_phases = []
+        hint = object()
+
+        def compare_workspace(**options):
+            supplied = options.pop('plan_inventory', None)
+            selected_phases.append(supplied is hint)
+            result = observe(**options)
+            if supplied is hint:
+                # Model a listing that still returns the old peer state in this phase.
+                peer.write_bytes(b'8')
+            return result
+
+        with (
+            patch.object(self.work, '_windows_plan_inventory', return_value=True),
+            patch.object(self.work, '_inventory_options', return_value={'plan_inventory': hint}),
+            patch.object(workspace, 'observe', side_effect=compare_workspace),
+        ):
+            with self.assertRaisesRegex(RecordError, 'workspace-observation-changed'):
+                self.work.submit(operation='submit', work='edit', summary='Approved edit',
+                                 checks=[dict(name='Read report', status='passed', detail='Exact bytes')])
+        self.assertEqual(selected_phases, [True, False])
+        self.assertEqual(peer.read_bytes(), b'8')
+        _, head = self.work._head('edit')
+        self.assertEqual(head.payload['phase'], 'active')
+        self.assertIsNone(link(head, 'result'))
+        self.assertIsNone(self.store.operation_result('submit'))
 
     def test_first_batch_then_resume(self):
         self.stop_at('first')

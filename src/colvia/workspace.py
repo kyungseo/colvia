@@ -89,7 +89,19 @@ class LocalWorkspace:
             (reference,topology,registrations),locator = self._verify()
         else:
             reference,topology,registrations = self.verify()
-        result=observe(self.root,self.plan_budget if plan_budget else self.budget,git=self.git,registrations=registrations,**options)
+        budget = self.plan_budget if plan_budget else self.budget
+        plan_inventory = options.get('plan_inventory')
+        if plan_inventory is None:
+            result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
+        else:
+            from .platforms.windows_directory import DirectoryObservationUnavailable
+            try:
+                if reference != plan_inventory.workspace:
+                    raise DirectoryObservationUnavailable()
+                result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
+            except DirectoryObservationUnavailable:
+                options.pop('plan_inventory')
+                result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
         require(result.topology==topology,'workspace-observation-changed')
         if stamp is None:
             self.verify()

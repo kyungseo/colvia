@@ -29,13 +29,23 @@ class Observation:
 
 def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[WorkspaceRegistration,...]=(),
             protected=frozenset(),previous_containers=frozenset(),previous_policy=None,
-            approved_policy_paths=frozenset(),plain_repository=None,cancelled=lambda:False):
+            approved_policy_paths=frozenset(),plain_repository=None,cancelled=lambda:False,
+            remember_inventory=False,plan_inventory=None):
     if plain_repository is None:
         topology,info_path=discover(root,git,with_exclude=True)
     else:
         topology=discover(root,git)
         info_path=None
     actual_root=Path(topology.root.path)
+    native_options = {}
+    if remember_inventory:
+        native_options['remember_inventory'] = True
+    if plan_inventory is not None:
+        from .platforms.windows_directory import DirectoryObservationUnavailable
+        from .platforms.windows_plan_inventory import topology_key
+        if topology_key(topology) != plan_inventory.topology or plain_repository is not None:
+            raise DirectoryObservationUnavailable()
+        native_options['plan_inventory'] = plan_inventory
     opaque={};opaque_state={};opaque_bytes=0
     if topology.kind=='plain' or plain_repository is not None:
         proof=StructuralProof({},frozenset(),frozenset())
@@ -47,10 +57,15 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
             proof = StructuralProof({'.git': live_identity}, frozenset(), frozenset())
             topology = Topology('plain', native.root)
         policy=Policy((),(),'plain-observation-v1')
-        result=snapshot(actual_root,budget,boundaries=proof.boundaries,protected=protected,cancelled=cancelled,reject_nested_git=True,reject_nested_colvia=True)
+        if plan_inventory is not None and policy.digest != plan_inventory.policy_digest:
+            raise DirectoryObservationUnavailable()
+        result=snapshot(actual_root,budget,boundaries=proof.boundaries,protected=protected,cancelled=cancelled,
+                        reject_nested_git=True,reject_nested_colvia=True,**native_options)
         require(discover(root,git)==native,'project-topology-changed')
     else:
         proof=prove(topology,registrations,previous_containers=previous_containers,protected=protected)
+        if plan_inventory is not None and proof.boundaries != plan_inventory.boundaries:
+            raise DirectoryObservationUnavailable()
         index=git.index(actual_root)
         for indexed in index.values():
             if indexed.mode=='160000':
@@ -58,14 +73,17 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
                     git,actual_root,indexed,ObservationBudget(budget.entries,budget.read_bytes-opaque_bytes))
                 opaque_bytes+=used
         inventory=snapshot(actual_root,ObservationBudget(budget.entries,0),admit=lambda _:False,
-            boundaries=proof.boundaries,cancelled=cancelled,reject_nested_git=True,reject_nested_colvia=True,opaque_entries=opaque)
+            boundaries=proof.boundaries,cancelled=cancelled,reject_nested_git=True,reject_nested_colvia=True,
+            opaque_entries=opaque,**native_options)
         native=[s.native_path for s in inventory.inventory if not stat.S_ISDIR(s.mode)]
         policy=git.policy(topology,inventory.inventory,info_path=info_path)
+        if plan_inventory is not None and policy.digest != plan_inventory.policy_digest:
+            raise DirectoryObservationUnavailable()
         ignored=git.ignored(actual_root,native)
         admitted={logical_path(p) for p in native}-ignored|set(index)|set(protected)
         result=snapshot(actual_root,ObservationBudget(budget.entries,budget.read_bytes-opaque_bytes),admit=lambda p:p in admitted,protected=protected,
                         boundaries=proof.boundaries,cancelled=cancelled,reject_nested_git=True,reject_nested_colvia=True,opaque_entries=opaque,
-                        modes={p:e.mode for p,e in index.items() if e.mode in ('100644','100755')})
+                        modes={p:e.mode for p,e in index.items() if e.mode in ('100644','100755')},**native_options)
         require(inventory.inventory==result.inventory,'observation-inventory-changed')
         result=placeholders(git,actual_root,index,result)
         for indexed in index.values():

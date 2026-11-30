@@ -2,7 +2,7 @@
 
 [User guide](README.md) · [한국어](../ko/git.md) · English
 
-For a Git repository, start by [asking to connect the folder](install.md#connect). If Git is not registered yet, the connection preview stops and asks you to register it first. Review and approve the registration as described below, then ask for the connection preview. Other projects in the same account can use the registered Git executable. Accepting a result and putting that result into Git are separate decisions.
+For a Git repository, start by [asking to connect the folder](install.md#connect). If you have not registered the Git executable Colvia will use, the connection preview stops and asks you to register it first. Review and approve the registration as described below, then ask for the connection preview. Other projects in the same account can use the registered Git executable. Accepting a result and putting that result into Git are separate decisions.
 
 [Register Git](#git-register) · [Register from the command line](#git-register-cli) · [Put an accepted result into Git](#git-integration) · [Recover an interrupted Git integration](#git-recovery)
 
@@ -30,7 +30,7 @@ If you ran `git init` while a Work was open, ask the agent in the original folde
 
 To see your Work, run `./colvia --finish-plain-work ordinary list` on macOS or `.\colvia.cmd --finish-plain-work ordinary list` in PowerShell. Use the same option before `backup export` when following the [backup instructions](records.md). Choose a backup file and a scratch directory outside the project. A Work awaiting its first approval can be inspected or explicitly discarded in this mode. Once every Work is finished or discarded, review and approve the Git conversion; your staging is preserved.
 
-After an interruption, ask the agent to resume the Git conversion. It uses the same operation ID. If your working files or staging have changed, review their current state and approve it again. The preview shows which Git settings or references changed and examples of working and staged paths. An index refresh by another Git client can also require confirmation. If another program initialized Git before Colvia applied its first project change, ask the agent to cancel the reservation and preview the existing repository. You can still read results accepted before the conversion. To revise those results or put them into Git, agree on the scope in a new Work.
+After an interruption, ask the agent to resume the Git conversion. It uses the same operation ID. If your working files or staging have changed, review their current state and approve it again. The preview shows which Git settings or references changed and examples of working and staged paths. An index refresh by another Git client can also require confirmation. If another program initialized Git before Colvia applied its first project change, ask the agent to cancel the conversion and request a new preview for the existing repository. You can still read results accepted before the conversion. To revise those results or put them into Git, agree on the scope in a new Work.
 
 <a id="git-register" name="git-register"></a>
 
@@ -96,7 +96,9 @@ To put [the version you accepted](#git-and-colvia-records) into Git, review the 
 
 <a id="git-credential-check" name="git-credential-check"></a>
 
-### If the credential check stops a commit · v0.2.0
+<a id="if-the-credential-check-stops-a-commit--v020"></a>
+
+### If the credential check stops a commit
 
 Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit the message. This check covers Git changes prepared through Colvia. Previously stored Work and Git history keep their original contents.
 
@@ -110,7 +112,7 @@ If you delete a protected file and include an exact copy of its contents at anot
 
 **When another file stops the candidate.** An image or font with a mismatched signature, a PDF, an archive, a database, an executable or another unsupported binary stops preparation. You can first integrate Works that exclude that file. If the file needs a separate commit, review its contents yourself before committing it with Git. Keep private keys and actual passwords out of the commit. Text must be UTF-8. Any line longer than 256 KiB stops the candidate, including in minified JavaScript or CSS.
 
-When the previous contents of the same file contain a recognized credential or cannot be inspected, the preview identifies the deletion or shows the new content with the old side withheld. If Colvia says the previous preview contains material it cannot display, prepare a new preview. Preparing a candidate creates Git objects. Applying it to your current branch and staging area is approved separately, after you review the candidate.
+When the previous contents of the same file contain a recognized credential or cannot be inspected, the preview identifies the deletion or shows the new content with the old side withheld. If Colvia says the previous preview contains material it cannot display, prepare a new preview. Preparing a commit candidate creates Git objects. Applying it to your current branch and staging area is approved separately, after you review the candidate.
 
 ### Check staging and repository state
 

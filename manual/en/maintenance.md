@@ -63,7 +63,7 @@ First identify the project and the folder it uses. Preview the listed projects a
 
 ## Set up notifications
 
-Connect the current installation’s receiver and allow notifications in the operating system. Where notifications are supported, click one to open the Work. Read the submission and decide whether to accept it. Clicking a notification does not accept the result.
+Ask your agent, “Turn on Colvia notifications for this account.” The agent uses the installed management tool’s `notice-enable` command to prepare the receiver. Allow notifications in the operating system. Where notifications are supported, click one to open the Work. Read the submission and decide whether to accept it. Clicking a notification does not accept the result.
 
 After a Windows receiver update, reconnect notifications with the current installation before sending another event. If delivery is uncertain, Colvia keeps that event’s record and leaves any resend to a separate decision. If you miss a notification or it doesn’t open the result, ask in the project chat, “Is anything waiting for my review?”
 
@@ -75,7 +75,7 @@ To stop new notifications, ask your agent, “Turn off Colvia notifications for 
 
 Ask the agent in that project, “Show me how Colvia would disconnect this folder while keeping my files and records.” Review the managed connection and guidance changes before approving them. Your files and Work records remain.
 
-If you plan to resume the Work later, [back up the records](records.md#backup) before disconnecting. Review the folder identity and proposed changes when connecting restored records to a folder. To remove the installation, use [the record-preserving removal procedure](#uninstall) below.
+If you plan to resume the Work later, [back up the records](records.md#backup) before disconnecting. Check that you have the intended folder and review the proposed changes when connecting restored records to a folder. To remove the installation, use [the record-preserving removal procedure](#uninstall) below.
 
 <a id="uninstall" name="uninstall"></a>
 

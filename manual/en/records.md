@@ -44,11 +44,10 @@ Before restoring, check what will be restored.
 1. Export the records to a new file.
 2. Store the backup file as you would your project data, on another device or storage where you can.
 3. When restoring, check the Works and their retained contents.
-4. Check the target folder, then connect the restored records to it.
+4. Check that you have the intended folder and review the proposed changes, then connect the restored records to it.
 
-When restoring Colvia records, check both the Work and its retained contents. Review the folder identity and proposed changes when connecting restored records to a folder.
 
-A backup containing unfinished external operations is not restored as immediately executable work. First establish what the original execution actually changed.
+If the backup includes an unfinished external operation, such as applying files or updating Git, you can’t run it again immediately after restoring. First check which changes the earlier operation completed.
 
 <a id="move" name="move"></a>
 
@@ -74,7 +73,7 @@ If you haven’t moved the folder yet, ask the agent to check the move condition
 
 On macOS, if Colvia asks you to confirm the folder, follow the [connection check guide](maintenance.md#folder-confirmation).
 
-On macOS, same-volume moves were checked for ordinary folders and single Git checkouts on local APFS. On Windows, manager commands reconnected an ordinary folder after a move within the same local NTFS volume and read its existing Work. The Windows 11 ARM64 check used the official v0.1.0 release. The x64 check used an isolated 0.1.0 test build on a physical device. Git folders on Windows need separate verification. If you’ve already moved a Git folder on Windows, preserve the connection information and records and ask for help diagnosing the move. Use a compatible launcher to open records after a move.
+On macOS, same-volume moves were checked for ordinary folders and single Git checkouts on local APFS. On Windows, move verification covers ordinary folders on the same local NTFS volume. Use the manager commands to reconnect the folder and read its existing Work. Git folders on Windows need separate verification. If you’ve already moved a Git folder on Windows, preserve the connection information and records and ask for help diagnosing the move. Use a compatible launcher to open records after a move.
 
 <a id="move-cli" name="move-cli"></a>
 

@@ -159,7 +159,7 @@ class API:
         if h==self.invalid:raise C.WinError(C.get_last_error())
         try:yield h
         finally:self.close(h)
-    def state(self,h,path,*,opaque_symlink=False,path_spelling=None):
+    def state(self,h,path,*,opaque_symlink=False,path_spelling=None,observed_attributes=None):
         spell = local_path if path_spelling is None else path_spelling
         fs=C.create_unicode_buffer(32);self.ok(self.GetVolumeInformationByHandleW(h,None,0,None,None,None,fs,len(fs)))
         require(fs.value=='NTFS' and self.GetDriveTypeW(PureWindowsPath(spell(path)).anchor)==3,'windows-local-ntfs-required')
@@ -174,6 +174,8 @@ class API:
             self.check_final_path(h,path)
         else:
             self.check_final_path(h,path,path_spelling=path_spelling)
+        if observed_attributes is not None:
+            observed_attributes.append(int(b.attributes))
         return dict(identity=(int(id_.volume),bytes(id_.identifier).hex(),int(b.creation)),directory=bool(s.directory),
                     links=int(s.links),size=int(s.size),write=int(b.write),change=int(b.change),symlink=reparse)
     def check_final_path(self,h,path,*,path_spelling=None):
@@ -340,14 +342,14 @@ class WindowsFiles:
     def flush_file(self,fd):
         import msvcrt
         self.api.ok(self.api.FlushFileBuffers(msvcrt.get_osfhandle(fd)))
-    def replace(self,path,raw,expected):
-        a=self.api;require(self.read(path)==expected,'lifecycle-pointer-conflict')
+    def replace(self,path,raw,expected,*,limit=16384):
+        a=self.api;require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
         temporary=Path(path).with_name(Path(path).name+'.prepared-'+uuid.uuid4().hex);self.create(temporary,raw)
         with a.ancestors(path):
-            require(self.read(path)==expected,'lifecycle-pointer-conflict')
+            require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
             a.ok(a.MoveFileExW(local_path(temporary),local_path(path),9)) # REPLACE_EXISTING | WRITE_THROUGH, no copy
         try:
-            self.sync_directory(Path(path).parent);require(self.read(path)==raw,'lifecycle-replace-unconfirmed')
+            self.sync_directory(Path(path).parent);require(self.read(path,limit)==raw,'lifecycle-replace-unconfirmed')
         except (OSError,RecordError) as exc:raise RecordError('lifecycle-replace-durability-unknown') from exc
     def remove(self,path,expected):
         a=self.api

@@ -20,7 +20,7 @@ Colvia Preview targets macOS on Apple Silicon and Windows 11 on x64 and ARM64, w
 | Agents | The Codex and Claude Code CLI and desktop apps. On Windows, this covers native Windows apps and CLIs |
 | Filesystems | Local APFS on macOS, local NTFS on Windows |
 | [Parallel Work](work.md#grouped-acceptance) | On macOS, a supported CLI coordinator starts up to two workers at a time. On native Windows 11 x64, approve two Claude workers or a Claude/Codex pair in Claude Code CLI. For two Codex workers, approve the pair in the Colvia console. Both support grouped acceptance and application of 2–8 submissions. On Windows 11 ARM64, accept and apply each submission individually. |
-| Not qualified | Network shares, synchronized record stores, and Windows ReFS/Dev Drive |
+| Not qualified | Network shares, synchronized record stores, projects in synchronized folders, and Windows ReFS/Dev Drive |
 | Follow-up candidates | Linux and additional agents. We’ll consider WSL as part of Linux support. |
 
 Use the official command for your operating system to start installation or an update. If setup or an update stops, see [updates and recovery](maintenance.md#update-recovery) for the procedure that matches its state. To resume applying a submission from an isolated folder, first check the preparation record and the destination connection.
@@ -31,9 +31,11 @@ The space and processing time needed for records and backups depend on the numbe
 
 <a id="execution-readiness" name="execution-readiness"></a>
 
-### Check document execution availability
+<a id="check-document-execution-availability"></a>
 
-Direct agent invocation is disabled in the current Preview. Run the installed launcher’s `execution readiness` to inspect its current configuration. The check leaves project records closed and does not start a model. If the check reports missing or changed files, inspect the reported state.
+### Check Colvia’s document execution settings
+
+In the current Preview, Colvia does not start an agent directly to write or revise a document. Run the installed launcher’s `execution readiness` to inspect its current configuration. The check leaves project records closed and does not start a model. If the check reports missing or changed files, inspect the reported state.
 
 <a id="locations" name="locations"></a>
 
@@ -58,7 +60,7 @@ Direct agent invocation is disabled in the current Preview. Run the installed la
 | `operations/` | Progress records for management operations and installation files retained during removal |
 | `trust/` | Trust state used to verify updates |
 
-Do not edit or delete files in this folder yourself. If you need to recover, use the procedures under [updates and recovery](maintenance.md#update-recovery). For an agent to read and write records, you may need to grant access to this folder in the app or CLI. After a completed uninstall, follow the [temporary manual cleanup procedure](maintenance.md#remove-all) if you also want to discard the account’s records.
+Do not edit or delete files in this folder yourself. If you need to recover, use the procedures under [updates and recovery](maintenance.md#update-recovery). For an agent to read and write records, you may need to grant access to this folder in the app or CLI. After a completed uninstall, follow the [full removal for this account](maintenance.md#remove-all) if you also want to discard the account’s records.
 
 ### The project folder
 
@@ -84,7 +86,7 @@ Your agent normally runs these commands for you. To run one yourself, use `./col
 | --- | --- |
 | `guide` | Shows the short startup guide. For a specific step, append a topic such as `guide work` (submission and acceptance) or `guide recovery` (interrupted work). Both forms read verified instructions without opening project records. |
 | `project status` | Show current Work, your reviews and each next action. A partial page offers more when available. |
-| `ordinary list` | The current list hides archived and discarded Work. Choose `--list-mode current`, `archived` or `all`. Unfiltered JSON keeps the full list. |
+| `ordinary list` | The current list hides archived and discarded Work. Choose `--list-mode current`, `archived` or `all`. With `--json`, omitting the list mode returns the full list. |
 | `ordinary lifecycle-preview` · `ordinary lifecycle-apply` | [Pause, resume, discard or replace a Work](work.md#work-lifecycle) |
 | `ordinary view`, `ordinary review`, `ordinary content` | Shows a Work’s state, a submission awaiting review, and retained contents. |
 | `ordinary progress` | Save a note before the first submission. |
@@ -110,7 +112,7 @@ ordinary scope-preview WORK_ID --edit table.md --create appendix.md --reason "Ap
 ordinary scope-apply WORK_ID --edit table.md --create appendix.md --reason "Appendix" --check "Sources" --receipt RECEIPT --statement "Approved"
 ```
 
-Before the first submission, use the `progress_receipt` from `--json ordinary view WORK_ID`. If `first_project_note` is true, explain the older-version limit before saving. Each field is one line of up to 2,048 characters. Up to the first 128 approved paths are compared. Excess paths and unreadable files are reported as unavailable.
+Before the first submission, use the `progress_receipt` from `--json ordinary view WORK_ID`. `first_project_note: true` indicates that the project has no saved progress note yet. Check the [older-version limit](work.md#progress-note) before saving the first note. Each field is one line of up to 2,048 characters. Up to the first 128 approved paths are compared. Excess paths and unreadable files are reported as unavailable.
 
 ```text
 ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remaining "…" --next-action "…"
@@ -129,7 +131,7 @@ Call it as `colvia-manage` or through the project launcher’s `manage`. Some co
 | `update-rollback-preview`, `update-rollback` | Reverses the installation files changed by an update that stopped before the new runtime was selected. This is not a downgrade command. |
 | `--finish-plain-work ordinary list`, `--finish-plain-work backup export` (project launcher) | Read and back up records or finish an existing Work after external Git initialization. [Git guide](git.md#adopt-git) |
 | `git-transition-preview ROOT`, `git-transition-apply`, `git-transition-cancel OPERATION`, `git-transition-resume-preview OPERATION`, `git-transition-resume OPERATION` | Preview and approve Git adoption for a connected folder. Resume with the same ID. Review changed working files or staging again before resuming. [Git](git.md#adopt-git) |
-| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | Connects a folder. For a new local repository, preview with `connect-preview ROOT --init-git`. If Git is unregistered, add `--git-executable ABSOLUTE_PATH` to include account registration in the preview. After approval, use `connect` with the saved plan, receipt, statement and operation ID. Resume with `connect-resume OPERATION`. Before connection files are prepared, use `connect-cancel OPERATION` to release the reservation. |
+| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | Connects a folder. For a new local repository, preview with `connect-preview ROOT --init-git`. If Git is unregistered, add `--git-executable ABSOLUTE_PATH` to include account registration in the preview. After approval, use `connect` with the saved plan, receipt, statement and operation ID. Resume with `connect-resume OPERATION`. Before connection files are prepared, use `connect-cancel OPERATION` to cancel the connection. |
 | `detach-preview`, `detach` | Disconnects a project. |
 | `move-preview`, `move-apply`, `move-status`, `move-resume` | Carries an existing connection over to a moved folder. |
 | `git-register-preview`, `git-register` | Registers the Git executable to use. |
@@ -148,10 +150,11 @@ Removal and reinstallation use the official installer script, not the manager. S
 | Work | A single task you scope and review. It keeps the goal, file scope, checks, submission, and decisions together. |
 | Plan | The goal, file scope, checks and exclusions the agent proposes. Recording it keeps the existing contents of the files in scope. |
 | Scope approval | Your decision to entrust the work under that plan |
+| Revision | A numbered submission for a Work. For example, revision 2 is its second submission. |
 | Submission | The result the agent submits for review. It holds the changed contents and the check results. |
 | Acceptance | Your decision to accept the submission you read. It does not mean a Git commit or a deployment. |
 | Revision request | A decision to have a submission changed. The work continues in the same Work. |
-| Candidate | An item saved as something you might do later. Saving it grants no permission to start. |
+| Candidate | An item saved as something you might do later. Saving it does not approve or start the work. |
 | Follow-up choice | The record of what comes after a Work. It distinguishes a candidate, another Work, no follow-up, and undecided. |
 | Child Work | A Work directly under a larger goal. You accept each result and the parent result separately. |
 | Isolated folder | A registered Git worktree of the same repository |

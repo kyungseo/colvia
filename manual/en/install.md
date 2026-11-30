@@ -10,20 +10,17 @@ Install Colvia once for the operating-system account that will use it. Connect e
 
 - Install Codex or Claude Code and sign in.
 - Check that your operating system and agent are among the [supported environments](reference.md#environments).
-- You may need to approve OS execution or notifications and sign in to your Codex or Claude subscription yourself. These steps are separate from preparing dedicated Python.
+- You may need to approve OS execution or notifications and sign in to your Codex or Claude subscription yourself. The installer prepares the Python runtime Colvia uses.
 
 <a id="install" name="install"></a>
 
 ## Install
 
-Copy and run the installation command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. The Preview packages are for macOS on Apple Silicon (ARM64), Windows 11 on ARM64, and Windows 11 on x64. On Windows, match the package to the system type under Settings → System → About. When setup completes, [check the installed version](#check-installed-version). See [updates and recovery](maintenance.md#update) for what to do after installation.
-
-After a trial, you can [uninstall and keep your records](maintenance.md#uninstall) or [remove project connections and account records permanently](maintenance.md#remove-all).
-
 On Windows, open ordinary PowerShell from the Start menu as a standard user. If Colvia reports that it cannot verify the installation location from an app shell, continue in ordinary PowerShell. If it reports a lack of disk space, check the required and available space shown in the message.
 
-<a id="check-installed-version" name="check-installed-version"></a>
+Copy and run the installation command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. The Preview packages are for macOS on Apple Silicon (ARM64), Windows 11 on ARM64, and Windows 11 on x64. On Windows, match the package to the system type under Settings → System → About. When setup completes, [check the installed version](#check-installed-version). See [updates and recovery](maintenance.md#update) for what to do after installation.
 
+<a id="check-installed-version" name="check-installed-version"></a>
 
 ### Check the installed version
 
@@ -41,6 +38,8 @@ Regular PowerShell on Windows
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") status
 ```
 
+After a trial, you can [uninstall and keep your records](maintenance.md#uninstall) or [remove project connections and account records permanently](maintenance.md#remove-all).
+
 <a id="connect" name="connect"></a>
 
 ## Connect a project folder
@@ -50,7 +49,7 @@ Start a new task in an empty folder, or connect a folder that already contains y
 > Connect this folder to Colvia.
 
 - A folder without Git: you can connect it as a regular folder. If the first connection offers a Git choice, answer “Use a regular folder” or “Start using Git here.” See [the conditions and changes for starting Git](#first-git). A subfolder inside a Git repository counts as part of that repository and can’t be connected on its own, so use a folder outside any Git repository.
-- An existing Git repository: you can use Git already registered with Colvia for the same account. If Git is not registered yet, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview. Git registration applies to the account’s Colvia installation; the project connection applies to the selected folder.
+- An existing Git repository: you can use Git already registered with Colvia for the same account. If you have not registered the Git executable Colvia will use, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview. Git registration applies to the account’s Colvia installation; the project connection applies to the selected folder.
 
 In the connection preview, check the folder, the launcher and guidance Colvia will add, and where it will store records. Then approve the connection. Colvia uses your existing project rules and appends its guidance to the agent instructions where applicable.
 
@@ -79,7 +78,7 @@ For a regular folder you already connected, follow the guide to [start using Git
 
 ### If a connection is interrupted
 
-If connection stops after approval, ask the agent to resume the same connection using its operation ID. If the connection also starts Git, you can instead ask it to cancel the reservation and preview again before Colvia prepares the project connection files. Any repository or account registration already created stays in place.
+If connection stops after approval, ask the agent to resume the same connection using its operation ID. If the connection also starts Git, you can instead ask it to cancel the connection and show a new preview before Colvia prepares the project connection files. Any repository or account registration already created stays in place.
 
 <a id="access" name="access"></a>
 
@@ -91,7 +90,7 @@ If work stops, ask the agent where it got blocked. These three cases each need a
 - A folder or record store the agent can’t read or write
 - A change Colvia refuses because it’s outside the approved scope
 
-If the app or CLI lets you grant access to just the path you need, use that option. If you can’t verify a way to grant access to that path alone, pause the affected changes and check what is blocked and what you can do next. Keep filesystem access limited to the necessary paths and leave trial features disabled while you check.
+If the app or CLI lets you grant access to just the path you need, use that option. If you can’t verify a way to grant access to that path alone, pause the affected changes and check what is blocked and what you can do next. Keep filesystem access limited to the necessary paths and leave trial features disabled while you check. See [the environments and run methods verified for this Preview](reference.md#environments).
 
 Depending on the agent, you may need to grant access to the Colvia record folder in addition to the project folder. Tested setups are listed under [supported environments](reference.md#environments).
 

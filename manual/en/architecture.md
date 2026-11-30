@@ -10,13 +10,9 @@ Read when needed · [The Git boundary](#git-boundary) · [Installation and updat
 
 ## Three things to know first
 
-1. **Colvia does not run the agent for you.** Your usual Codex or Claude Code does the work and calls Colvia commands when it needs to. Colvia’s own direct agent execution is disabled in this Preview.
+1. **Colvia does not run the agent for you.** Your usual Codex or Claude Code does the work and calls Colvia commands when it needs to.
 2. **Records live outside the project folder.** Approvals, submissions and decisions are kept in a per-project SQLite database in the operating system’s user-data directory. The project folder holds only the launcher, connection information and guidance.
 3. **Decisions are separated by kind.** Scope approval, result acceptance, Git integration and notification never stand in for one another. The whole structure is arranged to keep that separation.
-
-A progress note before the first submission is a separate SQLite record linked to the active Work. Saving changes the latest-note reference while preserving plan approval, submission and acceptance records.
-
-An additional approval links the previous active Work to the effective plan. The original plan and retained contents stay intact. Earlier notes compare only the files observed for that note. An amendment during revision also identifies the exact submission, its plan and the request that returned it. Each submission keeps the plan and approval used for that revision.
 
 <a id="overview" name="overview"></a>
 
@@ -307,6 +303,10 @@ stateDiagram-v2
 
 At submission, Colvia observes the working folder again and refuses the submission if the observed files include changes outside the approved scope. At acceptance, it compares the current files with the submission you reviewed once more. An accepted Work can be archived; its contents, decisions and follow-up links remain readable afterward.
 
+A progress note before the first submission is a separate SQLite record linked to the active Work. Saving changes the latest-note reference while preserving plan approval, submission and acceptance records.
+
+An additional approval links the previous active Work to the effective plan. The original plan and retained contents stay intact. Earlier notes compare only the files observed for that note. An amendment during revision also identifies the exact submission, its plan and the request for changes. Each submission keeps the plan and approval used for that revision.
+
 Discarding or replacing unfinished Work keeps its records readable. The replacement keeps its own approval. [Switching and replacement](work.md#work-lifecycle)
 
 <a id="review-prerequisite" name="review-prerequisite"></a>
@@ -573,6 +573,7 @@ A notification is only a shortcut back to a result. A notification event is a po
 | --- | --- |
 | It records which plan you approved and which submission you accepted, bound to the exact contents. | It does not authenticate who made a decision. It trusts the same device account. |
 | It compares changes in the observed files with the approved scope and stops the submission when it finds a change outside the scope that is not allowed. | It is not a security sandbox. It does not prevent an agent or another program from editing files. |
+| Just before finalizing an ordinary Work submission for review on Windows, Colvia rereads all file contents covered by the check. | Out-of-scope changes missing from the directory listing when saving the plan, starting work, or requesting a submission can surface later. Colvia may miss a temporary change that has already been undone before finalization. [User guide](work.md#windows-ordinary-checks) |
 | It verifies integrity when reading records, and stops on corruption instead of silently falling back to an earlier state. | It cannot stop an attacker using the same account from rewriting all the records. It provides no encryption. |
 | It assumes durability on local APFS and local NTFS. | It does not guarantee the safety of records kept on a network share or in a synchronized folder. |
 | It keeps the records and decisions of several Works without one overwriting another. | It does not coordinate several agents editing the same files at once. |

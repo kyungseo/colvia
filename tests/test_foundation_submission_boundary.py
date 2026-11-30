@@ -83,7 +83,9 @@ class RefusalTests(WorkFixture,unittest.TestCase):
         self.assertEqual('review',self.service.view('report')['state'])
     def test_guard_failure_keeps_original_error_and_active_import(self):
         self.ready();guard=self.store.write_check
-        def refuse(*_):
+        def refuse(*_, plan_budget, require_full):
+            self.assertIs(plan_budget, True)
+            self.assertIs(require_full, True)
             self.store.write_check=lambda:(_ for _ in ()).throw(RecordError('synthetic-guard'))
             raise RecordError('synthetic-refusal')
         try:
