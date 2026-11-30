@@ -41,10 +41,10 @@ First, sign in to the Codex or Claude Code app or command-line tool (CLI) you us
 1. Sign in with the user account on this computer where you’ll use Colvia. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your platform from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and sets up the components it needs to run. When setup completes, [check the installed version](manual/en/install.md#check-installed-version).
 2. Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. Open the folder in Codex or Claude Code and ask, “Connect this folder to Colvia.”
 
-   To connect a Git repository, open the repository folder itself. It usually has the repository’s name and contains a hidden `.git` entry. If you haven’t registered the Git executable Colvia will use, the agent will help you register it before showing the connection preview. [Review and approve the registration](manual/en/git.md#git-register), then ask for the connection preview.
+   To connect a Git repository, open the repository’s top-level folder. It usually has the repository’s name and contains a hidden `.git` entry. If you haven’t registered the Git executable Colvia will use, the agent will help you register it before showing the connection preview. [Review and approve the registration](manual/en/git.md#git-register), then ask for the connection preview.
 
-   In the connection preview your agent shares in chat, check the folder, the files Colvia will add, and where it will keep the records. Approve the connection if those details look right. If the agent asks whether to use Git when you first connect, you can keep working without Git or start using it. If you start without Git, finish the Works in progress before you [switch to Git and keep your records](manual/en/git.md#adopt-git).
-3. After connecting the folder, use the same chat to describe what you want and how you’ll know it works. For example, you could say, “Please build a to-do app. I want to add tasks, mark them complete, and still see them when I reopen the app.” The agent proposes a plan for the files it will create or change and the checks it will run. In an existing project, it also reads the README and agent instructions, such as `AGENTS.md` or `CLAUDE.md`. Approve the plan if it covers the work you want done.
+   In the connection preview your agent shares in chat, check the folder, the files Colvia will add, and where it will keep the records. Approve the connection if those details look right. If the agent asks whether to use Git when you first connect, you can keep working without Git or start using it. If you start without Git, finish or discard every open Work before you [switch to Git and keep your records](manual/en/git.md#adopt-git).
+3. After connecting the folder, use the same chat to describe what you want and how you’ll know it works. For example, you could say, “Please build a to-do app. I want to add tasks, mark them complete, and still see them when I reopen the app.” The agent proposes a plan for the files it will create or change and the checks it will use to confirm that the work is done. In an existing project, it also reads the README and agent instructions, such as `AGENTS.md` or `CLAUDE.md`. Approve the plan if its scope matches what you want done.
 4. The agent builds the app and runs the planned checks. If a check reveals a problem, the agent can fix it within the scope you approved and rerun the same check. If it needs another file or a change to the check criteria, it stops, proposes the change, and waits for your approval. When it finishes checking, the agent submits the app for review with the check results. Colvia keeps the scope you approved and the submitted version. Review the submitted version and its check results, then decide whether to accept it or ask for changes. [Delegate and review](manual/en/work.md#review)
 
 You can also assign a report, proposal, or meeting brief in a folder that doesn’t use Git. Review the submitted revision or compare it with the current files.
@@ -55,7 +55,7 @@ Already installed? Ask your agent to update Colvia, or rerun the same command fr
 
 <p align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/overview-en-dark.png"><img src="manual/assets/gallery/overview-en-light.png" width="900" alt="Install in your account, then preview and approve each folder connection. For a new task, approve the scope, review the submission and accept it or request changes. Use project status to find and open work that needs review or revision."></picture><br>
-<em>Install Colvia once in the account you use, then approve the connection for each folder. In a connected folder, start a new task or pick up where you left off.</em>
+<em>Install Colvia once in the account you use, then approve the connection for each folder. In a connected folder, start a new task or open a Work from project status.</em>
 </p>
 
 <a id="what-needs-my-attention-today"></a>
@@ -72,9 +72,9 @@ Here’s an example of how the agent might reply.
 >
 > **For me to revise · Price quote.** There’s a request to add the currency next to each amount.
 >
-> **Waiting · Cover email.** This draft is waiting for the proposal to be accepted. If you accept revision 2 of the proposal, I can start drafting the email.
+> **Waiting · Cover email.** This draft is waiting for the proposal to be accepted. Once you accept revision 2 of the proposal, I can start the email draft when you ask.
 
-In the same chat, say “Show me revision 2 of the proposal.” Your agent opens the revision you just saw in the list. [Continue from the summary](manual/en/work.md#project-status) · [See what a task depends on](manual/en/work.md#work-dependencies)
+In the same chat, say “Show me revision 2 of the proposal.” Your agent opens the revision you just saw in the list. [Open a Work from project status](manual/en/work.md#project-status) · [See what a task depends on](manual/en/work.md#work-dependencies)
 
 ## What you can do with Colvia
 
@@ -98,9 +98,9 @@ Colvia checks proposed commits for protected file additions or edits and known k
 </tr>
 <tr>
 <td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/status-en-dark.png"><img src="manual/assets/gallery/status-en-light.png" width="100%" alt="See a proposal to review, a price quote to revise, and an email draft waiting for the proposal."></picture><br>
+<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/status-en-dark.png"><img src="manual/assets/gallery/status-en-light.png" width="100%" alt="See a proposal for you to review, a price quote for the agent to revise, and an email draft waiting for the proposal."></picture><br>
 <strong><a href="manual/en/work.md#project-status">See what needs attention</a></strong><br>
-See a proposal to review, a price quote to revise, and an email draft waiting for the proposal.
+See a proposal for you to review, a price quote for the agent to revise, and an email draft waiting for the proposal.
 </td>
 <td width="33%" valign="top" align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/split-en-dark.png"><img src="manual/assets/gallery/split-en-light.png" width="100%" alt="Review the parts, then accept the combined result separately."></picture><br>
@@ -175,14 +175,14 @@ You decide when to start the work. If the reviewer reopens the accepted proposal
 ```mermaid
 flowchart LR
     A{"Run in<br/>parallel?"}
-    A -->|"One at a time"| B["Approve and work<br/>in this chat"]
+    A -->|"Current chat"| B["Approve scope<br/>and run one<br/>Work at a time"]
     B --> C["Review the result<br/>Accept or request edits"]
-    A -->|"Two independent Works"| D["Approve both scopes<br/>Start workers in<br/>separate folders"]
+    A -->|"Two independent Works"| D["You approve<br/>both scopes<br/>Coordinator<br/>starts workers<br/>in separate folders"]
     D --> E["Generate CSV"]
     D --> F["Add download button"]
-    E --> G["Review both<br/>submissions and<br/>integration checks"]
+    E --> G["Colvia runs<br/>integration checks<br/>You review both<br/>submissions and<br/>check results"]
     F --> G
-    G -->|"Checks pass<br/>You accept"| H["Apply both"]
+    G -->|"Checks pass<br/>You accept"| H["Colvia applies<br/>both to the<br/>destination folder"]
 ```
 
 To run two independent Works at once, ask “Run the CSV generation and download button in parallel.” Ask the agent in your current chat to propose two scopes with no overlapping files. Review and approve both scopes before the coordinator starts a worker in each separate working folder.
