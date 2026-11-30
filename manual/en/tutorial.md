@@ -20,13 +20,13 @@ Colvia records each task you scope and review as a **Work**. Granting file or co
 
 1. On macOS with Apple Silicon or Windows 11 on x64 or ARM64, open Codex or Claude Code and confirm you’re signed in. See the [platform and agent access requirements](reference.md#environments) for your setup.
 2. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Check the installed version when setup completes. [Installation and connection guide](install.md)
-3. Create a local practice folder and open it in Codex or Claude Code. You can also connect an existing project. For a Git repository, open its root. Ask:
+3. Create a local practice folder and open it in Codex or Claude Code. You can also connect an existing project. To connect a Git repository, open its top-level folder. It contains a hidden `.git` entry and usually has the repository’s name. Ask:
 
    > Connect this folder to Colvia.
 
-4. If the folder is a Git repository and you have not registered the Git executable Colvia will use, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview again.
+4. If the folder is a Git repository and you have not registered the Git executable Colvia will use, your agent will ask you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview again.
 
-   In the preview, check the folder, the files Colvia will add, and where it will store the records. Approve the connection if those details are right. If the app or CLI blocks access, [check the permissions it needs](install.md#access). For this exercise, choose “Use a regular folder” unless you want Git.
+   In the preview your agent shows in the chat, check the folder, the files Colvia will add, and where it will store the records. Approve the connection if those details are right. If the app or CLI blocks access, [check the permissions it needs](install.md#access). For this exercise, choose “Use a regular folder” unless you want Git.
 5. In the current chat, tell the agent what you want to do in a sentence or two. If you’ve already shared a goal, the agent can use it and your project rules to propose a plan. In an empty folder, you could start with “I’d like to make a team to-do app.”
 
 Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](work.md#progress-note)

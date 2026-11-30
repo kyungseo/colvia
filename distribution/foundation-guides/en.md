@@ -21,7 +21,7 @@ Colvia is a local workflow tool for working with AI agents. Approve the scope pr
 ## Returning to a project
 
 - Before stepping away, [leave a progress note](work.md#progress-note) if you haven’t submitted the work yet. When you return, compare the note with your current files.
-- Ask “What needs my attention today?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
+- Ask “What needs my attention?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
 
 For short questions and small corrections you request directly, check [when you can skip creating a Work](work.md#without-work). Continue edits that belong to an existing Work using its records.
 

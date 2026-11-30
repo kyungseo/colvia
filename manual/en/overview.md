@@ -28,14 +28,14 @@ flowchart LR
 
 Colvia has no chat window of its own. You ask in your usual chat, and the agent calls Colvia when it needs to.
 
-When you ask “What needs my attention today?” in a new chat, you are still talking to your agent. The agent can read the project records and distinguish submissions awaiting a reviewer from changes the agent has been asked to make.
+When you ask “What needs my attention?” in a new chat, you are still talking to your agent. The agent can read the project records and distinguish submissions awaiting a reviewer from changes the agent has been asked to make.
 
 ```mermaid
 sequenceDiagram
     participant P as User
     participant A as Agent
     participant C as Colvia
-    P->>A: What needs my attention today?
+    P->>A: What needs my attention?
     A->>C: Read project status
     C-->>A: Pending reviews, change requests and records checked
     A-->>P: Proposal revision 2 for review and changes requested to the quote

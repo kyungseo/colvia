@@ -21,7 +21,7 @@ Colvia는 사람과 AI가 함께 일하는 로컬 워크플로 도구입니다. 
 ## 다시 프로젝트를 열었다면
 
 - 첫 제출 전에 자리를 비울 때는 [중간 메모를 남기세요](work.md#progress-note). 돌아오면 메모와 현재 파일을 비교해 이어갈 수 있습니다.
-- “오늘 내가 볼 건 뭐지?”라고 물으면 [검토할 일과 수정 요청](work.md#project-status)을 구분해 볼 수 있습니다. [어떤 판을 보고 결정했는지](work.md#decision-history), [다른 작업이 무엇을 기다리는지](work.md#work-dependencies)도 확인할 수 있습니다.
+- “오늘 내가 챙길 일이 뭐야?”라고 물으면 [검토할 일과 수정 요청](work.md#project-status)을 구분해 볼 수 있습니다. [어떤 판을 보고 결정했는지](work.md#decision-history), [다른 작업이 무엇을 기다리는지](work.md#work-dependencies)도 확인할 수 있습니다.
 
 짧은 질문과 직접 부탁한 작은 수정은 [Work 없이 처리할 수 있는 조건](work.md#without-work)을 확인하세요. 기존 Work에 속한 수정은 해당 Work의 기록에서 이어갑니다.
 

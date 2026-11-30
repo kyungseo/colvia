@@ -4,7 +4,7 @@
 
 How to assign work in a connected project, review a submission and accept it or ask for changes, and pick the work up in a new chat. Colvia keeps the goal, file scope, checks, submission, and decisions together in a **Work**, a single recorded task.
 
-[Start](#start) · [What needs my attention today?](#project-status) · [Delegate and review](#review) · [Pick up in a new chat](#resume) · [Revise an earlier result](#revise) · [Find a recorded next step](#follow-up) · [Child Works and isolated folders](#child-works)
+[Start](#start) · [What needs my attention?](#project-status) · [Delegate and review](#review) · [Pick up in a new chat](#resume) · [Revise an earlier result](#revise) · [Find a recorded next step](#follow-up) · [Child Works and isolated folders](#child-works)
 
 ```mermaid
 flowchart TD
@@ -94,11 +94,13 @@ You can archive a Work once it is accepted. Archiving does not delete records or
 
 Just before finalizing a submission for review, Colvia rereads the contents of every file covered by the workspace check. The submission you review and accept has passed this final check.
 
-On Windows, Colvia uses directory listing information in some checks to reduce waiting in large projects. It reads file contents when establishing a new plan’s baseline. Just before saving the first plan, it reuses the earlier check result if the file information still matches. When you start the Work or request a submission, Colvia directly checks the files in the approved scope, files whose listing shows a change, and files it cannot check from the listing alone. For example, in a project with around 100,000 files and folders, Colvia may be unable to save the initial file list, depending on path lengths and characters. Long paths can cause this in smaller projects too. If that happens, start and submit may take as long as before.
+On Windows, Colvia reads every covered file when it first establishes a plan. To reduce waiting in large projects, it directly checks files in scope, files that appear to have changed, and files it needs to reopen when it saves the plan, starts the Work, or prepares a submission. The final check still covers every file in the workspace check. In projects with roughly 100,000 files and folders or more, starting and submitting may take as long as before. Long paths or paths containing many multibyte characters can have the same effect in smaller projects.
 
 If another program keeps an out-of-scope file open while writing to it, the Windows directory listing may not show the change immediately. The plan can be saved and work can start, and the change might not be detected until Colvia finalizes the submission. If the file returns to its original state before the final check, Colvia may miss the temporary change. Before planning the Work, close any programs that may keep writing to files outside its scope. If someone else has changed a file, preserve their edits and check the scope and working folder before continuing.
 
-A submission can stop even if another program holds a file covered by the check open exclusively for a short time. You may see a message asking you to check access permissions. In this case, the Work and your edits stay in place, and no new submission is created. Submit again once the file is no longer in use. If the message keeps appearing, ask your agent to check whether another program is holding the file open or whether access is actually restricted. Each attempt can take a long time in a large project.
+On Windows, another program might lock an out-of-scope file, or you might lose read access to it, while Colvia is preparing a plan. Planning can still finish. If Colvia cannot open that file when it finalizes the submission, it refuses the submission. The Work stays active, your edits stay in place, and no new submission is created. If the lock clears or read access returns before then, that event alone will not block submission. If Colvia detects a change earlier, for example when you start the Work, it can refuse at that point. All other checks still apply.
+
+A brief lock on any checked file can produce a message asking you to check permissions. Try submitting again once the other program releases the file. If the message persists, ask your agent to check for a lock and confirm that you have read access. Each attempt can take time in a large project.
 
 On macOS, Colvia continues to read the files directly when checking the work folder of an ordinary Work.
 
@@ -128,9 +130,11 @@ Once the first note is saved, this project's records and subsequent backups requ
 
 <a id="project-status" name="project-status"></a>
 
-## What needs my attention today?
+<a id="what-needs-my-attention-today"></a>
 
-Ask “What needs my attention today?” in a connected folder. For one Work you get its title and next action on one line. When several are shown, the ones awaiting your review appear first among those checked. You can see what needs your review, where a reviewer requested changes, where a progress note left off, and why a Work is paused. You can start without entering priorities or dependencies.
+## What needs my attention?
+
+Ask “What needs my attention?” in a connected folder. For one Work you get its title and next action on one line. When several are shown, the ones awaiting your review appear first among those checked. You can see what needs your review, where a reviewer requested changes, where a progress note left off, and why a Work is paused. You can start without entering priorities or dependencies.
 
 Try “Show me revision 2 of the proposal.” If the overview you just saw showed a submission awaiting review, this opens that version. If it showed a change request, you can see the version the reviewer read and what they asked the agent to change. Ask “Has a new revision arrived?” to check again. If titles match, use the file name to tell them apart.
 
