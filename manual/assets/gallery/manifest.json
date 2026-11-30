@@ -7,10 +7,10 @@
     "manual/assets/readme-drift.ko.svg": "e5fe936249542455f5d1ce151bec91a7adf130891e4432e701e8d47726276f21",
     "manual/assets/readme-notify.ko.svg": "7dd9a6acd43ea36db8f29ab3a8ca3b852c3253648cd800453216b2c4b0d6f055",
     "manual/assets/readme-split.ko.svg": "f7cf34d65528fa7c90ed3ccf40840f89e3f967fab9d9e4a889fd2317b98ceddb",
-    "manual/assets/readme-parallel.ko.svg": "3702348c0a6276dce506a1a09a465b18c3d61c34495374817b678bcd64cbd5f3",
-    "manual/assets/readme-overview.ko.svg": "9cb8a5cbf37ed874ff87a8fe8041636e338fe012339704a0e7a40553b6827ead",
+    "manual/assets/readme-parallel.ko.svg": "60e8a419fb0d3451f3574a9f0b099c165ea42725dd245dca2b19fdaf56dc6cda",
+    "manual/assets/readme-overview.ko.svg": "c412c2d637deccf080ed1f79dfe209653e3717fc31e9fe4e9ffb3209aea51e19",
     "manual/assets/readme-credential.ko.svg": "2343693748acef7e66d52eef8c678099afd2bb69a7a5b1b5c7b669d948a7dde0",
-    "manual/assets/readme-status.ko.svg": "628938b64e77c0da04d34d9372b61097db1ce9714f4a72eb60131b52e4468025",
+    "manual/assets/readme-status.ko.svg": "e80ec01731571893fa22683477860634db915aa0792a57812eed3541de5d332e",
     "manual/assets/readme-workflow.ko.svg": "5109c42c7a61ee2c561d8603f2c2fd07f2a1473c0bdd113f752526e33e000291",
     "manual/assets/readme-system.ko.svg": "8194e80c0753a9884ac9cb20e4134bce4ae9e1816aae5cd8275278483d90654f"
   },
@@ -35,26 +35,26 @@
     "split-dark.svg": "9e07cf225306421b920559c448878afbe2474c2a98d7500b87150c39ab6203e0",
     "split-en-light.svg": "28e0d4f72a06f8540d5932f65527c65a85e9fe466a2dc7748193e863d93a8e40",
     "split-en-dark.svg": "faba4923d14fbb688601aeb128acfc859e62807225320afac6310813c056f2a9",
-    "parallel-light.svg": "4096383a66eaebcb049fc76a451807c13e2bbeff403bf2a4fe95e46c4e383b22",
-    "parallel-dark.svg": "47ad515d460b75d28ab0647fdba32a97a85826eef0b2ce21d1a36415ec26f4ca",
-    "parallel-en-light.svg": "fdf8cff4cff7fc60ea7ba7353b1ff4931c616ac1b8ccfe6af7713dfdae257581",
-    "parallel-en-dark.svg": "aabbf6e8bd2f0366ae4b731392586352c3b6beb0d677b1df73e8f7d337e02ac4",
-    "overview-light.svg": "df74736e2e945948b64337111f55e6dcbda178b169824926ee984ad33316ecd7",
-    "overview-dark.svg": "23fd48f5c5d1511c419062f21c28fd4c10c618ab6b2c89da095614433d52226c",
-    "overview-en-light.svg": "41142dd0f292773781dd015a5c803175792f25a97cb7804b901f6c36633e61de",
-    "overview-en-dark.svg": "a3d6047037b53f626a96077f41f73313dec322eab4de557dc692e85ab22d1ebc",
+    "parallel-light.svg": "2c0031b324345b25864e1142d2993c141ff35ee69c3cceb4f7baf793056de389",
+    "parallel-dark.svg": "3e590b8f97be32999c239dd9839512649277f16d8bb9f81331bb6d13d5ad2b03",
+    "parallel-en-light.svg": "8bd2ec0e9986050ec0575650eb5379e6b4a7c95f7bbc5f2f88c01773d59fa68c",
+    "parallel-en-dark.svg": "bf942fbafc77eedb02da494e0cbac81367bdfc94c04abb596c5eca3ea93fe062",
+    "overview-light.svg": "38f9eec869a2543af64c3adfbea6a3b2e00432d093580ee91a16a6d0a754c68c",
+    "overview-dark.svg": "0d71400662f6f5cf46e9a332425d92d20c65a2ca733fa3bf13b2624cf86eeb57",
+    "overview-en-light.svg": "2ea56a228f73330960186e553b61bee84baf3ec27def0f807feb0021d79f9d3a",
+    "overview-en-dark.svg": "b244c57f822b6fdc3a775778158e5167dfcc0de8c17f928381e5f517eb1bfe68",
     "credential-light.svg": "2ff69452ed265f18fb11427956fa166295b085473a2cf659a62b69a6fd5a1d58",
     "credential-dark.svg": "948a37841430ca1df0b80feb0ff293fe81369f8d8c57593276604dcbafa9988e",
     "credential-en-light.svg": "7d1cf037b22f117f29329d71ba79e2a60d2dd581c0b312dc9c104bbc0edb6615",
     "credential-en-dark.svg": "68f2de513908622b91d801da70acb0d8e5b8a5c6d547bc3585273ab4f14e4d3a",
-    "status-light.svg": "5d744342e0c447127604bc9eb66f9bc1e54a0cc16ca69fd0eab339818661652b",
-    "status-dark.svg": "e71a24f32ad397f18958dcd082515945f101825fd01b5812976847eabab3f2d7",
-    "status-en-light.svg": "13b5cd538d08003d556c37ab5c74db409a1aeb3592d1433974651e9032586225",
-    "status-en-dark.svg": "d879db7abee8ae2ab9fd07db271fdec6a15201951f2fde2ed40af01a076db94b",
+    "status-light.svg": "c98ae6e86c037ede09387ea65289f8ef0e49d03e2d561dbc66c3a308c86b6b22",
+    "status-dark.svg": "145748945f7304b4bd08237ac50fac094ff50b4a3ae8944bed37602ac50bba97",
+    "status-en-light.svg": "876c3082cca8236e5bbb6cbab26a920c8548378d6b0c68f7ad14361656530d00",
+    "status-en-dark.svg": "897c9bd3efaafa15c87b06c5ab831133ea0cc2bbae5e80b633f01f17ed03844d",
     "workflow-light.svg": "551ad93c30e6edd1370da5f815767ca25e9c73c4b791376705a1ca6efdadfae1",
     "workflow-dark.svg": "ddf0e92d8c050d666669a9c396aacc241615ed50c79b94a32d7ed688f6b33e5b",
-    "workflow-en-light.svg": "b106d6b7f2d5db25e914aee367177d0ed88f38d78c1cebc3c1d4eb4e2d21c005",
-    "workflow-en-dark.svg": "9fd2bf3b3e295a71748a3694d386b4d0852f024e9c1ba005e0ececac63629ee2",
+    "workflow-en-light.svg": "f29cca32c4aecf50dfaa6fc2d238be583502ad591a0b871a5812e0d8b5f37246",
+    "workflow-en-dark.svg": "647e06a8c4b4ffab3db2e1e8ae626d6371c899803c1c1bbd6209bacd0184d043",
     "system-light.svg": "09d48625c402ecf27083e7bda53554e3ce94c05fe3857f09ceb6bf8af66e6655",
     "system-dark.svg": "47ce0e03f4835d95bed8900ebcc2d5d99700f5fed9437b57525ca34429489ba7",
     "system-en-light.svg": "f832dd035e611ec4df36ce9ce4aea12399c26ed6869bdd2bef653b79cc8f6ac3",
@@ -612,47 +612,47 @@
       }
     },
     "parallel-light.png": {
-      "svg_sha256": "4096383a66eaebcb049fc76a451807c13e2bbeff403bf2a4fe95e46c4e383b22",
-      "png_sha256": "157d0f1a5761ce62eb076ae27aec57d0cb8fa74accecbfc6a2dbd87063f68792",
+      "sha256": "41d30636dbc697eb14c3a9adc0e95d02f4a48c2605c8fbc507b363c75092a737",
+      "svg_sha256": "2c0031b324345b25864e1142d2993c141ff35ee69c3cceb4f7baf793056de389",
       "width": 1824,
       "height": 508,
-      "chromium": "149.0.7827.55",
-      "fonts": {
-        "SkinSans-400-grouped.woff2": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
-        "SkinSans-700-grouped.woff2": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
+      "renderer": "Chrome/158.0.0.0",
+      "font_sha256": {
+        "regular": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
+        "bold": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
       }
     },
     "parallel-dark.png": {
-      "svg_sha256": "47ad515d460b75d28ab0647fdba32a97a85826eef0b2ce21d1a36415ec26f4ca",
-      "png_sha256": "e804fa88b34943e0c688fda359ab28789d098c2e0afdf2cf057d582dd54be60b",
+      "sha256": "6eb04cf10057f6fc564280c2fed9ede17f4438e76e86e85d201d4088f77f23a5",
+      "svg_sha256": "3e590b8f97be32999c239dd9839512649277f16d8bb9f81331bb6d13d5ad2b03",
       "width": 1824,
       "height": 508,
-      "chromium": "149.0.7827.55",
-      "fonts": {
-        "SkinSans-400-grouped.woff2": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
-        "SkinSans-700-grouped.woff2": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
+      "renderer": "Chrome/158.0.0.0",
+      "font_sha256": {
+        "regular": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
+        "bold": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
       }
     },
     "parallel-en-light.png": {
-      "svg_sha256": "fdf8cff4cff7fc60ea7ba7353b1ff4931c616ac1b8ccfe6af7713dfdae257581",
-      "png_sha256": "a956a0bf326e3da3329aeda1df31442cb97368adc6e1b5f8a6298d4dc0e1502c",
+      "sha256": "94137809da36c34b069d44d42bf080e94ca463b841cc0341f73620c9db503df4",
+      "svg_sha256": "8bd2ec0e9986050ec0575650eb5379e6b4a7c95f7bbc5f2f88c01773d59fa68c",
       "width": 1824,
       "height": 508,
-      "chromium": "149.0.7827.55",
-      "fonts": {
-        "SkinSans-400-grouped.woff2": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
-        "SkinSans-700-grouped.woff2": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
+      "renderer": "Chrome/158.0.0.0",
+      "font_sha256": {
+        "regular": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
+        "bold": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
       }
     },
     "parallel-en-dark.png": {
-      "svg_sha256": "aabbf6e8bd2f0366ae4b731392586352c3b6beb0d677b1df73e8f7d337e02ac4",
-      "png_sha256": "192424331f49f22c934fbc3a0c17a8ea3676dc6c875ad2d725b5a0aa012dae81",
+      "sha256": "a0e1c9e4a28b8b17680aa4c9189a4bc78c5b78eae286ac6450472cfa303dccff",
+      "svg_sha256": "bf942fbafc77eedb02da494e0cbac81367bdfc94c04abb596c5eca3ea93fe062",
       "width": 1824,
       "height": 508,
-      "chromium": "149.0.7827.55",
-      "fonts": {
-        "SkinSans-400-grouped.woff2": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
-        "SkinSans-700-grouped.woff2": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
+      "renderer": "Chrome/158.0.0.0",
+      "font_sha256": {
+        "regular": "107a9c2e242f9fc29e11938c7816ab736b56ebfe5976c0d5e962e547251bb293",
+        "bold": "969e90af0d30ab6eb4c3c57d61fdf3e9f09dd0fafc6c829dcaa756bfe4e35303"
       }
     },
     "drift-dark.png": {
@@ -788,44 +788,44 @@
       }
     },
     "status-light.png": {
-      "sha256": "55490aac37ebc5027aa3d10e999a6b6b54b89dfea5b18238f458c16cffd856e7",
-      "svg_sha256": "5d744342e0c447127604bc9eb66f9bc1e54a0cc16ca69fd0eab339818661652b",
+      "sha256": "a8f09ff1c92ab9a882c68c3e9b81795684f29e7c21bb63d54433de4b5be555b9",
+      "svg_sha256": "c98ae6e86c037ede09387ea65289f8ef0e49d03e2d561dbc66c3a308c86b6b22",
       "width": 720,
       "height": 420,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
         "regular": "ac5fa07d2c26e2d53cbc6624d0255941a4aa36f82b8f6d9bb68d7ba88b07d96e",
         "bold": "8e47b2753e0fd3d26cc05a3968e2fa9e2dd16a38019263b1923bce5c3cf36d9c"
       }
     },
     "status-dark.png": {
-      "sha256": "c03769579c7c04f61843906cc5f803d2a5b01fd8710b3b4e2d0528f1186a285f",
-      "svg_sha256": "e71a24f32ad397f18958dcd082515945f101825fd01b5812976847eabab3f2d7",
+      "sha256": "b9ffd3a6dea1bbb76066cd85f16888fe41555abd0ea415a3986f751ef570616a",
+      "svg_sha256": "145748945f7304b4bd08237ac50fac094ff50b4a3ae8944bed37602ac50bba97",
       "width": 720,
       "height": 420,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
         "regular": "ac5fa07d2c26e2d53cbc6624d0255941a4aa36f82b8f6d9bb68d7ba88b07d96e",
         "bold": "8e47b2753e0fd3d26cc05a3968e2fa9e2dd16a38019263b1923bce5c3cf36d9c"
       }
     },
     "status-en-light.png": {
-      "sha256": "41063dcbd7360d13927acebd5442164a89c3309c898f0d09ecd589890f2d7458",
-      "svg_sha256": "13b5cd538d08003d556c37ab5c74db409a1aeb3592d1433974651e9032586225",
+      "sha256": "2bbfd4689eb77748cd6d9dc72345e53f5b226254bf1873c42a0b034faf1b52a2",
+      "svg_sha256": "876c3082cca8236e5bbb6cbab26a920c8548378d6b0c68f7ad14361656530d00",
       "width": 720,
       "height": 420,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
         "regular": "ac5fa07d2c26e2d53cbc6624d0255941a4aa36f82b8f6d9bb68d7ba88b07d96e",
         "bold": "8e47b2753e0fd3d26cc05a3968e2fa9e2dd16a38019263b1923bce5c3cf36d9c"
       }
     },
     "status-en-dark.png": {
-      "sha256": "3c38a0f4199a771ad4b639998a45a07d4abc3450d2d985152dfc69b4bfa474a3",
-      "svg_sha256": "d879db7abee8ae2ab9fd07db271fdec6a15201951f2fde2ed40af01a076db94b",
+      "sha256": "10305b542f30012fd6f48c18b1404c1c78e45cf611e1e341d433304038a98c81",
+      "svg_sha256": "897c9bd3efaafa15c87b06c5ab831133ea0cc2bbae5e80b633f01f17ed03844d",
       "width": 720,
       "height": 420,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
         "regular": "ac5fa07d2c26e2d53cbc6624d0255941a4aa36f82b8f6d9bb68d7ba88b07d96e",
         "bold": "8e47b2753e0fd3d26cc05a3968e2fa9e2dd16a38019263b1923bce5c3cf36d9c"
@@ -855,10 +855,10 @@
     },
     "workflow-en-light.png": {
       "sha256": "e3cf8e86129bf7acdf650a8392b339a7a309ef64252249572344e9fc98b65d8a",
-      "svg_sha256": "b106d6b7f2d5db25e914aee367177d0ed88f38d78c1cebc3c1d4eb4e2d21c005",
+      "svg_sha256": "f29cca32c4aecf50dfaa6fc2d238be583502ad591a0b871a5812e0d8b5f37246",
       "width": 1600,
       "height": 570,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
         "regular": "ac5fa07d2c26e2d53cbc6624d0255941a4aa36f82b8f6d9bb68d7ba88b07d96e",
         "bold": "8e47b2753e0fd3d26cc05a3968e2fa9e2dd16a38019263b1923bce5c3cf36d9c"
@@ -866,10 +866,10 @@
     },
     "workflow-en-dark.png": {
       "sha256": "a7aae234b80dbd1bb7f7298e606823d7967fdcac101508c8c2a077753858e86b",
-      "svg_sha256": "9fd2bf3b3e295a71748a3694d386b4d0852f024e9c1ba005e0ececac63629ee2",
+      "svg_sha256": "647e06a8c4b4ffab3db2e1e8ae626d6371c899803c1c1bbd6209bacd0184d043",
       "width": 1600,
       "height": 570,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
         "regular": "ac5fa07d2c26e2d53cbc6624d0255941a4aa36f82b8f6d9bb68d7ba88b07d96e",
         "bold": "8e47b2753e0fd3d26cc05a3968e2fa9e2dd16a38019263b1923bce5c3cf36d9c"
@@ -920,47 +920,47 @@
       }
     },
     "overview-light.png": {
-      "sha256": "bd3e4e60216c988404149461bbb636d5423c8db094151afb285ee4a316f3e0d8",
-      "svg_sha256": "df74736e2e945948b64337111f55e6dcbda178b169824926ee984ad33316ecd7",
+      "sha256": "2c6f4424595c8a928427371a5d24568b8aaf7fc5dd2810de28b2ebb5dc6f5f41",
+      "svg_sha256": "38f9eec869a2543af64c3adfbea6a3b2e00432d093580ee91a16a6d0a754c68c",
       "width": 1920,
       "height": 848,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
-        "regular": "4d045a8044f3f2e7bd442d485a188e5d41e68ce24e4c8f55ffe0738dba098703",
-        "bold": "4aa0dcccc103df070cda8b1d26a398dbca13b4e9f772d37e7829e69b338ff58e"
+        "regular": "359382a5abf9efb724b34d2968ff39c1a9d9deb32cfde75d12a53fca95d8dd0e",
+        "bold": "f2a4d0eaa9ee4cad07c35e8d001926bb9a99ec4c116a712504c8752ef8f8e836"
       }
     },
     "overview-dark.png": {
-      "sha256": "407f5e99945907013eb00b34e93e1ae49f921aed08f161cacffd80fe155f6a8b",
-      "svg_sha256": "23fd48f5c5d1511c419062f21c28fd4c10c618ab6b2c89da095614433d52226c",
+      "sha256": "fe5e6404a8c96115453fad4e99e011a9e321c540d94f901d926933abeba8dcfa",
+      "svg_sha256": "0d71400662f6f5cf46e9a332425d92d20c65a2ca733fa3bf13b2624cf86eeb57",
       "width": 1920,
       "height": 848,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
-        "regular": "4d045a8044f3f2e7bd442d485a188e5d41e68ce24e4c8f55ffe0738dba098703",
-        "bold": "4aa0dcccc103df070cda8b1d26a398dbca13b4e9f772d37e7829e69b338ff58e"
+        "regular": "359382a5abf9efb724b34d2968ff39c1a9d9deb32cfde75d12a53fca95d8dd0e",
+        "bold": "f2a4d0eaa9ee4cad07c35e8d001926bb9a99ec4c116a712504c8752ef8f8e836"
       }
     },
     "overview-en-light.png": {
-      "sha256": "43759b9d5e20f4771b9cf2037b7109828ff67084fbcebbd5531353a7bf707c1c",
-      "svg_sha256": "41142dd0f292773781dd015a5c803175792f25a97cb7804b901f6c36633e61de",
+      "sha256": "78706edaa18bb043cb3ec4061879011f009b718c8f91205549b2e856a4893b59",
+      "svg_sha256": "2ea56a228f73330960186e553b61bee84baf3ec27def0f807feb0021d79f9d3a",
       "width": 1920,
       "height": 848,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
-        "regular": "4d045a8044f3f2e7bd442d485a188e5d41e68ce24e4c8f55ffe0738dba098703",
-        "bold": "4aa0dcccc103df070cda8b1d26a398dbca13b4e9f772d37e7829e69b338ff58e"
+        "regular": "359382a5abf9efb724b34d2968ff39c1a9d9deb32cfde75d12a53fca95d8dd0e",
+        "bold": "f2a4d0eaa9ee4cad07c35e8d001926bb9a99ec4c116a712504c8752ef8f8e836"
       }
     },
     "overview-en-dark.png": {
-      "sha256": "64f9cc727999fa00db328c4e1d7fc24acdee2c2ccc374d05ee5e6308b7e22832",
-      "svg_sha256": "a3d6047037b53f626a96077f41f73313dec322eab4de557dc692e85ab22d1ebc",
+      "sha256": "5b4a8d13487ff9926978733db7373ca8409389e62424cdf8f503148b5568b6b6",
+      "svg_sha256": "b244c57f822b6fdc3a775778158e5167dfcc0de8c17f928381e5f517eb1bfe68",
       "width": 1920,
       "height": 848,
-      "renderer": "Chrome/158.0.8127.36",
+      "renderer": "Chrome/158.0.0.0",
       "font_sha256": {
-        "regular": "4d045a8044f3f2e7bd442d485a188e5d41e68ce24e4c8f55ffe0738dba098703",
-        "bold": "4aa0dcccc103df070cda8b1d26a398dbca13b4e9f772d37e7829e69b338ff58e"
+        "regular": "359382a5abf9efb724b34d2968ff39c1a9d9deb32cfde75d12a53fca95d8dd0e",
+        "bold": "f2a4d0eaa9ee4cad07c35e8d001926bb9a99ec4c116a712504c8752ef8f8e836"
       }
     }
   }
