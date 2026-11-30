@@ -210,13 +210,6 @@ class Observer:
                                           candidate['mode']==modes.get(logical,'100644'))
                         if (not structural and stat.S_ISREG(seen.mode) and prior == seen and
                                 logical not in plan_inventory.direct and (not included or reusable_entry)):
-                            if plan_inventory.verify_reused_access:
-                                # First-plan rechecks retain the original read/share and path guard.
-                                attributes = []
-                                with self.opened(path,read=included,opaque=True,spellings=spellings,
-                                                 attributes=attributes) as (_,info):
-                                    if not attributes or self.stamp(native,info,attributes[0]) != seen:
-                                        raise DirectoryObservationUnavailable()
                             inventory.append(seen)
                             if included:
                                 used += seen.size

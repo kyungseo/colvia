@@ -49,6 +49,30 @@ class WorkFixture:
 
 
 class WorkTests(WorkFixture,unittest.TestCase):
+    def test_each_publication_revalidates_baseline_and_observed_tree(self):
+        from unittest.mock import patch
+        from colvia import work as service_module
+        from colvia.storage.sqlite import ValidationView
+
+        self.start()
+        (self.root/'report.md').write_text('revised')
+        original = service_module.read_tree
+        with patch.object(service_module, 'read_tree', wraps=original) as reads:
+            self.submit()
+            view_reads = [(call.args[0], call.args[1]) for call in reads.call_args_list
+                          if type(call.args[1]) is ValidationView]
+            self.assertEqual(len(view_reads), 2)
+            baseline, observed = view_reads
+            self.assertNotEqual(baseline[0], observed[0])
+            self.assertIs(baseline[1], observed[1])
+            reads.reset_mock()
+            review = self.service.review('report')
+            self.service.accept(operation='accept-verified', work='report', receipt=review['receipt'], statement='Reviewed')
+            again = [(call.args[0], call.args[1]) for call in reads.call_args_list
+                     if type(call.args[1]) is ValidationView]
+            self.assertEqual([r for r,_ in again], [baseline[0], observed[0]])
+            self.assertIsNot(again[0][1], baseline[1])
+
     def test_combined_start_refuses_file_drift_after_approval_is_persisted(self):
         from unittest.mock import patch
         plan = self.plan(scope=('source.csv',))

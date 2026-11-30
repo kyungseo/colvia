@@ -34,7 +34,6 @@ class PlanInventory:
     stamps: dict
     entries: dict
     direct: frozenset
-    verify_reused_access: bool = False
 
 
 def for_plan_recheck(workspace, observation, scope):
@@ -48,8 +47,7 @@ def for_plan_recheck(workspace, observation, scope):
         return None
     return PlanInventory(snapshot.root, topology_key(observation.topology), workspace,
                          observation.structural.boundaries, observation.policy.digest, stamps,
-                         {entry["path"]: entry for entry in snapshot.entries}, scope,
-                         verify_reused_access=True)
+                         {entry["path"]: entry for entry in snapshot.entries}, scope)
 
 
 def remember(store, plan, baseline, observation):
