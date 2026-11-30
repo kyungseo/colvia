@@ -6,6 +6,7 @@ shown record and local authority instance; they are not human authentication.
 """
 from __future__ import annotations
 import hashlib
+import sys
 from uuid import uuid4
 from contextlib import contextmanager, nullcontext
 
@@ -189,7 +190,8 @@ class WorkService:
         return ref
 
     @reuse_operation_reads
-    def plan(self,*,operation,work,title,goal,scope,checks,excludes=(),replace_receipt=None):
+    def plan(self,*,operation,work,title,goal,scope,checks,excludes=(),replace_receipt=None,
+             allow_fast_plan_recheck=False):
         _token(operation);_token(work)
         from .tree import logical_path
         scope=list(scope)
@@ -207,12 +209,14 @@ class WorkService:
         if replay is not None:
             return replay
         observation_options = self._plan_observation_options()
+        remember_inventory = allow_fast_plan_recheck and self._windows_plan_inventory()
+        inventory_options = {'remember_inventory': True} if remember_inventory else {}
         with self.store.check_interrupted_plan(operation,request) as previous_owner:
             prior=self.store.head(work_key(work))
             if prior is not None:
                 _,previous=self._head(work)
                 require(previous.payload['phase']=='planned' and replace_receipt==self._receipt('approve',work,prior),'work-already-exists')
-            workspace_ref,observed=self.workspace.observe(protected=frozenset(scope),**observation_options)
+            workspace_ref,observed=self._observe_full(protected=frozenset(scope),**observation_options,**inventory_options)
             verify_scope(observed.snapshot.entries,observed.snapshot.entries,frozenset(scope))
             tree = build_tree(observed.snapshot.entries)
             baseline = prep.baseline_id(self.store, observed, workspace_ref, tree, prior)
@@ -223,9 +227,18 @@ class WorkService:
             planref,raw=record('work.plan',payload,{'baseline':('integrity',observation),'before':('integrity',before)})
             objects.append((planref,raw));head=self._head_record(planref,payload,'planned',previous=prior)
             direct = prep.publication_objects(self.store,operation,owner,objects,head)
+            recheck_options = observation_options
+            if allow_fast_plan_recheck and remember_inventory and prior is None and replace_receipt is None:
+                from .platforms.windows_plan_inventory import for_plan_recheck
+                hint = for_plan_recheck(workspace_ref,observed,frozenset(scope))
+                if hint is not None:
+                    recheck_options = {**observation_options,'plan_inventory':hint}
             self._publish(operation,work,prior,head,direct,import_id=operation,plan_owner=owner,
                           pinned={workspace_key(self.workspace.workspace):workspace_ref},
-                          recheck=lambda:self._recheck_observation(observed,frozenset(scope),**observation_options))
+                          recheck=lambda:self._recheck_observation(observed,frozenset(scope),**recheck_options))
+        if remember_inventory:
+            from .platforms.windows_plan_inventory import remember
+            remember(self.store,planref,observation,observed)
         with self.store._read_snapshot() as view:
             if view.head(work_key(work)) == head[0]:
                 return self._plan_review_result(head[0],self._object(planref,view.load))
@@ -254,14 +267,27 @@ class WorkService:
         newhead=self._head_record(planref,plan.payload,'approved',approval=approved,previous=ref)
         approved_ref = self._publish(operation,work,ref,newhead,[(approved,raw)],descriptor_only=True)
         if start:
-            return self.start(operation='op-' + uuid4().hex, work=work, expected_approval_head=approved_ref)
+            return self.start(operation='op-' + uuid4().hex, work=work, expected_approval_head=approved_ref,use_plan_inventory=True)
         return dict(work=work,state='approved')
 
     def _plan_observation_options(self):
         return {'plan_budget': True} if hasattr(self.workspace, 'plan_budget') else {}
 
-    def _observe_from_plan(self,plan,extra=(),*,reuse_middle=False,descriptor_only=False,**observation_options):
-        baseline,entries=self._baseline(plan)
+    def _windows_plan_inventory(self):
+        if sys.platform != 'win32':
+            return False
+        from .workspace import LocalWorkspace
+        from .storage.sqlite import GenerationStore
+        return type(self.workspace) is LocalWorkspace and type(self.store) is GenerationStore
+
+    def _inventory_options(self, plan, inputs):
+        baseline, entries = inputs
+        from .platforms.windows_plan_inventory import load
+        hint = load(self.store,plan.ref,baseline,link(baseline,'workspace'),entries,plan.payload['scope'])
+        return {'plan_inventory': hint} if hint is not None else {}
+
+    def _observe_from_plan(self,plan,extra=(),*,reuse_middle=False,descriptor_only=False,inputs=None,**observation_options):
+        baseline,entries=self._baseline(plan) if inputs is None else inputs
         registration,current=self.workspace.observe(protected=frozenset(e['path'] for e in entries)|frozenset(plan.payload['scope'])|frozenset(extra),
             previous_containers=frozenset(baseline.payload['containers']),reuse_middle=reuse_middle,**observation_options)
         from dataclasses import asdict
@@ -279,20 +305,29 @@ class WorkService:
         require([[p,list(v)] for p,v in current.opaque]==baseline.payload['opaque'],'opaque-context-changed')
         return baseline,entries,current
 
-    def _recheck_observation(self,observed,scope=frozenset(),**observation_options):
-        _,now=self.workspace.observe(protected=frozenset(e['path'] for e in observed.snapshot.entries)|scope,
+    def _observe_full(self, **observation_options):
+        require('plan_inventory' not in observation_options, 'full-observation-required')
+        return self.workspace.observe(**observation_options)
+
+    def _recheck_observation(self,observed,scope=frozenset(),*,require_full=False,**observation_options):
+        observe=self._observe_full if require_full else self.workspace.observe
+        _,now=observe(protected=frozenset(e['path'] for e in observed.snapshot.entries)|scope,
             previous_containers=observed.structural.containers,previous_policy=observed.policy,**observation_options)
         require(now.snapshot.entries==observed.snapshot.entries and now.topology==observed.topology and
                 now.opaque==observed.opaque,'workspace-observation-changed')
 
     @reuse_operation_reads
-    def start(self,*,operation,work,expected_approval_head=None):
+    def start(self,*,operation,work,expected_approval_head=None,use_plan_inventory=False):
         ref,head=self._head(work);require(head.payload['phase']=='approved','plan-approval-required')
         if expected_approval_head is not None:
             require(ref == expected_approval_head, 'stale-plan-receipt')
         planref=link(head,'plan');plan=self._object(planref)
         options=self._plan_observation_options()
-        _,entries,current=self._observe_from_plan(plan,reuse_middle=True,descriptor_only=True,**options)
+        inputs = self._baseline(plan)
+        if (use_plan_inventory and self._windows_plan_inventory() and
+                link(head,'approval').version==1 and link(head,'result') is None):
+            options.update(self._inventory_options(plan,inputs))
+        _,entries,current=self._observe_from_plan(plan,reuse_middle=True,descriptor_only=True,inputs=inputs,**options)
         require(tuple(entries)==current.snapshot.entries,'plan-baseline-changed')
         newhead=self._head_record(planref,plan.payload,'active',approval=link(head,'approval'),previous=ref)
         self._publish(operation,work,ref,newhead,descriptor_only=True,
@@ -310,7 +345,13 @@ class WorkService:
         carried=attribution(prior,self.store.load)
         plain_approval = ordinary and not carried and link(head, 'approval').version == 1
         options = self._plan_observation_options() if plain_approval else {}
-        baseline,_,current=self._observe_from_plan(plan,carried,reuse_middle=True,**options)
+        first_options = options
+        inputs = None
+        if (plain_approval and prior is None and expected_active_head is None and expected_scope is None
+                and self._windows_plan_inventory()):
+            inputs = self._baseline(plan)
+            first_options = {**options, **self._inventory_options(plan,inputs)}
+        baseline,_,current=self._observe_from_plan(plan,carried,reuse_middle=True,inputs=inputs,**first_options)
         if expected_scope is not None:
             observed=tuple(e for e in current.snapshot.entries if e['path'] in scope)
             require(observed==tuple(expected_scope),'worker-result-observation-changed')
@@ -355,7 +396,8 @@ class WorkService:
         with self._prepare_submission(operation=operation,work=work,summary=summary,checks=checks,
                 expected_active_head=expected_active_head,expected_scope=expected_scope,ordinary=True) as prepared:
             self._publish(operation,work,prepared['expected'],prepared['head'],prepared['objects'],import_id=operation,
-                recheck=lambda:self._recheck_observation(prepared['current'],prepared['scope'],**prepared['observation_options']),
+                recheck=lambda:self._recheck_observation(prepared['current'],prepared['scope'],require_full=True,
+                                                         **prepared['observation_options']),
                 pinned=prepared['pinned'],pinned_root=prepared['pinned_root'],
                 observed_entries=prepared['current'].snapshot.entries if prepared['delta_tree_used'] else None)
         return self.review(work)

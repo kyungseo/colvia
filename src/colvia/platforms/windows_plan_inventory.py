@@ -1,0 +1,114 @@
+"""One optional Windows observation hint per private authority generation."""
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+import json
+from pathlib import Path
+import stat
+
+from ..binding import NativeLocation
+from ..codec import RecordError
+from ..storage.windows import WindowsFiles
+from .windows_directory import WindowsStamp
+
+
+_LIMIT = 32 * 1024 * 1024
+_VERSION = 2
+
+
+def topology_key(topology):
+    return {role:asdict(value) if (value := getattr(topology,role)) is not None else None
+            for role in ('root','common','gitdir')} | {"kind":topology.kind}
+
+
+def _path(store):
+    return Path(store.path).parent / "plan-inventory"
+
+
+@dataclass(frozen=True)
+class PlanInventory:
+    root: NativeLocation
+    topology: dict
+    workspace: object
+    boundaries: dict
+    policy_digest: str
+    stamps: dict
+    entries: dict
+    direct: frozenset
+    verify_reused_access: bool = False
+
+
+def for_plan_recheck(workspace, observation, scope):
+    snapshot = observation.snapshot
+    inventory = snapshot.inventory
+    if any(type(stamp) is not WindowsStamp or stamp.volume != snapshot.root.volume
+           for stamp in inventory):
+        return None
+    stamps = {stamp.native_path: stamp for stamp in inventory}
+    if len(stamps) != len(inventory):
+        return None
+    return PlanInventory(snapshot.root, topology_key(observation.topology), workspace,
+                         observation.structural.boundaries, observation.policy.digest, stamps,
+                         {entry["path"]: entry for entry in snapshot.entries}, scope,
+                         verify_reused_access=True)
+
+
+def remember(store, plan, baseline, observation):
+    inventory = observation.snapshot.inventory
+    if any(type(stamp) is not WindowsStamp for stamp in inventory):
+        return
+    try:
+        contents = json.dumps({
+            "version": _VERSION, "plan": plan.sha256, "baseline": baseline.sha256,
+            "topology": topology_key(observation.topology), "policy": observation.policy.digest,
+            "boundaries": {path:list(identity) for path,identity in observation.structural.boundaries.items()},
+            "stamps": [(s.native_path, s.volume, s.file_id, s.mode, s.size, s.mtime_ns, s.ctime_ns, s.attributes)
+                       for s in inventory],
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        raw = sha256(contents).hexdigest().encode("ascii") + b"\n" + contents
+        if len(raw) > _LIMIT:
+            return
+        path = _path(store)
+        files = WindowsFiles()
+        files.private_directory(path.parent)
+        try:
+            previous = files.read(path, _LIMIT)
+        except FileNotFoundError:
+            files.create(path, raw)
+        else:
+            if previous != raw:
+                files.replace(path, raw, previous, limit=_LIMIT)
+    except (OSError, RecordError, ValueError, TypeError, AttributeError):
+        # Failure to retain the hint leaves the recorded plan usable in full mode.
+        return
+
+
+def load(store, plan, baseline, workspace, entries, scope):
+    path = _path(store)
+    try:
+        files = WindowsFiles()
+        files.private_directory(path.parent)
+        raw = files.read(path, _LIMIT)
+        digest, separator, contents = raw.partition(b"\n")
+        if not separator or digest != sha256(contents).hexdigest().encode("ascii"):
+            return None
+        value = json.loads(contents)
+        if (type(value["version"]) is not int or value["version"] != _VERSION or value["plan"] != plan.sha256 or
+                value["baseline"] != baseline.ref.sha256 or
+                value["topology"]["root"] != baseline.payload["root"] or
+                type(value["policy"]) is not str or len(value["policy"]) != 64):
+            return None
+        root = NativeLocation(**value["topology"]["root"])
+        boundaries = {path:tuple(identity) for path,identity in value["boundaries"].items()}
+        stamps = {}
+        for row in value["stamps"]:
+            s = WindowsStamp(*row)
+            if (type(s.native_path) is not str or not s.native_path or s.native_path in stamps or
+                    s.volume != root.volume or type(s.file_id) is not str or
+                    s.mode not in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK) or
+                    not all(type(x) is int and x >= 0 for x in (s.size, s.mtime_ns, s.ctime_ns, s.attributes))):
+                return None
+            stamps[s.native_path] = s
+    except (OSError, RecordError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+    return PlanInventory(root, value["topology"], workspace, boundaries, value["policy"], stamps,
+                         {e["path"]:e for e in entries}, frozenset(scope))

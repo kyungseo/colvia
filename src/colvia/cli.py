@@ -297,7 +297,10 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         if action == 'history':
             from .work_history import history
             return history(store, args.work, limit=args.limit, cursor=parse_cursor(args.cursor))
-        if action=='plan':return service.plan(operation=operation,work=args.work,title=args.title,goal=args.goal,scope=args.path,checks=args.check,excludes=args.exclude,replace_receipt=args.replace_receipt)
+        if action=='plan':
+            return service.plan(operation=operation,work=args.work,title=args.title,goal=args.goal,
+                                scope=args.path,checks=args.check,excludes=args.exclude,
+                                replace_receipt=args.replace_receipt,allow_fast_plan_recheck=True)
         if action == 'approve':
             return service.approve(operation=operation, work=args.work, receipt=args.receipt,
                                    statement=args.statement, start=args.start)
@@ -318,7 +321,7 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         if action=='progress':
             from .progress import NOTE_FIELDS, save
             return save(service, args.work, operation, args.receipt, {key:getattr(args,key) for key in NOTE_FIELDS})
-        if action=='start':return service.start(operation=operation,work=args.work)
+        if action=='start':return service.start(operation=operation,work=args.work,use_plan_inventory=True)
         if action=='view' and display:
             root=store.root().ref
             value=service.view(args.work)

@@ -273,4 +273,301 @@ class WindowsObservationTests(unittest.TestCase):
         finally:store.close()
 
 
+class DirectoryComparisonTests(unittest.TestCase):
+    tearDown = WindowsObservationTests.tearDown
+    snapshot = WindowsObservationTests.snapshot
+    def setUp(self):
+        WindowsObservationTests.setUp(self)
+        from colvia.platforms.windows_directory import WindowsStamp
+
+        class APIWithAttributes(IdentityDouble):
+            def __init__(self):
+                self.opened_paths = []
+
+            @contextmanager
+            def opened(self,path,**options):
+                self.opened_paths.append(Path(path))
+                with super().opened(path,**options) as handle:
+                    yield handle
+
+            def state(self,handle,path,*,opaque_symlink=False,path_spelling=None,observed_attributes=None):
+                info = super().state(handle,path,opaque_symlink=opaque_symlink)
+                if observed_attributes is not None:
+                    observed_attributes.append(0x10 if info['directory'] else 0x20)
+                return info
+
+        self.api = APIWithAttributes()
+        self.port.api = self.api
+
+        def listing(directory,native,info,limit,spellings,*,listing_handle=None):
+            stamps = {}
+            for name in self.port.names(directory,limit):
+                path = directory/name
+                attributes = []
+                native_name = native+'/'+name if native else name
+                state = self.api.state(path,path,opaque_symlink=True,observed_attributes=attributes)
+                stamp = self.port.stamp(native_name,state,attributes[0])
+                self.assertIs(type(stamp),WindowsStamp)
+                stamps[name] = stamp
+            return stamps
+
+        self.port._directory_stamps = listing
+
+    def hint(self,scope=()):
+        from colvia.platforms.windows_plan_inventory import PlanInventory
+        base = self.snapshot(remember_inventory=True)
+        return PlanInventory(base.root,{},None,{},"policy",
+                             {s.native_path:s for s in base.inventory},
+                             {e['path']:e for e in base.entries},frozenset(scope))
+
+    def test_directory_reuse_does_not_open_unchanged_regular_leaf(self):
+        other = self.root/'other.md'
+        other.write_text('unchanged outside scope')
+        hint = self.hint({'report.md'})
+        expected = self.snapshot()
+        self.api.opened_paths.clear()
+        actual = self.snapshot(plan_inventory=hint)
+        self.assertEqual(expected.entries,actual.entries)
+        self.assertEqual(expected.bytes_read,actual.bytes_read)
+        self.assertIn(self.root/'report.md',self.api.opened_paths)
+        self.assertNotIn(other,self.api.opened_paths)
+
+    def test_plan_recheck_keeps_read_access_without_rereading_reused_body(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        approved = self.root/'report.md'
+        outside = self.root/'other.md'
+        outside.write_text('unchanged outside scope')
+        hint = replace(self.hint({'report.md'}),verify_reused_access=True)
+        expected = self.snapshot()
+        self.api.opened_paths.clear()
+        with patch.object(self.port,'regular',wraps=self.port.regular) as reads:
+            actual = self.snapshot(plan_inventory=hint)
+        self.assertEqual(expected.entries,actual.entries)
+        self.assertEqual(expected.bytes_read,actual.bytes_read)
+        self.assertIn(outside,self.api.opened_paths)
+        self.assertEqual([call.args[0] for call in reads.call_args_list],[approved])
+
+        opened = self.port.opened
+        def deny_outside_body_access(path,**options):
+            if path==outside and options.get('read'):
+                raise PermissionError('fixture read-share refusal')
+            return opened(path,**options)
+
+        with patch.object(self.port,'opened',side_effect=deny_outside_body_access):
+            for options in ({},{'plan_inventory':hint}):
+                with self.subTest(options=tuple(options)):
+                    with self.assertRaisesRegex(PermissionError,'read-share refusal'):
+                        self.snapshot(**options)
+
+    def test_visible_edits_additions_and_deletions_remain_in_the_first_check(self):
+        remove = self.root/'remove.md'
+        remove.write_text('remove')
+        hint = self.hint()
+        remove.unlink()
+        (self.root/'added.md').write_text('added')
+        (self.root/'report.md').write_text('visibly changed')
+        fast = self.snapshot(plan_inventory=hint)
+        self.assertEqual(self.snapshot().entries,fast.entries)
+        self.assertEqual({'added.md','report.md'},{e['path'] for e in fast.entries})
+
+    def test_fast_listing_preserves_case_fold_and_name_change_refusals(self):
+        first = self.hint()
+        listing = self.port._directory_stamps
+
+        def collision(folder, native, info, limit, spellings):
+            stamps = listing(folder, native, info, limit, spellings)
+            if folder == self.root:
+                stamps['REPORT.MD'] = stamps['report.md']
+            return stamps
+
+        self.port._directory_stamps = collision
+        with self.assertRaisesRegex(RecordError, 'path-collision'):
+            self.snapshot(plan_inventory=first)
+
+        root_calls = 0
+
+        def names_changed(folder, native, info, limit, spellings):
+            nonlocal root_calls
+            stamps = listing(folder, native, info, limit, spellings)
+            if folder == self.root:
+                root_calls += 1
+                if root_calls == 2:
+                    stamps.pop('report.md')
+            return stamps
+
+        self.port._directory_stamps = names_changed
+        with self.assertRaisesRegex(RecordError, 'directory-observation-changed'):
+            self.snapshot(plan_inventory=first)
+
+    def test_fast_child_keeps_authority_checks_and_closes_handles(self):
+        child = self.root/'nested'
+        grandchild = child/'deep'
+        grandchild.mkdir(parents=True)
+        structural = self.root/'colvia.cmd'
+        structural.mkdir()
+        (child/'other.md').write_text('unchanged nested file')
+        (grandchild/'third.md').write_text('unchanged grandchild file')
+        hint = self.hint({'report.md'})
+        expected = self.snapshot()
+        listing = self.port._directory_stamps
+        del self.port._directory_stamps
+        native_opened = self.api.opened
+        native_state = self.api.state
+
+        for case, refusal in (
+            ('normal', None),
+            ('combined-denied', None),
+            ('legacy-denied', PermissionError),
+            ('strict-path', 'windows-final-path-mismatch'),
+            ('not-directory', 'workspace-not-directory'),
+            ('late-reparse', 'windows-reparse-or-changing-file'),
+            ('late-identity', 'file-observation-changed'),
+            ('entry-limit', 'observation-entry-limit'),
+            ('collision', 'path-collision'),
+            ('cancel', 'observation-cancelled'),
+        ):
+            with self.subTest(case=case):
+                attempts = []
+                active = []
+                successful = []
+                released = []
+                first_listing_complete = False
+                final_listing_complete = False
+
+                @contextmanager
+                def opened(path, **options):
+                    item = Path(path), options.get('access')
+                    attempts.append(item)
+                    if item[0] == grandchild:
+                        self.assertNotIn((child, 0x81),active)
+                    if item == (child, 0x81) and case in ('combined-denied', 'legacy-denied'):
+                        raise PermissionError(13, 'combined access refused')
+                    if (item == (child, 0x80) and case == 'legacy-denied' and
+                            (child, 0x81) in attempts):
+                        raise PermissionError(5, 'legacy attribute access refused')
+                    with native_opened(path,**options) as handle:
+                        active.append(item)
+                        successful.append(item)
+                        try:
+                            yield handle
+                        finally:
+                            self.assertEqual(active.pop(), item)
+                            released.append(item)
+
+                def state(handle,path,**options):
+                    info = native_state(handle,path,**options)
+                    if path == child and not options.get('opaque_symlink'):
+                        if (child, 0x81) in active:
+                            if case == 'strict-path':
+                                raise RecordError('windows-final-path-mismatch')
+                            if case == 'not-directory':
+                                return {**info,'directory':False}
+                        if final_listing_complete:
+                            if case == 'late-reparse':
+                                raise RecordError('windows-reparse-or-changing-file')
+                            if case == 'late-identity':
+                                volume, file_id, created = info['identity']
+                                return {**info,'identity':(volume,file_id,created+1)}
+                    return info
+
+                def read_listing(api,handle,native,volume,limit):
+                    nonlocal first_listing_complete,final_listing_complete
+                    if handle == child:
+                        if (child, 0x81) in active:
+                            if case == 'entry-limit':
+                                raise RecordError('observation-entry-limit')
+                            if case == 'collision':
+                                raise RecordError('path-collision')
+                            first_listing_complete = True
+                        elif first_listing_complete:
+                            final_listing_complete = True
+                    return listing(handle,native,None,limit,None)
+
+                with (
+                    patch.object(self.api,'opened',opened),
+                    patch.object(self.api,'state',state),
+                    patch('colvia.platforms.windows_observation.directory_stamps',read_listing),
+                ):
+                    def snapshot():
+                        return self.snapshot(plan_inventory=hint,
+                                             cancelled=lambda: case == 'cancel' and first_listing_complete)
+
+                    if refusal is None:
+                        self.assertEqual(snapshot().entries,expected.entries)
+                        child_attempts = [access for path,access in attempts if path == child]
+                        self.assertEqual(child_attempts,[0x80,0x81,1] if case == 'normal'
+                                         else [0x80,0x81,0x80,1,1])
+                        self.assertEqual([access for path,access in attempts if path == grandchild],
+                                         [0x80,0x81,1])
+                    elif refusal is PermissionError:
+                        with self.assertRaises(PermissionError) as caught:
+                            snapshot()
+                        self.assertEqual(caught.exception.errno,5)
+                    else:
+                        with self.assertRaisesRegex(RecordError,refusal):
+                            snapshot()
+                        self.assertEqual(attempts.count((child,0x80)),1)
+                self.assertNotIn((self.root,0x81),attempts)
+                self.assertNotIn((structural,0x81),attempts)
+                self.assertEqual(active,[])
+                self.assertCountEqual(successful,released)
+
+    def test_disk_hint_requires_exact_ids_and_intact_bytes(self):
+        from dataclasses import asdict
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from colvia.binding import Topology
+        from colvia.observation import Policy
+        from colvia.platforms.structural import StructuralProof
+        from colvia.platforms.windows_plan_inventory import load, remember
+
+        snapshot = self.snapshot(remember_inventory=True)
+        observation = SimpleNamespace(snapshot=snapshot,
+            topology=Topology('plain', snapshot.root),
+            structural=StructuralProof({}, frozenset(), frozenset()),
+            policy=Policy((), (), 'plain-observation-v1'))
+        store = SimpleNamespace(path=self.base/'store.sqlite3')
+        plan = SimpleNamespace(sha256='a'*64)
+        baseline = SimpleNamespace(ref=SimpleNamespace(sha256='b'*64),
+                                   payload={'root': asdict(snapshot.root)})
+        files = Mock()
+        files.read.side_effect = FileNotFoundError
+        with patch('colvia.platforms.windows_plan_inventory.WindowsFiles', return_value=files):
+            remember(store, plan, baseline.ref, observation)
+            raw = files.create.call_args.args[1]
+            files.read.side_effect = None
+            files.read.return_value = raw
+
+            def load_hint(plan_ref=plan, baseline_record=baseline):
+                return load(store, plan_ref, baseline_record, 'workspace', snapshot.entries, ['report.md'])
+
+            hint = load_hint()
+            self.assertEqual(hint.direct, frozenset({'report.md'}))
+            self.assertEqual(hint.stamps, {item.native_path: item for item in snapshot.inventory})
+            self.assertIsNone(load_hint(plan_ref=SimpleNamespace(sha256='d'*64)))
+            old_baseline = SimpleNamespace(ref=SimpleNamespace(sha256='e'*64), payload=baseline.payload)
+            self.assertIsNone(load_hint(baseline_record=old_baseline))
+            contents = raw.split(b'\n', 1)[1]
+            for broken in (contents, raw.replace(b'report.md', b'seport.md', 1), raw[:-1]):
+                with self.subTest(length=len(broken)):
+                    files.read.return_value = broken
+                    self.assertIsNone(load_hint())
+
+    def test_new_directory_requires_the_full_path(self):
+        from colvia.platforms.windows_directory import DirectoryObservationUnavailable
+        hint = self.hint()
+        (self.root/'new-directory').mkdir()
+        with self.assertRaises(DirectoryObservationUnavailable):
+            self.snapshot(plan_inventory=hint)
+
+    def test_reuse_still_spends_the_existing_observation_size_budget(self):
+        hint = self.hint()
+        self.budget = ObservationBudget(100,1)
+        with self.assertRaisesRegex(RecordError,'observation-byte-limit'):
+            self.snapshot(plan_inventory=hint)
+
+
 if __name__=='__main__':unittest.main()
