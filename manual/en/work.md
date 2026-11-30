@@ -45,7 +45,7 @@ For a document, ask for an outline and a way to check it. For a new app, ask for
 
 If you already know what to do, ask for it directly. The agent can answer a short question or inspect files within the access already allowed.
 
-You can discuss project goals and rules later, or include them when you review the proposed scope. Check the file names and changes before approving that scope. Before recording the plan, review [what Colvia keeps](records.md#retained-contents). In a workspace with many files, recording a plan or submitting a result may take longer. If the command is still running, wait for it to return a result.
+You can discuss project goals and rules later, or include them when you review the proposed scope. Check the file names and changes before approving that scope. Before recording the plan, review [what Colvia keeps](records.md#retained-contents). In a working folder with many files, recording a plan or submitting a result may take longer. If the command is still running, wait for it to return a result. See [how Colvia checks large projects on Windows](#windows-ordinary-checks).
 
 ### Record decisions and reasons where your team can find them
 
@@ -75,7 +75,7 @@ Use a Work when you need to choose between disconnecting a folder and deleting i
 
 1. **Approve the scope.** The agent proposes files to work on and how to check the result. If you agree with the scope, tell it to proceed. Colvia records which plan you approved.
 2. **The agent drafts, checks, and revises.** For example, if the counts by inquiry type don’t add up to the total in the source, the agent can correct the report within the scope you approved and check the total again. If it needs another file or different check criteria, it proposes the change and waits for your approval.
-3. **Review the submission and checks.** When the work is ready, the agent records the check results and submits it for review. Colvia checks scope at submission and blocks results that include changes outside it. If Colvia blocks a submission, the changes already made stay in the work folder. Check those changes and resolve the issue before submitting again.
+3. **Review the submission and checks.** When the work is ready, the agent records the check results and submits it for review. Colvia checks scope at submission and blocks results that include changes outside it. If Colvia blocks a submission, the changes already made stay in the work folder. Check those changes and resolve the issue before submitting again. [How ordinary Work checks run on Windows](#windows-ordinary-checks)
 4. **Accept the result or ask for changes.** Read the submission and decide whether to accept it or ask for changes. Colvia records which submission you accepted.
 
 The app or CLI’s permission prompts control which files the agent can read or write and which tools it can run. Review the Work scope and its submission separately.
@@ -87,6 +87,20 @@ Before recording ordinary Work acceptance, Colvia compares the current files in 
 ### Archive an accepted Work
 
 You can archive a Work once it is accepted. Archiving does not delete records or free storage. Its submitted contents, decisions and follow-up links remain available afterward.
+
+<a id="windows-ordinary-checks" name="windows-ordinary-checks"></a>
+
+### How ordinary Work checks run on Windows
+
+Just before finalizing a submission for review, Colvia rereads the contents of every file covered by the workspace check. The submission you review and accept has passed this final check.
+
+On Windows, Colvia uses directory listing information in some checks to reduce waiting in large projects. It reads file contents when establishing a new plan’s baseline. Just before saving the first plan, it reuses the earlier check result if the file information still matches. When you start the Work or request a submission, Colvia directly checks the files in the approved scope, files whose listing shows a change, and files it cannot check from the listing alone. For example, in a project with around 100,000 files and folders, Colvia may be unable to save the initial file list, depending on path lengths and characters. Long paths can cause this in smaller projects too. If that happens, start and submit may take as long as before.
+
+If another program keeps an out-of-scope file open while writing to it, the Windows directory listing may not show the change immediately. The plan can be saved and work can start, and the change might not be detected until Colvia finalizes the submission. If the file returns to its original state before the final check, Colvia may miss the temporary change. Before planning the Work, close any programs that may keep writing to files outside its scope. If someone else has changed a file, preserve their edits and check the scope and working folder before continuing.
+
+A submission can stop even if another program holds a file covered by the check open exclusively for a short time. You may see a message asking you to check access permissions. In this case, the Work and your edits stay in place, and no new submission is created. Submit again once the file is no longer in use. If the message keeps appearing, ask your agent to check whether another program is holding the file open or whether access is actually restricted. Each attempt can take a long time in a large project.
+
+On macOS, Colvia continues to read the files directly when checking the work folder of an ordinary Work.
 
 <a id="work-lifecycle" name="work-lifecycle"></a>
 

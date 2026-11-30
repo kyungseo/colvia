@@ -573,6 +573,7 @@ A notification is only a shortcut back to a result. A notification event is a po
 | --- | --- |
 | It records which plan you approved and which submission you accepted, bound to the exact contents. | It does not authenticate who made a decision. It trusts the same device account. |
 | It compares changes in the observed files with the approved scope and stops the submission when it finds a change outside the scope that is not allowed. | It is not a security sandbox. It does not prevent an agent or another program from editing files. |
+| Just before finalizing an ordinary Work submission for review on Windows, Colvia rereads all file contents covered by the check. | Out-of-scope changes missing from the directory listing when saving the plan, starting work, or requesting a submission can surface later. Colvia may miss a temporary change that has already been undone before finalization. [User guide](work.md#windows-ordinary-checks) |
 | It verifies integrity when reading records, and stops on corruption instead of silently falling back to an earlier state. | It cannot stop an attacker using the same account from rewriting all the records. It provides no encryption. |
 | It assumes durability on local APFS and local NTFS. | It does not guarantee the safety of records kept on a network share or in a synchronized folder. |
 | It keeps the records and decisions of several Works without one overwriting another. | It does not coordinate several agents editing the same files at once. |
