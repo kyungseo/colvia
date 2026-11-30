@@ -332,21 +332,23 @@ class DirectoryComparisonTests(unittest.TestCase):
         self.assertIn(self.root/'report.md',self.api.opened_paths)
         self.assertNotIn(other,self.api.opened_paths)
 
-    def test_plan_recheck_keeps_read_access_without_rereading_reused_body(self):
-        from dataclasses import replace
-        from unittest.mock import patch
+    def test_plan_recheck_defers_an_invisible_out_of_scope_lock_to_full_observation(self):
+        from colvia.platforms.windows_plan_inventory import for_plan_recheck
 
         approved = self.root/'report.md'
         outside = self.root/'other.md'
         outside.write_text('unchanged outside scope')
-        hint = replace(self.hint({'report.md'}),verify_reused_access=True)
-        expected = self.snapshot()
+        expected = self.snapshot(remember_inventory=True)
+        observed = SimpleNamespace(snapshot=expected, topology=SimpleNamespace(kind='plain', root=expected.root, common=None, gitdir=None),
+                                   structural=SimpleNamespace(boundaries={}), policy=SimpleNamespace(digest='policy'))
+        hint = for_plan_recheck(None, observed, frozenset({'report.md'}))
+        self.assertIsNotNone(hint)
         self.api.opened_paths.clear()
         with patch.object(self.port,'regular',wraps=self.port.regular) as reads:
             actual = self.snapshot(plan_inventory=hint)
         self.assertEqual(expected.entries,actual.entries)
         self.assertEqual(expected.bytes_read,actual.bytes_read)
-        self.assertIn(outside,self.api.opened_paths)
+        self.assertNotIn(outside,self.api.opened_paths)
         self.assertEqual([call.args[0] for call in reads.call_args_list],[approved])
 
         opened = self.port.opened
@@ -356,10 +358,10 @@ class DirectoryComparisonTests(unittest.TestCase):
             return opened(path,**options)
 
         with patch.object(self.port,'opened',side_effect=deny_outside_body_access):
-            for options in ({},{'plan_inventory':hint}):
-                with self.subTest(options=tuple(options)):
-                    with self.assertRaisesRegex(PermissionError,'read-share refusal'):
-                        self.snapshot(**options)
+            self.assertEqual(self.snapshot(plan_inventory=hint).entries, expected.entries)
+            with self.assertRaisesRegex(PermissionError,'read-share refusal'):
+                self.snapshot()
+        self.assertEqual(self.snapshot().entries, expected.entries)
 
     def test_visible_edits_additions_and_deletions_remain_in_the_first_check(self):
         remove = self.root/'remove.md'
