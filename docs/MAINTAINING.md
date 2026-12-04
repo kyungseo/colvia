@@ -1,6 +1,66 @@
 # Maintaining
 
-In the source repository, development of the current SQLite-based Colvia Preview starts at `CONTRIBUTING.md` and the “Developing Colvia” section of `docs/README.md`; its code is under `src/colvia/`. The Source Layout below describes the earlier `continuation-1` profile. The [evidence reuse and selection rules](#evidence-reuse-and-selection) on this page also apply to current source work.
+In the source repository, development of the current SQLite-based Colvia Preview starts at `CONTRIBUTING.md` and the “Developing Colvia” section of `docs/README.md`; its code is under `src/colvia/`. The Source Layout below describes the earlier `continuation-1` profile. The [evidence reuse and selection rules](#evidence-reuse-and-selection) on this page also apply to current source work. The [post-release maintenance draft](#post-release-maintenance) covers current Preview releases.
+
+## Post-Release Maintenance
+
+This section is a draft for post-release operations. It complements the existing verification and release procedures. Use it to keep official installs and updates available, preserve access to existing Work, and keep protection claims backed by evidence.
+
+### Operating Calendar
+
+| When | Check | If action is needed |
+| --- | --- | --- |
+| Weekly | Check the last successful public timestamp refresh, the expiry on each published platform, and whether the next scheduled run is enabled. Check official provider releases and security advisories for changes that affect Colvia, and confirm the qualified CLI artifacts are still available. | Route a failed or missed refresh to the release operator. Check provider security fixes, withdrawn artifacts and login failures promptly. Reuse the existing login and initialization check when a failure signal or a candidate change calls for it. |
+| About six weeks after a release or an offline renewal, if no new release is planned | Follow the [six-week check in the distribution runbook](https://github.com/colvia/downloads#refresh-the-signed-timestamps). | Use the runbook's warning lead time to decide whether the next release can refresh the metadata in time. Prepare an approved renewal for the current release if needed. |
+| At release, runtime or tool replacement, or a change in user behavior | Use the applicable checklist below. Group ordinary upstream changes with release preparation, and review whether each qualified CLI pin still serves users between releases. A four-to-six-week pin review is a starting interval. | Address security, authentication and protection regressions ahead of routine changes. Record the impact, the next decision and when to revisit any deferral. |
+| When an incident is reported | Identify the affected version, platform, provider and first failing step. | Follow [incident response and handoff](#incident-response-and-handoff). |
+
+Track provider changes that affect installation, sign-in, tool execution, permissions, cancellation or organization-managed settings. Consider new AI tools, models and capabilities in the existing product follow-up record when they address a specific user need.
+
+### Distribution Health And Recovery
+
+- The [distribution repository's timestamp workflow](https://github.com/colvia/downloads/actions/workflows/refresh-preview-timestamp.yml) refreshes `timestamp`. Confirm the existing failed-run notifications reach the responsible operator. Independently check for missed runs and expiry at the public URLs, including when the refresh workflow is disabled. Add an alert if those checks leave a gap. GitHub disables scheduled workflows in public repositories after 60 days without repository activity. Check the workflow and live metadata directly. [GitHub schedule rules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+- For a failed or missed refresh, inspect the failure stage and the live publication. If `targets` and `snapshot` remain valid, use the existing manual timestamp workflow. Verify the public result for each platform before recording recovery and preserve the prior successful run in the record.
+- When a release gap would outlast `targets` or `snapshot`, prepare offline renewal over the approved package bytes. Qualify the same-version publication path before using it and follow the existing approval procedure. Preserve signed metadata version progression and use the separate root renewal or rotation procedure when needed. [TUF metadata roles](https://theupdateframework.io/docs/metadata/)
+- The Owner decides adoption of qualified runtimes and tools, changes in support, signing and publication. A designated operator or agent can monitor, report changes, prepare candidates and run checks within existing authorization. Keep key custody, recovery locations and private evidence in the private operations record. Use repository-relative links and public sources in this guide.
+
+### Runtime And Tool Maintenance
+
+Use the released manifest, runtime inventory and existing dependency locks as the version record. In the release or operations record, link the official source, supported platform and architecture, qualified version and artifact identity, last successful check and replacement trigger. Record the version actually published when closing out each release.
+
+| Dependency | What to track |
+| --- | --- |
+| Colvia's dedicated Python runtime | Track the platform package, its provenance and hash, Python and SQLite versions, bundled TLS libraries, and applicable advisories and support dates. Review the package inventory, verifier compatibility and both native and Python slot admission rules when replacing it. [Native admission](../distribution/foundation-launcher/main.go) · [Python slot admission](../src/colvia/updates/slots.py) · [Python support dates](https://devguide.python.org/versions/) |
+| Qualified provider and protection tools | Track provider CLI availability, sign-in, command interface, macOS Seatbelt policy, Windows isolation runtime, and managed settings that can change effective protection. Compare the actual published or admitted tool identities per platform. |
+| Registered tools and optional checks | Track the user-registered Git and any approved Node/npm or other checker used by protected Work. Treat a changed registration or executable as a change to the affected workflow. [Git registration](../manual/en/git.md#git-register) |
+| Build, publication and update verification | Track the native launcher and notification receiver when shipped, the build environment, pinned CI actions, signing utilities, and the verifier's TUF, cryptography and TLS dependencies. Preserve platform-specific locks, artifact identity and applicable third-party notices. [Source verifier lock](../distribution/update-verifier-lock.json) |
+
+Follow [evidence reuse and selection](#evidence-reuse-and-selection). Check every supported combination for impact, and test the behavior whose risk changed. Reuse applicable evidence when its runtime, inputs and protection assumptions still hold. Widen the checks when a shared boundary changed or the impact cannot be bounded. Preserve exact user-facing claims for supported combinations.
+
+### Release And Maintenance Publication Checklist
+
+- [ ] Confirm the version, commit, approved packages, hashes and support table refer to the same release. For a metadata-only renewal, verify the approved package bytes remain the same and check metadata version progression and expiry.
+- [ ] Check affected official install and update paths. For a runtime, record format or recovery change, open an existing project after upgrading, read an existing approval and submission, and resume an in-progress Work. Check interrupted recovery where the changed path can be resumed or repaired. The proposed default is to fix the latest public Preview and verify upgrades from its immediate public predecessor. Review older upgrade paths when an affected user needs them.
+- [ ] For changes likely to affect wait time, compare a representative Work from start through review and acceptance against the same baseline. Preserve the environment and what timing includes.
+- [ ] Apply the [existing guidance and package checks](development/user-documentation.md#check-affected-guidance) to affected instructions, examples and limits. Keep the English and Korean readmes and manuals aligned with the published release notes and the packaged guidance.
+- [ ] After authorized publication, verify the official URLs, signatures, expiry and package identity. Record the last known-good publication and the next check. Complete the existing [release closeout checks](development/WORKFLOW.md#github-release-procedure), including the Owner's daily-use installation when authorized.
+
+### Runtime And Tool Replacement Checklist
+
+- [ ] Identify why the change is needed and verify the source, platform, architecture, version, hash and any required signature or license. Check installed dependencies and the part of the workflow that enters them.
+- [ ] Compare changed interfaces and protection inputs. For a provider CLI, check sign-in, initialization, effective management settings, admitted tools, file and network protection, and cancellation or cleanup as applicable. Check whether an in-progress Work can resume and whether the dedicated sign-in carries forward. Confirm how the installed entry responds when the user's usual CLI updates.
+- [ ] For a Python replacement, align the native launcher, slot admission and release manifest. Verify the actual Python, SQLite and TLS components, then check representative record access, transaction and recovery paths, and any protected worker that runs through the packaged Python.
+- [ ] For a publication or verifier change, check the signed candidate and a supported previous install's official update path. For registered Git or checker changes, check the affected connection, edit, review or acceptance path.
+- [ ] Record synthetic results, actual authentication observations and installed Work results at their respective levels. Record the adoption or deferral decision, the supported fallback and the checks that remain.
+
+### Incident Response And Handoff
+
+1. Collect the release, OS, CLI version, first failing step, error and a synthetic reproduction where feasible. Use [public bug reporting](../CONTRIBUTING.md#questions-and-bug-reports) for ordinary issues and [private reporting](../SECURITY.md#english) for protection failures or vulnerabilities. Keep credentials, private paths and project data out of reports.
+2. Prioritize unauthorized changes, loss of access to Work records, and failure of official installation or update. Identify affected combinations and have the Owner decide whether to pause publishing, advise users to pause the affected feature, or issue a verified correction.
+3. Verify recovery on the affected path. For records, open and resume the affected Work. For distribution, check official installation or update using the released trust chain. Record the result and any remaining limits.
+4. Keep the current release, last known-good install and refresh, upcoming expiry, responsible operator, recovery references and pending decision in the existing release or operations record. Verify that the required recovery material can be opened. Close the immediate incident and track any durable fix in its existing work record.
+
+## Earlier Continuation-1 Profile
 
 Continuation-1 profile; see [authorization and qualification](README.md#continuation-1).
 

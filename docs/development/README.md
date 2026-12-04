@@ -2,6 +2,8 @@
 
 Use the [document language guide](document-ownership.md#document-language) when adding a plan, follow-up or result. This index uses English throughout. Linked decisions and review records may open in their original Korean. For the subdirectories, start with the [record foundation guide](record-foundation/README.md) or the [verification controls guide](verification/README.md).
 
+- [Post-release maintenance guidance](CHORE-20261204-001-post-release-maintenance.md) — Proposed operating calendar, runtime and release checklists, and incident response.
+
 - [Consistent Git marker classification](PATCH-20261125-006-git-marker-case-observation.md) — The selected F7 correction for the Windows and macOS workspace observers.
 
 - [Native Windows directory pinning safety trial](CHORE-20261125-005-windows-directory-pinning-safety.md) — Phase F synthetic safety and compatibility evidence.
