@@ -94,12 +94,13 @@ class LocalWorkspace:
         if plan_inventory is None:
             result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
         else:
-            from .platforms.windows_directory import DirectoryObservationUnavailable
+            from .platforms.windows_directory import DirectoryObservationUnavailable, report_full_fallback
             try:
                 if reference != plan_inventory.workspace:
-                    raise DirectoryObservationUnavailable()
+                    raise DirectoryObservationUnavailable("workspace-reference")
                 result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
-            except DirectoryObservationUnavailable:
+            except DirectoryObservationUnavailable as exc:
+                report_full_fallback(exc.reason)
                 options.pop('plan_inventory')
                 result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
         require(result.topology==topology,'workspace-observation-changed')

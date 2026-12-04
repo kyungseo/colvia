@@ -295,10 +295,25 @@ class LargeFirstPlanTests(GitFixture,unittest.TestCase):
                 raise DirectoryObservationUnavailable()
             return observe(*args, **options)
 
-        with patch('colvia.workspace.observe', side_effect=observe_with_unavailable_listing) as observation:
+        diagnostics = StringIO()
+        with patch('sys.stderr', diagnostics), patch('colvia.workspace.observe', side_effect=observe_with_unavailable_listing) as observation:
             self.assertEqual(workspace.observe(plan_inventory=hint), expected)
             self.assertEqual(['plan_inventory' in call.kwargs for call in observation.call_args_list],
                              [True, False])
+        self.assertEqual(diagnostics.getvalue(), 'colvia: full-observation fallback: directory-listing-unavailable\n')
+        diagnostics.close()
+        with patch('sys.stderr', diagnostics), patch('colvia.workspace.observe', side_effect=observe_with_unavailable_listing):
+            self.assertEqual(workspace.observe(plan_inventory=hint), expected)
+
+        with patch('sys.stderr', None), patch('sys.stdout', new_callable=StringIO) as stdout:
+            with patch('colvia.workspace.observe', side_effect=observe_with_unavailable_listing):
+                self.assertEqual(workspace.observe(plan_inventory=hint), expected)
+            self.assertEqual(stdout.getvalue(), '')
+
+        changed = SimpleNamespace(workspace=None)
+        with patch('sys.stderr', new_callable=StringIO) as stderr:
+            self.assertEqual(workspace.observe(plan_inventory=changed), expected)
+            self.assertIn('workspace-reference', stderr.getvalue())
 
         with patch('colvia.workspace.observe', side_effect=RecordError('directory-observation-changed')) as observation:
             with self.assertRaisesRegex(RecordError, 'directory-observation-changed'):

@@ -8,7 +8,7 @@ import stat
 from ..binding import NativeLocation
 from ..codec import RecordError
 from ..storage.windows import WindowsFiles
-from .windows_directory import WindowsStamp
+from .windows_directory import WindowsStamp, report_full_fallback
 
 
 _LIMIT = 32 * 1024 * 1024
@@ -41,9 +41,11 @@ def for_plan_recheck(workspace, observation, scope):
     inventory = snapshot.inventory
     if any(type(stamp) is not WindowsStamp or stamp.volume != snapshot.root.volume
            for stamp in inventory):
+        report_full_fallback("baseline-stamps-unusable")
         return None
     stamps = {stamp.native_path: stamp for stamp in inventory}
     if len(stamps) != len(inventory):
+        report_full_fallback("duplicate-baseline-name")
         return None
     return PlanInventory(snapshot.root, topology_key(observation.topology), workspace,
                          observation.structural.boundaries, observation.policy.digest, stamps,
@@ -88,12 +90,14 @@ def load(store, plan, baseline, workspace, entries, scope):
         raw = files.read(path, _LIMIT)
         digest, separator, contents = raw.partition(b"\n")
         if not separator or digest != sha256(contents).hexdigest().encode("ascii"):
+            report_full_fallback("hint-checksum")
             return None
         value = json.loads(contents)
         if (type(value["version"]) is not int or value["version"] != _VERSION or value["plan"] != plan.sha256 or
                 value["baseline"] != baseline.ref.sha256 or
                 value["topology"]["root"] != baseline.payload["root"] or
                 type(value["policy"]) is not str or len(value["policy"]) != 64):
+            report_full_fallback("hint-identity-or-format")
             return None
         root = NativeLocation(**value["topology"]["root"])
         boundaries = {path:tuple(identity) for path,identity in value["boundaries"].items()}
@@ -104,9 +108,14 @@ def load(store, plan, baseline, workspace, entries, scope):
                     s.volume != root.volume or type(s.file_id) is not str or
                     s.mode not in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK) or
                     not all(type(x) is int and x >= 0 for x in (s.size, s.mtime_ns, s.ctime_ns, s.attributes))):
+                report_full_fallback("hint-stamp-invalid")
                 return None
             stamps[s.native_path] = s
+    except FileNotFoundError:
+        report_full_fallback("hint-missing")
+        return None
     except (OSError, RecordError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        report_full_fallback("hint-unreadable-or-invalid")
         return None
     return PlanInventory(root, value["topology"], workspace, boundaries, value["policy"], stamps,
                          {e["path"]:e for e in entries}, frozenset(scope))
