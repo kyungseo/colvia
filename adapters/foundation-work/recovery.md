@@ -1,3 +1,9 @@
+## Inspect a stopped Work and prepare a report
+
+Open the Work with the installed launcher. Use `--json ordinary view WORK_ID` for an ordinary Work or `--json scoped-git view WORK_ID` for a protected Work or its pseudonym copy. Reuse an interruption result you already have. Show the failure reason from Colvia’s message, the confirmed file or project application status, the current and earlier reviews, and the existing next action. If the result calls for a recovery or comparison view, use that command first. Keep unknown states unknown. Put local masking and restoration details in the local user's view. Do not run a second whole-project comparison to explain an error.
+
+If these checks suggest a Colvia defect, offer `work report-draft WORK_ID --kind ordinary|protected --channel bug|security --language ko|en` with actual choices in place of the alternatives. Use the draft and its destination from the command. Keep titles, Work IDs, paths, file contents, tool output and credentials out of the draft; use a synthetic example for any reproduction. For a suspected vulnerability choose the private security channel. The person reviews and submits the draft. Never post it from the conversation.
+
 ## Access failures
 
 If a command reports `stale-or-bare-worktree`, inspect the repository with

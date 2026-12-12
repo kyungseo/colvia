@@ -1,0 +1,56 @@
+# Colvia 0.7 design and verification
+
+This is the maintainer's integration record for the 0.7 Preview candidate. The starting revision was `4db4f41`. The behavior below describes the integration target and the evidence collected so far. Use the [published support instructions](../../manual/en/reference.md) for user-facing conditions and the [package checks](preview-build-and-release.md) to qualify a specific build.
+
+## From a request to an accepted result
+
+A person should be able to describe the outcome in one sentence. The agent uses project context to propose the first useful scope, identify checks and explain the effect of approval. A plan, a submitted revision, an acceptance and a change to the original folder each have their own evidence.
+
+| Situation | Design choice and reason | What to exercise |
+| --- | --- | --- |
+| Empty or existing folder | Start from the user's goal or the existing brief. Keep the current milestone, completion criteria and first Work in a reachable project plan. Reuse existing rules. | Change a milestone in a later chat. Preserve earlier decisions. Show the affected Work, unchanged approvals, outstanding dependencies and next action. Approve any new file scope before editing the plan. |
+| A project already contains edits | Preview the connection and explain Git requirements before initialization or a first commit. Protect the current index and unrelated content. | Try a fresh folder and a repository with staged and unstaged edits. Cancel, reconnect and inspect the original file and index. |
+| Ordinary Work on macOS | Editing occurs in the selected folder. A stopped operation can leave edits there. Show actual file state and the last available review. | Interrupt before submission, request a correction and reopen the exact submitted version in a new session. Compare it with the current file. |
+| Git-based protected Work on Windows | Isolate editing from the original. Bind the approved paths, dependencies, checks and reviewed content. Recheck the original before applying an accepted change. | Review, request a correction, submit again and accept the selected version. Test conflicting edits, a locked file and recovery after interruption. Check the index and unrelated files before and after. |
+| A dependent Work is waiting | Use the recorded relationship and exact acceptance. A keyword match does not satisfy a prerequisite. | Leave a second prerequisite unresolved. Only the Work whose requirements are met should become ready. |
+| Start, edit or delivery stops | Distinguish this attempt from overall Work status. Show whether the original changed, whether a new review exists and what the user can safely do. | Cover no review, an earlier review, an unknown write outcome and failed recovery. Read the recorded outcome before another effectful action. |
+
+The [planning guide](../../adapters/foundation-work/plan.md) describes long-project continuity through project documents and Work. It does not promise a separate milestone database. See [protected resume checks](../../tests/test_protected_resume_journey.py), [scope tests](../../tests/test_scoped_git_candidate.py) and [interface guidelines](interface-guidelines.md).
+
+## Pseudonymous copies
+
+The product integrates local preparation with a reviewed Work so the author can use evidence from a document without supplying its original to the agent. Keep a visible distinction between a reversible substitution and a permanent mask. An unrecognized value can remain in extracted text. Explain unsupported or unreadable content before sharing.
+
+1. Select the original locally. Check the extraction for each advertised input format, including text and scanned PDF examples. A file extension or a successful import alone cannot establish completeness.
+2. Review repeated values together, expand individual occurrences, edit the choices and inspect the resulting text. Check that a generated pseudonym remains reversible. A changed preview needs a new confirmation. Cancel without transferring any copy.
+3. Give the agent only the authorized copy and approved scope. Verify the denied reads of the original, mapping and restored output on the actual execution path. An unrelated ordinary Work test cannot establish this boundary.
+4. Exercise a large synthetic request, two output documents and at least one revision. Open the submitted revisions before restoration. Select each final result separately, confirm the local restoration and verify that permanent masks remain. Return only the permitted status and identifiers to the agent.
+
+See the [user flow](../../manual/en/pseudonym-copy.md), [review session](../../src/colvia/pseudonym_review_session.py), [restoration](../../src/colvia/pseudonym_review_restore.py) and [later review improvements](pseudonym-review-followup.md). Opening a saved restored result from chat is a [separate candidate](README.md#new-source-candidates).
+
+## Knowledge, updates and recovery
+
+[Local knowledge search](FEAT-20261207-001-local-knowledge-portal.md) connects source passages to decisions and reviewed Work. A browser lookup needs no model call. Asking an agent to open the portal or analyze evidence can consume tokens. A grant to share excerpts is separate from selecting local sources.
+
+Use the [maintenance checklist](../MAINTAINING.md#protected-tool-replacement) to distinguish the installed provider CLI from the bundled runtime. Test a compatible update between Work sessions and a change during execution separately. Verify the actual executable and applicable protection policy at startup. When the agent cannot start, show what to update, which files changed and whether a review is available. The recorded test version identifies that run. Use the platform's admission rules to determine support.
+
+For each platform, exercise a fresh install and an upgrade from the public 0.6.4 release. Interrupt installation and update separately. Check retry, the previous usable installation, connection, open Work and accepted content. Check removal with retained records separately from explicit data deletion. At the first user-facing request of a session, verify update discovery, the decision to install, cancellation and a summary of the activated version. See [agent management guidance](../../adapters/foundation-work/management.md) and [support diagnostics follow-up](support-diagnostics-followup.md).
+
+## What the large-repository measurement covers
+
+On Windows x64, use a synthetic repository with 100,000 tracked files and edit one source file. Record setup, planning, approval, execution, submission, review, acceptance and verification separately. Check that the accepted content reached the original and that unrelated content and the Git index stayed intact. Keep repository preparation time separate.
+
+| Observed path | Interval | One observation |
+| --- | --- | ---: |
+| 0.6.4 ordinary Work | Start of planning to return from acceptance | 6,271.67 s |
+| 0.7 protected Work candidate with Claude Code | Protected session start after approval through verification of application | 288.901 s |
+| Same run including planning and approval | Sum of planning (12.318 s), approval (7.523 s) and the protected interval above | 308.742 s |
+| Initial source copy for the protected trial | Separate preparation step | 130.379 s |
+
+The ordinary path spent 3,312.06 seconds in submission alone. The protected path limits the editable projection and verifies the accepted change against the original. These trials have different timing boundaries. They establish neither typical user latency nor a speed guarantee for other providers, architectures or repository shapes. Recheck affected intervals when the copy, observation, checking or application path changes.
+
+## Evidence and remaining qualification
+
+- Candidate assembly on macOS ARM64, Windows ARM64 and Windows x64 included review, notification and portal regressions. The preceding builds passed seven masking checks and thirty notice and portal checks per archive. The subsequent image-only update changed one manual image and its manifest. This evidence covers the unchanged programs and the tested fixtures.
+- Keep standard-account results separate for Codex and Claude Code on each platform. Verify sign-in, startup, an actual Work, correction, review, acceptance and the effect on the original. Record protected copy qualification separately for each supported combination and format.
+- Retain the signed artifact identity, OS build, agent identity and observed outcome in the release evidence. Reconcile both manuals, installed help and release claims with the observed matrix. An unsigned archive, a simulated response or a model-free launch leaves the relevant live step open.

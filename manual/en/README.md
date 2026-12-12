@@ -4,6 +4,17 @@
 
 This guide covers Colvia Preview. It explains how to approve a work scope in Codex or Claude Code, review and accept a result, and pick up in a new chat.
 
+[Draft requirements from a pseudonym copy](pseudonym-copy.md) · [Find a decision and its sources](knowledge-portal.md) · [Visual tour](portal-tour.md)
+
+<details>
+<summary>What to check if editing a pseudonym copy stops</summary>
+
+![Windows shows the delivered copy, unchanged original project and missing review.](../assets/gallery/work-recovery-windows.png)
+
+In this Korean example, the copy was delivered. The original project is unchanged and there is no new review. Check locally whether a restored file was saved. This Work ended. Resolve the reported cause before starting a new Work. Use the lookup command for your own Work.
+
+</details>
+
 ## If you are new
 
 - To start using Colvia, [install it for your operating-system account and connect a project folder](install.md).

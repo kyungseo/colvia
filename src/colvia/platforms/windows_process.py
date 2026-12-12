@@ -9,9 +9,15 @@ from .process import ProcessResult
 from .windows_job import JobAPI
 
 
-def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,api=None,admit_input=None,started=None,cancelled=None):
+PROTECTED_MXC_PROCESS_SECONDS = 215
+
+
+def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,
+        api=None,admit_input=None,started=None,cancelled=None,observation=None,parent_job=None,protected_mxc=False):
     require(type(input_bytes) is bytes and len(input_bytes)<=4*1024*1024,'process-input-limit')
-    require(type(seconds) in (int,float) and 0<seconds<=60 and type(output_limit) is int and 0<output_limit<=128*1024*1024,'invalid-process-budget')
+    require(type(protected_mxc) is bool,'invalid-process-budget')
+    limit = PROTECTED_MXC_PROCESS_SECONDS if protected_mxc else 60
+    require(type(seconds) in (int,float) and 0<seconds<=limit and type(output_limit) is int and 0<output_limit<=128*1024*1024,'invalid-process-budget')
     a=api or JobAPI();child=None;owned=set();threads=[];errors=[];lock=threading.Lock();changed=threading.Event()
     output=[bytearray(),bytearray()];count=[0];closed=False;deadline=time.monotonic()+seconds
     def report(error):
@@ -43,7 +49,12 @@ def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,api=
         stdin=a.pipe();owned.update(stdin)
         stdout=a.pipe();owned.update(stdout)
         stderr=a.pipe();owned.update(stderr)
-        child=a.start(args,str(cwd),env,(stdin[0],stdout[1],stderr[1]))
+        streams=(stdin[0],stdout[1],stderr[1])
+        attached = {} if observation is None else {'before_resume':observation.attach}
+        if parent_job is not None:
+            require(observation is not None,'windows-child-observer-required')
+            attached['parent_job']=parent_job
+        child=a.start(args,str(cwd),env,streams,**attached)
         if started is not None:started(child.pid)
         for h in (stdin[0],stdout[1],stderr[1]):a.close(h);owned.remove(h)
         worker(reader,stdout[0],0);worker(reader,stderr[0],1)
@@ -61,6 +72,8 @@ def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,api=
                     transcript=bytes(output[0])
                 if admit_input(child,transcript):
                     worker(writer,stdin[1]);pending_input=False
+            if observation is not None:
+                observation.poll()
             if child.exited() and child.active()==0 and all(not t.is_alive() for t in threads):
                 with lock:
                     if errors:raise errors[0]

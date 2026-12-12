@@ -18,9 +18,11 @@ class ManagedFiles:
         for name,root in self.locations.items():
             _token(name);require(Path(root).is_absolute(),'detach-absolute-root-required')
             self.effects(root,self.authority)
-    def _port(self,root):
+    def _port(self,root,**options):
         require(root in self.locations,'detach-root-unavailable')
-        return self.effects(self.locations[root],self.authority)
+        return self.effects(self.locations[root],self.authority,**options)
+    def _step_port(self,step):
+        return self._port(step['root'])
     @contextmanager
     def exclusion(self):
         require(not self.locked,'detach-lock-reentry')
@@ -62,10 +64,10 @@ class ManagedFiles:
             steps.append(dict(role=planned['role'],root=planned['root'],path=planned['path'],native=m))
         return dict(operation=operation,steps=steps)
     def state(self,manifest,index):
-        require(self.locked,'detach-lock-required');step=manifest['steps'][index];port=self._port(step['root'])
+        require(self.locked,'detach-lock-required');step=manifest['steps'][index];port=self._step_port(step)
         with port.exclusion(create=False):return port.state(step['native'],0)
     def apply(self,manifest,index,*,before_effect,event):
-        require(self.locked,'detach-lock-required');step=manifest['steps'][index];port=self._port(step['root'])
+        require(self.locked,'detach-lock-required');step=manifest['steps'][index];port=self._step_port(step)
         with port.exclusion(create=False):port.apply_one(step['native'],0,before_effect=before_effect,event=event)
 
 

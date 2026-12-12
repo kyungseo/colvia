@@ -2,15 +2,31 @@
 import ctypes as C
 import sys
 
+from ..codec import require
 
-def native_x64():
+
+def require_windows_protection_build():
+    require(sys.platform == 'win32' and sys.getwindowsversion().build >= 26300,
+            'scoped-git-windows-build-unqualified')
+
+
+def native_windows_architecture():
     if sys.platform != 'win32':
-        return False
-    api = C.WinDLL('kernel32', use_last_error=True)
+        return None
+    try:
+        api = C.WinDLL('kernel32', use_last_error=True)
+        query = api.IsWow64Process2
+    except (AttributeError, OSError):
+        return None
     api.GetCurrentProcess.argtypes = []
     api.GetCurrentProcess.restype = C.c_void_p
-    api.IsWow64Process2.argtypes = [C.c_void_p, C.POINTER(C.c_ushort), C.POINTER(C.c_ushort)]
-    api.IsWow64Process2.restype = C.c_int
+    query.argtypes = [C.c_void_p, C.POINTER(C.c_ushort), C.POINTER(C.c_ushort)]
+    query.restype = C.c_int
     process, machine = C.c_ushort(), C.c_ushort()
-    return bool(api.IsWow64Process2(api.GetCurrentProcess(), C.byref(process), C.byref(machine))
-                and process.value == 0 and machine.value == 0x8664)
+    if not query(api.GetCurrentProcess(), C.byref(process), C.byref(machine)) or process.value != 0:
+        return None
+    return {0x8664: 'x64', 0xAA64: 'arm64'}.get(machine.value)
+
+
+def native_x64():
+    return native_windows_architecture() == 'x64'

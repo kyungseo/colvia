@@ -21,6 +21,133 @@ class NativeEntryTests(unittest.TestCase):
         self.preview=self.updater.prepare(operation='update',target='release.zip');self.before=self.manager.selection()[0]
     def apply(self,**kwargs):return self.updater.apply(operation='update',receipt=self.preview['receipt'],**kwargs)
     def resume(self,**kwargs):return self.updater.resume(operation='update',receipt=self.preview['receipt'],**kwargs)
+    def test_064_project_opens_the_new_session_guide_and_existing_work_after_update(self):
+        from contextlib import closing, redirect_stdout
+        from io import StringIO
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+        from colvia.cli import main
+        from colvia.codec import canonical_bytes
+        from colvia.updates.completion import HIGHLIGHTS_PATH, package_highlights
+        from colvia.updates.release import inspect_release
+        from colvia.managed_entry import ManagedEntry
+        from colvia.project_setup import LEGACY_BLOCK, ProjectSetup
+        from colvia.storage.sqlite import runtime_capabilities
+        from colvia.work import WorkService
+
+        def bundled_release(version, sequence):
+            capabilities = sorted(set(runtime_capabilities()) | {'foundation-v1'})
+            self.manifest.update(release=version, sequence=sequence, read_capabilities=capabilities,
+                                 write_capabilities=capabilities)
+            self.manifest['inventory'] = [
+                dict(path=path, kind='regular', mode='100755' if path.startswith('bin/') else '100644',
+                     size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                for path, data in sorted(self.content.items()) if path != 'manifest.json'
+            ]
+            archive, target = self.archive()
+            target['custom']['colvia'].update(release=version, sequence=sequence)
+            return DownloadDouble(archive, target)
+
+        def entry():
+            selected = self.manager.selection()[1]['selected']
+            runtime = (str(self.manager.root/'slots'/selected['slot']/'bin/python'), '3.14.7', '3.54.0')
+            with patch('colvia.managed_entry.process_runtime', return_value=runtime):
+                return ManagedEntry(self.home.root, pointer=selected)
+
+        self.trust=bundled_release('0.6.4',12)
+        self.install()
+        project=self.base/'project'
+        project.mkdir()
+        setup=ProjectSetup(self.home)
+        with patch('colvia.project_setup.BLOCK',LEGACY_BLOCK):
+            preview=setup.preview(project)
+            setup.start(operation='connect',plan=preview['plan'],receipt=preview['receipt'],statement='Connect')
+            for _ in range(4):
+                connected=setup.resume('connect')
+        self.assertEqual('connected',connected['state'])
+        old_instruction_bytes=(project/'AGENTS.md').read_bytes()
+        old_locator=(project/'.colvia-link.json').read_bytes()
+        _,store,workspace=entry().workspace(project,readonly=False)
+        with closing(store):
+            work=WorkService(store,workspace)
+            planned=work.plan(operation='p',work='fixture',title='Synthetic question',goal='Check later',
+                              scope=['notes.md'],checks=['Review notes'])
+            work.approve(operation='a',work='fixture',receipt=planned['receipt'],statement='Approved')
+            work.start(operation='s',work='fixture')
+
+        self.content['adapters/colvia-work/SKILL.md']=(Path(__file__).resolve().parents[1]/
+                                                       'adapters/foundation-work/SKILL.md').read_bytes()
+        notes = package_highlights('0.7.0', 'macos', 'arm64')
+        self.content[HIGHLIGHTS_PATH] = canonical_bytes(notes)
+        self.content['adapters/colvia-work/management.md'] = (Path(__file__).resolve().parents[1] /
+                                                               'adapters/foundation-work/management.md').read_bytes()
+        self.trust=bundled_release('0.7.0',13)
+        service=ReleaseUpdate(self.home,self.trust,channel='preview')
+        plan=service.prepare(operation='existing-update',target='release.zip')
+        self.assertNotIn('completion', inspect_release(self.home, 'existing-update'))
+        def interrupt(phase):
+            if phase == 'backed-up':
+                raise RuntimeError('synthetic interruption before activation')
+
+        with self.assertRaisesRegex(RuntimeError,'synthetic interruption before activation'):
+            service.apply(operation='existing-update',receipt=plan['receipt'],checkpoint=interrupt)
+        self.assertEqual('updated',service.resume(operation='existing-update',receipt=plan['receipt'])['state'])
+        _,store,workspace=entry().workspace(project,readonly=False)
+        with closing(store):
+            followup=WorkService(store,workspace).plan(operation='later-plan',work='next-work',
+                title='New ordinary Work',goal='Continue after the update',scope=['next.md'],checks=['Review'])
+            self.assertTrue(followup['receipt'])
+        activations = inspect_release(self.home,'existing-update')['activations']
+        self.assertEqual([row['state'] for row in activations],['followup-required','completed'])
+        selected = self.manager.selection()[0]
+        backups = sorted((self.home.root/'backups').iterdir())
+        self.assertEqual('updated',service.resume(operation='existing-update',receipt=plan['receipt'])['state'])
+        self.assertEqual(selected,self.manager.selection()[0])
+        self.assertEqual(backups,sorted((self.home.root/'backups').iterdir()))
+        self.assertEqual(old_instruction_bytes,(project/'AGENTS.md').read_bytes())
+        self.assertEqual(old_instruction_bytes,(project/'CLAUDE.md').read_bytes())
+        self.assertEqual(old_locator,(project/'.colvia-link.json').read_bytes())
+        self.assertEqual('first',self.manager.selection()[1]['recovery']['slot'])
+        for _agent in ('Codex','Claude'):
+            renewed=entry()
+            self.assertIn('manage update-check',renewed.guide())
+            self.assertIn('guide management', renewed.guide())
+            self.assertIn('manage update --expected VALUE --operation OPERATION', renewed.guide('management'))
+            stdout=StringIO()
+            with redirect_stdout(stdout):
+                status=main(['--root',str(project),'--json','ordinary','view','fixture'],entry=renewed)
+            self.assertEqual(0,status)
+            self.assertEqual('active',json.loads(stdout.getvalue())['state'])
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                status = main(['--root', str(project), '--json', 'manage', 'update-status', 'existing-update'],
+                              entry=renewed)
+            self.assertEqual(0, status)
+            completion = json.loads(stdout.getvalue())['completion']
+            self.assertEqual({'release': '0.6.4', 'sequence': 12}, completion['previous'])
+            self.assertEqual({'release': '0.7.0', 'sequence': 13}, completion['installed'])
+            self.assertEqual(notes['highlights'], completion['highlights'])
+            self.assertIn('knowledge open', completion['highlights']['en'][-1])
+            self.assertEqual('https://github.com/colvia/downloads/releases/tag/v0.7.0',
+                             completion['release_notes_url'])
+
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            status = main(['--root', str(project), 'manage', 'update-status', 'existing-update'], entry=entry())
+        self.assertEqual(0, status)
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual('0.6.4 → 0.7.0 업데이트 완료', lines[0])
+        self.assertEqual(['• ' + line for line in notes['highlights']['ko']], lines[1:-1])
+        self.assertTrue(lines[-1].endswith(completion['release_notes_url']))
+
+        notes_file = self.manager.root / 'slots' / 'existing-update' / HIGHLIGHTS_PATH
+        notes_file.write_bytes(canonical_bytes(package_highlights('0.7.0', 'windows', 'x64')))
+        completed = inspect_release(self.home, 'existing-update')
+        self.assertEqual('updated', completed['state'])
+        self.assertEqual(completion['installed'], completed['completion']['installed'])
+        self.assertEqual({}, completed['completion']['highlights'])
+
     def test_unpublished_preparation_area_is_preserved_and_fresh_attempt_can_complete(self):
         self.update_fixture();orphan=self.home.root/'operations/update-entry';orphan.mkdir(mode=0o700)
         (orphan/'partial').write_bytes(b'interrupted staging')
@@ -33,6 +160,19 @@ class NativeEntryTests(unittest.TestCase):
         before=inspect_release(self.home,'update');self.assertEqual(self.preview['receipt'],before['receipt'])
         self.assertEqual('prepared',before['state']);self.apply()
         after=inspect_release(self.home,'update');self.assertEqual('updated',after['state']);self.assertEqual(1,len(after['activations']))
+    def test_unconfirmed_activation_with_changed_records_still_requires_followup(self):
+        from unittest.mock import patch
+        from colvia.updates.release import inspect_release
+
+        self.update_fixture()
+        def stop(phase):
+            if phase=='activated':
+                raise RuntimeError('activation interrupted')
+        with self.assertRaisesRegex(RuntimeError,'activation interrupted'):
+            self.apply(checkpoint=stop)
+        with patch.object(self.home,'requirements',return_value=(set(),set(),[{'project':'later'}])):
+            with self.assertRaisesRegex(RecordError,'manager-update-followup-required'):
+                inspect_release(self.home,'update')
     def test_both_aliases_updated_originals_retained_no_other_files(self):
         self.update_fixture();self.apply()
         for n in ('colvia','colvia-manage'):self.assertEqual(self.content['bin/colvia'],(self.home.root/'bin'/n).read_bytes())

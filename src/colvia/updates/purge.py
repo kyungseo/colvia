@@ -11,7 +11,7 @@ from ..managed_entry import configured_git
 from ..platforms.owned_install_files import present
 from ..project_setup import ProjectSetup
 from ..storage.sqlite import _token
-from .purge_inventory import check_tree, fingerprint, inventory
+from .purge_inventory import DEDICATED_PROVIDER_HOMES, PROTECTED_TOOL_CACHE, check_tree, fingerprint, inventory
 from .purge_progress import pending_path, publish, read_record
 from .purge_projects import detach_approved, project_list
 from .uninstall import MARKER, OTHER_PENDING, Uninstall, _recorder
@@ -111,12 +111,23 @@ class CompleteRemoval:
         previous_preparations = sorted(str(p) for p in self.root.parent.iterdir()
                                        if p.name.startswith('Colvia-bootstrap-') and p != current_preparation)
         require(len(canonical_bytes(plan)) <= MAX_PLAN, 'purge-inventory-limit')
-        ready = all(p['state'] != 'unavailable' for p in plan['projects'])
-        groups = {'project_databases': 0, 'backups': 0, 'runtime_files': 0, 'other_account_files': 0}
+        blocked = any(p.get('pending_work') for p in plan['projects'])
+        ready = not blocked and all(p['state'] != 'unavailable' for p in plan['projects'])
+        state = 'purge-preview' if ready else 'purge-active-work' if blocked else 'purge-unavailable-folders'
+        groups = {'project_databases': 0, 'backups': 0, 'runtime_files': 0, 'protected_tool_files': 0,
+                  'dedicated_login_files': 0, 'other_account_files': 0}
+        public_items = []
         for path, item in plan['nodes'].items():
+            top = path.split('/',1)[0]
+            if top not in DEDICATED_PROVIDER_HOMES or path == top:
+                public_items.append(path)
             if item['kind'] == 'directory':
                 continue
-            if path.startswith('authorities/') and path.endswith('/state.sqlite3'):
+            if top in DEDICATED_PROVIDER_HOMES:
+                group = 'dedicated_login_files'
+            elif top == PROTECTED_TOOL_CACHE:
+                group = 'protected_tool_files'
+            elif path.startswith('authorities/') and path.endswith('/state.sqlite3'):
                 group = 'project_databases'
             elif path.startswith('backups/'):
                 group = 'backups'
@@ -125,9 +136,14 @@ class CompleteRemoval:
             else:
                 group = 'other_account_files'
             groups[group] += 1
-        return dict(state='purge-preview' if ready else 'purge-unavailable-folders',
-                    operation=self.operation, projects=plan['projects'], account_file_counts=groups, retained_preparation_paths=previous_preparations, permanent_account_items=sorted(plan['nodes']),
-                    receipt=digest(plan) if ready else None)
+        result = dict(state=state, operation=self.operation, projects=plan['projects'], account_file_counts=groups,
+                      retained_preparation_paths=previous_preparations, permanent_account_items=sorted(public_items),
+                      receipt=digest(plan) if ready else None)
+        if blocked:
+            from ..presentation import failure
+
+            result.update(reason='uninstall-active-work', message=failure('uninstall-active-work'))
+        return result
 
     def apply(self, receipt, *, resume=False, exclude=False, checkpoint=lambda _: None):
         require(type(receipt) is str and re.fullmatch('[a-f0-9]{64}', receipt), 'purge-receipt-invalid')
@@ -190,6 +206,7 @@ class CompleteRemoval:
             if resume and digest(plan) != receipt and all(p['state'] != 'excluded' for p in plan['projects']):
                 plan['exclude_unavailable'] = False
             raw = canonical_bytes(plan)
+            require(not any(p.get('pending_work') for p in plan['projects']), 'uninstall-active-work')
             require(digest(plan) == receipt and all(p['state'] != 'unavailable' for p in plan['projects']),
                     'purge-review-changed')
             require(len(raw) <= MAX_PLAN, 'purge-inventory-limit')

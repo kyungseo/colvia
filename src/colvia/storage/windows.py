@@ -11,30 +11,31 @@ import ntpath,os,re,sys,time,uuid
 from ..codec import RecordError,require
 
 
-_INVALID_COMPONENT_CHARACTERS = re.compile(r'[\x00-\x1f:<>"|?*]')
-_DOS_DEVICE_STEMS = frozenset({
-    'CON', 'PRN', 'AUX', 'NUL',
-    *(f'COM{i}' for i in range(1, 10)),
-    *(f'LPT{i}' for i in range(1, 10)),
-})
-
-
 def local_path(value):
     return _admitted_path(os.fspath(value))
 
 
+LOCAL_PATH_LIMIT = 247
+
+
 def _admitted_path(s):
+    return _path_spelling(s, limit=LOCAL_PATH_LIMIT)
+
+
+def _path_spelling(s, *, limit=None):
     p=PureWindowsPath(s)
     require(type(s) is str and len(p.drive)==2 and p.drive[1]==':' and p.root and
-            not s.startswith(('\\\\','//')) and len(s.encode('utf-16-le'))//2<248,'windows-local-path-required')
+            not s.startswith(('\\\\','//')) and (limit is None or len(s.encode('utf-16-le'))//2 <= limit),'windows-local-path-required')
     for part in p.parts[1:]:
         require(part not in ('.','..') and
-                not part.endswith((' ','.')) and not _INVALID_COMPONENT_CHARACTERS.search(part) and
-                part.split('.')[0].upper() not in
-                _DOS_DEVICE_STEMS,'windows-path-alias')
+                not ntpath.isreserved(part),'windows-path-alias')
     # PureWindowsPath normalizes dot/duplicate separators, so reject those in input.
     require(str(p)==s.replace('/','\\'),'windows-path-noncanonical')
     return str(p)
+
+
+def prepared_path(path, token):
+    return path.with_name(path.name+'.prepared-'+token)
 
 
 class _PathSpellings:
@@ -153,9 +154,12 @@ class API:
         require(allowed&0x1f01ff==0x1f01ff,permission_error)
 
     @contextmanager
-    def opened(self,path,*,access=0x20080,share=3,disposition=3,security=None,path_spelling=None):
+    def opened(self,path,*,access=0x20080,share=3,disposition=3,security=None,path_spelling=None,extended=False):
         spell = local_path if path_spelling is None else path_spelling
-        h=self.CreateFileW(spell(path),access,share,security,disposition,0x02200000,None)
+        name = spell(path)
+        if extended:
+            name = rf'\\?\{name}'
+        h=self.CreateFileW(name,access,share,security,disposition,0x02200000,None)
         if h==self.invalid:raise C.WinError(C.get_last_error())
         try:yield h
         finally:self.close(h)
@@ -178,7 +182,7 @@ class API:
             observed_attributes.append(int(b.attributes))
         return dict(identity=(int(id_.volume),bytes(id_.identifier).hex(),int(b.creation)),directory=bool(s.directory),
                     links=int(s.links),size=int(s.size),write=int(b.write),change=int(b.change),symlink=reparse)
-    def check_final_path(self,h,path,*,path_spelling=None):
+    def check_final_path(self,h,path,*,path_spelling=None,exact=False):
         spell = local_path if path_spelling is None else path_spelling
         # Admitted DOS paths are under 248 UTF-16 units. Allow the final-path
         # prefix and terminator without clearing the maximum buffer every time.
@@ -187,18 +191,21 @@ class API:
         if n>=len(name):
             name=C.create_unicode_buffer(32768)
             n=self.GetFinalPathNameByHandleW(h,name,len(name),0)
-        require(0<n<len(name) and name.value.startswith('\\\\?\\') and
-                name.value[4:].casefold()==spell(path).casefold(),'windows-final-path-mismatch')
+        require(0<n<len(name) and name.value.startswith('\\\\?\\'),'windows-final-path-mismatch')
+        actual,expected=name.value[4:],spell(path)
+        matched=(actual[:2].upper()==expected[:2].upper() and actual[2:]==expected[2:]) if exact else actual.casefold()==expected.casefold()
+        require(matched,'windows-final-path-mismatch')
 
     @contextmanager
-    def ancestors(self,path,*,spellings=None):
+    def ancestors(self,path,*,spellings=None,extended=False):
         spell = local_path if spellings is None else spellings
         path=PureWindowsPath(spell(path))
         options = {} if spellings is None else {'path_spelling': spellings}
         with ExitStack() as stack:
             for parent in reversed(path.parents):
                 name = str(parent)
-                handle = stack.enter_context(self.opened(name, **options))
+                opening = dict(options, extended=True) if extended else options
+                handle = stack.enter_context(self.opened(name, **opening))
                 info = self.state(handle, name, **options)
                 require(info['directory'],'windows-parent-not-directory')
             yield
@@ -324,8 +331,19 @@ class WindowsFiles:
         except FileNotFoundError:return False
         return True
     def create(self,path,raw,*,executable=False):
+        path = Path(path)
+        self._publish_new(path, prepared_path(path, uuid.uuid4().hex), raw)
+
+    def create_private_output(self,path,raw):
+        # Private Work output can use a short independently named sibling.
+        # The final path still passes the same local path and ACL checks.
+        path = Path(path)
+        temporary = path.with_name('.prepared-' + uuid.uuid4().hex)
+        local_path(path)
+        self._publish_new(path, temporary, raw)
+
+    def _publish_new(self,path,temporary,raw):
         a=self.api
-        temporary=Path(path).with_name(Path(path).name+'.prepared-'+uuid.uuid4().hex)
         self._write_new(temporary,raw)
         with a.ancestors(path):
             # No replacement and no cross-volume copy. Partial bytes never take
@@ -344,7 +362,7 @@ class WindowsFiles:
         self.api.ok(self.api.FlushFileBuffers(msvcrt.get_osfhandle(fd)))
     def replace(self,path,raw,expected,*,limit=16384):
         a=self.api;require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
-        temporary=Path(path).with_name(Path(path).name+'.prepared-'+uuid.uuid4().hex);self.create(temporary,raw)
+        temporary=prepared_path(Path(path),uuid.uuid4().hex);self.create(temporary,raw)
         with a.ancestors(path):
             require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
             a.ok(a.MoveFileExW(local_path(temporary),local_path(path),9)) # REPLACE_EXISTING | WRITE_THROUGH, no copy

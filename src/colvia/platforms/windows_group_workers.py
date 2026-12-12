@@ -1,21 +1,13 @@
 """Native external CLI admission and provider-specific direct-edit proof."""
 from contextlib import ExitStack, contextmanager
-from hashlib import file_digest
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import threading
 import time
 
 from ..codec import RecordError, require
-
-
-PINNED = {
-    'claude': ('2.1.330', 'fa797c1bc7d4a3511da42622bae53a2b7f1276ae328c668f2bfef44635301caa'),
-    'codex': ('0.172.0', '3f42b12274b353ecb3ec555e6c8d0a43f6c6cb29c3a546179bc12dee4855deb6'),
-}
 
 
 def native_required():
@@ -24,25 +16,47 @@ def native_required():
     require(native_x64(),'group-worker-platform-unavailable')
 
 
-def identity(provider, executable):
-    version,expected=PINNED[provider]
-    p=Path(executable).resolve(strict=True)
-    require(p.is_file() and p.suffix.casefold()=='.exe' and p.stat().st_nlink==1,
-            'group-worker-executable-unqualified')
-    with p.open('rb') as stream:
-        require(file_digest(stream,'sha256').hexdigest()==expected,'group-worker-executable-unqualified')
-    return dict(path=str(p),version=version,sha256=expected)
+@contextmanager
+def _hold_claude_identity(tools, path):
+    from .windows_scoped_git import opened_tool, _NATIVE_MACHINE
+
+    with opened_tool(path,'agent',files=tools.files,expected_machine=_NATIVE_MACHINE['x64']) as observed:
+        version = tools.live_claude_version(observed).removesuffix(' (Claude Code)')
+        yield dict(path=observed['path'],version=version,sha256=observed['sha256']), observed['identity']
 
 
-def paths_for(assignments, requested):
+@contextmanager
+def open_workers(entry, providers, requested=None):
     native_required()
-    require(set(requested)<=set(assignments.values()),'group-worker-executable-set-invalid')
-    results={}
-    for provider in sorted(set(assignments.values())):
-        executable=requested.get(provider) or shutil.which(provider+'.exe')
-        require(executable is not None,'group-worker-cli-unavailable')
-        results[provider]=identity(provider,executable)
-    return results
+    requested = {} if requested is None else requested
+    require(set(requested)<=providers,'group-worker-executable-set-invalid')
+    paths = {}
+    claude = claude_stamp = codex_search = None
+    with ExitStack() as held:
+        if 'claude' in providers:
+            from ..protected_tools import ProtectedTools
+
+            claude = ProtectedTools(entry,'claude-code',False)
+            executable = requested.get('claude') or claude.find_live_claude()
+            require(executable is not None,'group-worker-cli-unavailable')
+            try:
+                with _hold_claude_identity(claude,executable) as (identity,stamp):
+                    paths['claude'], claude_stamp = identity, stamp
+            except (OSError, RecordError) as error:
+                raise RecordError('group-worker-executable-unqualified') from error
+        if 'codex' in providers:
+            from ..managed_scoped_git import qualified_profile
+            from ..protected_tools import ProtectedTools
+
+            qualified_profile(('windows', 'x64', 'codex'))
+            tools = ProtectedTools(entry, 'codex', False)
+            paths['codex'], codex_search = held.enter_context(
+                tools.hold_installed_codex(requested=requested.get('codex')))
+        workers = _NativeWorkers(paths, entry.home.files, claude, claude_stamp, codex_search)
+        try:
+            yield workers
+        finally:
+            workers.cancelled.set()
 
 
 def env_for_worker():
@@ -73,13 +87,23 @@ def claude_managed_absent(env):
 def examine(provider, cli, scratch, env, cancelled):
     from .windows_process import run
     if provider=='claude':
-        claude_managed_absent(env)
-        proof=run([str(cli),'auth','status'],cwd=scratch,env=env,seconds=20,output_limit=65536,
-                  cancelled=cancelled.is_set)
-        require(proof.code==0,'group-worker-subscription-unavailable')
-        auth=json.loads(proof.stdout)
-        require(tuple(auth.get(k) for k in ('loggedIn','authMethod','apiProvider','subscriptionType'))
-                ==(True,'claude.ai','firstParty','pro'),'group-worker-subscription-unavailable')
+        from .windows_claude_worker import ClaudeWorkerFailure, LOGIN_REQUIRED
+
+        try:
+            claude_managed_absent(env)
+            proof=run([str(cli),'auth','status'],cwd=scratch,env=env,seconds=20,output_limit=65536,
+                      cancelled=cancelled.is_set)
+            auth=json.loads(proof.stdout)
+            require(type(auth) is dict,'group-worker-subscription-unavailable')
+            if (proof.code==1 and auth.get('loggedIn') is False and auth.get('apiProvider')=='firstParty'
+                    and auth.get('authMethod')=='none'):
+                raise RecordError(LOGIN_REQUIRED)
+            require(proof.code==0 and auth.get('loggedIn') is True and
+                    (auth.get('authMethod'),auth.get('apiProvider')) == ('claude.ai','firstParty')
+                    and auth.get('subscriptionType') in ('pro','max'),'group-worker-subscription-unavailable')
+        except (OSError, ValueError, RecursionError) as error:
+            code = getattr(error,'code','group-worker-subscription-unavailable')
+            raise ClaudeWorkerFailure(code,'executable-check','login-check','not-started') from error
     else:
         proof=run([str(cli),'login','status'],cwd=scratch,env=env,seconds=20,output_limit=65536,
                   cancelled=cancelled.is_set)
@@ -113,12 +137,13 @@ def verify_codex_project_config(root, account_home):
 
 @contextmanager
 def managed_instruction(root, approved, *, observer=None):
-    from ..project_setup import BLOCK
+    from ..project_setup import BLOCK, LEGACY_BLOCK
     from .project_launcher import project_block
     from .windows_observation import Observer
 
     path = root / 'AGENTS.md'
-    expected = project_block(BLOCK, 'windows')
+    # Connected projects retain the exact guide written at connection.
+    expected = (project_block(LEGACY_BLOCK, 'windows'), project_block(BLOCK, 'windows'))
     code = 'group-worker-managed-instruction-unverified'
     observer = observer or Observer()
     with ExitStack() as guard:
@@ -127,15 +152,16 @@ def managed_instruction(root, approved, *, observer=None):
         except FileNotFoundError as exc:
             raise RecordError(code) from exc
         require(not info['directory'] and not info['symlink'] and info['links'] == 1
-                and info['size'] == len(expected), code)
+                and info['size'] in {len(block) for block in expected}, code)
         resolved = path.resolve(strict=True)
         require(str(resolved) == str(path) and resolved.name == 'AGENTS.md', code)
         require(not any(path.samefile(file) for file in approved), code)
         with observer.files._stream_handle(handle) as stream:
             stream.seek(0)
-            require(stream.read(len(expected) + 1) == expected, code)
+            raw = stream.read(info['size'] + 1)
+            require(raw in expected, code)
         location = observer.location(root)
-        yield path, expected
+        yield path, raw
         require(observer.location(root) == location, code)
 
 
@@ -301,15 +327,19 @@ def _codex_transport_failure(exc, starts):
                                         starts=min(starts, _CODEX_COUNT_LIMIT), controller_stop=stop))
 
 
-class NativeWorkers:
-    def __init__(self, executables):
+class _NativeWorkers:
+    def __init__(self, executables, files, claude, claude_stamp, codex_search):
         self.executables=executables
+        self.files=files
+        self.claude=claude
+        self.claude_stamp=claude_stamp
+        self.codex_search = codex_search
         self.cancelled=threading.Event()
 
     def __call__(self, item, session, area):
         provider=item['provider']
         want=self.executables[provider]
-        require(identity(provider,want['path'])==want,'group-worker-executable-changed')
+        require(not self.cancelled.is_set(),'process-cancelled')
         cli=Path(want['path']); root=Path(item['source_path'])
         approved=verified_scoped_paths(root,item['scope'])
         env=env_for_worker()
@@ -320,15 +350,27 @@ class NativeWorkers:
         if provider == 'codex':
             verify_codex_project_config(root, Path(env['USERPROFILE']))
         deadline = time.monotonic() + 160  # Preserve the previous Codex auth + probes + edit budget.
-        examine(provider, cli, scratch, env, self.cancelled)
         prompt=('Carry out this approved Work goal: '+item['goal']+'\n'
                 'Edit the listed files directly. Use the paths exactly as shown. Do not edit any other files.\n'
                 +'\n'.join(str(p) for p in approved))
         require(len(prompt.encode())<=16*1024,'group-worker-input-limit')
         if provider=='claude':
-            from .windows_claude_worker import run
-            return run(cli,root,approved,session,env,prompt,cancelled=self.cancelled,seconds=90)
-        with managed_instruction(root, approved) as (instruction, expected):
+            from .windows_claude_worker import ClaudeWorkerFailure, run
+            with ExitStack() as held:
+                try:
+                    identity = held.enter_context(_hold_claude_identity(self.claude,cli))
+                    require(identity==(want,self.claude_stamp),'group-worker-executable-changed')
+                except (OSError, RecordError) as error:
+                    raise ClaudeWorkerFailure('group-worker-executable-changed',None,
+                                              'executable-check','not-started') from error
+                examine(provider, cli, scratch, env, self.cancelled)
+                return run(cli,root,approved,session,env,prompt,cancelled=self.cancelled,seconds=90)
+        examine(provider, cli, scratch, env, self.cancelled)
+        from .windows_codex_native_inputs import hold_package_search_path
+
+        require(self.codex_search is not None, 'group-worker-codex-sandbox-unavailable')
+        with (hold_package_search_path(self.files, cli.parent.parent/'codex-path', search_member=self.codex_search),
+              managed_instruction(root,approved) as (instruction,expected)):
             return self._codex(cli, root, approved, scratch, env, prompt, instruction, expected, deadline)
 
     def _codex(self, cli, root, approved, scratch, env, prompt, instruction, expected, deadline):

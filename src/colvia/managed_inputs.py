@@ -37,7 +37,7 @@ def windows_security(api, handle, *, retained_original, raw=False):
         api.LocalFree(sd)
 
 
-def metadata(path, port, *, retained_original=False):
+def metadata(path, port, *, retained_original=False, creation_mode=False):
     if sys.platform == 'win32':
         import ctypes as C
         from ctypes import wintypes as W
@@ -49,8 +49,13 @@ def metadata(path, port, *, retained_original=False):
         attrs = windows_stream_attributes(path)
         return {'security':security,'attributes':attrs}
     st=path.lstat()
-    require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not st.st_flags and
-            st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o644,'managed-file-metadata')
+    mode=stat.S_IMODE(st.st_mode)
+    if creation_mode:
+        require(mode & ~0o666==0,'managed-file-metadata')
+    else:
+        require(mode==0o644,'managed-file-metadata')
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not st.st_flags and st.st_uid==os.getuid(),
+            'managed-file-metadata')
     def output(*argv):
         r=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,timeout=10,env={'LC_ALL':'C'})
         require(r.returncode==0,'managed-file-metadata')
@@ -59,7 +64,7 @@ def metadata(path, port, *, retained_original=False):
     attrs=output('/usr/bin/xattr',str(path)).splitlines()
     require(set(attrs)<={b'com.apple.provenance'},'managed-xattr-unsupported')
     value=output('/usr/bin/xattr','-px','com.apple.provenance',str(path)).strip().decode('ascii') if attrs else None
-    return {'uid':st.st_uid,'gid':st.st_gid,'mode':stat.S_IMODE(st.st_mode),'provenance':value}
+    return {'uid':st.st_uid,'gid':st.st_gid,'mode':mode,'provenance':value}
 
 
 def windows_stream_attributes(path):
@@ -119,11 +124,12 @@ def git_context(workspace, target, dependency):
     return digest(canonical_bytes({'files':git_files,'head':head,'policy':policy.digest}))
 
 
-def read_input(port,name, *, retained_original=False):
-    entry,native=port.inspect_target(name,{})
+def read_input(port,name, *, retained_original=False, ancestors=None):
+    ancestors = {} if ancestors is None else ancestors
+    entry,native=port.inspect_target(name,ancestors)
     require(entry is not None and entry['mode']=='100644' and entry['size']<=4*1024*1024,'managed-regular-input-required')
     meta=metadata(port.root/name,port,retained_original=retained_original)
     raw=read_file(port.root/name,4*1024*1024)
-    require(digest(raw)==entry['sha256'] and port.inspect_target(name,{})==(entry,native),'managed-input-changed')
+    require(digest(raw)==entry['sha256'] and port.inspect_target(name,ancestors)==(entry,native),'managed-input-changed')
     return {'entry':entry,'native':native,'metadata':meta},raw
 

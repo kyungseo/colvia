@@ -11,6 +11,41 @@ from test_foundation_managed_entry import ManagedEntryTests
 from test_foundation_work import WorkFixture
 from test_foundation_delivery import DeliveryTests
 
+class NoticePresentationTests(unittest.TestCase):
+    def test_execution_status_and_unknown_document_effect_do_not_imply_a_review(self):
+        from colvia.notice_routes import notice_presentation, notice_text
+
+        original = {'kind':'executed','status':'interrupted','document_write_effect':'unknown',
+                    'work_submitted':False}
+        first = notice_presentation(original)
+        full = notice_presentation(original,{'state':'active','revision':2,'title':'Synthetic task'},connected=True)
+        for view in (first,full):
+            self.assertEqual(view['tone'],'attention')
+            self.assertIn('실행 중단',view['status'])
+            self.assertIn('확인할 수 없습니다',view['source_impact'])
+            self.assertIn('새 검토판을 제출하지 않았습니다',view['review'])
+            self.assertNotIn('결과가 준비되었습니다',notice_text(view))
+        self.assertIn('진행 중',full['status'])
+        self.assertEqual('Synthetic task',full['title'])
+        self.assertEqual('',full['revision'])
+
+    def test_connected_state_does_not_replace_the_notified_revision(self):
+        from colvia.notice_routes import notice_presentation
+
+        original = {'kind':'submitted','title':'Synthetic title','summary':'Old review summary',
+                    'state':'review','revision':1,'files':['old.md']}
+        newer = {'state':'review','revision':2,'current_matches':False,'files':['new.md']}
+        view = notice_presentation(original,newer,connected=True)
+        self.assertIn('1판',view['revision'])
+        self.assertIn('2판',view['revision'])
+        self.assertEqual('Old review summary',view['result'])
+        self.assertEqual(['old.md'],view['files'])
+        offline = notice_presentation(original,{},connected=False)
+        self.assertIn('연결',offline['next_action'])
+        self.assertEqual(['old.md'],offline['files'])
+        self.assertIn('아직 확인하지 못했습니다',offline['source_impact'])
+
+
 class ReceiverDouble:
     def __init__(self):self.calls=[]
     def check(self,identity):

@@ -113,8 +113,8 @@ As a result:
 
 ## What Colvia does not do
 
-- **It does not control file access.** Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia compares changes in the files covered by the check with the approved scope and stops the submission if it finds a change outside that scope.
-- **It does not run agents itself.** Start document work in your usual Codex or Claude Code session.
+- **Ordinary Work follows the agent’s permissions.** Start work in your usual app or CLI. At submission, Colvia checks the covered changes against the approved scope and stops if it finds changes outside it.
+- **Protected Work starts a verified CLI.** In a [supported environment](reference.md#protected-git-environments), Colvia uses a protected session to limit the agent’s direct writes to approved files. In [pseudonym-copy Work](work.md#pseudonym-copy), the agent works on an approved copy and local restoration is tracked separately from the review.
 - **It does not coordinate concurrent editing by several agents.** Keeping several Works is different from letting several agents edit the same files concurrently.
 - **It does not put results into Git automatically.** You review the changes to commit and the staging state, then approve separately.
 - **It does not handle your conversations.** Messages and materials you share with an agent follow the AI service’s data handling settings.

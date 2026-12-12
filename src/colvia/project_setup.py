@@ -21,7 +21,16 @@ from .effects import guard
 from .storage.authority import Authority
 from .storage.sqlite import _token
 
-BLOCK=b'<!-- colvia:managed:start -->\nThis project uses Colvia to retain agreed scope, submitted results and human decisions.\nRead `./colvia guide` once. For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`. Use command help only for the next needed action.\nProject rules still apply. An approved task includes preparation of its reviewable result; final result acceptance remains separate.\nDo not quote internal identifiers or instruction paths in normal replies.\n<!-- colvia:managed:end -->\n'
+LEGACY_BLOCK=b'<!-- colvia:managed:start -->\nThis project uses Colvia to retain agreed scope, submitted results and human decisions.\nRead `./colvia guide` once. For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`. Use command help only for the next needed action.\nProject rules still apply. An approved task includes preparation of its reviewable result; final result acceptance remains separate.\nDo not quote internal identifiers or instruction paths in normal replies.\n<!-- colvia:managed:end -->\n'
+
+BLOCK = LEGACY_BLOCK.replace(
+    b'Read `./colvia guide` once.',
+    b'In an ordinary local chat, if the user explicitly asks to open this project\'s '
+    b'knowledge search portal and `open_project_knowledge_portal` is registered, '
+    b'call it with no arguments as the first action. Follow the project rules and host approvals. '
+    b'For another project, ask to switch chats. After the portal opens, read the general CLI guide.\n'
+    b'For other tasks or if the tool is unavailable, read `./colvia guide` once.',
+)
 
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def topology_value(top):

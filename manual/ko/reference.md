@@ -23,11 +23,29 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 | 검증하지 않은 환경 | 네트워크 공유, 동기화되는 기록 저장소, 동기화 폴더 안의 프로젝트, Windows ReFS·Dev Drive |
 | 후속 후보 | Linux와 추가 에이전트. WSL은 Linux 지원을 검토할 때 함께 다룹니다. |
 
-설치와 업데이트를 시작할 때는 운영체제에 맞는 공식 설치 명령을 사용하세요. 설치나 업데이트가 멈췄다면 [업데이트와 중단 복구](maintenance.md#update-recovery)에서 현재 상태에 맞는 절차를 확인하세요. 격리 폴더의 제출본 반영을 다시 시작할 때는 준비 기록과 대상 폴더의 연결부터 확인하세요.
+Colvia를 처음 설치할 때는 운영체제에 맞는 공식 설치 명령을 사용하세요. 이미 설치했다면 설치된 관리 도구에서 [업데이트를 확인하세요](maintenance.md#update). 설치나 업데이트가 멈췄다면 [업데이트와 중단 복구](maintenance.md#update-recovery)에서 현재 상태에 맞는 절차를 확인하세요. 격리 폴더의 제출본 반영을 다시 시작할 때는 준비 기록과 대상 폴더의 연결부터 확인하세요.
 
 에이전트에 따라 작업 폴더뿐 아니라 Colvia 기록 폴더의 접근을 허용해야 할 수 있습니다. 검증한 Windows x64 설정은 사용자 승인과 지정 기록 폴더 쓰기를 허용한 Codex 앱, Windows 샌드박스 백엔드를 `mxc`로 지정한 Codex CLI 0.167.1입니다. 다른 앱 버전과 승인 방식은 확인 범위가 다를 수 있습니다.
 
 파일 수와 변경량에 따라 기록·백업에 필요한 공간과 처리 시간이 달라집니다. 기록을 자동으로 삭제하지 않으므로 큰 파일이 있는 프로젝트에서는 저장 공간을 확인하세요.
+
+<a id="protected-git-environments" name="protected-git-environments"></a>
+
+### 보호 Work 지원 환경
+
+설치판의 지원표에서 사용 중인 조합을 확인하세요. 공식 CLI에 개인 구독 계정으로 로그인해야 합니다. Colvia가 전용 로그인을 요청하면 해당 조합에 표시된 공식 로그인 명령을 사용하세요. 조직 관리 계정과 API 키 인증은 이 Preview의 보호 Work 지원 범위 밖입니다.
+
+| 운영체제와 아키텍처 | 에이전트 | 확인 중인 기능 | 도구와 계정 조건 |
+| --- | --- | --- | --- |
+| Windows 11 x64 | Codex CLI | Git 보호 Work. 기존 파일 수정·봉인·검토판은 서명판에서 확인했습니다. 한 검토판에서 수정·추가·삭제·이름 변경을 묶는 새 경로는 최종 실기 검증 대상입니다. | 검증된 Codex와 동반 파일, 검사기와 Microsoft Execution Containers(MXC). 전용 ChatGPT 로그인. |
+| Windows 11 ARM64 | Codex CLI | Git 보호 Work. 일반 파일의 제품 기본 시작은 기기 검증을 기다립니다. | 검증된 Codex와 동반 파일, 검사기와 MXC. 전용 ChatGPT 로그인. |
+| Windows 11 x64 | Codex CLI | 보호 가명 사본. 기기 검증을 기다립니다. | 검증된 Codex와 동반 파일, 동봉 검사기와 MXC, 전용 ChatGPT 로그인. |
+| Windows 11 ARM64 | Codex CLI | 보호 PPTX 가명 사본. 새 관리 홈의 기기 검증을 기다립니다. | 검증된 Codex와 동반 파일, 검사기와 MXC. 전용 ChatGPT 로그인. |
+| Windows 11 x64 | Claude Code | Git 보호 Work. 승인한 파일 변경과 명시 수락·반영을 최종 설치판에서 대조합니다. | 검증된 Claude Code, 검사기와 MXC. 전용 Claude 개인 구독 로그인. |
+| Windows 11 ARM64 | Claude Code | Git 보호 Work. 승인한 파일 변경과 명시 수락·반영을 최종 설치판에서 대조합니다. | 검증된 Claude Code, 검사기와 MXC. 전용 Claude 개인 구독 로그인. |
+| macOS Apple Silicon | Claude Code | 보호 PPTX 가명 사본. 정상 요청의 V4를 서명판에서 확인했습니다. 로컬 가림 확인 후 V4는 추가 실기 검증 대상입니다. | 검증된 Claude Code와 검사기, 검증된 시스템 `sandbox-exec`. 요청 시 공식 Claude 개인 구독 로그인. |
+
+준비와 복구는 [보호 Work 시작하기](work.md#protected-git-work)를 참고하세요. 계획을 승인하기 전에 필요한 파일 작업, 재제출, Prettier 재사용, Work 내부 `localhost` 연결을 쓸 수 있는지 확인하세요. Colvia가 명시적 줄바꿈을 지원한다고 표시하면 제출 파일은 계획의 `eol=lf` 또는 `eol=crlf`와 일치해야 합니다. Colvia는 검토한 바이트를 그대로 반영합니다. 다른 Git 속성으로 계획이 거절되면 안내에 표시된 속성을 확인하세요.
 
 <a id="execution-readiness" name="execution-readiness"></a>
 
@@ -35,7 +53,7 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 
 ### Colvia의 문서 작업 실행 설정 확인
 
-Colvia는 현재 Preview에서 문서를 작성하거나 고치기 위해 에이전트를 직접 실행하지 않습니다. 설치된 실행기의 `execution readiness`로 현재 설정을 확인할 수 있습니다. 이 명령은 프로젝트 기록을 열거나 모델을 시작하지 않습니다. 필요한 파일이 바뀌었거나 없다면 표시된 상태를 확인하세요.
+여기서 확인하는 문서 실행 설정은 별도 기능의 설정입니다. 보호 Git Work와 가명 사본을 실행할 수 있는지는 보호 Work 미리보기에서 확인하세요. 설치된 실행기의 `execution readiness`로 현재 설정을 확인할 수 있습니다. 이 명령은 프로젝트 기록을 열거나 모델을 시작하지 않습니다. 필요한 파일이 바뀌었거나 없다면 표시된 상태를 확인하세요.
 
 <a id="locations" name="locations"></a>
 
@@ -54,8 +72,9 @@ Colvia는 현재 Preview에서 문서를 작성하거나 고치기 위해 에이
 | --- | --- |
 | `bin/` | 실행기 `colvia`와 관리 도구 `colvia-manage`(Windows에서는 `.exe`), macOS의 알림 수신기 |
 | `notification-tools/` | Windows의 알림 수신기 |
+| `protected-tools/` | 자동 준비를 제공하는 경우 검증을 마친 보호 Work 전용 도구 |
 | `runtime/` | 전용 Python과 Colvia 코드가 든 런타임 슬롯, 현재 선택 정보 |
-| `authorities/<프로젝트 ID>/` | 프로젝트별 기록. SQLite 데이터베이스가 여기에 있습니다. |
+| `authorities/<프로젝트 ID>/` | 프로젝트별 기록과 [사용자 전용 가명 사본 자료](records.md#pseudonym-retention) |
 | `backups/` | 업데이트 전에 남기는 기록 복구본 |
 | `operations/` | 설치·업데이트·연결 같은 관리 작업의 진행 기록과 제거할 때 옮겨 둔 설치 파일 |
 | `trust/` | 업데이트 검증에 쓰는 신뢰 정보 |
@@ -85,10 +104,12 @@ Colvia는 현재 Preview에서 문서를 작성하거나 고치기 위해 에이
 | 명령 | 하는 일 |
 | --- | --- |
 | `guide` | 짧은 시작 안내를 엽니다. 제출·수락은 `guide work`, 중단 후 복구는 `guide recovery`처럼 필요한 주제를 붙여 읽을 수 있습니다. 두 방식 모두 프로젝트 기록을 열지 않고 설치본에서 검증한 안내를 읽습니다. |
-| `project status` | 현재 Work에서 내 검토와 다음 행동을 보여 줍니다. 일부만 표시하면 더 볼 수 있습니다. |
+| `project status` | 현재 Work에서 내 검토와 다음 행동을 보여 줍니다. `--accepted`로 현재 수락한 제출판과 Work ID를 봅니다. 일부만 표시하면 같은 옵션으로 다음 페이지를 엽니다. |
 | `ordinary list` | 현재 목록에서 보관·폐기 항목을 숨깁니다. `--list-mode current`, `archived`, `all`을 선택할 수 있습니다. `--json`으로 목록 종류를 지정하지 않으면 전체 목록을 반환합니다. |
 | `ordinary lifecycle-preview` · `ordinary lifecycle-apply` | [중단·재개·폐기·대체](work.md#work-lifecycle) |
+| `scoped-git view WORK_ID` | 보호 Work 또는 가명 Work를 엽니다. 반영 중 멈췄다면 Work에 표시된 복구 미리보기에서 파일별 상태를 확인하세요. |
 | `ordinary view`, `ordinary review`, `ordinary content` | Work의 상태, 검토할 제출본, 보관된 본문을 봅니다. |
+| `ordinary accepted --title "제목"` | 제목으로 현재 수락한 제출판을 엽니다. 같은 제목이 여러 건이면 표시된 Work ID로 다시 엽니다. 현황에서 고른 판은 `ordinary accepted WORK --revision N`으로 열고, 변경 파일의 본문은 `--path PATH`로 봅니다. |
 | `ordinary progress` | 첫 제출 전에 진행 메모를 저장합니다. |
 | `ordinary scope-preview` · `ordinary scope-apply` | [첫 제출 전 또는 수정 요청 후 파일 추가](work.md#scope-change) |
 | `ordinary plan`, `plan-review`, `approve`, `start`, `submit`, `accept`, `revise`, `archive` | 계획 기록부터 범위 승인, 제출, 수락, 수정 요청, 보관까지 Work를 진행합니다. |
@@ -127,11 +148,12 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 | 명령 | 하는 일 |
 | --- | --- |
 | `status` | 설치한 버전과 상태를 봅니다. |
-| `update`, `update-status`, `update-resume` | 업데이트하고, 중단된 업데이트의 상태를 확인하고 재개합니다. |
+| `update-check` | 설치할 때 설정한 서명된 배포 채널의 메타데이터를 확인하고 새 버전이 있으면 현재 버전과 새 버전을 보여 줍니다. |
+| `update --expected TARGET`, `update-status OPERATION_ID`, `update-resume OPERATION_ID` | 승인한 배포본을 적용하거나 지정한 중단 업데이트를 확인하고 재개합니다. 업데이트가 완료됐으면 실제 버전과 출시 변경 요약을 다시 볼 수 있습니다. |
 | `update-rollback-preview`, `update-rollback` | 새 런타임을 선택하기 전에 중단된 업데이트에서 바꾼 설치 파일을 되돌립니다. 이전 버전으로 되돌리는(downgrade) 명령이 아닙니다. |
 | `--finish-plain-work ordinary list`, `--finish-plain-work backup export` (프로젝트 실행기) | 직접 Git을 초기화한 원래 폴더에서 기록 조회·백업 및 기존 Work 마무리. [Git 안내](git.md#adopt-git) |
 | `git-transition-preview ROOT`, `git-transition-apply`, `git-transition-cancel OPERATION`, `git-transition-resume-preview OPERATION`, `git-transition-resume OPERATION` | 쓰던 일반 폴더의 Git 전환을 미리보고 승인한 뒤 같은 ID로 재개합니다. 변경된 파일·스테이징은 재개 미리보기에서 다시 확인합니다. [Git](git.md#adopt-git) |
-| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | 폴더를 연결합니다. 새 로컬 저장소를 만들려면 `connect-preview ROOT --init-git`으로 미리보세요. 등록한 Git이 없으면 `--git-executable 절대경로`를 추가해 계정 등록도 함께 확인합니다. 승인한 계획·확인값·승인 문구·명령 실행 ID로 `connect`를 실행하고, 중단되면 `connect-resume OPERATION_ID`로 이어갑니다. 연결 파일 적용 준비 전에는 `connect-cancel OPERATION_ID`로 연결을 취소할 수 있습니다. |
+| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | `--json connect-preview 폴더_절대경로 --save-plan`으로 첫 연결 계획을 Colvia 전용 폴더에 저장합니다. 새 로컬 Git 저장소를 만들려면 `--init-git`을 붙이세요. 등록한 Git이 없으면 `--git-executable 절대경로`를 추가해 계정 등록도 미리 볼 수 있습니다. 승인 뒤 출력된 계획 경로(`plan_path`)와 확인값(`receipt`), 승인 문구, 실행 ID로 `connect`를 실행하세요. 시작한 연결은 `connect-resume OPERATION_ID`로 이어갑니다. 연결 파일 적용 준비 전에는 `connect-cancel OPERATION_ID`로 취소할 수 있습니다. |
 | `detach-preview`, `detach` | 프로젝트 연결을 해제합니다. |
 | `move-preview`, `move-apply`, `move-status`, `move-resume` | 옮긴 폴더에 기존 연결을 이어 줍니다. |
 | `git-register-preview`, `git-register` | 사용할 Git 실행 파일을 등록합니다. |
@@ -167,7 +189,11 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 
 ## 문제가 생겼을 때
 
-먼저 에이전트에게 어디서 멈췄는지 물어보세요. 상황에 맞는 안내는 다음과 같습니다.
+에이전트에게 제목으로 같은 Work를 다시 열어 달라고 요청하세요. Work ID가 있으면 일반 Work는 `ordinary view WORK_ID`, 보호 Work와 가명 Work는 `scoped-git view WORK_ID`를 사용하세요. 중단 직후와 다시 열었을 때 모두 Work 제목, 멈춘 단계, 이번 실행의 파일 반영 상태, 새 검토판 유무와 열 수 있는 이전 판, 다음 행동 한 가지를 확인할 수 있습니다.
+
+일반 Work는 실제 작업 폴더에서 확인한 변경과 확인하지 못한 파일을 살펴보세요. 보호 Work는 작업 사본 편집과 원래 프로젝트 반영을 각각 확인하세요. 가명 Work는 로컬 가림 확인, 가명 사본 전달, 로컬 원복본 저장, V4 검토판을 각각 확인하세요. 검토판 생성이 막혀도 로컬 원복본이 저장됐는지 알 수 있습니다. 확인이 필요한 상태면 같은 Work를 조회한 뒤 다시 시작할지 판단하세요. 반영 도중 멈췄다면 Work에 표시된 복구 미리보기에서 파일별 상태를 확인하세요.
+
+문제를 제보하려면 같은 프로젝트에서 `work report-draft WORK_ID --kind ordinary --channel bug --language ko`로 초안을 미리 보세요. 보호 Work나 가명 Work는 `--kind protected`, 취약점이 의심되면 `--channel security`를 지정하세요. 입력한 Work ID는 로컬 기록 조회에 사용합니다. 초안에는 Work ID와 제목, 개인 경로, 계정 정보, 자격 증명, 프로젝트 내용이 들어가지 않습니다. 초안을 직접 읽어 본 뒤 일반 버그는 [Colvia Issues](https://github.com/kyungseo/colvia/issues), 취약점은 [비공개 보안 제보](https://github.com/kyungseo/colvia/security/advisories/new)에서 직접 제출하세요.
 
 | 상황 | 볼 곳 |
 | --- | --- |

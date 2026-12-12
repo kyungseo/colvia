@@ -11,6 +11,7 @@ import stat
 import sqlite3
 from pathlib import Path
 from ..codec import decode_canonical, require
+from ..connect_plan import LIMIT as CONNECT_PLAN_LIMIT, check_saved_plan, saved_plan_directory
 from ..maps import scan_map
 from ..platforms.owned_install_files import _info, present
 from ..records import application_registry, link
@@ -18,6 +19,10 @@ from ..tree import logical_path
 from .initial_files import InitialFiles
 from .installation import configuration
 from .uninstall import LIMIT
+
+
+PROTECTED_TOOL_CACHE = 'protected-tools'
+DEDICATED_PROVIDER_HOMES = frozenset(('claude-home','codex-home'))
 
 
 def fingerprint(files, path, expected=None):
@@ -30,6 +35,10 @@ def fingerprint(files, path, expected=None):
             require(state['directory'], 'purge-root-cache-changed')
             api.private(h)
             return dict(kind='directory', identity=list(state['identity']), cache_directory=True)
+    if expected and expected.get('provider_directory'):
+        # A private provider home can contain inherited owner-only Windows
+        # ACLs or POSIX directories created with the provider's normal umask.
+        return dict(_info(files,path,provider_directory=True),provider_directory=True)
     kind = (expected or {}).get('kind')
     if kind == 'root-cache-symlink':
         st = path.lstat()
@@ -68,10 +77,11 @@ def inventory(home):
     files, root = home.files, home.root
     allowed = {}
 
-    def claim(path, digest=None, *, kind=None):
+    def claim(path, digest=None, *, kind=None, provider_directory=False):
         name = path.relative_to(root).as_posix()
         require(logical_path(name) == name, 'purge-invalid-account-path')
-        node = fingerprint(files, path, dict(kind=kind))
+        hint = dict(provider_directory=True) if provider_directory else dict(kind=kind)
+        node = fingerprint(files,path,hint)
         if digest is not None:
             require(node.get('sha256') == digest, 'purge-owned-file-changed')
         allowed[name] = node
@@ -85,6 +95,7 @@ def inventory(home):
                     files.private_directory(ancestor.parent)
                     hint = dict(cache_directory=True)
                 allowed[key] = fingerprint(files, ancestor, hint)
+        return node
 
     def record(path):
         value = decode_canonical(files.read(path, LIMIT))
@@ -104,6 +115,11 @@ def inventory(home):
     for name in ('tools.json', 'notice-registration.json'):
         if present(root / name):
             record(root / name)
+    if present(root/'git-source.json'):
+        from ..git_registration import read_git_sources
+
+        source_path, _, _ = read_git_sources(home)
+        claim(source_path)
     if present(root/'initial-install.json'):
         initial = record(root/'initial-install.json')
         require(initial['final_root'] == str(root) and
@@ -180,16 +196,31 @@ def inventory(home):
                             if present(path):
                                 require(item[content] is not None, 'purge-unclaimed-effect')
                                 claim(path, item[content]['sha256'])
+    from .release_cleanup import retirement_evidence
+
+    retired_archives, retired_slots, receiver_hashes, retirement_records = retirement_evidence(home)
+    for path in retirement_records:
+        record(path)
+    retirement_areas = {path.parent for path in retirement_records}
     for area in sorted((root / 'operations').iterdir()):
+        if area in retirement_areas:
+            continue
         files.private_directory(area)
+        if saved_plan_directory(area.name):
+            path = area / 'plan.json'
+            raw = files.read(path, CONNECT_PLAN_LIMIT)
+            check_saved_plan(area.name, raw)
+            claim(path, hashlib.sha256(raw).hexdigest())
+            continue
         first = area / 'prepared.json'
         release = area / 'release.json'
         if present(release) or present(first):
             rec = record(release if present(release) else first)
             if 'download' in rec:
                 pointer = rec['target']
-                pointers[pointer['slot']] = pointer
-                if rec['download'].get('staged') is not None:
+                if pointer['slot'] not in retired_slots:
+                    pointers[pointer['slot']] = pointer
+                if rec['download'].get('staged') is not None and area.name not in retired_archives:
                     claim(area / 'release.zip', rec['download']['sha256'])
             if present(first):
                 prepared = record(first)
@@ -259,7 +290,6 @@ def inventory(home):
             receipt = record(area/'intent.json')
             require(receipt['operation'] == area.name, 'purge-notice-changed')
             record(area/'completed.json')
-    receiver_hashes = set()
     for pointer in pointers.values():
         slot = home.slots.verify(pointer)
         folder = home.slots.root/'slots'/slot.slot
@@ -274,6 +304,24 @@ def inventory(home):
             _, entries = InitialFiles(home, slot.slot, pointer, native).expected()
             for name, (content, _) in entries.items():
                 known_regular(root/name, content)
+    # These exact private destinations belong to ProtectedTools. User
+    # environment variables and external vendor installation paths do not
+    # participate in their discovery.
+    for name in sorted({PROTECTED_TOOL_CACHE, *DEDICATED_PROVIDER_HOMES}):
+        directory = root/name
+        if not present(directory):
+            continue
+        identity = files.directory_identity(directory)
+        volume = claim(directory)['identity'][0]
+        pending = list(directory.iterdir())
+        while pending:
+            child = pending.pop()
+            inherited = name in DEDICATED_PROVIDER_HOMES and stat.S_ISDIR(child.lstat().st_mode)
+            node = claim(child,provider_directory=inherited)
+            require(node['identity'][0] == volume,'purge-protected-tool-volume-changed')
+            if node['kind'] == 'directory':
+                pending.extend(child.iterdir())
+        require(files.directory_identity(directory) == identity,'purge-account-item-changed')
     tools = root/'notification-tools'
     if present(tools):
         claim(tools)

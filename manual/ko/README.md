@@ -4,6 +4,17 @@
 
 Colvia Preview 사용 안내입니다. Codex나 Claude Code에서 작업 범위를 승인하고, 결과를 검토해 수락하고, 새 대화에서 이어가는 방법을 안내합니다.
 
+[가명 사본으로 요구사항 작성하기](pseudonym-copy.md) · [지식 포털에서 결정과 근거 찾기](knowledge-portal.md) · [화면으로 따라가기](portal-tour.md)
+
+<details>
+<summary>가명 사본 편집이 멈췄을 때 확인할 화면</summary>
+
+![Windows에서 가명 사본 전달은 완료됐고, 원래 프로젝트에는 반영되지 않았으며 새 검토판은 없습니다.](../assets/gallery/work-recovery-windows.png)
+
+이 예제에서는 사본이 이미 전달됐습니다. 원래 프로젝트에는 반영되지 않았고 새 검토판도 없습니다. 원복본 저장 여부는 기기에서 확인해야 합니다. 이 Work는 종료됐으므로 원인을 해결한 뒤 새 Work로 시작하세요. 화면의 예시 ID 대신 내 Work의 조회 명령을 사용하세요.
+
+</details>
+
 [macOS 또는 Windows x64에서 제출본 2~8건을 함께 수락·반영하기](work.md#grouped-acceptance)
 
 ## 처음이라면

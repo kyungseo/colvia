@@ -61,18 +61,34 @@ class JsonLines:
         require(type(limit) is int and 0<limit<=1048576 and type(queue_limit) is int and 0<queue_limit<=1024,'protocol_limit')
         self.limit=limit;self.queue_limit=queue_limit;self.buffer=b'';self.queue=[]
         self.queued_bytes=0;self.failed=False;self.eof=False
+    def _project(self,value):
+        return value
+
+    def _feed_refusal(self,error):
+        return 'protocol_refused'
+
+    def _note_feed_failure(self,error,frame,check):
+        pass
+
     def feed(self,raw):
         require(not self.failed and not self.eof,'protocol_refused')
+        frame,check=None,'frame-length'
         try:
             require(type(raw) is bytes and len(raw)<=65536,'protocol_chunk_limit')
             self.buffer+=raw
             while b'\n' in self.buffer:
+                frame,check=None,'frame-length'
                 line,self.buffer=self.buffer.split(b'\n',1)
                 require(len(line)<self.limit,'protocol_frame_limit')
                 if not line:continue
-                value=json.loads(line,object_pairs_hook=reject_duplicate_keys,
+                check='json-decode'
+                frame=json.loads(line,object_pairs_hook=reject_duplicate_keys,
                     parse_constant=lambda value:(_ for _ in ()).throw(ValueError('nonfinite')))
-                require(type(value) is dict,'protocol_shape')
+                check='frame-structure'
+                require(type(frame) is dict,'protocol_shape')
+                check='frame-projection'
+                value=self._project(frame)
+                check='frame-structure'
                 todo=[(value,0)];nodes=0
                 while todo:
                     item,depth=todo.pop();nodes+=1
@@ -83,12 +99,15 @@ class JsonLines:
                     elif type(item) is list:todo.extend((v,depth+1) for v in item)
                     elif type(item) is str:item.encode('utf-8')
                     else:require(item is None or type(item) is bool or (type(item) is int and abs(item)<2**64),'protocol_shape')
+                check='queue-limit'
                 require(len(self.queue)<self.queue_limit and self.queued_bytes+len(line)<self.limit,'protocol_queue_limit')
                 self.queue.append((value,len(line)));self.queued_bytes+=len(line)
+            frame,check=None,'frame-length'
             require(len(self.buffer)<self.limit,'protocol_frame_limit')
-        except (ValueError,TypeError,UnicodeError,RecursionError):
+        except (ValueError,TypeError,UnicodeError,RecursionError) as error:
             self.failed=True
-            raise RecordError('protocol_refused') from None
+            self._note_feed_failure(error,frame,check)
+            raise RecordError(self._feed_refusal(error)) from None
     def pop(self):
         require(not self.failed,'protocol_refused')
         if not self.queue:return None

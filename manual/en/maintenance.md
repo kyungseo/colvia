@@ -18,7 +18,9 @@ Procedures you need after installation. Each one has a different reach, so check
 
 Updating keeps your Work. When you stop using Colvia, choose whether to [keep your records](#uninstall) or [remove them permanently](#remove-all).
 
-Ask your agent, “Update Colvia.” Use the same account that installed Colvia. The agent can run the installed manager if it has access to the installation and can reach the official download site. If the app asks for permission, review the command and approve it there. If the agent cannot run the update in that account, use your terminal.
+The first time you use Colvia in an agent session, the agent runs `manage update-check` once. The check reads only the metadata for the signed release channel configured at installation. If Colvia is up to date, the agent continues without prompting you. If a new version is available, the agent shows your installed version and the available version. After you approve, it runs `manage update --expected TARGET` through the same installed manager and account, using the signed target shown by the check. If the app requests permission, review the command and approve it there. You can also ask your agent to check for an update. If it cannot run the manager in that account, use your terminal.
+
+After the update, the manager shows the previous and installed versions first, followed by two or three highlights for your platform and a link to the official release notes. For an update started with the 0.6.4 manager, run `manage update-status OPERATION_ID` with the same operation ID in the new manager to see the completion message.
 
 To update it yourself, rerun the command you originally used from the [official installation page](https://colvia.github.io/downloads/#en). If `colvia-manage` is on your `PATH`, you can also run `colvia-manage update`. For a default installation, use the full path below without changing your `PATH`.
 
@@ -38,11 +40,21 @@ Colvia checks for a newer version at the address verified during installation. I
 
 Before updating, Colvia creates recovery copies of registered records and compares their required capabilities with those declared by the new runtime. This compatibility check does not run every user workflow. Returning to a compatible previous runtime does not roll work history back.
 
+<a id="update-from-064" name="update-from-064"></a>
+
+### Continue working after an update from 0.6.4
+
+Start the first update from 0.6.4 yourself. When 0.7.0 is available, run the official installation command in your terminal using the account where Colvia is installed. Then open the same project folder to continue an ordinary Work already in progress. The project connection, approvals and prior submissions stay with the project. [Official installation page](https://colvia.github.io/downloads/#en)
+
+Choose protected Work when you start a new Work in a [supported Git environment](work.md#protected-git-work). Once the project contains a protected Work record, Colvia 0.6.4 and earlier cannot write to that project’s Work records.
+
+If the project does not appear after the update, check the installed version and confirm that you opened the same project folder from the same user account. See [connection and access troubleshooting](install.md#access) for next steps.
+
 <a id="update-recovery" name="update-recovery"></a>
 
 ### If setup or an update stops
 
-If an update stops, check where it stopped before changing any installed files. Resuming requires the exact prepared release, matching current state and still-valid verification.
+If an update stops, use `manage update-status OPERATION_ID` through the same installation, or run `colvia-manage update-status OPERATION_ID` in the account that installed Colvia. Use the operation ID from the interrupted update. Check where it stopped before changing installed files. Resuming requires the exact prepared release, matching current state and still-valid verification.
 
 | Situation | How to continue |
 | --- | --- |
@@ -131,7 +143,9 @@ To undo an interrupted removal before starting a reinstall, use `-RestoreUninsta
 
 Ask your agent, “Remove Colvia completely. Show me what will be deleted first.” [Export any Work you want to keep](records.md#backup) outside the management folder. The preview lists managed project files, Work counts by state, built-in backups and installation files. If a folder has moved or cannot be verified, you can make it available again or exclude it. Connection files may remain in excluded folders and shared Git directories.
 
-Save the official installer as described above. Run the preview from the account that installed Colvia. In Windows PowerShell, load the script into `$installer` as shown above.
+If the preview stops at files the installer cannot verify for removal, check the account locally. [Pseudonym-copy files](records.md#pseudonym-retention) can remain there and are outside the records export. Save anything you need before using the manual cleanup below.
+
+The complete removal commands below require a 0.7 installer that supports complete removal. Save the script for your platform from the [official installation page](https://colvia.github.io/downloads/#en). If you only have the 0.6.4 installer, use [manual cleanup with an older installer](#legacy-manual-removal). Run the preview from the account that installed Colvia. On Windows, [load the script into `$installer`](#uninstall) before running the commands below.
 
 | Step | macOS Terminal | Windows PowerShell |
 | --- | --- | --- |
@@ -146,6 +160,8 @@ If another operation is writing, let it finish. If removal stops, keep the opera
 Excluded folders keep their files. Their Work records in this account are erased with the other records. If the writer lock persists, close apps using Colvia. `remove-all` is an example operation ID. If that name was already used before approval, preview with a new ID. Once removal starts, resume using the original ID and receipt. If a managed file changed during removal, keep a copy of your edit and restore the approved contents and location before resuming. If you cannot restore them, stop and retain the remaining files and removal journal.
 
 If you already uninstalled while keeping records, the preview reports `records-retained-after-uninstall`. Use the manual procedure below to check the steps you have completed and clean up the remaining files. Its final step also covers old installer folders listed under `retained_preparation_paths`.
+
+<a id="legacy-manual-removal" name="legacy-manual-removal"></a>
 
 ### Manual cleanup with an older installer
 

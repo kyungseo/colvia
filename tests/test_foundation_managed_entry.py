@@ -321,6 +321,29 @@ class ManagedEntryTests(unittest.TestCase):
             self.assertEqual(0,help_exit.exception.code);self.assertIn('notice-check',help_out.getvalue());self.assertNotIn('--management-root',help_out.getvalue())
             with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
                 main(['manage','--management-root',str(self.base/'foreign'),'status'],entry=self.entry)
+    def test_session_update_check_uses_bound_manager_without_opening_work(self):
+        import json
+        from unittest.mock import Mock
+
+        config={'version':1,'channel':'preview','target':'release.zip',
+                'metadata_url':'https://example.invalid/metadata/','target_url':'https://example.invalid/targets/'}
+        (self.home.root/'updates.json').write_bytes(canonical_bytes(config))
+        fetcher=Mock()
+        update=dict(state='current',installed=dict(release='0.6.4',sequence=12))
+        with patch.object(self.entry,'workspace',side_effect=AssertionError('must not open Work records')), \
+             patch.object(self.entry,'git',side_effect=AssertionError('must not require Git')), \
+             patch('colvia.manager_entry.https_fetcher',return_value=fetcher) as fetch, \
+             patch('colvia.manager_entry.Trust'), \
+             patch('colvia.manager_entry.ReleaseUpdate.check',return_value=update) as check:
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code=main(['--root',str(self.root),'--json','manage','update-check'],entry=self.entry)
+        self.assertEqual(0,code)
+        self.assertEqual(update,json.loads(output.getvalue()))
+        fetch.assert_called_once_with(metadata_url=config['metadata_url'],target_url=config['target_url'],seconds=15)
+        check.assert_called_once_with('release.zip')
+        fetcher.close.assert_called_once_with()
+
     def test_project_notification_resolves_own_project_without_reading_locator_manually(self):
         with patch('colvia.notice_manager.send',return_value=dict(delivery='ready',notification='emitted',accepted=False)) as send:
             with contextlib.redirect_stdout(io.StringIO()):code=main(['--root',str(self.root),'delivery','notify','ready'],entry=self.entry)

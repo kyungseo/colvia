@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from colvia.codec import RecordError,canonical_bytes
 from colvia.management import ManagerHome
-from colvia.project_setup import ProjectSetup,BLOCK
+from colvia.project_setup import ProjectSetup,BLOCK,LEGACY_BLOCK
 from colvia.effects import PENDING
 from colvia.connection import PROJECT_KEY
 from test_foundation_git import GitFixture
@@ -43,6 +43,14 @@ class SetupTests(SetupFixture,unittest.TestCase):
         (self.root/'AGENTS.md').write_bytes(b'User rules without newline');(self.root/'report.md').write_bytes(b'Existing report')
         self.begin();self.finish()
         self.assertEqual(b'User rules without newline\n'+BLOCK,(self.root/'AGENTS.md').read_bytes())
+        self.assertEqual(BLOCK, (self.root/'CLAUDE.md').read_bytes())
+        from colvia.platforms.project_launcher import project_block
+        windows = project_block(BLOCK, 'windows')
+        self.assertIn(b'In an ordinary local chat', windows)
+        self.assertIn(b'call it with no arguments as the first action', windows)
+        self.assertLess(windows.index(b'open_project_knowledge_portal'),
+                        windows.index(b'.\\colvia.cmd guide'))
+        self.assertIn(b'For other tasks or if the tool is unavailable', windows)
         self.assertEqual(b'Existing report',(self.root/'report.md').read_bytes())
         self.assertFalse((self.root/'.git').exists())
     def test_changed_preview_refuses_before_authority_creation(self):
@@ -78,6 +86,26 @@ class SetupTests(SetupFixture,unittest.TestCase):
             self.assertFalse((self.root/'CLAUDE.md').exists());self.assertFalse((self.root/'.colvia-link.json').exists())
         finally:store.close()
         with self.assertRaisesRegex(RecordError,'reconnect-or-move-review-required'):self.setup.preview(self.root)
+
+    def test_existing_connection_uses_its_recorded_guide_for_detach(self):
+        original = b'User rules\n'
+        (self.root/'AGENTS.md').write_bytes(original)
+        with patch('colvia.project_setup.BLOCK', LEGACY_BLOCK):
+            self.begin()
+            self.finish()
+        old_guide = original + LEGACY_BLOCK
+        project = self.preview['plan']['project']
+        self.assertEqual(old_guide, (self.root/'AGENTS.md').read_bytes())
+        _, store, _, changes = self.setup.detach_context(project, self.root)
+        try:
+            by_path = {change['path']: change for change in changes}
+            self.assertEqual(old_guide, by_path['AGENTS.md']['before'])
+            self.assertEqual(original, by_path['AGENTS.md']['after'])
+            self.assertEqual(LEGACY_BLOCK, by_path['CLAUDE.md']['before'])
+            self.assertIsNone(by_path['CLAUDE.md']['after'])
+            self.assertEqual(old_guide, (self.root/'AGENTS.md').read_bytes())
+        finally:
+            store.close()
 
     def test_existing_launcher_or_binding_requires_explicit_repair(self):
         (self.root/'colvia').write_bytes(b'Existing launcher')

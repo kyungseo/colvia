@@ -35,11 +35,16 @@ class Observer:
             return NativeLocation(str(path),*self.identity(info))
 
     @contextmanager
-    def opened(self,path,*,read=False,opaque=False,spellings=None,attributes=None):
+    def opened(self,path,*,read=False,opaque=False,spellings=None,attributes=None,extended=False):
         a=self.api
-        ancestors = a.ancestors(path) if spellings is None else a.ancestors(path, spellings=spellings)
         spelling_options = {} if spellings is None else {'path_spelling': spellings}
-        with ancestors,a.opened(path,access=0x80000080 if read else 0x80,share=1,**spelling_options) as h:
+        ancestor_options = {} if spellings is None else {'spellings': spellings}
+        opening = spelling_options
+        if extended:
+            ancestor_options['extended'] = True
+            opening = dict(spelling_options, extended=True)
+        with a.ancestors(path,**ancestor_options),a.opened(
+                path,access=0x80000080 if read else 0x80,share=1,**opening) as h:
             if attributes is None:
                 info=a.state(h,path,opaque_symlink=opaque,**spelling_options)
             else:
@@ -71,9 +76,9 @@ class Observer:
         require(used==info['size'],'file-observation-changed')
         return dict(kind='regular',mode=mode,size=used,sha256=digest.hexdigest()),blob.hexdigest() if blob else None
 
-    def read_file(self,path,limit):
+    def read_file(self,path,limit,*,spellings=None,extended=False):
         require(type(limit) is int and 0<=limit<=128*1024*1024,'metadata-file-limit')
-        with self.opened(Path(path),read=True) as (h,info):
+        with self.opened(Path(path),read=True,spellings=spellings,extended=extended) as (h,info):
             require(not info['directory'] and info['links']==1 and info['size']<=limit,'unsafe-metadata-file')
             with self.files._stream_handle(h) as stream:raw=stream.read(limit+1)
             require(len(raw)==info['size'] and len(raw)<=limit,'metadata-file-limit')

@@ -18,7 +18,23 @@ Install Colvia once for the operating-system account that will use it. Connect e
 
 On Windows, open ordinary PowerShell from the Start menu as a standard user. If Colvia reports that it cannot verify the installation location from an app shell, continue in ordinary PowerShell. If it reports a lack of disk space, check the required and available space shown in the message.
 
-Copy and run the installation command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. The Preview packages are for macOS on Apple Silicon (ARM64), Windows 11 on ARM64, and Windows 11 on x64. On Windows, match the package to the system type under Settings → System → About. When setup completes, [check the installed version](#check-installed-version). See [updates and recovery](maintenance.md#update) for what to do after installation.
+Copy and run the installation command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. The Preview packages are for macOS on Apple Silicon (ARM64), Windows 11 on ARM64, and Windows 11 on x64. On Windows, match the package to the system type under Settings → System → About. When setup completes, [check the installed version](#check-installed-version). For an existing 0.6.4 installation, follow [the first update from 0.6.4](maintenance.md#update-from-064). If installation stops, see [installation and update recovery](maintenance.md#update-recovery).
+
+On Windows, protected Work requires Windows 11 build 26300 or later. Check the OS build in Settings → System → About before installing for protected Work. See [protected Work tool preparation](work.md#protected-tool-preparation) for the official CLI and companion files.
+
+<a id="windows-install-security" name="windows-install-security"></a>
+
+### If Windows security software blocks installation
+
+Stop the installation and open **Protection history** in Windows Security, or check the detection details in the security tool you use. When you report the problem, include the following details.
+
+- The downloaded filename or the official installation page URL you used, and the Colvia version you tried to install
+- When it happened, the step that was blocked, and the exact message. Say whether you were downloading, running the installer, or checking the installed version.
+- The security tool and exact detection name, plus the security intelligence version and the blocked filename if available
+- The Windows version and build, and your system type (x64 or ARM64)
+- The SHA-256 if the file is still available and you already have the hash
+
+Check that your report contains no tokens or account information. Keep your security settings in place.
 
 <a id="check-installed-version" name="check-installed-version"></a>
 
@@ -53,7 +69,7 @@ Start a new task in an empty folder, or connect a folder that already contains y
 
 In the connection preview your agent shows in the chat, check the folder, the launcher and guidance Colvia will add, and where it will store records. Then approve the connection. Colvia uses your existing project rules and appends its guidance to the agent instructions where applicable.
 
-Once connected, [start with what you want to do](work.md#start).
+Once connected, [start with what you want to do](work.md#start). For a first protected Work, use the plan preview to see whether your combination can prepare its dedicated tools and whether it needs a separate sign-in. See [protected Work preparation](work.md#protected-tool-preparation).
 
 ### What a connection changes
 

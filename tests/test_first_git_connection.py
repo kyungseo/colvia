@@ -44,7 +44,8 @@ class FirstGitTests(SetupFixture, unittest.TestCase):
     def lease(self):
         caps = runtime_capabilities()
         return SimpleNamespace(check=lambda:None, hold=nullcontext, expected=b'synthetic selection',
-                               verified=SimpleNamespace(read_capabilities=caps, write_capabilities=caps))
+                               verified=SimpleNamespace(read_capabilities=caps, write_capabilities=caps,
+                                                        slot='first-git-fixture'))
 
     def test_combined_registration_is_reviewed_before_any_effect(self):
         from colvia.managed_entry import configured_git
@@ -112,6 +113,8 @@ class FirstGitTests(SetupFixture, unittest.TestCase):
         raw = b'author rules\r\n' * 2000
         (self.root/'AGENTS.md').write_bytes(raw)
         (self.root/'notes.md').write_bytes(b'notes')
+        (self.root/'docs').mkdir()
+        (self.root/'docs'/'Plan.md').write_text('# Proposal\n',encoding='utf-8')
         lease = self.lease()
         self.manager.files.create(self.manager.root/'tools.json',canonical_bytes(dict(version=1,git=dict(path=str(self.git.executable),sha256=self.git.sha256,version=self.git.version))))
         entry = SimpleNamespace(home=self.manager,lease=lease,git=lambda:self.git)
@@ -121,6 +124,7 @@ class FirstGitTests(SetupFixture, unittest.TestCase):
         self.manager.files.create(envelope,canonical_bytes(value))
         result=command('connect','--plan',str(envelope),'--receipt',value['receipt'],'--operation','first','--statement','Connect')
         self.assertEqual('connected',result['state'])
+        self.assertEqual(['docs'],result['knowledge_scope_suggestions'])
         self.assertEqual(value['plan']['basis']['project'],read_locator(self.root,self.git).project)
         self.assertTrue((self.root/'AGENTS.md').read_bytes().startswith(raw))
         self.assertEqual(b'notes',(self.root/'notes.md').read_bytes())

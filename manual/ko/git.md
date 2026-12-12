@@ -71,7 +71,9 @@ Git 등록은 운영체제 계정의 Colvia 설치에 적용되며, 프로젝트
 "$HOME/Library/Application Support/Colvia/bin/colvia" manage git-register --plan git-registration.json --receipt "RECEIPT_FROM_PREVIEW"
 ```
 
-미리보기를 검토하고 등록을 승인하면 Colvia 관리 도구가 선택한 실행 파일의 해시를 다시 확인한 뒤 Git 버전을 조회합니다. 해시는 그 실행 파일만 다루므로 Git 설치 출처와 함께 설치된 구성요소도 신뢰할 수 있어야 합니다.
+Git 업데이트 후 Colvia가 등록된 도구의 변경을 알리면 새로 설치된 Git 경로로 미리보기를 여세요. `previous`에서 기존 등록을, `plan`에서 새 경로와 SHA-256을 확인할 수 있습니다. 등록 전에 버전을 확인하려면 신뢰하는 설치의 실행 파일에 `--version`을 붙여 실행하세요. 미리보기의 `version_check`에 해당 경로와 인자가 표시됩니다.
+
+교체를 승인하면 `--replace`로 적용하세요. Colvia가 실행 파일의 해시를 다시 확인하고 등록한 경로·버전·SHA-256을 보여 줍니다. 이미 연결한 프로젝트에서는 이전과 같은 Work를 열면 됩니다. 적용 전에 취소하면 기존 등록을 유지합니다. 적용 결과를 확인할 수 없다는 안내가 나오면 새 미리보기의 `previous`에서 현재 등록을 확인한 뒤 이어가세요. Git 등록은 프로젝트 파일과 인덱스를 변경하지 않습니다.
 
 <a id="git-worktree-registration" name="git-worktree-registration"></a>
 

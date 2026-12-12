@@ -93,7 +93,10 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         before_git = inventory(gitdir)
         before_state = state()
         code, raw = self.manager_command('connect-preview', self.root)
-        self.assertEqual((2, 'git-prerequisite-required'), (code, json.loads(raw)['error']))
+        failure = json.loads(raw)
+        self.assertEqual((2, 'git-prerequisite-required'), (code, failure['error']))
+        self.assertEqual('registration-required', failure['readiness']['git']['state'])
+        self.assertTrue(all(row['state']=='unavailable' for row in failure['readiness']['profiles']))
         receipt_path, receipt = self.preview(self.git.executable)
         self.assertFalse(self.registry.exists())
         code, result = self.apply(receipt_path, 'wrong')
@@ -164,7 +167,65 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
             version=1, git=dict(path=str(candidate), sha256=self.git.sha256, version=self.git.version))))
         with self.assertRaisesRegex(RecordError, 'managed-git-changed'):
             self.entry.git()
+        before = self.registry.read_bytes()
+        code, raw = self.manager_command('connect-preview', self.root)
+        self.assertEqual(2, code)
+        details = json.loads(raw)
+        self.assertEqual('managed-git-changed', details['error'])
+        shown = details['readiness']['git']
+        self.assertEqual(('replacement-required', 'source-unverified'), (shown['state'], shown['continuity']))
+        self.assertEqual(self.git.version, shown['previous']['version'])
+        self.assertEqual(str(candidate), shown['observed']['path'])
+        self.assertEqual(hashlib.sha256(candidate.read_bytes()).hexdigest(), shown['observed']['sha256'])
+        self.assertIsNone(shown['observed']['version'])
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(2, main(['connect-preview', str(self.root)], entry=self.entry))
+        self.assertIn('git-register-preview', stdout.getvalue())
+        self.assertEqual(before, self.registry.read_bytes())
         self.assertFalse(marker.exists())
+
+    def test_next_work_revalidates_a_previously_verified_git_supply(self):
+        from colvia.git_registration import work_git
+        candidate = self.home / 'signed-git-test'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        prior_index = (self.root / '.git' / 'index').read_bytes()
+        prior_project = (self.root / 'report.md').read_bytes()
+
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext('apple-xcode')):
+            self.assertEqual(0, self.apply(plan, receipt)[0])
+        prior_registration = self.registry.read_bytes()
+        with candidate.open('ab') as program:
+            program.write(b'\0')
+
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext('apple-xcode')):
+            previewed = work_git(self.management, self.entry.lease, publish=False)
+            self.assertNotEqual(self.git.sha256, previewed.sha256)
+            self.assertEqual(prior_registration, self.registry.read_bytes())
+            opened = work_git(self.management, self.entry.lease, publish=True)
+        self.assertEqual(previewed.sha256, opened.sha256)
+        self.assertEqual(opened.sha256, self.entry.git().sha256)
+        self.assertEqual(prior_project, (self.root / 'report.md').read_bytes())
+        self.assertEqual(prior_index, (self.root / '.git' / 'index').read_bytes())
+
+    def test_changed_or_unknown_git_source_keeps_old_registration(self):
+        from colvia.git_registration import work_git
+        candidate = self.home / 'changed-git'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext('apple-xcode')):
+            self.assertEqual(0, self.apply(plan, receipt)[0])
+        prior_registration = self.registry.read_bytes()
+        candidate.write_bytes(b'#!/bin/sh\nexit 99\n')
+        for provider in (None, 'apple-command-line-tools'):
+            with (patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(provider)),
+                  patch('colvia.git_registration.Git', side_effect=AssertionError('different source ran'))):
+                with self.assertRaisesRegex(RecordError, 'managed-git-changed'):
+                    work_git(self.management, self.entry.lease, publish=True)
+        self.assertEqual(prior_registration, self.registry.read_bytes())
 
     def test_post_write_readback_failure_reports_unknown_outcome(self):
         plan, receipt = self.preview(self.git.executable)
@@ -189,12 +250,20 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         self.assertEqual(0, self.apply(plan, receipt)[0])
         before = self.registry.read_bytes()
         same, same_receipt = self.preview(self.git.executable, 'same.json')
+        self.assertEqual('exact-executable', decode_canonical(same.read_bytes())['continuity'])
         self.assertEqual('already-registered', self.apply(same, same_receipt)[1]['state'])
         self.assertEqual(before, self.registry.read_bytes())
         alternate = self.home / 'alternate-git'
         alternate.write_text('#!/bin/sh\necho git version synthetic\n', encoding='utf-8')
         alternate.chmod(0o700)
         replacement, replace_receipt = self.preview(alternate, 'replacement.json')
+        shown = decode_canonical(replacement.read_bytes())
+        self.assertTrue(shown['replacement_required'])
+        self.assertEqual('source-unverified', shown['continuity'])
+        self.assertIsNone(shown['version'])
+        self.assertEqual([str(alternate), '--version'], shown['version_check'])
+        self.assertEqual(self.git.version, shown['previous']['version'])
+        self.assertEqual(before, self.registry.read_bytes())
         code, result = self.apply(replacement, replace_receipt)
         self.assertEqual((2, 'git-registration-replacement-required'), (code, result['error']))
         self.assertEqual(before, self.registry.read_bytes())

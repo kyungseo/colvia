@@ -202,7 +202,8 @@ def select(service,head,plan,current):
         if adopted:entries=_live_proof(service,plan,adopted,baseline,original,current)
         return entries,adopted,pinned,snapshot.ref if snapshot else None
     if previous is None or head.payload['phase']!='active' or link(head,'decision') is None:
-        raise SubmissionBlocked('outside-scope-change',outside,'처음 제출하는 작업의 범위 밖 변경입니다.')
+        raise SubmissionBlocked('outside-scope-change', outside, '진행 중인 Work의 첫 제출에 승인 범위 밖 변경이 있습니다.',
+            '진행한 편집과 범위 밖 변경을 모두 보존하세요. 변경의 출처를 확인하고, 별도 Work에서 수락한 변경이면 현재 파일을 기준으로 이어갈 대체 계획을 확인하세요.')
     decision=service._object(link(head,'decision'));require(decision.payload['action']=='request-changes','rework-decision-required')
     offending=[i for i in outside if i['change']!='addition' or not eligible_path(i['path'])]
     if offending:

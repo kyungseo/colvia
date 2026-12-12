@@ -23,11 +23,29 @@ Colvia Preview targets macOS on Apple Silicon and Windows 11 on x64 and ARM64, w
 | Not qualified | Network shares, synchronized record stores, projects in synchronized folders, and Windows ReFS/Dev Drive |
 | Follow-up candidates | Linux and additional agents. We’ll consider WSL as part of Linux support. |
 
-Use the official command for your operating system to start installation or an update. If setup or an update stops, see [updates and recovery](maintenance.md#update-recovery) for the procedure that matches its state. To resume applying a submission from an isolated folder, first check the preparation record and the destination connection.
+Use the official command for your operating system to install Colvia. For an existing installation, [check for updates](maintenance.md#update) through the installed manager. If setup or an update stops, see [updates and recovery](maintenance.md#update-recovery) for the procedure that matches its state. To resume applying a submission from an isolated folder, first check the preparation record and the destination connection.
 
 Depending on the agent, you may need to grant access to the Colvia record folder in addition to the project folder. Tested Windows x64 setups include the Codex app with user approval and write access to one designated record folder, and Codex CLI 0.167.1 with the Windows sandbox backend set to `mxc`. Verification varies by app version and approval mode.
 
 The space and processing time needed for records and backups depend on the number of files and how much changes. Records accumulate over time, so check available space in projects with large files.
+
+<a id="protected-git-environments" name="protected-git-environments"></a>
+
+### Protected Work support
+
+Use the combination shown in your installed build’s support table. A personal subscription sign-in to the official CLI is required. If Colvia asks for dedicated sign-in, use the official sign-in command shown for that combination. Organization-managed accounts and API-key authentication are outside the protected Work scope of this Preview.
+
+| Operating system and architecture | Agent | Feature under verification | Tool and account conditions |
+| --- | --- | --- | --- |
+| Windows 11 x64 | Codex CLI | Protected Git Work. An existing-file edit, sealed check, and review have passed on a signed build. Editing, adding, deleting and renaming in one review still needs final device verification. | Verified Codex with companion files, checker and Microsoft Execution Containers (MXC). Dedicated ChatGPT sign-in. |
+| Windows 11 ARM64 | Codex CLI | Protected Git Work. Device verification of the default start for ordinary files is pending. | Verified Codex with companion files, checker and MXC. Dedicated ChatGPT sign-in. |
+| Windows 11 x64 | Codex CLI | Protected pseudonym copy. Device verification is pending. | Verified Codex and its companion files, the bundled checker and MXC, and a dedicated ChatGPT sign-in. |
+| Windows 11 ARM64 | Codex CLI | Protected PPTX pseudonym copy. Device verification of the new managed home is pending. | Verified Codex with companion files, checker and MXC. Dedicated ChatGPT sign-in. |
+| Windows 11 x64 | Claude Code | Protected Git Work. The final installer will be checked through approved changes, explicit acceptance and application. | Verified Claude Code, checker and MXC. Dedicated Claude personal subscription sign-in. |
+| Windows 11 ARM64 | Claude Code | Protected Git Work. The final installer will be checked through approved changes, explicit acceptance and application. | Verified Claude Code, checker and MXC. Dedicated Claude personal subscription sign-in. |
+| macOS Apple Silicon | Claude Code | Protected PPTX pseudonym copy. A normal request reached V4 on a signed build. V4 after local masking confirmation still needs device verification. | Verified Claude Code and checker, and verified system `sandbox-exec`. Official Claude personal subscription sign-in when requested. |
+
+See [start a protected Work](work.md#protected-git-work) for preparation and recovery. Check the plan for available file operations, resubmission, Prettier reuse and Work-local `localhost` connections before approving. When Colvia shows support for explicit line endings, the submitted files must match the configured `eol=lf` or `eol=crlf` setting. Colvia applies the bytes you reviewed. If a different Git attribute blocks the plan, check the attribute in the message.
 
 <a id="execution-readiness" name="execution-readiness"></a>
 
@@ -35,7 +53,7 @@ The space and processing time needed for records and backups depend on the numbe
 
 ### Check Colvia’s document execution settings
 
-In the current Preview, Colvia does not start an agent directly to write or revise a document. Run the installed launcher’s `execution readiness` to inspect its current configuration. The check leaves project records closed and does not start a model. If the check reports missing or changed files, inspect the reported state.
+The document execution settings belong to a separate feature. Use protected Work’s preview to check protected Git or pseudonym-copy execution. Run the installed launcher’s `execution readiness` to inspect its current configuration. The check leaves project records closed and does not start a model. If the check reports missing or changed files, inspect the reported state.
 
 <a id="locations" name="locations"></a>
 
@@ -54,8 +72,9 @@ In the current Preview, Colvia does not start an agent directly to write or revi
 | --- | --- |
 | `bin/` | The launcher `colvia` and the manager `colvia-manage` (`.exe` on Windows), and the notification receiver on macOS |
 | `notification-tools/` | The notification receiver on Windows |
+| `protected-tools/` | Verified private copies of protected Work tools when automatic preparation is available |
 | `runtime/` | Runtime slots holding dedicated Python and the Colvia code, and the current selection |
-| `authorities/<project ID>/` | Records for each project. The SQLite database is here. |
+| `authorities/<project ID>/` | Project records and, when used, [owner-only pseudonym-copy files](records.md#pseudonym-retention) |
 | `backups/` | Recovery copies of records made before an update |
 | `operations/` | Progress records for management operations and installation files retained during removal |
 | `trust/` | Trust state used to verify updates |
@@ -85,10 +104,12 @@ Your agent normally runs these commands for you. To run one yourself, use `./col
 | Command | What it does |
 | --- | --- |
 | `guide` | Shows the short startup guide. For a specific step, append a topic such as `guide work` (submission and acceptance) or `guide recovery` (interrupted work). Both forms read verified instructions without opening project records. |
-| `project status` | Show current Work, your reviews and each next action. A partial page offers more when available. |
+| `project status` | Show current Work, your reviews and each next action. Use `--accepted` for current accepted submissions and Work IDs. Keep the same option when opening another page. |
 | `ordinary list` | The current list hides archived and discarded Work. Choose `--list-mode current`, `archived` or `all`. With `--json`, omitting the list mode returns the full list. |
 | `ordinary lifecycle-preview` · `ordinary lifecycle-apply` | [Pause, resume, discard or replace a Work](work.md#work-lifecycle) |
+| `scoped-git view WORK_ID` | Opens a protected or pseudonym Work. For an interrupted application, use the recovery preview shown by the Work to inspect each affected file. |
 | `ordinary view`, `ordinary review`, `ordinary content` | Shows a Work’s state, a submission awaiting review, and retained contents. |
+| `ordinary accepted --title "Title"` | Open the currently accepted submission by exact title. When titles match, use the displayed Work ID. Open the version shown in the overview with `ordinary accepted WORK --revision N`. Add `--path PATH` for a changed file's contents. |
 | `ordinary progress` | Save a note before the first submission. |
 | `ordinary scope-preview` · `ordinary scope-apply` | [Add files before submission or during a requested revision](work.md#scope-change) |
 | `ordinary plan`, `plan-review`, `approve`, `start`, `submit`, `accept`, `revise`, `archive` | Moves a Work from a recorded plan through scope approval, submission, acceptance, revision requests and archiving. |
@@ -127,11 +148,12 @@ Call it as `colvia-manage` or through the project launcher’s `manage`. Some co
 | Command | What it does |
 | --- | --- |
 | `status` | Shows the installed version and state. |
-| `update`, `update-status`, `update-resume` | Updates, and inspects and resumes an interrupted update. |
+| `update-check` | Checks the metadata for the installed signed release channel and shows the installed and available versions when an update is available. |
+| `update --expected TARGET`, `update-status OPERATION_ID`, `update-resume OPERATION_ID` | Installs the approved target, or checks and resumes the specified interrupted update. On completion, the status command also shows the installed versions and release highlights. |
 | `update-rollback-preview`, `update-rollback` | Reverses the installation files changed by an update that stopped before the new runtime was selected. This is not a downgrade command. |
 | `--finish-plain-work ordinary list`, `--finish-plain-work backup export` (project launcher) | Read and back up records or finish an existing Work after external Git initialization. [Git guide](git.md#adopt-git) |
 | `git-transition-preview ROOT`, `git-transition-apply`, `git-transition-cancel OPERATION`, `git-transition-resume-preview OPERATION`, `git-transition-resume OPERATION` | Preview and approve Git adoption for a connected folder. Resume with the same ID. Review changed working files or staging again before resuming. [Git](git.md#adopt-git) |
-| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | Connects a folder. For a new local repository, preview with `connect-preview ROOT --init-git`. If Git is unregistered, add `--git-executable ABSOLUTE_PATH` to include account registration in the preview. After approval, use `connect` with the saved plan, receipt, statement and operation ID. Resume with `connect-resume OPERATION`. Before connection files are prepared, use `connect-cancel OPERATION` to cancel the connection. |
+| `connect-preview`, `connect`, `connect-resume`, `connect-cancel` | Run `--json connect-preview ABSOLUTE_ROOT --save-plan` to save a first-connection plan in the private Colvia folder. For a new local Git repository, add `--init-git`. If Git is unregistered, add `--git-executable ABSOLUTE_PATH` to preview account registration. After approval, pass the returned `plan_path` and `receipt` to `connect` with the approval statement and an operation ID. Use `connect-resume OPERATION` to resume a started connection. Use `connect-cancel OPERATION` to cancel before connection files are prepared. |
 | `detach-preview`, `detach` | Disconnects a project. |
 | `move-preview`, `move-apply`, `move-status`, `move-resume` | Carries an existing connection over to a moved folder. |
 | `git-register-preview`, `git-register` | Registers the Git executable to use. |
@@ -167,7 +189,11 @@ Removal and reinstallation use the official installer script, not the manager. S
 
 ## When something goes wrong
 
-Start by asking the agent where it stopped. Then use the guide that matches the situation.
+Ask the agent to reopen the same Work by title, or use the Work ID with `ordinary view WORK_ID` for ordinary Work or `scoped-git view WORK_ID` for protected and pseudonym Work. If a Work stops, the interruption and the Work you reopen show its title, where it stopped, what reached the project files, whether there is a new review and which earlier review you can open, and one next action.
+
+For ordinary Work, check which changes Colvia found in the working folder and which files it could not check. For protected Work, check the edits to the working copy and whether they reached the original project. For pseudonym Work, check local masking, delivery of the pseudonym copy, local restoration and V4 review separately. You can see that a locally restored copy was saved even if a review could not be created. If any status is unknown, inspect the same Work before starting again. When application stops midway, follow the recovery preview shown by the Work to see the state of each file.
+
+To report a problem, preview a draft with `work report-draft WORK_ID --kind ordinary --channel bug --language en` from the same project. Use `--kind protected` for protected or pseudonym Work, and `--channel security` for a suspected vulnerability. The Work ID looks up the local record, and the draft omits it along with titles, private paths, account details, credentials and project contents. Read the draft first, then submit it yourself through [Colvia Issues for ordinary bugs](https://github.com/kyungseo/colvia/issues) or the [private security reporting route](https://github.com/kyungseo/colvia/security/advisories/new).
 
 | Situation | Where to look |
 | --- | --- |

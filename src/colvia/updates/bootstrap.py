@@ -154,12 +154,13 @@ function Assert-ColviaFreeSpace([Type]$Native, [string]$Directory, [uint64]$Requ
     }
 }
 
-function Stop-ColviaDiskWrite($Failure, [string]$Phase, [string]$Stage) {
+function Stop-ColviaDiskWrite($Failure, [string]$Phase, [string]$Stage, [string]$Message) {
     for ($cause = $Failure.Exception; $null -ne $cause; $cause = $cause.InnerException) {
         if ($cause -is [IO.IOException] -and $cause.HResult -in @(-2147024784, -2147024857)) {
             throw "bootstrap-disk-full ($Phase). Free space on the installation volume. Recovery files: $Stage"
         }
     }
+    if ($Message) { throw $Message }
     throw $Failure
 }
 """
@@ -426,10 +427,18 @@ parent="$HOME/Library/Application Support"
 /bin/mkdir -m 700 "$stage"
 stage_identity=$(/usr/bin/stat -f "%d:%i" "$stage")
 echo "Preparing Colvia. Recovery files: $stage"
-/usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 120 --max-redirs 0 --output "$stage/bundle.zip" '{url}'
-[ "$(/usr/bin/wc -c < "$stage/bundle.zip" | /usr/bin/tr -d ' ')" = '{bundle.length}' ] || {{ echo 'Download length mismatch; nothing installed.' >&2; exit 3; }}
+/usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 120 --max-redirs 0 --output "$stage/bundle.zip" '{url}' || {{
+    status=$?
+    if [ "$status" -eq 23 ]; then
+        echo 'Could not save the Colvia download. Installation changes: none. Check free space and write access before retrying.' >&2
+    else
+        echo 'Could not download the Colvia package. Installation changes: none. Check the connection before retrying.' >&2
+    fi
+    exit "$status"
+}}
+[ "$(/usr/bin/wc -c < "$stage/bundle.zip" | /usr/bin/tr -d ' ')" = '{bundle.length}' ] || {{ echo 'The Colvia download was incomplete. Installation changes: none. Retry from the official installation page.' >&2; exit 3; }}
 actual=$(/usr/bin/shasum -a 256 "$stage/bundle.zip")
-[ "${{actual%% *}}" = '{bundle.sha256}' ] || {{ echo 'Download verification failed; nothing installed.' >&2; exit 3; }}
+[ "${{actual%% *}}" = '{bundle.sha256}' ] || {{ echo 'The Colvia download failed verification. Installation changes: none. Check the official installation link before retrying.' >&2; exit 3; }}
 # The build-time verifier admitted only this exact normalized regular-file ZIP.
 /bin/mkdir -m 700 "$stage/runtime"
 /usr/bin/ditto -x -k "$stage/bundle.zip" "$stage/runtime"
@@ -560,9 +569,9 @@ $oldTls = [Net.ServicePointManager]::SecurityProtocol
 try {{
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri '{url}' -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -OutFile $bundlePath
-}} catch {{ Stop-ColviaDiskWrite $_ 'download' $stage }} finally {{ [Net.ServicePointManager]::SecurityProtocol = $oldTls }}
-if ((Get-Item -LiteralPath $bundlePath).Length -ne {bundle.length}) {{ throw 'Download length mismatch; nothing installed.' }}
-if ((Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{bundle.sha256}') {{ throw 'Download verification failed; nothing installed.' }}
+}} catch {{ Stop-ColviaDiskWrite $_ 'download' $stage 'Could not download or save the Colvia package. Installation changes: none. Check the connection, free space and write access before retrying.' }} finally {{ [Net.ServicePointManager]::SecurityProtocol = $oldTls }}
+if ((Get-Item -LiteralPath $bundlePath).Length -ne {bundle.length}) {{ throw 'The Colvia download was incomplete. Installation changes: none. Retry from the official installation page.' }}
+if ((Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{bundle.sha256}') {{ throw 'The Colvia download failed verification. Installation changes: none. Check the official installation link before retrying.' }}
 Assert-ColviaFreeSpace $native $stage {bundle.expanded_length + STAGING_ALLOWANCE} 'expand'
 $runtime = Join-Path $stage 'runtime'
 try {{

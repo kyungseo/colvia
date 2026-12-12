@@ -18,7 +18,7 @@ const noticeReadLimit = 60 * time.Second
 // Audit only the fixed read operation, not its result body or the environment.
 // New files receive an explicit owner-only ACL; existing ACLs never change.
 func noticeRead(self string, args ...string) (string, error) {
-	if !(len(args) == 1 && args[0] == "notice-identity" || len(args) == 5 && (args[0] == "notice-detail" || args[0] == "notice-original") && args[1] == "--event" && validNoticeKey(args[2]) && args[3] == "--route-sha256" && digestPattern.MatchString(args[4])) {
+	if !(len(args) == 1 && args[0] == "notice-identity" || (len(args) == 5 || len(args) == 6 && args[5] == "--view-model") && (args[0] == "notice-detail" || args[0] == "notice-original") && args[1] == "--event" && validNoticeKey(args[2]) && args[3] == "--route-sha256" && digestPattern.MatchString(args[4])) {
 		return "", errors.New("notice-read-arguments")
 	}
 	if err := privateRoot(noticeRoot); err != nil {
@@ -53,7 +53,7 @@ func noticeRead(self string, args ...string) (string, error) {
 	enc := json.NewEncoder(log)
 	started := time.Now().UTC()
 	event := ""
-	if len(args) == 5 {
+	if len(args) >= 5 {
 		event = args[2]
 	}
 	if err = enc.Encode(map[string]any{"stage": "started", "operation": args[0], "event": event, "utc": started.Format(time.RFC3339Nano), "limit_seconds": 60}); err != nil {
@@ -87,12 +87,12 @@ func validNoticeKey(key string) bool {
 }
 func noticeFailureText(err error) string {
 	if err != nil && err.Error() == "notice-timeout" {
-		return "작업 기록 조회가 제한 시간(60초)을 넘었습니다. 기존 기록은 보존돼 있습니다. 프로젝트 채팅에서 결과를 확인하고 알림 진단 기록을 전달해 주세요."
+		return "작업 기록 조회가 제한 시간(60초)을 넘었습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과를 확인하고 알림 진단 기록을 전달해 주세요."
 	}
 	if err != nil && err.Error() == "notice-log-unavailable" {
 		return "알림 진단 기록을 저장할 수 없어 조회를 중단했습니다. 프로젝트 채팅에서 관리 홈 접근 상태를 확인해 주세요."
 	}
-	return "이 알림의 기록을 열 수 없습니다. 기존 작업 기록은 보존돼 있습니다. 프로젝트 채팅에서 결과와 알림 진단 기록을 확인해 주세요."
+	return "이 알림의 기록을 열 수 없습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과와 알림 진단 기록을 확인해 주세요."
 }
 
 // Same owner-only protected DACL contract as the existing Windows file adapter.

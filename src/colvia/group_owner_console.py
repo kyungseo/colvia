@@ -145,8 +145,7 @@ def check_results(grouped, name, expected_checks, console, *, build):
 
 
 def inspect_or_run(entry, grouped, name, console):
-    from .platforms.windows_group_workers import NativeWorkers, check_instruction_inputs
-    from .platforms.windows_owner_console import pinned_codex
+    from .platforms.windows_group_workers import check_instruction_inputs, open_workers
     observed_root = grouped.store.root().ref
     view = grouped.view(name)
     require(view['member_count'] == 2, 'group-worker-members-changed')
@@ -170,7 +169,8 @@ def inspect_or_run(entry, grouped, name, console):
                 return check_results(grouped, name, view['required_checks'], console, build=state == 'approved')
         console.show('Existing group state retained. Inspect its recorded operation before explicit recovery.')
         return dict(state=state, accepted=view['accepted'])
-    with pinned_codex(entry.home.files) as paths:
+    with open_workers(entry, {'codex'}) as workers:
+        paths = workers.executables
         plan, proposal = prepare_plan(grouped, name, paths, journal)
         if not confirmed(console, 'START', proposal):
             return dict(state='planned', accepted=0)
@@ -187,9 +187,11 @@ def inspect_or_run(entry, grouped, name, console):
 
         result = dispatch.run(plan, receipt=plan['dispatch_receipt'],
                               statement='Approve both displayed Work scopes and launch their Codex workers.',
-                              native=NativeWorkers(paths), first_dispatch_check=validate)
+                              native=workers, first_dispatch_check=validate)
     if not result['ready_for_group_candidate']:
-        console.show(rendered({key:w['phase'] for key,w in result['workers'].items()}))
+        from .presentation import human_group_workers
+
+        console.show(human_group_workers(result))
         return dict(state='incomplete', submitted=result['submitted'], accepted=0)
     require(result['submitted'] == 2, 'group-worker-members-changed')
     return check_results(grouped, name, proposal['required_checks'], console, build=True)

@@ -84,9 +84,27 @@ class ManagerEntryTests(unittest.TestCase):
         from unittest.mock import MagicMock
         config=dict(channel='preview',metadata_url='https://example.invalid/meta/',target_url='https://example.invalid/targets/',target='release.zip')
         fetcher=MagicMock();release=MagicMock();release.resume.return_value=dict(state='updated')
+        release._read.side_effect = FileNotFoundError()
         with patch('colvia.manager_entry.update_configuration',return_value=config),patch('colvia.manager_entry.https_fetcher',return_value=fetcher),patch('colvia.manager_entry.Trust'),patch('colvia.manager_entry.ReleaseUpdate',return_value=release):
             self.assertEqual('updated',self.call('update-resume','old-attempt','--receipt','exact-receipt')['state'])
         release.prepare.assert_not_called();release.resume.assert_called_once_with(operation='old-attempt',receipt='exact-receipt');fetcher.close.assert_called_once()
+
+    def test_release_cleanup_routes_without_network_and_requires_receipt(self):
+        from unittest.mock import MagicMock
+
+        service = MagicMock()
+        service.preview.return_value = {'state': 'release-cleanup-preview', 'receipt': 'a'*64}
+        service.apply.return_value = {'state': 'release-cleanup-complete'}
+        with patch('colvia.updates.release_cleanup.ReleaseCleanup', return_value=service), \
+                patch('colvia.manager_entry.https_fetcher') as fetch:
+            self.assertEqual(self.call('update-cleanup-preview')['receipt'], 'a'*64)
+            self.assertEqual(self.call('update-cleanup', '--receipt', 'a'*64)['state'],
+                             'release-cleanup-complete')
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser().parse_args(['update-cleanup'])
+        service.preview.assert_called_once_with()
+        service.apply.assert_called_once_with('a'*64)
+        fetch.assert_not_called()
 
     def test_rollback_routing_does_not_open_trust_or_fetcher(self):
         from unittest.mock import MagicMock

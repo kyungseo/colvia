@@ -1,20 +1,24 @@
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 import sys
 import os
+import json
 import tempfile
 import tomllib
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from colvia.cli import parser
+from colvia.cli import dispatch as cli_dispatch, parser
 from colvia.codec import RecordError, canonical_bytes, decode_canonical
-from colvia.group_worker_dispatch import Dispatch, RESULT_CHECK, digest, route
-from colvia.platforms.windows_claude_worker import Conversation
+from colvia.group_worker_dispatch import Dispatch, RESULT_CHECK, digest, dispatch_plan, route
+from colvia.platforms.windows_claude_worker import (
+    ClaudeWorkerFailure, Conversation, LOGIN_REQUIRED, NO_EDITS, PROVIDER_ERROR,
+    RESPONSE_INCOMPLETE, run as run_claude_worker,
+)
 from colvia.platforms.process import ProcessResult
 from colvia.platforms.windows_group_workers import (
     CodexExecFailure, _codex_transport_failure, codex_exec_identity, codex_probe_path,
@@ -26,8 +30,37 @@ from test_grouped_acceptance import GroupFixture, available
 
 
 class WorkerAdapterTests(unittest.TestCase):
+    def test_dispatch_allows_korean_names_and_internal_spaces_with_existing_path_checks(self):
+        from colvia.group_records import WINDOWS_GROUP_VERSION
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            target, one, two = [root/name for name in ('target', '작업 하나', '작업 둘')]
+            for folder in (target, one, two):
+                (folder/'한글 폴더').mkdir(parents=True)
+                (folder/'한글 폴더/검토 사본.md').write_text('synthetic')
+            head = SimpleNamespace(kind='group.plan', version=WINDOWS_GROUP_VERSION, sha256='a'*64)
+            members = [dict(work=label, workspace=label, head='head', plan='plan', goal='edit',
+                            source_path=str(folder), state='planned', checks=[RESULT_CHECK],
+                            scope=['한글 폴더/검토 사본.md'])
+                       for label, folder in [('one', one), ('two', two)]]
+            group = SimpleNamespace(
+                _selected=lambda _: SimpleNamespace(ref=head),
+                view=lambda _: dict(head=head.sha256, receipt='b'*64, members=members,
+                                    destination='destination', destination_path=str(target)),
+                _source=lambda _: SimpleNamespace(workspace=SimpleNamespace(verify=lambda: None)),
+                authority=root/'authority',
+            )
+            assignments={'one':'claude','two':'claude'}
+            plan=dispatch_plan(group,'pair','claude',assignments,{'claude':'claude.exe'},root/'journal')
+            self.assertEqual([row['scope'] for row in plan['members']], [members[0]['scope']]*2)
+            for invalid in ('한글 폴더/CON.txt', '한글 폴더/문서&명령.md'):
+                members[0]['scope']=[invalid]
+                with self.assertRaises(RecordError):
+                    dispatch_plan(group,'pair','claude',assignments,{'claude':'claude.exe'},root/'journal')
+
     def test_managed_instruction_is_the_only_added_read(self):
-        from colvia.project_setup import BLOCK
+        from colvia.project_setup import BLOCK, LEGACY_BLOCK
         from colvia.platforms.project_launcher import project_block
         from colvia.platforms.windows_observation import Observer
         from test_foundation_windows_observation import FilesDouble
@@ -50,13 +83,19 @@ class WorkerAdapterTests(unittest.TestCase):
             with managed_instruction(root, [approved], observer=observer) as (instruction, raw):
                 self.assertEqual((instruction, raw), (guide, expected))
                 config = codex_policy(root, [approved], base / 'scratch', base / 'control', instruction)
+            legacy = project_block(LEGACY_BLOCK, 'windows')
+            guide.write_bytes(legacy)
+            with managed_instruction(root, [approved], observer=observer) as (instruction, raw):
+                self.assertEqual((instruction, raw), (guide, legacy))
+                self.assertEqual(codex_policy(root, [approved], base / 'scratch', base / 'control', instruction), config)
+            guide.write_bytes(expected)
             permissions = tomllib.loads(config)['permissions']['colvia_worker']['filesystem']
             self.assertEqual(permissions[str(guide)], 'read')
             self.assertEqual(permissions[str(approved)], 'write')
             self.assertTrue(all(permissions[str(peer)] == 'deny' for peer in peers))
             with self.assertRaises(RecordError), managed_instruction(root, [guide], observer=observer):
                 self.fail('Managed instructions were admitted for writing')
-            for wrong in (b'x' * len(expected), b'user preface' + expected, BLOCK, expected + b' '):
+            for wrong in (b'x' * len(expected), b'x' * len(legacy), b'user preface' + expected, BLOCK, expected + b' '):
                 guide.write_bytes(wrong)
                 with self.assertRaises(RecordError), managed_instruction(root, [approved], observer=observer):
                     self.fail('Unrecognized instructions were admitted')
@@ -109,6 +148,172 @@ class WorkerAdapterTests(unittest.TestCase):
         self.assertIn('accept', output.getvalue())
         self.assertNotIn('workers-', output.getvalue())
 
+    def test_parallel_worker_selection_uses_the_qualified_codex_lease(self):
+        from colvia.platforms.windows_group_workers import open_workers
+
+        entry = Mock()
+        runtime = dict(path='/official/bin/codex.exe',version='0.175.0',sha256='a'*64)
+        search = (120, 'b'*64)
+        active = []
+
+        @contextmanager
+        def hold(*, requested):
+            self.assertEqual(requested, runtime['path'])
+            active.append(True)
+            yield runtime, search
+            active.pop()
+
+        with (patch('colvia.platforms.windows_group_workers.native_required'),
+              patch('colvia.managed_scoped_git.qualified_profile') as qualification,
+              patch('colvia.protected_tools.ProtectedTools') as provision):
+            provision.return_value.hold_installed_codex.side_effect = hold
+            with open_workers(entry,{'codex'},{'codex':runtime['path']}) as workers:
+                self.assertEqual(workers.executables,{'codex':runtime})
+                self.assertEqual(workers.codex_search, search)
+                self.assertEqual(active,[True])
+                self.assertFalse(workers.cancelled.is_set())
+            self.assertFalse(active)
+            self.assertTrue(workers.cancelled.is_set())
+            qualification.assert_called_once_with(('windows','x64','codex'))
+            provision.assert_called_once_with(entry,'codex',False)
+
+    def test_parallel_codex_lease_rejects_changed_search_identity(self):
+        from colvia.protected_tools import ProtectedTools, RecordError
+
+        tools = object.__new__(ProtectedTools)
+        tools.key = ('windows', 'x64', 'codex')
+        tools.files = Mock()
+        tools._release_catalog = Mock()
+        tools.current_verified_codex = Mock(return_value={
+            'path':'/official/release/bin/codex.exe', 'version':'0.175.0',
+            'sha256':'a'*64, 'rg_sha256':'b'*64, 'rg_size':120,
+        })
+        active = []
+
+        @contextmanager
+        def hold(tool):
+            self.assertEqual(tool,tools.current_verified_codex.return_value)
+            active.append(True)
+            try:
+                yield SimpleNamespace(version='0.175.0', engine_sha256='a'*64), search
+            finally:
+                active.pop()
+
+        tools.hold_verified_codex = hold
+        with patch('colvia.platforms.windows_codex_native_inputs.hold_package_search_path') as checks:
+            search = (120, 'b'*64)
+            with tools.hold_installed_codex() as (runtime, pinned):
+                self.assertEqual(runtime['version'],'0.175.0')
+                self.assertEqual(pinned,search)
+                self.assertEqual(active,[True])
+            self.assertEqual(active,[])
+            checks.assert_called_once_with(tools.files,Path('/official/release/codex-path'),
+                                           search_member=search,architecture='x64')
+            checks.reset_mock()
+            search = (120, 'c'*64)
+            with self.assertRaisesRegex(RecordError,'scoped-git-codex-runtime-changed'):
+                with tools.hold_installed_codex():
+                    self.fail('changed search image was admitted')
+            checks.assert_not_called()
+            self.assertEqual(active,[])
+
+    def test_claude_checks_the_same_official_install_immediately_before_execution(self):
+        from colvia.platforms.windows_group_workers import open_workers
+
+        active = []
+        identity = dict(path='/official/claude.exe',identity={'file':'installed'},sha256='a'*64)
+
+        @contextmanager
+        def image(path, role, *, files, expected_machine):
+            self.assertEqual((str(path),role,expected_machine),(identity['path'],'agent',0x8664))
+            active.append(True)
+            try:
+                yield identity
+            finally:
+                active.pop()
+
+        def examine(*args):
+            self.assertEqual(active,[True])
+
+        def run(*args, **kwargs):
+            self.assertEqual(active,[True])
+            return {'finished':True}
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch('colvia.platforms.windows_group_workers.native_required'),
+              patch('colvia.protected_tools.ProtectedTools') as provision,
+              patch('colvia.platforms.windows_scoped_git.opened_tool',side_effect=image),
+              patch('colvia.platforms.windows_group_workers.verified_scoped_paths',return_value=[Path('approved')]),
+              patch('colvia.platforms.windows_group_workers.env_for_worker',return_value={}),
+              patch('colvia.platforms.windows_group_workers.examine',side_effect=examine) as preflight,
+              patch('colvia.platforms.windows_claude_worker.run',side_effect=run) as execute):
+            service = provision.return_value
+            service.find_live_claude.return_value = identity['path']
+            service.live_claude_version.return_value = '2.1.341 (Claude Code)'
+            with open_workers(Mock(),{'claude'}) as workers:
+                self.assertEqual(workers.executables['claude'],
+                                 dict(path=identity['path'],version='2.1.341',sha256='a'*64))
+                item = dict(provider='claude',source_path='/synthetic',scope=['approved'],goal='Edit approved')
+                self.assertEqual(workers(item,'matching',Path(tmp)),{'finished':True})
+                identity['identity'] = {'file':'replaced'}
+                with self.assertRaisesRegex(RecordError,'group-worker-executable-changed'):
+                    workers(item,'changed',Path(tmp))
+            service.find_live_claude.assert_called_once_with()
+            self.assertEqual(service.live_claude_version.call_count,3)
+            preflight.assert_called_once()
+            execute.assert_called_once()
+            self.assertFalse(active)
+
+    def test_parallel_cli_binds_the_plan_and_run_to_the_selected_runtime(self):
+        entry, workspace, worker, authority = Mock(), Mock(), Mock(), Mock()
+        authority.root = Path('/authority')
+        workspace.connections.workspace.return_value = (None,Mock(root=Mock(path='/destination')),None)
+        worker.executables = {'codex':dict(path='/official/bin/codex.exe',version='0.172.0',sha256='e'*64)}
+        plan = {'dispatch_receipt':'selected-receipt','members':[]}
+        route = ['--coordinator','codex','--worker','one=codex','--worker','two=codex']
+        base = ['group','--destination','selected']
+        location = ['pair','--journal-root','/private-journal']
+        life = []
+
+        @contextmanager
+        def open_workers(actual, providers, requested):
+            self.assertEqual((actual,providers,requested),(entry,{'codex'},{}))
+            life.append('held')
+            try:
+                yield worker
+            finally:
+                life.pop()
+
+        def run(value, **options):
+            self.assertEqual(life,['held'])
+            self.assertIs(value,plan)
+            self.assertIs(options['native'],worker)
+            return 'dispatched'
+
+        def command(action, extra=()):
+            arguments = [*base,action,*location,*extra]
+            return cli_dispatch(parser(managed=True).parse_args(arguments),Mock(),workspace,authority,entry=entry)
+
+        with (patch('colvia.platforms.windows_group_workers.native_required'),
+              patch('colvia.platforms.windows_group_workers.open_workers',side_effect=open_workers) as selected,
+              patch('colvia.platforms.windows_group_workers.check_instruction_inputs'),
+              patch('colvia.cli.LocalWorkspace'),
+              patch('colvia.group.GroupService'),
+              patch('colvia.group_worker_dispatch.dispatch_plan',return_value=plan) as prepare,
+              patch('colvia.group_worker_dispatch.Dispatch') as journal):
+            journal.return_value.run.side_effect = run
+            self.assertEqual(command('workers-plan',route),plan)
+            with self.assertRaisesRegex(RecordError,'group-worker-dispatch-stale'):
+                command('workers-run',route+['--receipt','previous-runtime','--statement','approve'])
+            journal.return_value.run.assert_not_called()
+            self.assertEqual(command('workers-run',route+['--receipt',plan['dispatch_receipt'],
+                                                         '--statement','approve']),'dispatched')
+            self.assertIs(prepare.call_args.args[4],worker.executables)
+            self.assertEqual(life,[])
+            command('workers-resume')
+            self.assertEqual(selected.call_count,3)
+            journal.return_value.resume.assert_called_once()
+
     def test_claude_denies_any_permission_request_before_tool_inventory(self):
         root=Path.cwd()
         worker=Conversation(root,[root/'unused.txt'],'synthetic','scope')
@@ -147,6 +352,91 @@ class WorkerAdapterTests(unittest.TestCase):
         for path in ('a&b.csv', '%TEMP%', 'x^y.csv', 'x(y).csv', 'x|y.csv'):
             with self.assertRaisesRegex(RecordError, 'group-worker-codex-probe-path-unqualified'):
                 codex_probe_path(root / path)
+
+    def test_claude_native_pipe_classifies_stops_and_closes_its_job(self):
+        session = 'fixture-session'
+        root = Path.cwd()
+        handshake = [
+            {'type':'control_response','response':{'subtype':'success','request_id':'startup',
+                                                  'response':{'current_permission_mode':'manual'}}},
+            {'type':'control_response','response':{'subtype':'success','request_id':'mcp',
+                                                  'response':{'mcpServers':[]}}},
+            {'type':'system','subtype':'init','session_id':session,'cwd':str(root),
+             'tools':['Read','Edit','Write'],'mcp_servers':[],'permissionMode':'manual'},
+        ]
+        terminal = {'type':'result','session_id':session,'subtype':'success','is_error':False}
+        error = {'type':'assistant','session_id':session,'isApiErrorMessage':True,
+                 'error':'authentication_failed','api_error_status':401,'message':'private-raw-input'}
+        cases = (
+            ([error], LOGIN_REQUIRED, 'authentication-failed','provider-response'),
+            ([error | {'api_error_status':503}], PROVIDER_ERROR, 'provider-error','provider-response'),
+            ([], RESPONSE_INCOMPLETE, 'response-incomplete','provider-response'),
+            ([terminal], NO_EDITS, 'no-edit-result','edit-proof'),
+            ([error | {'session_id':'other-turn'}], 'group-worker-turn-incomplete', 'unconfirmed','provider-response'),
+        )
+        for frames, code, category, stage in cases:
+            with self.subTest(code=code):
+                stream = iter((b''.join(json.dumps(frame).encode()+b'\n' for frame in handshake+frames),b''))
+                api = Mock()
+                job = api.start.return_value
+                job.exited.return_value = True
+                job.active.return_value = 0
+                job.code.return_value = 0
+                api.pipe.side_effect = [(1,2),(3,4),(5,6)]
+                api.read_pipe.side_effect = lambda handle,size: next(stream) if handle==3 else b''
+                api.write_pipe.side_effect = lambda handle,data: len(data)
+                with patch('colvia.platforms.windows_job.JobAPI',return_value=api):
+                    with self.assertRaisesRegex(ClaudeWorkerFailure, code) as result:
+                        run_claude_worker(root/'irrelevant.exe',root,[root/'approved.txt'],session,{},
+                                          'synthetic goal',cancelled=threading.Event(),seconds=3)
+                self.assertNotIn('--model',api.start.call_args.args[0])
+                self.assertNotIn('--max-turns',api.start.call_args.args[0])
+                detail=result.exception.diagnostics
+                self.assertEqual((detail['category'],detail['first_failed'],detail['execution']),
+                                 (category,stage,'closed'))
+                self.assertIsNotNone(detail['last_passed'])
+                self.assertNotIn(b'private-raw-input',canonical_bytes(detail))
+                job.stop.assert_called_once_with()
+                job.close.assert_called_once_with()
+
+    def test_claude_preflight_accepts_official_personal_pro_and_max(self):
+        from colvia.platforms.windows_group_workers import examine
+
+        cases = (
+            ('pro', 'claude.ai', 'firstParty', True),
+            ('max', 'claude.ai', 'firstParty', True),
+            ('team', 'claude.ai', 'firstParty', False),
+            ('max', 'api-key', 'firstParty', False),
+            ('max', 'claude.ai', 'bedrock', False),
+        )
+        for plan, method, provider, allowed in cases:
+            status = {'loggedIn':True,'authMethod':method,'apiProvider':provider,'subscriptionType':plan}
+            result = ProcessResult(0,json.dumps(status).encode(),b'')
+            with (self.subTest(plan=plan,method=method,provider=provider),
+                  patch('colvia.platforms.windows_group_workers.claude_managed_absent'),
+                  patch('colvia.platforms.windows_process.run',return_value=result)):
+                if allowed:
+                    examine('claude','unused',Path.cwd(),{},threading.Event())
+                else:
+                    with self.assertRaisesRegex(ClaudeWorkerFailure,'group-worker-subscription-unavailable'):
+                        examine('claude','unused',Path.cwd(),{},threading.Event())
+
+    def test_claude_preflight_records_only_confirmed_login_failure(self):
+        from colvia.platforms.windows_group_workers import examine
+
+        for response,expected in (
+            (b'{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","email":"fixture-secret"}',
+             LOGIN_REQUIRED),
+            (b'{"message":"fixture-secret"}', 'group-worker-subscription-unavailable'),
+        ):
+            with self.subTest(expected=expected), patch('colvia.platforms.windows_group_workers.claude_managed_absent'), \
+                 patch('colvia.platforms.windows_process.run',return_value=ProcessResult(1,response,b'')):
+                with self.assertRaisesRegex(ClaudeWorkerFailure,expected) as refused:
+                    examine('claude','unused',Path.cwd(),{},threading.Event())
+                diag=refused.exception.diagnostics
+                self.assertEqual((diag['last_passed'],diag['first_failed'],diag['execution']),
+                                 ('executable-check','login-check','not-started'))
+                self.assertNotIn(b'fixture-secret',canonical_bytes(diag))
 
     def test_codex_incomplete_turn_has_no_claimed_result(self):
         values=(b'{"type":"thread.started","thread_id":"synthetic"}\n'
@@ -403,6 +693,40 @@ class GroupDispatchTests(GroupFixture,unittest.TestCase):
         self.assertEqual(result['submitted'], 0)
         self.assertTrue(all(lane['phase'] == 'stopped' for lane in result['workers'].values()))
 
+
+    def test_claude_failures_reopen_with_same_next_action_and_leave_original_unchanged(self):
+        from colvia.presentation import human
+
+        controller,plan=self.dispatch()
+        target=self.root/'report.md'
+        index=self.root/'.git/index'
+        before=(target.read_bytes(),index.read_bytes())
+        attempts=[]
+        def worker(item,session,area):
+            attempts.append(item['work'])
+            code=LOGIN_REQUIRED if item['work']=='member0' else RESPONSE_INCOMPLETE
+            raise ClaudeWorkerFailure(code,'tool-inventory','provider-response','closed')
+
+        result=controller.run(plan,receipt=plan['dispatch_receipt'],statement='Approve synthetic Work',native=worker)
+        self.assertEqual(controller.resume(),result)
+        self.assertCountEqual(attempts,['member0','member1'])
+        self.assertEqual((target.read_bytes(),index.read_bytes()),before)
+        self.assertEqual(result['submitted'],0)
+        self.assertTrue(all(not item['original_applied'] and not item['new_review']
+                            for item in result['worker_outcomes'].values()))
+        self.assertEqual(result['worker_outcomes']['member0']['next_action'],'check-claude-login')
+        self.assertEqual(result['worker_outcomes']['member1']['next_action'],'inspect-work')
+        output=human(result)
+        for fragment in ('원본 미반영','새 검토판 없음','Claude 인증 실패','응답 미완료','평소 Claude Code'):
+            self.assertIn(fragment,output)
+        with self.assertRaisesRegex(RecordError,'group-all-submissions-required'):
+            self.group.candidate(operation=self.op(),group='pair')
+        raw=controller.files.read(controller.path,256*1024)
+        altered=decode_canonical(raw)
+        altered['work']['member0']['claude_diagnostics']['first_failed']='private-content'
+        controller.files.replace(controller.path, canonical_bytes(altered), raw)
+        with self.assertRaisesRegex(RecordError,'group-worker-claude-diagnostics-invalid'):
+            controller.resume()
 
     def test_codex_failure_diagnostics_are_stopped_and_recovered_with_proved_peer(self):
         controller, plan = self.dispatch()

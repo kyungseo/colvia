@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import io
 from pathlib import Path
 import unittest
@@ -73,6 +74,49 @@ class LocalDecisionTests(unittest.TestCase):
             dispatch.return_value.run.assert_not_called()
             dispatch.return_value.resume.assert_not_called()
             console.ask.assert_not_called()
+
+    def test_planned_group_keeps_the_verified_workers_through_dispatch(self):
+        entry, grouped, console, worker = Mock(), Mock(), Mock(), Mock()
+        grouped.view.return_value = dict(state='planned',member_count=2)
+        worker.executables = {'codex': {'path': 'canonical'}}
+        plan = {'dispatch_receipt': 'review-receipt', 'members': []}
+        proposal = {'required_checks': []}
+        stages = []
+
+        @contextmanager
+        def open_workers(observed_entry,providers):
+            self.assertIs(observed_entry,entry)
+            self.assertEqual(providers,{'codex'})
+            stages.append('held')
+            yield worker
+            stages.append('closed')
+
+        def confirm(_console, action, display):
+            self.assertEqual((stages,action,display),(['held'],'START',proposal))
+            return True
+
+        def dispatch(_plan, *, receipt, statement, native, first_dispatch_check):
+            self.assertEqual(stages,['held'])
+            self.assertEqual(receipt,plan['dispatch_receipt'])
+            self.assertIs(native,worker)
+            first_dispatch_check()
+            return dict(ready_for_group_candidate=True,submitted=2)
+
+        def checks(*args,**kwargs):
+            self.assertEqual(stages,['held','closed'])
+            return 'checked'
+
+        with (patch('colvia.platforms.windows_group_workers.open_workers',side_effect=open_workers),
+              patch.object(ui,'journal_location',return_value=Path('journal')),
+              patch.object(ui,'Dispatch') as journal,
+              patch.object(ui,'prepare_plan',return_value=(plan,proposal)) as prepare,
+              patch.object(ui,'confirmed',side_effect=confirm),
+              patch.object(ui,'check_results',side_effect=checks)):
+            journal.return_value.path.exists.return_value = False
+            journal.return_value.run.side_effect = dispatch
+            self.assertEqual(ui.inspect_or_run(entry,grouped,'pair',console),'checked')
+            self.assertEqual(prepare.call_count,2)
+            self.assertIs(prepare.call_args.args[2],worker.executables)
 
     def test_final_review_rejects_replaced_submission(self):
         group = Mock()

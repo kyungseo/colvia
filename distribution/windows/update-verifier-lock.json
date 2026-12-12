@@ -1,0 +1,392 @@
+{
+  "arm64_cryptography_build": {
+    "cargo_fetch": "cargo fetch --locked --target aarch64-pc-windows-msvc",
+    "cargo_lock": [
+      {
+        "checksum": "c9795210620c0cb3f9a7ce4f882808c38e1ef7b347c90591dceae0886e031fb1",
+        "name": "asn1",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.24.1"
+      },
+      {
+        "checksum": "909e307f1cc32bb8bccbd98f446e6d1bf03fa30f7b53a4337da7181ad30fa11a",
+        "name": "asn1_derive",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.24.1"
+      },
+      {
+        "checksum": "b25655df2c3cdd83c5e5b293b88acd880332b2ddadd7c30ac43144fdc0033da9",
+        "name": "base64",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.23.0"
+      },
+      {
+        "checksum": "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da",
+        "name": "bitflags",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "2.13.1"
+      },
+      {
+        "checksum": "5add81bb678e6cb321aff7fa0dc7689ad82b112dbc032cea19f91d6b8e3582b9",
+        "name": "cc",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.4.0"
+      },
+      {
+        "checksum": "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801",
+        "name": "cfg-if",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.0.4"
+      },
+      {
+        "checksum": "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582",
+        "name": "find-msvc-tools",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.1.9"
+      },
+      {
+        "checksum": "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1",
+        "name": "foreign-types",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.3.2"
+      },
+      {
+        "checksum": "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b",
+        "name": "foreign-types-shared",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.1.1"
+      },
+      {
+        "checksum": "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea",
+        "name": "heck",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.5.0"
+      },
+      {
+        "checksum": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682",
+        "name": "itoa",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.0.18"
+      },
+      {
+        "checksum": "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2",
+        "name": "libc",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.2.189"
+      },
+      {
+        "checksum": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+        "name": "once_cell",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.21.4"
+      },
+      {
+        "checksum": "77823a27f0babb03091cb9ed9ef80af3b39dbc82f97e8fa530374b7dafd87a45",
+        "name": "openssl",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.10.81"
+      },
+      {
+        "checksum": "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c",
+        "name": "openssl-macros",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.1.1"
+      },
+      {
+        "checksum": "b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695",
+        "name": "openssl-sys",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.9.117"
+      },
+      {
+        "checksum": "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120",
+        "name": "pem",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "4.0.0"
+      },
+      {
+        "checksum": "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e",
+        "name": "pkg-config",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.3.33"
+      },
+      {
+        "checksum": "3d20d5497ef88037a52ff98267d066e7f11fcc5e99bbfbd58a42336193aacec3",
+        "name": "portable-atomic",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.14.0"
+      },
+      {
+        "checksum": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+        "name": "proc-macro2",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.0.107"
+      },
+      {
+        "checksum": "4688ddedf473e32662b9b067670129a8afb8c18e351482c70d62ba4a88171e8b",
+        "name": "pyo3",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.29.2"
+      },
+      {
+        "checksum": "f41027e41b4bd03f6e60f9f417fe24a6341a6bb744edd62b6f709f2a52ea30e9",
+        "name": "pyo3-build-config",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.29.2"
+      },
+      {
+        "checksum": "e591a95526fead067432c3b3a33fc74770b87b1e04e73671090d9c2055a2b327",
+        "name": "pyo3-ffi",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.29.2"
+      },
+      {
+        "checksum": "73225868fc1cd84eef2c3c230ddb91273bf1de46aeb8a4248da76d32a0924a1c",
+        "name": "pyo3-macros",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.29.2"
+      },
+      {
+        "checksum": "571575aa3749fa6216757dd47d2a3e7ef360f329a40f0666a9fbd14889024952",
+        "name": "pyo3-macros-backend",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.29.2"
+      },
+      {
+        "checksum": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+        "name": "quote",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.0.47"
+      },
+      {
+        "checksum": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
+        "name": "self_cell",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.3.0"
+      },
+      {
+        "checksum": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
+        "name": "shlex",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "2.0.1"
+      },
+      {
+        "checksum": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+        "name": "syn",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "2.0.119"
+      },
+      {
+        "checksum": "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca",
+        "name": "target-lexicon",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.13.5"
+      },
+      {
+        "checksum": "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75",
+        "name": "unicode-ident",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "1.0.24"
+      },
+      {
+        "checksum": "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426",
+        "name": "vcpkg",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.2.15"
+      }
+    ],
+    "cargo_lock_file": {
+      "bytes": 8528,
+      "sha256": "98778208027ce05bfff0db88c290f28355eb20e685f0c728775359fb91a1a4c4"
+    },
+    "compiler_family": "14.44",
+    "configure": "perl Configure VC-WIN64-ARM no-shared --prefix=<absolute OpenSSL prefix> --openssldir=<absolute OpenSSL prefix> --libdir=lib",
+    "cryptography_version": "50.0.2",
+    "environment": {
+      "CARGO_NET_OFFLINE": "true",
+      "OPENSSL_DIR": "<absolute OpenSSL prefix>",
+      "OPENSSL_NO_VENDOR": "1",
+      "OPENSSL_STATIC": "1"
+    },
+    "inputs": [
+      {
+        "name": "cargo-1.99.1-aarch64-pc-windows-msvc.tar.xz",
+        "sha256": "28ae5b9b72ae43aa01d2f6c1b285be59f8aef6eafc96f9e16b912c3c1363a638",
+        "size": 10186152,
+        "url": "https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-aarch64-pc-windows-msvc.tar.xz",
+        "version": "0.100.0 (5f94df478 2026-08-27)"
+      },
+      {
+        "name": "cffi-2.1.1-cp314-cp314-win_arm64.whl",
+        "sha256": "ab36d55f9ed2d067327667c2fea18dda018eb628dd6347aa01dda6cf1f5d3836",
+        "size": 182947,
+        "url": "https://files.pythonhosted.org/packages/87/5b/da4e39efe18eeb89cf580ea9cfc66b6a7c3eadb808fc0cc1d3a295cb5a5d/cffi-2.1.1-cp314-cp314-win_arm64.whl",
+        "version": "2.1.1"
+      },
+      {
+        "name": "cryptography-50.0.2.tar.gz",
+        "sha256": "7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5",
+        "size": 880623,
+        "url": "https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz",
+        "version": "50.0.2"
+      },
+      {
+        "name": "maturin-1.14.1-py3-none-win_arm64.whl",
+        "sha256": "15cea8fcb3ba47dd636f50092bb34baea8b04ac777392f23e6bf8a9a61efb894",
+        "size": 9718943,
+        "url": "https://files.pythonhosted.org/packages/51/d4/dac8c0720ae246be1700afb6fbdbbea20fe35b13f6570b2f70faa005df77/maturin-1.14.1-py3-none-win_arm64.whl",
+        "version": "1.14.1"
+      },
+      {
+        "name": "openssl-3.5.9.tar.gz",
+        "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+        "size": 53279637,
+        "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+        "version": "3.5.9"
+      },
+      {
+        "name": "pycparser-3.12-py3-none-any.whl",
+        "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+        "size": 62600,
+        "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+        "version": "3.12"
+      },
+      {
+        "name": "python-3.14.7-arm64.exe",
+        "sha256": "9a3fe120cc81bc2cb099550f794d8356811f96a86c7f438519243c3485db928d",
+        "size": 32570072,
+        "url": "https://www.python.org/ftp/python/3.14.7/python-3.14.7-arm64.exe",
+        "version": "3.14.7"
+      },
+      {
+        "name": "rust-std-1.99.1-aarch64-pc-windows-msvc.tar.xz",
+        "sha256": "044748841f47007a222dd5b3f5e9dacec1dae7386d7d308c5172d07ea7112fa0",
+        "size": 23729852,
+        "url": "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-aarch64-pc-windows-msvc.tar.xz",
+        "version": "1.99.1 (58cf8f9c3 2026-10-13)"
+      },
+      {
+        "name": "rustc-1.99.1-aarch64-pc-windows-msvc.tar.xz",
+        "sha256": "4d89c7f3f9d8637c667332adf77b55f43c322ae0ff038e75493bb28e16369af2",
+        "size": 62551604,
+        "url": "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-aarch64-pc-windows-msvc.tar.xz",
+        "version": "1.99.1 (58cf8f9c3 2026-10-13)"
+      },
+      {
+        "name": "securesystemslib-1.6.0-py3-none-any.whl",
+        "sha256": "1c1aa00f058f4851f038d409c8ca4a727db854a91f07ec3a0fa047bb93e43e0e",
+        "size": 874777,
+        "url": "https://files.pythonhosted.org/packages/50/1e/56bf4531475c32a8503c040ab7f05c34430a0c6b5744bf6c373246dd3c97/securesystemslib-1.6.0-py3-none-any.whl",
+        "version": "1.6.0"
+      },
+      {
+        "name": "setuptools-84.2.1-py3-none-any.whl",
+        "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+        "size": 876263,
+        "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+        "version": "84.2.1"
+      },
+      {
+        "name": "tuf-7.0.1-py3-none-any.whl",
+        "sha256": "d30434bda6e079ab303fb30d1b3006d939a10ca34783b1573d61cd9b802fa45c",
+        "size": 56253,
+        "url": "https://files.pythonhosted.org/packages/a2/10/171e306e4a19ff980b9029ce5a523881e34bc6a2a52750fb1853f49f0fb9/tuf-7.0.1-py3-none-any.whl",
+        "version": "7.0.1"
+      },
+      {
+        "name": "urllib3-2.8.0-py3-none-any.whl",
+        "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+        "size": 135717,
+        "url": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+        "version": "2.8.0"
+      }
+    ],
+    "openssl_build": [
+      "nmake",
+      "nmake test",
+      "nmake install_sw"
+    ],
+    "openssl_primary_fingerprint": "B146647E45A7B33947AB226B2A2C87D161692D40",
+    "openssl_version": "3.5.9",
+    "rust_release": "1.99.1",
+    "rustc_version": "1.99.1 (58cf8f9c3 2026-10-13)",
+    "sdk_family": "10.0.26100",
+    "target": "aarch64-pc-windows-msvc",
+    "wheel_build": "python -I -m maturin build --release --locked --offline --target aarch64-pc-windows-msvc --interpreter <absolute Python path> --out <output>"
+  },
+  "normalization": "Verify wheel length and SHA-256 before reading members. Preserve runtime package and license entries. Exclude installed console scripts and regenerate installation bookkeeping when required.",
+  "platforms": {
+    "windows-arm64": [
+      {
+        "bytes": 182947,
+        "file": "cffi-2.1.1-cp314-cp314-win_arm64.whl",
+        "package": "cffi",
+        "sha256": "ab36d55f9ed2d067327667c2fea18dda018eb628dd6347aa01dda6cf1f5d3836",
+        "source": "https://files.pythonhosted.org/packages/87/5b/da4e39efe18eeb89cf580ea9cfc66b6a7c3eadb808fc0cc1d3a295cb5a5d/cffi-2.1.1-cp314-cp314-win_arm64.whl",
+        "version": "2.1.1"
+      },
+      {
+        "bytes": 3246321,
+        "file": "cryptography-50.0.2-cp314-abi3-win_arm64.whl",
+        "package": "cryptography",
+        "sha256": "31a024063425b8760b971e3e19b87be428fb562a84315cf9fc1c369dd3a7bcb3",
+        "source": "native-build",
+        "version": "50.0.2"
+      }
+    ],
+    "windows-x64": [
+      {
+        "bytes": 187949,
+        "file": "cffi-2.1.1-cp314-cp314-win_amd64.whl",
+        "package": "cffi",
+        "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48",
+        "source": "https://files.pythonhosted.org/packages/a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+        "version": "2.1.1"
+      },
+      {
+        "bytes": 3824692,
+        "file": "cryptography-50.0.2-cp311-abi3-win_amd64.whl",
+        "package": "cryptography",
+        "sha256": "7afa5a6602a9f29af1f3a2965f831bae7c9d5d597b7cbb716d41ab3b7d89879c",
+        "source": "https://files.pythonhosted.org/packages/9a/4f/adfc442765721292fff86d314ce385d3249d22db42295c0dd057727b60f3/cryptography-50.0.2-cp311-abi3-win_amd64.whl",
+        "version": "50.0.2"
+      }
+    ]
+  },
+  "python": "3.14.7",
+  "shared": [
+    {
+      "bytes": 62600,
+      "file": "pycparser-3.12-py3-none-any.whl",
+      "package": "pycparser",
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "source": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+      "version": "3.12"
+    },
+    {
+      "bytes": 874777,
+      "file": "securesystemslib-1.6.0-py3-none-any.whl",
+      "package": "securesystemslib",
+      "sha256": "1c1aa00f058f4851f038d409c8ca4a727db854a91f07ec3a0fa047bb93e43e0e",
+      "source": "https://files.pythonhosted.org/packages/50/1e/56bf4531475c32a8503c040ab7f05c34430a0c6b5744bf6c373246dd3c97/securesystemslib-1.6.0-py3-none-any.whl",
+      "version": "1.6.0"
+    },
+    {
+      "bytes": 56253,
+      "file": "tuf-7.0.1-py3-none-any.whl",
+      "package": "tuf",
+      "sha256": "d30434bda6e079ab303fb30d1b3006d939a10ca34783b1573d61cd9b802fa45c",
+      "source": "https://files.pythonhosted.org/packages/a2/10/171e306e4a19ff980b9029ce5a523881e34bc6a2a52750fb1853f49f0fb9/tuf-7.0.1-py3-none-any.whl",
+      "version": "7.0.1"
+    },
+    {
+      "bytes": 135717,
+      "file": "urllib3-2.8.0-py3-none-any.whl",
+      "package": "urllib3",
+      "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+      "source": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+      "version": "2.8.0"
+    }
+  ],
+  "version": 1
+}

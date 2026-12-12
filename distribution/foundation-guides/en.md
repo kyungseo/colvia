@@ -4,6 +4,8 @@
 
 Colvia is a local workflow tool for working with AI agents. Approve the scope proposed by Codex or Claude Code, then review the result and decide whether to accept it. Colvia keeps approvals and submissions on your device. Open the same project to pick up the work in a new chat or with another agent.
 
+[Draft requirements from a pseudonym copy](pseudonym-copy.md) · [Find a decision and its sources](knowledge-portal.md)
+
 1. [Install and connect the folder](install.md). Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. In your usual chat, ask, “Connect this folder to Colvia.”
 
    If you are connecting a Git repository, start at its root. If Git is not registered yet, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview.
@@ -20,6 +22,10 @@ Colvia is a local workflow tool for working with AI agents. Approve the scope pr
 
 ## Returning to a project
 
+- Before proposing a longer project, read `guide plan`. If the first result is unclear, ask one question that would change the plan. Mark unresolved conditions in the draft.
+- For a request to continue, read `guide work` and use `ordinary view` to open the Work found in the overview. Verify the accepted version and latest decision in the history.
+- For a project with several stages, ask the agent to save the first plan in an existing project document. Keep the goal, completion conditions, current milestone and first Work together. When the plan changes, record which stages and Works it affects.
+- Open the same folder in a new chat and say “Pick up where we left off.” The agent checks the project plan and Work records for accepted results, work in progress and what is waiting.
 - Before stepping away, [leave a progress note](work.md#progress-note) if you haven’t submitted the work yet. When you return, compare the note with your current files.
 - Ask “What needs my attention?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
 

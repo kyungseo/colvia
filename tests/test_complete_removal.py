@@ -1,4 +1,5 @@
 """Run complete removal only on isolated user-owned installation fixtures."""
+from contextlib import closing
 import os
 import multiprocessing
 import unittest
@@ -72,6 +73,100 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual((ident,b'new installation'),(fresh.stat().st_ino,fresh.read_bytes()))
         self.assertFalse(self.purge.journal.exists())
         self.assertTrue(previous.is_dir())
+
+    def provisioned_and_regular_profiles(self):
+        owned = {
+            'protected-tools/codex-pinned/bin/codex.exe': b'Colvia private managed tool',
+            'protected-tools/codex-pinned/ready.json': b'Colvia fixture only',
+            'claude-home/.credentials.json': b'synthetic Claude credential',
+            'claude-home/projects/sample/trace.jsonl': b'synthetic provider record',
+            'codex-home/config.toml': b'',
+            'codex-home/auth.json': b'synthetic Codex credential',
+        }
+        ordinary = {
+            'normal-home/.claude/.credentials.json': b'independent Claude credential',
+            'normal-home/.codex/auth.json': b'independent Codex credential',
+            'normal-home/bin/codex.exe': b'independent Codex executable',
+        }
+        for parent, members in ((self.home.root, owned), (self.fixture.base, ordinary)):
+            for name, raw in members.items():
+                location = parent/name
+                for directory in reversed(location.parents):
+                    if directory.is_relative_to(parent) and not directory.exists():
+                        self.home.files.create_directory(directory)
+                self.home.files.create(location, raw)
+        # The provider uses its normal umask inside the private Claude home.
+        (self.home.root/'claude-home'/'projects').chmod(0o755)
+        return owned, {self.fixture.base/name: raw for name, raw in ordinary.items()}
+
+    def test_complete_removal_claims_only_owned_protected_tool_paths(self):
+        owned, ordinary = self.provisioned_and_regular_profiles()
+        view = self.purge.preview(True)
+        self.assertEqual('purge-preview',view['state'])
+        roots = {'protected-tools','claude-home','codex-home'}
+        self.assertTrue(roots <= set(view['permanent_account_items']))
+        self.assertEqual(2,view['account_file_counts']['protected_tool_files'])
+        self.assertEqual(4,view['account_file_counts']['dedicated_login_files'])
+        self.assertNotIn('.credentials.json',str(view))
+        self.assertNotIn('auth.json',str(view))
+        self.assertNotIn('normal-home',str(view))
+        def stop_after_retirement(phase):
+            if phase == 'retired':
+                raise InterruptedError()
+        with self.assertRaises(InterruptedError):
+            self.purge.apply(view['receipt'],exclude=True,checkpoint=stop_after_retirement)
+        self.assertEqual(owned['codex-home/auth.json'],(self.purge.held/'codex-home/auth.json').read_bytes())
+        extra = self.purge.held/'claude-home'/'late-user-file'
+        extra.write_bytes(b'late private fixture')
+        with self.assertRaisesRegex(RecordError,'purge-unclaimed-account-item'):
+            self.purge.apply(view['receipt'],resume=True)
+        self.assertEqual(b'late private fixture',extra.read_bytes())
+        extra.unlink()
+        result = self.purge.apply(view['receipt'],resume=True)
+        self.assertEqual('account-removed',result['state'])
+        self.assertFalse(self.home.root.exists())
+        self.assertFalse(self.purge.held.exists())
+        for path, raw in ordinary.items():
+            self.assertEqual(raw,path.read_bytes())
+        self.assertEqual(b'User rules.\n',self.rules.read_bytes())
+
+    def test_uninstall_with_records_preserves_owned_and_ordinary_profiles(self):
+        owned, ordinary = self.provisioned_and_regular_profiles()
+        command = self.fixture.removal
+        view = command.preview('keep-tools')
+        self.assertFalse(any(name.split('/')[0] in {'protected-tools','claude-home','codex-home'}
+                             for name in view['remove']))
+        self.assertEqual('removed',command.apply('keep-tools',view['receipt'])['state'])
+        for name, raw in owned.items():
+            self.assertEqual(raw,(self.home.root/name).read_bytes())
+        for path, raw in ordinary.items():
+            self.assertEqual(raw,path.read_bytes())
+        with closing(self.fixture.authority.store(readonly=True)) as store:
+            self.assertEqual(self.fixture.root_before,store.root().ref)
+
+    def test_purge_rejects_protected_scope_changes_and_external_aliases(self):
+        _, ordinary = self.provisioned_and_regular_profiles()
+        view = self.purge.preview(True)
+        provider = self.home.root/'codex-home'/'auth.json'
+        provider.write_bytes(b'changed profile')
+        with self.assertRaisesRegex(RecordError,'purge-review-changed'):
+            self.purge.apply(view['receipt'],exclude=True)
+        self.assertFalse(self.purge.journal.exists())
+        self.assertFalse(self.purge.held.exists())
+        self.assertTrue((self.root/'colvia').exists())
+        self.assertEqual(b'changed profile',provider.read_bytes())
+        outside = next(iter(ordinary))
+        shortcut = self.home.root/'claude-home'/'alias'
+        shortcut.symlink_to(outside)
+        with self.assertRaisesRegex(RecordError,'symlink'):
+            self.purge.preview(True)
+        self.assertTrue(shortcut.is_symlink())
+        shortcut.unlink()
+        os.link(outside,shortcut)
+        with self.assertRaisesRegex(RecordError,'initial-node-not-regular'):
+            self.purge.preview(True)
+        for path, raw in ordinary.items():
+            self.assertEqual(raw,path.read_bytes())
 
     def test_record_preserving_uninstall_routes_to_manual_cleanup(self):
         ordinary = self.fixture.removal

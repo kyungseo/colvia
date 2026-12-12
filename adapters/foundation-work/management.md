@@ -9,7 +9,7 @@ substitute evidence. A displayed event is not a successful click or result accep
 
 ## First connection
 
-Use the installed manager in the account that will use Colvia. For an unconnected folder, use `connect-preview ROOT`. If it offers a Git choice, use the regular-folder preview for “later” or “just connect it.” For an explicit Git choice, request `connect-preview ROOT --init-git`. If Git needs registering, include `--git-executable ABSOLUTE_PATH` for the person's selected executable. Show the account-wide effect, executable identity, project folder, branch and affected files. Save the exact JSON privately and apply only the approved receipt. Cancel by leaving the preview unapplied. Use the ordinary Git connection preview for an unconnected repository. For a folder already connected to Colvia, use the conversion below.
+Use the installed manager in the account that will use Colvia. For an unconnected folder, run `--json connect-preview ABSOLUTE_ROOT --save-plan`. The manager saves the exact preview in its private directory and returns `plan_path` and `receipt`. If it offers a Git choice, use the regular-folder preview for “later” or “just connect it.” For an explicit Git choice, add `--init-git`. If Git needs registering, include `--git-executable ABSOLUTE_PATH` for the person's selected executable. Show the account-wide effect, executable identity, project folder, branch and affected files. Apply the approved receipt with `connect --plan PLAN_PATH --receipt RECEIPT --statement STATEMENT --operation OPERATION`. Cancel by leaving the preview unapplied. Use the ordinary Git connection preview for an unconnected repository. For a folder already connected to Colvia, use the conversion below.
 
 If an approved first connection is interrupted, use `connect-resume OPERATION` with the original ID. If the repository changed before connection files were prepared, explain the discrepancy. With the person’s agreement, use `connect-cancel OPERATION` to release the reservation and request a new preview. Any Git repository or account registration already created stays in place. Once connection files are prepared, continue the same operation; Colvia preserves unrelated staging. First connection does not stage, commit, create a remote or grant permission for those actions.
 
@@ -40,6 +40,10 @@ Use `delivery view` or `delivery details` to find the retained result. Neither
 notification nor clicking it accepts the Work. No desktop or OS qualification
 may be inferred from these commands being present.
 
-For an interrupted update, read `guide recovery`.
+## Update the installed release
+
+Use the same launcher with `--json manage update-check` once per user-facing session. Reuse the result even if the check fails or the person declines. Only `available` calls for approval. Show the installed and candidate versions and sequences, then after approval run `--json manage update --expected VALUE --operation OPERATION` using the returned value exactly and a fresh operation ID. If the approved target changes, stop. When already current, declined or unavailable, continue with the verified installation.
+
+After activation lead with the previous and installed versions from `completion`, then show its localized highlights and release-notes link. If the response has no `completion`, including a run started with 0.6.4, ask the newly installed manager for `--json manage update-status OPERATION` using the original operation ID. Report the returned state if completion remains unconfirmed. If the update stops, show the manager’s failure reason and use that same status command to check the installed state. Read `guide recovery` and show the next action supported by the result.
 
 When asked to remove Colvia completely, open the installed maintenance guide at `manual/en/maintenance.md#remove-all` (Korean: `manual/ko/maintenance.md#remove-all`). Show the project paths, exclusions, Work records and backups before seeking one explicit approval. Keep the operation ID and receipt to resume. Use the record-preserving uninstall for ordinary removal.

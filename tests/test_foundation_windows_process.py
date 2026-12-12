@@ -101,6 +101,49 @@ class WindowsProcessTests(unittest.TestCase):
         api=Pipes(mode='running',out=b'')
         with self.assertRaisesRegex(RecordError,'process-timeout'):self.run_with(api,seconds=.01)
         self.assertTrue(api.job.stopped);self.assertTrue(api.job.closed)
+    def test_only_protected_mxc_can_observe_three_minutes_inside_a_bounded_job(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from colvia.platforms import windows_process
+
+        api = Pipes()
+        with self.assertRaisesRegex(RecordError,'invalid-process-budget'):
+            self.run_with(api,seconds=190)
+        with self.assertRaisesRegex(RecordError,'invalid-process-budget'):
+            self.run_with(api,seconds=216,protected_mxc=True)
+        self.assertEqual(api.created,0)
+
+        class SimulatedClock:
+            now = 0
+            def monotonic(self):
+                self.now += 3
+                return self.now
+
+        class LongCheck(Pipes):
+            def __init__(self):
+                super().__init__(mode='running',out=b'')
+                self.clock = SimulatedClock()
+
+            def start(self, *args, **kwargs):
+                job = super().start(*args, **kwargs)
+                original_exited = job.exited
+                def exited():
+                    if self.mode == 'running' and self.clock.now >= 181:
+                        self.mode = 'complete'
+                        self.eof()
+                    return original_exited()
+                job.exited = exited
+                return job
+
+        api = LongCheck()
+        with patch.object(windows_process, 'time', SimpleNamespace(
+                monotonic=api.clock.monotonic, sleep=lambda _:None)):
+            result = self.run_with(api,seconds=190,protected_mxc=True)
+        self.assertEqual(result.code,0)
+        self.assertGreaterEqual(api.clock.now,181)
+        self.assertTrue(api.job.closed)
+        self.assertFalse(api.job.stopped)
+
     def test_stop_failure_is_unknown_not_absent(self):
         api=Pipes(mode='stop-fails',out=b'')
         with self.assertRaisesRegex(RecordError,'closure-unknown'):self.run_with(api,seconds=.01)

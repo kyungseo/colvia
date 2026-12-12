@@ -9,6 +9,7 @@ from .maps import map_get
 from .records import link, text
 from .work import work_key
 from .storage.files import platform_files
+from .platforms.windows_claude_worker import ClaudeWorkerFailure, LOGIN_REQUIRED, verify_claude_diagnostics
 from .platforms.windows_group_workers import CodexExecFailure, verify_codex_diagnostics
 
 
@@ -47,8 +48,8 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
         grouped._source(item['workspace']).workspace.verify()
         for name_in_scope in item['scope']:
             windows_path(name_in_scope)
-            require(all(part and all(c.isascii() and (c.isalnum() or c in '._-') for c in part)
-                    for part in name_in_scope.split('/')),'group-worker-scope-unqualified')
+            require(all(all(c.isalnum() or c in ' ._-' for c in part)
+                        for part in name_in_scope.split('/')), 'group-worker-scope-unqualified')
             approved=root/name_in_scope
             require(approved==approved.resolve(strict=True) and approved.is_file()
                     and not approved.is_symlink() and approved.stat().st_nlink==1,'group-worker-scope-unqualified')
@@ -200,13 +201,17 @@ class Dispatch:
                         error_type=type(exc).__name__)
             if item['provider'] == 'codex' and isinstance(exc, CodexExecFailure):
                 lane['codex_diagnostics'] = exc.diagnostics
+            if item['provider'] == 'claude' and isinstance(exc, ClaudeWorkerFailure):
+                lane['claude_diagnostics'] = exc.diagnostics
             return
+        verified_exit = False
         try:
             require(type(evidence) is dict and evidence.get('provider') == item['provider']
                     and evidence.get('job_closed') is True and evidence.get('exit') == 0
                     and type(evidence.get('identity')) is str and bool(evidence['identity'])
                     and all(x.get('evidence', {}).get('identity') != evidence['identity'] for x in work.values()),
                     'group-worker-result-identity-unverified')
+            verified_exit = True
             worker = self._member(item)
             current, _ = worker._head(key)
             require(current.as_dict() == lane['head'], 'group-worker-active-head-changed')
@@ -222,7 +227,11 @@ class Dispatch:
                         and changed <= set(writes) <= prior.keys(), 'group-worker-write-proof-mismatch')
             lane.update(phase='ready', observed=list(observed), evidence=evidence)
         except (OSError, ValueError) as exc:
-            lane.update(phase='stopped', reason=getattr(exc, 'code', 'group-worker-process-unavailable'))
+            code = getattr(exc, 'code', 'group-worker-process-unavailable')
+            lane.update(phase='stopped', reason=code)
+            if item['provider']=='claude':
+                lane['claude_diagnostics'] = (ClaudeWorkerFailure(code,'job-exit','edit-proof','closed') if verified_exit
+                                             else ClaudeWorkerFailure(code,None,'job-exit','unknown')).diagnostics
 
     def resume(self):
         with self._lock():
@@ -237,6 +246,10 @@ class Dispatch:
                     require(item['provider'] == 'codex' and lane['phase'] == 'stopped',
                             'group-worker-codex-diagnostics-invalid')
                     verify_codex_diagnostics(lane['codex_diagnostics'])
+                if 'claude_diagnostics' in lane:
+                    require(item['provider']=='claude' and lane['phase']=='stopped',
+                            'group-worker-claude-diagnostics-invalid')
+                    verify_claude_diagnostics(lane['claude_diagnostics'])
             if state['group_approval'] is None:
                 state['group_approval'] = self._recorded_approval(plan)
                 if state['group_approval'] is None:
@@ -310,5 +323,13 @@ class Dispatch:
 
     def _result(self, state):
         phases={k:v['phase'] for k,v in state['work'].items()}
-        return dict(group=self.name,workers=state['work'],submitted=sum(p=='submitted' for p in phases.values()),
+        summaries = {}
+        for key,lane in state['work'].items():
+            review = lane['phase']=='submitted'
+            confirmed_auth_stop = (lane.get('reason')==LOGIN_REQUIRED and
+                                   lane.get('claude_diagnostics',{}).get('execution') in ('not-started','closed'))
+            next_action = 'open-review' if review else ('check-claude-login' if confirmed_auth_stop else 'inspect-work')
+            summaries[key] = dict(original_applied=False,new_review=review,next_action=next_action)
+        return dict(group=self.name,workers=state['work'],worker_outcomes=summaries,
+                    submitted=sum(p=='submitted' for p in phases.values()),
                     ready_for_group_candidate=all(p=='submitted' for p in phases.values()))

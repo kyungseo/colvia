@@ -1,6 +1,10 @@
 """Real local pipes, synthetic process only: no model or OS sandbox qualification."""
 import json,subprocess,sys,time,unittest
 from colvia.codec import RecordError
+from colvia.platforms.darwin_claude_installed import _refusal_code
+from colvia.platforms.darwin_claude_startup import (
+    ClaudeJsonLines, STARTUP_ERROR, USAGE_ERROR, USAGE_LIMITED,
+)
 from colvia.platforms.runtime_channel import RuntimeChannel
 
 class RuntimeChannelTests(unittest.TestCase):
@@ -38,3 +42,77 @@ class RuntimeChannelTests(unittest.TestCase):
         c=self.channel('import time;time.sleep(3)');original=c.deadline
         with self.assertRaisesRegex(RecordError,'deadline'):c.read(time.monotonic()+.03)
         self.assertIsNone(c.process.poll());self.assertEqual(original,c.deadline);self.assertTrue(c.failed)
+
+
+class ClaudeUsageNoticeTests(unittest.TestCase):
+    session = '00000000-0000-0000-0000-000000000001'
+    event = '00000000-0000-0000-0000-000000000002'
+    ready = b'{"type":"system","subtype":"init"}\n'
+
+    def notice(self, **fields):
+        info = {
+            'status': 'allowed',
+            'rateLimitType': 'seven_day_oauth_apps',
+            'unifiedWindows': {
+                'seven_day_cowork': {'utilization': 0.25, 'resetsAt': 2000000000},
+                'seven_day_oauth_apps': {
+                    'utilization': 0.5, 'resetsAt': 2000000000,
+                    'displayLabel': 'Additional window',
+                },
+            },
+            'display': {'label': 'Synthetic plan', 'isVisible': True},
+        }
+        return {
+            'type': 'rate_limit_event', 'session_id': self.session, 'uuid': self.event,
+            'rate_limit_info': dict(info, **fields),
+        }
+
+    @staticmethod
+    def wire(notice):
+        return json.dumps(notice).encode() + b'\n'
+
+    def assert_refused(self, notice, code):
+        lines = ClaudeJsonLines(rate_limit_session=self.session)
+        with self.assertRaises(RecordError) as raised:
+            lines.feed(self.wire(notice) + self.ready)
+        self.assertEqual(code, _refusal_code(raised.exception))
+        with self.assertRaisesRegex(RecordError, 'protocol_refused'):
+            lines.pop()
+
+    def test_allowed_future_windows_and_display_are_consumed_as_information(self):
+        for status in ('allowed', 'allowed_warning'):
+            with self.subTest(status=status):
+                lines = ClaudeJsonLines(rate_limit_session=self.session)
+                lines.feed(self.wire(self.notice(status=status)) + self.ready)
+                self.assertEqual({'type': 'system', 'subtype': 'init'}, lines.pop())
+                self.assertIsNone(lines.pop())
+
+    def test_real_rejection_and_other_session_stay_closed(self):
+        self.assert_refused(self.notice(status='rejected'), USAGE_LIMITED)
+        self.assert_refused(dict(self.notice(), session_id=self.event), STARTUP_ERROR)
+
+    def test_invalid_envelope_known_types_and_windows_stay_closed(self):
+        for notice in (
+            dict(self.notice(), extra=True),
+            dict(self.notice(), uuid='x' * 36),
+            dict(self.notice(), written_at='2026-02-30T12:00:00.000Z'),
+            dict(self.notice(), rate_limit_info=[]),
+            self.notice(status=None),
+            self.notice(rateLimitType=4),
+            self.notice(overageDisabledReason=[]),
+            self.notice(isUsingOverage=1),
+            self.notice(overageResetsAt=2**64),
+            self.notice(unifiedWindows=[]),
+            self.notice(unifiedWindows={'seven_day_cowork': {'utilization': 0.2}}),
+            self.notice(unifiedWindows={'seven_day_cowork': {'utilization': True, 'resetsAt': 2}}),
+            self.notice(unifiedWindows={'invalid name': {'utilization': 0.3, 'resetsAt': 2}}),
+        ):
+            with self.subTest(notice=notice):
+                self.assert_refused(notice, USAGE_ERROR)
+
+    def test_projected_display_still_has_number_depth_and_node_limits(self):
+        deep = None
+        for _ in range(17):
+            deep = [deep]
+        for display in (deep, [None] * 4096, {'value': 2**64}):
+            self.assert_refused(self.notice(display=display), USAGE_ERROR)

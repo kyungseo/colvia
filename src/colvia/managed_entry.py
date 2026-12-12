@@ -206,10 +206,17 @@ class ManagedEntry:
             return raw.decode('utf-8')
     def git(self):
         return configured_git(self.home)
-    def workspace(self,root,*,readonly,allow_registration=True):
+    def workspace(self,root,*,readonly,allow_registration=True,revalidate_git=False):
         from .cli import read_locator
         from .connection_boundary import workspace_topology
-        self.lease.check();git=self.git();topology=workspace_topology(root,git)
+        self.lease.check()
+        if revalidate_git:
+            from .git_registration import work_git
+
+            git = work_git(self.home, self.lease, publish=not readonly)
+        else:
+            git = self.git()
+        topology = workspace_topology(root, git)
         root=Path(topology.root.path);locator=read_locator(root,git)
         authority=authority_for_locator(self, locator)
         store=authority.store(readonly=readonly)

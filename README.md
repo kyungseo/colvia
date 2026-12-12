@@ -49,7 +49,7 @@ First, sign in to the Codex or Claude Code app or command-line tool (CLI) you us
 
 You can also assign a report, proposal, or meeting brief in a folder that doesn’t use Git. Review the submitted revision or compare it with the current files.
 
-Already installed? Ask your agent to update Colvia, or rerun the same command from the official installation page using the account that installed it.
+If you have Colvia 0.6.4, start the first update to 0.7.0 yourself. Once 0.7.0 is available, run the command from the official installation page in your terminal using the account that installed Colvia. After that update, Codex and Claude Code check for updates when you first use Colvia in a new session and ask for approval when a newer release is available.
 
 [Git registration guide](manual/en/git.md#git-register) · [Updates and recovery](manual/en/maintenance.md#update) · [Disconnect a project](manual/en/maintenance.md#disconnect)
 
@@ -77,6 +77,21 @@ Here’s an example of how the agent might reply.
 In the same chat, say “Show me revision 2 of the proposal.” Your agent opens the revision you just saw in the list. [Open a Work from project status](manual/en/work.md#project-status) · [See what a task depends on](manual/en/work.md#work-dependencies)
 
 ## What you can do with Colvia
+
+### Core
+
+- **Ordinary Work.** Work in your usual agent. Colvia compares the files covered by the submission check with the scope you approved.
+- **Protected Work.** In a supported environment, Colvia starts a verified CLI in a protected session and limits its direct writes to the approved files. [Protected Work support](manual/en/reference.md#protected-git-environments)
+- **Pseudonym copy.** Review the masking locally before the agent receives a copy. To see the restored result and the separately submitted review, check the Work’s status. [Use a pseudonym copy](manual/en/pseudonym-copy.md)
+- **Git credential check.** When you prepare a commit through Colvia, it checks the selected changes for protected files and known credential patterns. [Git credential check](manual/en/git.md#git-credential-check)
+
+#### What stays on your device in a pseudonym-copy Work
+
+![Colvia prepares the approved copy. The agent edits it, and you open the V4 review before restoring a selected version on your device.](manual/assets/gallery/pseudonym-flow.en.png)
+
+Choose a source and review masking in Colvia’s local window. After the agent works on the approved copy, open each V4 review and restore the version you select on your device. The original, mapping, and restored file stay on your device.
+
+On Mac, Claude Code’s CLI permissions limit the agent’s file reads to the approved scope. Colvia runs the sealed checker in the macOS sandbox before submission.
 
 <table>
 <tr>
@@ -115,6 +130,12 @@ Enable notifications to open the task awaiting review.
 </tr>
 </table>
 
+### Review and apply changes in large Git projects on Windows
+
+Before finalizing a submission, ordinary Work checks the project folder for changes outside the approved scope. On Windows, checking files and paths took much longer as the repository grew. In a test that changed one source file in a Git repository with 100,000 tracked files, planning through acceptance took about 5 minutes 36 seconds on macOS ARM64 with 0.6.3 and about 1 hour 45 minutes on Windows x64 with 0.6.4.
+
+Version 0.7.0 adds Git-based protected Work on Windows. The agent edits approved files in a separate working folder, and Colvia applies only the changes you review and accept to the original repository. In a Windows x64 test with Claude Code editing one source file in a repository of the same size, planning, approval, execution, acceptance, and verification of the applied changes took about 5 minutes in total. Repository setup was timed separately. [Work modes and supported environments](https://github.com/kyungseo/colvia/blob/main/manual/en/reference.md#protected-git-environments)
+
 ## Assign work and review the result
 
 Here’s what you can ask when you have a file of customer inquiries.
@@ -142,6 +163,8 @@ The agent can compare current files with the accepted submission and show which 
 
 <a id="pick-up-in-a-new-chat"></a>
 
+If a Work stops, reopen it to see the last confirmed file state, available review versions, and what to do next. An ordinary Work can leave edits in the project folder. A protected Work shows edits in the work copy separately from changes applied to the project. A pseudonym-copy Work also shows whether the local restoration was saved and whether a review was created. [Submit, review, and resume Work](manual/en/work.md)
+
 ## Keeping track as work adds up
 
 Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](manual/en/work.md#progress-note)
@@ -155,6 +178,27 @@ Hit your Codex usage limit in the middle of an urgent task? Open the same Colvia
 ### Why did we ask for that change?
 
 Ask “Why did we remove the market estimate from the proposal?” You can find the version the reviewer read, the change they requested, and the version they later accepted. If they recorded a reason, you can read it too. A request to remove the figure on its own only tells you what they wanted changed. [Review the decision history](manual/en/work.md#decision-history)
+
+### Find the records behind a Work
+
+“Why did we cut the retry limit from five to three?” Search the knowledge portal for a phrase you remember. Read the matching passage in context and compare the decision with the accepted revision when one is available.
+
+**You can search the portal and read source documents and accepted revisions without using AI tokens.** Searches run on your device. If you ask an agent to open the portal or analyze material, that chat uses tokens.
+
+[Try the two-document walkthrough](manual/en/knowledge-portal.md) to register a practice folder and add a decision. Once the chat tool is set up, ask it to open the knowledge portal for this project. To open it directly from the connected folder, run `./colvia knowledge open` on macOS or `.\colvia.cmd knowledge open` in Windows PowerShell. Review the sharing scope separately before allowing an agent to retrieve excerpts.
+
+[Follow a decision through to the next Work in screenshots](manual/en/portal-tour.md)
+
+![Search for a pseudonym copy, open the changed decision, compare accepted revision 1 with the current file, and find the next Work.](manual/assets/gallery/portal-readme-journey.gif)
+
+Public synthetic project. The chat request is recreated. The rest is edited from real macOS portal screens showing the search, source documents, accepted revision and follow-up Work.
+
+<details>
+<summary>Windows terminal view from the early sample project</summary>
+
+![Windows terminal output showing a source and its linked accepted Work version](manual/assets/gallery/portal-synthetic-cli.png)
+
+</details>
 
 ### What should I tackle next?
 
@@ -251,7 +295,7 @@ Colvia keeps plans, approvals, submissions and decisions in the data folder for 
 
 To stop using Colvia in a project, ask your agent, “Show me how Colvia would disconnect this folder.” [Disconnecting the project](manual/en/maintenance.md#disconnect) preserves your files and Work records. If you plan to reconnect and continue the work later, [back up the records](manual/en/records.md#backup) before disconnecting. To remove the installation and keep your records, ask your agent to show a removal preview or follow the [removal and reinstall instructions](manual/en/maintenance.md#uninstall).
 
-Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia compares changes in the files covered by the check with the approved scope and stops the submission if it finds a change outside that scope. Before recording ordinary Work acceptance, Colvia compares the current files in that Work’s folder with the submission you reviewed. If the files have changed, review the changes and submit again. Review check results and any Git integration separately.
+In ordinary Work, the app or CLI’s permissions determine what the agent can read, write, or run. Colvia stops a submission if it finds a change outside the approved scope. In protected Work, the protected session limits the agent’s direct writes to approved files within the verified environment. Before recording ordinary Work acceptance, Colvia compares the current files in that Work’s folder with the submission you reviewed. If the files have changed, review the changes and submit again. Review check results and any Git integration separately.
 
 Messages and materials you share with an agent follow the AI service’s data handling settings.
 
@@ -264,9 +308,11 @@ Messages and materials you share with an agent follow the AI service’s data ha
 
 Colvia Preview supports **macOS on Apple Silicon and Windows 11 on x64 and ARM64**, with **the Codex and Claude Code CLI and desktop apps**. Depending on the app, CLI and permission mode, you may need to grant separate access to the project and Colvia record folders. See [supported environments](manual/en/reference.md#environments) for installation, update and access requirements.
 
+Windows protected Work requires Windows 11 build 26300 or later. Check your OS build in Settings → System → About before choosing a download.
+
 Automatic worker launch is available on macOS and physical Windows 11 x64 devices. See the [Work manual for CLI combinations, approvals, and grouped acceptance](manual/en/work.md#grouped-acceptance).
 
-Linux is outside the current support range. Start work in your usual Codex or Claude Code chat. Colvia does not start an agent directly for document work. Simultaneous team editing is unsupported.
+Check the [protected Work support table](manual/en/reference.md#protected-git-environments) for the features, tools and personal subscription sign-in required by your combination. Start ordinary Work in your usual Codex or Claude Code session. Linux and simultaneous team editing are outside the current support range.
 
 <a id="what-we-want-to-improve"></a>
 

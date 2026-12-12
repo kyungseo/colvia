@@ -14,11 +14,13 @@ import test_foundation_slots as slot_fixture
 
 class DownloadDouble:
     def __init__(self,archive,target):self.archive=archive;self.target=target;self.expired=False;self.calls=0
+    def inspect(self,target):return {'path':target,**self.target}
     def stage(self,target,*,destination,cancelled,already_present=lambda _:False):
         self.calls+=1;require(not cancelled(),'update-cancelled')
-        if already_present(self.target):return dict(self.target,staged=None,synthetic_verifier_double=True)
+        description=self.inspect(target)
+        if already_present(description):return dict(description,staged=None,synthetic_verifier_double=True)
         shutil.copyfile(self.archive,destination)
-        return dict(self.target,staged=str(destination),synthetic_verifier_double=True)
+        return dict(description,staged=str(destination),synthetic_verifier_double=True)
     def activation_check(self,download):require(not self.expired,'update-preparation-expired')
 
 class ReleaseUpdateTests(unittest.TestCase):
@@ -31,6 +33,31 @@ class ReleaseUpdateTests(unittest.TestCase):
         self.manifest['sequence']=2;archive,target=self.archive();target['custom']['colvia']['sequence']=2
         self.trust=DownloadDouble(archive,target);self.updater=ReleaseUpdate(self.home,self.trust,channel='preview')
     tearDown=package_fixture.PackageTests.tearDown
+    def test_session_check_and_exact_approval_use_existing_activate_and_preserve_recovery(self):
+        before=self.manager.selection()[0]
+        preview=self.updater.check('release.zip')
+        self.assertEqual('available',preview['state'])
+        self.assertEqual(1,preview['installed']['sequence'])
+        self.assertEqual(2,preview['candidate']['sequence'])
+        self.assertEqual(before,self.manager.selection()[0])
+        self.assertFalse(list((self.home.root/'operations').iterdir()))
+        self.assertEqual(0,self.trust.calls)
+        plan=self.updater.prepare(operation='approved',target='release.zip',expected=preview['expected'])
+        result=self.updater.apply(operation='approved',receipt=plan['receipt'])
+        self.assertEqual('updated',result['state'])
+        self.assertEqual(self.old,self.manager.selection()[1]['recovery'])
+        self.assertEqual('current',self.updater.check('release.zip')['state'])
+        self.assertEqual(1,self.trust.calls)
+
+    def test_session_approval_rejects_changed_signed_target_before_downloading(self):
+        preview=self.updater.check('release.zip')
+        before=self.manager.selection()[0]
+        self.trust.target['sha256']='e'*64
+        with self.assertRaisesRegex(RecordError,'release-update-approval-changed'):
+            self.updater.prepare(operation='stale',target='release.zip',expected=preview['expected'])
+        self.assertFalse((self.home.root/'operations/stale/release.zip').exists())
+        self.assertEqual(before,self.manager.selection()[0])
+
     def test_preparation_does_not_activate_then_one_apply_switches_runtime(self):
         before=self.manager.selection()[0];preview=self.updater.prepare(operation='update',target='release.zip')
         self.assertEqual(before,self.manager.selection()[0]);self.assertEqual(1,self.trust.calls)

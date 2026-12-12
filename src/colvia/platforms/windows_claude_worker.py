@@ -5,7 +5,8 @@ from queue import Empty, Queue
 import threading
 import time
 
-from ..codec import require
+from ..codec import RecordError, require
+from .windows_claude_events import check_rate_notice, same_session
 
 
 TOOLS = frozenset({'Read','Edit','Write'})
@@ -15,6 +16,47 @@ OPTIONS = ('-p','--safe-mode','--restricted','--tools','Read,Edit,Write','--perm
            '--permission-prompts','host','--permission-prompt-tool','stdio','--setting-sources','',
            '--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--no-session-persistence','--no-chrome',
            '--disable-slash-commands','--input-format','stream-json','--output-format','stream-json','--verbose')
+
+
+LOGIN_REQUIRED = 'group-worker-claude-login-required'
+PROVIDER_ERROR = 'group-worker-claude-provider-error'
+RESPONSE_INCOMPLETE = 'group-worker-claude-response-incomplete'
+NO_EDITS = 'group-worker-result-unavailable'
+_CATEGORIES = {LOGIN_REQUIRED: 'authentication-failed', PROVIDER_ERROR: 'provider-error',
+               RESPONSE_INCOMPLETE: 'response-incomplete', NO_EDITS: 'no-edit-result'}
+_STAGES = ('executable-check', 'login-check', 'job-start', 'initialize', 'goal-delivery',
+           'tool-inventory', 'provider-response', 'job-exit', 'edit-proof', 'cleanup')
+
+
+def verify_claude_diagnostics(value):
+    require(type(value) is dict and value.keys() == {'category','last_passed','first_failed','execution'}
+            and value['category'] in (*_CATEGORIES.values(),'unconfirmed')
+            and value['last_passed'] in (*_STAGES,None) and value['first_failed'] in _STAGES
+            and value['execution'] in ('not-started','closed','unknown'),
+            'group-worker-claude-diagnostics-invalid')
+
+
+class ClaudeWorkerFailure(RecordError):
+    def __init__(self, code, last_passed, first_failed, execution):
+        self.diagnostics = dict(category=_CATEGORIES.get(code,'unconfirmed'), last_passed=last_passed,
+                                first_failed=first_failed, execution=execution)
+        verify_claude_diagnostics(self.diagnostics)
+        super().__init__(code)
+
+
+def provider_failure(event, session):
+    if not same_session(event,session):
+        return None
+    kind = event.get('type')
+    assistant_error = kind=='assistant' and (event.get('isApiErrorMessage') is True or
+                                              event.get('is_api_error_message') is True)
+    result_error = kind=='result' and event.get('is_error') is True
+    if not (assistant_error or result_error):
+        return None
+    status = event.get('api_error_status')
+    if type(status) is int and status==401 and (result_error or event.get('error')=='authentication_failed'):
+        return LOGIN_REQUIRED
+    return PROVIDER_ERROR
 
 
 def path_key(path):
@@ -30,6 +72,7 @@ class Conversation:
         self.prompt=prompt
         self.started=False
         self.result=False
+        self.prompt_sent=False
         self.calls={}
         self.edits=set()
 
@@ -38,7 +81,15 @@ class Conversation:
         return dict(type='control_request',request_id=request_id,request=dict(subtype=subtype))
 
     def receive(self, event):
+        require(type(event) is dict,'group-worker-turn-incomplete')
         kind=event.get('type')
+        if kind=='rate_limit_event':
+            check_rate_notice(event,self.session,'group-worker-turn-incomplete')
+            return None
+        if any(key in event for key in ('session_id','sessionId')):
+            require(same_session(event,self.session),'group-worker-turn-incomplete')
+        if self.prompt_sent and (code:=provider_failure(event,self.session)):
+            raise RecordError(code)
         if kind=='control_response':
             response=event['response']
             require(response['subtype']=='success','group-worker-initialization-refused')
@@ -67,6 +118,7 @@ class Conversation:
             reply=dict(behavior='allow',updatedInput=payload) if allowed else dict(behavior='deny',message='Outside the exact approved Work scope.')
             return dict(type='control_response',response=dict(subtype='success',request_id=event['request_id'],response=reply))
         elif kind in ('assistant','user'):
+            require(event.get('isApiErrorMessage',False) is False,'group-worker-turn-incomplete')
             content=event.get('message',{}).get('content',())
             if not isinstance(content,list):
                 return None
@@ -85,7 +137,7 @@ class Conversation:
                         self.edits.add(key)
         elif kind=='result':
             require(self.started and not self.result and event.get('session_id')==self.session
-                    and event.get('subtype')=='success' and not event.get('is_error'),
+                    and event.get('subtype')=='success' and event.get('is_error') is False,
                     'group-worker-turn-incomplete')
             self.result=True
         return None
@@ -95,7 +147,7 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
     from .windows_job import JobAPI
     convo=Conversation(root,paths,session,prompt)
     argv=[str(cli),*OPTIONS,'--settings',json.dumps(PERMISSION,separators=(',',':')),
-          '--session-id',session,'--model','sonnet','--max-turns','20']
+          '--session-id',session]
     a=JobAPI(); handles=set(); threads=[]; queue=Queue(); job=None; complete=False
     def pipe():
         pair=a.pipe(); handles.update(pair); return pair
@@ -127,10 +179,15 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
         require(len(raw)<=32768,'group-worker-input-limit')
         while raw:
             raw=raw[a.write_pipe(handle,raw):]
+    last_passed,stage = 'login-check','job-start'
+    first_failure = None
+    execution = 'not-started'
     try:
         inp=pipe(); out=pipe(); err=pipe()
+        execution = 'unknown'
         job=a.start(argv,str(root),env,(inp[0],out[1],err[1]))
         started=time.monotonic_ns()
+        last_passed,stage = 'job-start','initialize'
         for handle in (inp[0],out[1],err[1]):
             close(handle)
         for handle,label in ((out[0],'stdout'),(err[0],'stderr')):
@@ -151,32 +208,59 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
             if kind=='eof':
                 eof.add(value)
             if kind=='line' and value.strip():
+                was_started = convo.started
                 reply=convo.receive(json.loads(value))
+                if convo.started and not was_started:
+                    last_passed,stage = 'tool-inventory','provider-response'
                 if reply is not None:
                     require(inp[1] in handles,'group-worker-output-after-completion')
+                    if reply.get('request',{}).get('subtype')=='mcp_status':
+                        last_passed,stage = 'initialize','goal-delivery'
                     send(inp[1],reply)
+                    if reply.get('type')=='user':
+                        convo.prompt_sent = True
+                        last_passed = 'goal-delivery'
+                        stage = 'provider-response' if convo.started else 'tool-inventory'
                 if convo.result and inp[1] in handles:
+                    last_passed,stage = 'provider-response','job-exit'
                     close(inp[1])
-        require(job.code()==0 and convo.result and bool(convo.edits),'group-worker-turn-incomplete')
+        require(convo.result, RESPONSE_INCOMPLETE)
+        require(job.code()==0,'group-worker-turn-incomplete')
+        last_passed,stage = 'job-exit','edit-proof'
+        require(bool(convo.edits),NO_EDITS)
         complete=True
-        return dict(identity=session,provider='claude',started_ns=started,closed_ns=time.monotonic_ns(),
-                    writes=[str(convo.allowed[key].relative_to(root).as_posix()) for key in sorted(convo.edits)],
-                    job_closed=True,exit=0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        first_failure = error
     finally:
         try:
+            try:
+                if job is not None:
+                    try:
+                        if not complete:
+                            job.stop()
+                            end=time.monotonic()+5
+                            while not (job.exited() and job.active()==0):
+                                require(time.monotonic()<end,'windows-child-closure-unknown')
+                                time.sleep(.02)
+                    finally:
+                        job.close()
+            finally:
+                for handle in handles:
+                    a.close(handle)
+                for thread in threads:
+                    thread.join(5)
+                require(not any(thread.is_alive() for thread in threads),'windows-pipe-closure-unknown')
             if job is not None:
-                try:
-                    if not complete:
-                        job.stop()
-                        end=time.monotonic()+5
-                        while not (job.exited() and job.active()==0):
-                            require(time.monotonic()<end,'windows-child-closure-unknown')
-                            time.sleep(.02)
-                finally:
-                    job.close()
-        finally:
-            for handle in handles:
-                a.close(handle)
-            for thread in threads:
-                thread.join(5)
-            require(not any(thread.is_alive() for thread in threads),'windows-pipe-closure-unknown')
+                execution = 'closed'
+        except (OSError, ValueError) as error:
+            execution = 'unknown'
+            if first_failure is None:
+                first_failure,stage = error,'cleanup'
+    if first_failure is not None:
+        code = getattr(first_failure,'code','group-worker-process-unavailable')
+        if code=='process-timeout' and convo.prompt_sent and not convo.result:
+            code = RESPONSE_INCOMPLETE
+        raise ClaudeWorkerFailure(code,last_passed,stage,execution) from first_failure
+    return dict(identity=session,provider='claude',started_ns=started,closed_ns=time.monotonic_ns(),
+                writes=[str(convo.allowed[key].relative_to(root).as_posix()) for key in sorted(convo.edits)],
+                job_closed=True,exit=0)

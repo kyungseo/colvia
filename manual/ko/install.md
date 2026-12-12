@@ -18,7 +18,23 @@ Colvia를 사용할 운영체제 계정에 한 번 설치한 뒤, 해당 계정�
 
 Windows에서는 시작 메뉴에서 일반 PowerShell을 표준 사용자로 열어 설치 명령을 실행하세요. 앱 전용 셸에서 설치 위치를 확인할 수 없다는 안내가 나오면 일반 PowerShell에서 이어가세요. 디스크 공간이 부족하다는 안내가 나오면 표시된 필요 공간과 여유 공간을 확인하세요.
 
-[공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 이후 절차는 [업데이트와 중단 복구](maintenance.md#update)에서 확인할 수 있습니다.
+[공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 이미 0.6.4를 사용 중이라면 [0.6.4에서 올리는 첫 업데이트](maintenance.md#update-from-064)를 확인하세요. 설치가 중단되면 [설치·업데이트 복구](maintenance.md#update-recovery)를 참고하세요.
+
+Windows 보호 Work에는 Windows 11 빌드 26300 이상이 필요합니다. 보호 Work를 쓰려면 설치 전에 설정 → 시스템 → 정보에서 OS 빌드를 확인하세요. 공식 CLI와 동반 파일은 [보호 Work의 도구 준비](work.md#protected-tool-preparation)에서 확인하세요.
+
+<a id="windows-install-security" name="windows-install-security"></a>
+
+### Windows 보안 도구가 설치를 막는 경우
+
+설치를 멈추고 Windows 보안의 **보호 기록** 또는 사용 중인 보안 도구의 탐지 상세 정보를 확인하세요. 문제를 알릴 때는 다음 항목을 함께 보내 주세요.
+
+- 받은 파일명 또는 명령을 가져온 공식 설치 페이지 주소, 설치하려던 Colvia 버전
+- 언제 어느 단계에서 막혔는지와 화면에 나온 메시지. 다운로드, 설치 실행, 설치한 버전 확인 중 어디였는지도 적어 주세요.
+- 보안 도구 이름과 정확한 탐지 이름, 확인할 수 있는 경우 보안 인텔리전스 버전과 차단한 파일명
+- Windows 버전과 빌드, 시스템 종류(x64 또는 ARM64)
+- 해당 파일이 남아 있고 이미 확인한 값이 있다면 SHA-256
+
+지원 요청에는 토큰이나 계정 정보가 포함되지 않도록 확인하세요. 보안 설정은 그대로 두세요.
 
 <a id="check-installed-version" name="check-installed-version"></a>
 
@@ -53,7 +69,7 @@ Windows의 일반 PowerShell
 
 에이전트가 대화에 보여 주는 연결 미리보기에서 대상 폴더, 추가할 실행기와 안내, 기록 저장 위치를 확인한 뒤 승인하세요. 기존 프로젝트 규칙을 사용하고, 필요한 경우 에이전트 지침에 Colvia 안내를 덧붙입니다.
 
-연결을 마치면 [하고 싶은 일부터 시작](work.md#start)하세요.
+연결을 마치면 [하고 싶은 일부터 시작](work.md#start)하세요. 첫 보호 Work의 계획 미리보기에서 이 조합의 전용 도구를 준비할 수 있는지, 별도 로그인이 필요한지 확인하세요. [보호 Work 준비](work.md#protected-tool-preparation)를 참고하세요.
 
 ### 연결하면 달라지는 것
 

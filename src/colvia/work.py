@@ -33,6 +33,7 @@ def work_key(work):_token(work);return 'work:'+work
 class WorkService:
     def __init__(self,store,workspace):
         self.store=store;self.workspace=workspace
+        self.interruption_observation = None
         self.registry=application_registry();self.closure=operation_closure(self.registry)
 
     def _object(self,ref,load=None):
@@ -360,7 +361,10 @@ class WorkService:
                 and self._windows_plan_inventory()):
             inputs = self._baseline(plan)
             first_options = {**options, **self._inventory_options(plan,inputs)}
-        baseline,_,current=self._observe_from_plan(plan,carried,reuse_middle=True,inputs=inputs,**first_options)
+        baseline, baseline_entries, current = self._observe_from_plan(
+            plan,carried,reuse_middle=True,inputs=inputs,**first_options)
+        if ordinary:
+            self.interruption_observation = (ref,baseline_entries,current.snapshot.entries,scope)
         if expected_scope is not None:
             observed=tuple(e for e in current.snapshot.entries if e['path'] in scope)
             require(observed==tuple(expected_scope),'worker-result-observation-changed')
@@ -419,18 +423,29 @@ class WorkService:
         entries=[entry_at(tree,path,self.store.load) for path in sorted(scope)]
         return scope,tuple(e for e in entries if e is not None)
 
-    def _result_agrees(self,plan,result):
+    def _result_agrees(self,plan,result,*,head=None):
         scope,expected=self._result_expected(plan,result)
-        return self.workspace.selected(scope)==expected
+        current = self.workspace.selected(scope)
+        if head is not None:
+            self.interruption_observation = (head,expected,current,scope)
+        return current==expected
+
+    def _compare_review(self,value,scope,expected):
+        current = self.workspace.selected(scope)
+        value['current_matches'] = current==expected
+        if not value['current_matches'] and value['state']=='review':
+            from .rework import bounded, changes
+
+            value['review_changes'] = bounded(changes(expected,current,scope))
 
     @fresh_view_reads
     def review(self,work):
         ref,head=self._head(work,same_workspace=False);require(head.payload['phase']=='review','result-not-awaiting-review')
         plan=self._object(link(head,'plan'));result=self._object(link(head,'result'))
         value=dict(work=work,title=head.payload['title'],state='review',summary=result.payload['summary'],
-            files=result.payload['changed'],checks=result.payload['checks'],
+            files=result.payload['changed'],revision=result.payload['revision'],checks=result.payload['checks'],
             receipt=self._receipt('accept',work,ref),question='이대로 마무리할까요, 아니면 고칠 부분이 있을까요?')
-        try:value['current_matches']=self._result_agrees(plan,result)
+        try:self._compare_review(value,*self._result_expected(plan,result))
         except (OSError,RecordError) as exc:
             value['current_matches']=None
             value['current_unavailable']=exc.code if isinstance(exc,RecordError) else 'workspace-access-unavailable'
@@ -454,11 +469,11 @@ class WorkService:
         require(head.payload['phase']=='review','result-not-awaiting-review')
         require(receipt==self._receipt('accept',work,ref),'stale-result-receipt')
         planref=link(head,'plan');plan=self._object(planref);resultref=link(head,'result');result=self._object(resultref)
-        require(self._result_agrees(plan,result),'reviewed-files-changed')
+        require(self._result_agrees(plan,result,head=ref),'reviewed-files-changed')
         decision,raw=record('work.decision',dict(work=work,workspace=self.workspace.workspace,action='accept',statement=statement),
                             {'result':('decision',resultref),'authorization':('decision',None)})
         newhead=self._head_record(planref,plan.payload,'completed',approval=link(head,'approval'),result=resultref,decision=decision,previous=ref)
-        self._publish(operation,work,ref,newhead,[(decision,raw)],recheck=lambda:require(self._result_agrees(plan,result),'reviewed-files-changed'))
+        self._publish(operation,work,ref,newhead,[(decision,raw)],recheck=lambda:require(self._result_agrees(plan,result,head=ref),'reviewed-files-changed'))
         return self.view(work)
 
     @reuse_operation_reads
@@ -528,7 +543,7 @@ class WorkService:
 
             def compare_result(scope,expected):
                 try:
-                    value['current_matches']=live.workspace.selected(scope)==expected
+                    live._compare_review(value,scope,expected)
                 except (OSError,RecordError) as exc:
                     unavailable(exc)
 
@@ -583,7 +598,7 @@ class WorkService:
         return self.view(work)
 
 
-    def result_content(self,work,path,*,revision=None,text_limit=65536):
+    def result_content(self,work,path,*,revision=None,text_limit=65536,include_before=True):
         """Explicit historical body lookup; never infer old bytes from current files."""
         from .bodies import body_bytes
         from .maps import map_get
@@ -604,7 +619,10 @@ class WorkService:
         def value(mapping):
             body=map_get(mapping,path,self.store.load)
             if body is None:return dict(exists=False)
-            payload=descriptor(body,self.store.load(body)).payload;data=bytearray();large=False
+            payload=descriptor(body,self.store.load(body)).payload
+            if not include_before and payload['size']>text_limit:
+                return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=None,display='too-large')
+            data=bytearray();large=False
             for chunk in body_bytes(body,self.store.load):
                 if len(data)+len(chunk)<=text_limit and not large:data.extend(chunk)
                 else:large=True;data.clear()
@@ -621,4 +639,4 @@ class WorkService:
         return dict(work=work,title=plan.payload['title'],path=path,revision=result.payload['revision'],
                     submission=result.ref.sha256,
                     before_basis='absent-at-additional-approval' if created_later else 'original-plan',
-                    before=value(link(plan,'before')),after=value(link(result,'after')))
+                    before=value(link(plan,'before')) if include_before else None,after=value(link(result,'after')))

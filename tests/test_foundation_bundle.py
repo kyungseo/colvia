@@ -1,4 +1,4 @@
-import hashlib,importlib.util,os,subprocess,sys,tempfile,unittest,zipfile
+import hashlib,importlib.util,json,os,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from colvia.guide_topics import GUIDE_FILES, TOPIC_NAMES
 from colvia.codec import RecordError,decode_canonical
@@ -51,6 +51,47 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError,'bundle-notice-architecture'):
             bundle.assemble(**self.kw)
 
+    def test_protected_node_has_exact_architecture_manifest_and_notice(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from colvia import release_protected_tools as supply
+
+        notice = self.root/'node-LICENSE.txt'
+        notice.write_bytes(b'Fixture notice')
+        digest = lambda body: hashlib.sha256(body).hexdigest()
+        licenses = dict(self.kw['licenses'])
+        licenses[supply.BUNDLED_NODE_LICENSE] = notice
+        for architecture in ('arm64','x64'):
+            with self.subTest(architecture=architecture):
+                node = self.root/('node-'+architecture+'.exe')
+                raw = self.windows_receiver(architecture,subsystem=3).read_bytes()
+                node.write_bytes(raw)
+                config = dict(self.kw,os_name='windows',architecture=architecture,
+                              windows_notice_entry=self.windows_receiver(architecture),
+                              windows_protected_node=node,licenses=licenses,
+                              output=self.root/('node-'+architecture+'.zip'))
+                with (patch.object(supply,'windows_node_image',
+                                   return_value=SimpleNamespace(sha256=digest(raw),bytes=len(raw))),
+                      patch.object(supply,'windows_node_license_sha256',return_value=digest(notice.read_bytes()))):
+                    bundle.assemble(**config)
+                    with zipfile.ZipFile(config['output']) as release:
+                        members = {row['path']:row for row in json.loads(release.read('manifest.json'))['inventory']}
+                        self.assertEqual((digest(raw),len(raw),'100755'),
+                                         tuple(members[supply.BUNDLED_NODE_PATH][k] for k in ('sha256','size','mode')))
+                        self.assertEqual(release.read(supply.BUNDLED_NODE_PATH),raw)
+                        self.assertEqual(release.read(supply.BUNDLED_NODE_LICENSE),notice.read_bytes())
+                        self.assertIn(supply.BUNDLED_NODE_LICENSE.encode(),release.read('THIRD_PARTY_NOTICES.md'))
+                    bad_architecture = 'x64' if architecture=='arm64' else 'arm64'
+                    wrong = self.root/'wrong-node.exe'
+                    wrong.write_bytes(self.windows_receiver(bad_architecture,subsystem=3).read_bytes())
+                    config['windows_notice_entry'] = self.windows_receiver(architecture)
+                    config['output'] = self.root/('wrong-node-'+architecture+'.zip')
+                    with self.assertRaisesRegex(RecordError,'bundle-protected-node-architecture'):
+                        bundle.assemble(**dict(config,windows_protected_node=wrong))
+                    with self.assertRaisesRegex(RecordError,'bundle-protected-node-license-required'):
+                        bundle.assemble(**dict(config,licenses=self.kw['licenses']))
+                    self.assertFalse(config['output'].exists())
+
     def test_packaged_wrappers_resolve_bundled_code_in_isolated_python(self):
         result=bundle.assemble(**self.kw);self.assertFalse(result['runtime_execution_verified'])
         with zipfile.ZipFile(self.kw['output']) as z:
@@ -84,6 +125,65 @@ class BundleTests(unittest.TestCase):
             for filename in GUIDE_FILES.values():
                 self.assertEqual((self.kw['source']/'adapters/foundation-work'/filename).read_bytes(),
                                  (Path(staged.product).parent/'adapters/colvia-work'/filename).read_bytes())
+    def test_pptx_provider_and_notices_ship_together_on_supported_platforms(self):
+        source = self.kw['source']
+        members, _ = bundle.pptx_release_members(source, 'windows', 'arm64')
+        if not members:
+            self.skipTest('PPTX release inputs are absent from this source tree')
+        options = {'arm64':('windows', 'arm64'), 'x64':('windows', 'x64'), 'mac':('macos', 'arm64')}
+        for label, (system, architecture) in options.items():
+            with self.subTest(platform=label):
+                config = dict(self.kw, os_name=system, architecture=architecture,
+                              output=self.root/(label+'-pptx.zip'))
+                if system == 'windows':
+                    config['windows_notice_entry'] = self.windows_receiver(architecture)
+                bundle.assemble(**config)
+                with zipfile.ZipFile(config['output']) as archive:
+                    present = set(archive.namelist())
+                    notice = archive.read('THIRD_PARTY_NOTICES.md')
+                    providers = bundle._PPTX_WINDOWS if system == 'windows' else bundle._PPTX_MAC
+                    denied = bundle._PPTX_MAC if system == 'windows' else bundle._PPTX_WINDOWS
+                    self.assertTrue({'lib/colvia/'+name for name in (*bundle._PPTX_COMMON, *providers)} <= present)
+                    self.assertFalse({'lib/colvia/'+name for name in denied} & present)
+                    self.assertTrue({'lib/colvia/_copydesk/'+name for name in bundle._PPTX_SOURCE} <= present)
+                    self.assertIn(b'licenses/copydesk/THIRD-PARTY.md', notice)
+                    for name, digest in bundle._PPTX_NOTICES.items():
+                        source_path = source/'distribution/third-party/copydesk'/name
+                        shipped = archive.read(bundle._PPTX_NOTICE_PREFIX+name)
+                        self.assertEqual(source_path.read_bytes(), shipped)
+                        self.assertEqual(digest, hashlib.sha256(shipped).hexdigest())
+
+    def test_windows_arm64_pptx_module_without_notices_is_rejected(self):
+        origin = self.root/'incomplete'
+        vendor = origin/'src/colvia'/bundle._PPTX_VENDOR
+        vendor.mkdir(parents=True)
+        for name in bundle._PPTX_SOURCE:
+            member = vendor/name
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.touch()
+        for name in (*bundle._PPTX_COMMON, *bundle._PPTX_WINDOWS):
+            member = origin/'src/colvia'/name
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.touch()
+        with self.assertRaisesRegex(RecordError,'bundle-pptx-notice-missing'):
+            bundle.pptx_release_members(origin, 'windows', 'arm64')
+
+    def test_pdf_wheels_require_supported_platform_and_approved_archive_bytes(self):
+        from distribution.foundation_pdf import _COMMON, pdf_dependency_members
+
+        with self.assertRaisesRegex(RecordError,'bundle-pdf-platform'):
+            pdf_dependency_members(self.root,'macos','x64')
+        for architecture in ('arm64','x64'):
+            with self.subTest(architecture=architecture):
+                wheel_root = self.root/architecture
+                wheel_root.mkdir()
+                with self.assertRaisesRegex(RecordError,'bundle-pdf-wheel-missing'):
+                    pdf_dependency_members(wheel_root,'windows',architecture)
+                filename, _ = _COMMON[0]
+                (wheel_root/filename).write_bytes(b'synthetic damaged wheel')
+                with self.assertRaisesRegex(RecordError,'bundle-pdf-wheel-identity'):
+                    pdf_dependency_members(wheel_root,'windows',architecture)
+
     def test_receiver_inventory_is_packaged_without_registration(self):
         from colvia.updates.notice_app import PARTS,PREFIX
         app=self.root/'ColviaWork.app';app.mkdir()
@@ -155,6 +255,10 @@ class BundleTests(unittest.TestCase):
             'https://colvia.github.io/downloads/preview/macos-arm64/install.sh',
             'https://colvia.github.io/downloads/preview/windows-x64/install.ps1',
             'https://colvia.github.io/downloads/preview/windows-arm64/install.ps1',
+            'https://code.claude.com/docs/en/setup#install-a-specific-version',
+            'https://learn.chatgpt.com/docs/codex/cli',
+            'https://github.com/kyungseo/colvia/issues',
+            'https://github.com/kyungseo/colvia/security/advisories/new',
         }
         self.kw['guides']=bundle.guide_sources(self.kw['source'])
         guides={**self.kw['guides'],
@@ -167,9 +271,11 @@ class BundleTests(unittest.TestCase):
             for name,source in guides.items():
                 raw=archive.read(name)
                 self.assertEqual(source.read_bytes(),raw,name)
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),inventory[name]['sha256'],name)
+                if not name.endswith('.md'):
+                    continue
                 unexpected_controls = {byte for byte in raw if (byte < 32 and byte not in (9, 10, 13)) or byte == 127}
                 self.assertFalse(unexpected_controls, (name, unexpected_controls))
-                self.assertEqual(hashlib.sha256(raw).hexdigest(),inventory[name]['sha256'],name)
                 # Only inspect prose links, not examples inside fenced blocks.
                 body=re.sub(r'^```[^\n]*\n.*?^```[^\n]*$', '', raw.decode('utf-8'), flags=re.M|re.S)
                 self.assertNotIn('docs/README.md',raw.decode('utf-8'))

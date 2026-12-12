@@ -161,6 +161,7 @@ def application_registry():
     from .composition import schemas as composition_schemas
     from .group_records import schemas as group_schemas, validate_decision as group_decision, pinned_decision_version
     from .managed_records import schemas as managed_schemas
+    from .scoped_git_records import schemas as scoped_git_schemas
     from .worker_records import schemas as worker_schemas
     from .execution.records import schemas as execution_schemas
     from .delivery.records import schemas as delivery_schemas
@@ -170,7 +171,7 @@ def application_registry():
     from .work_lifecycle import schema as lifecycle_head_schema
     head_schema = Schema('work.head',1,{'plan':'decision','approval':'decision','result':'decision','decision':'decision','previous':'provenance','context':'decision'},_head,
                {'plan':frozenset({'work.plan'}),'approval':frozenset({'work.approval'}),'result':frozenset({'work.submission'}),'decision':frozenset({'work.decision'}),'previous':frozenset({'work.head'}),'context':frozenset({'composition.binding','composition.membership'})}, content=validate_active_link)
-    return foundation_registry([rework_schema(),scope_schema(),progress_schema(),*git_schemas(),*lifecycle_schemas(),*configuration_schemas(),*delivery_schemas(),*connection_schemas(),*planning_schemas(),*composition_schemas(),*worker_schemas(),*managed_schemas(),*group_schemas(),*execution_schemas(),
+    return foundation_registry([rework_schema(),scope_schema(),progress_schema(),*git_schemas(),*lifecycle_schemas(),*configuration_schemas(),*delivery_schemas(),*connection_schemas(),*planning_schemas(),*composition_schemas(),*worker_schemas(),*managed_schemas(),*scoped_git_schemas(),*group_schemas(),*execution_schemas(),
         Schema('observation.policy',1,{'sources':'integrity'},_policy,{'sources':frozenset({'body.complete'})}),
         Schema('observation.snapshot',1,{'tree':'integrity','policy':'integrity','workspace':'decision'},_observation_v1,
                {'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),'workspace':frozenset({'workspace.registration'})}),

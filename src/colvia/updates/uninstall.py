@@ -7,11 +7,11 @@ import uuid
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 
-from ..codec import canonical_bytes, decode_canonical, decode_envelope, require
-from ..maps import scan_map
+from ..codec import canonical_bytes, decode_canonical, require
 from ..platforms.owned_install_files import capture, move, present
 from ..storage.sqlite import _token
 from .initial_files import InitialFiles
+from .purge_projects import removal_work
 from .slots import verify_payload
 
 MARKER = 'uninstall.json'
@@ -90,6 +90,9 @@ class Uninstall:
     def _snapshot(self, operation):
         from .installation import configuration
         h, f = self.home, self.f
+        from .release_cleanup import require_finished_cleanup
+
+        require_finished_cleanup(h)
         require(not present(self.marker), 'uninstall-already-started')
         require(not any(present(self.root / name) for name in OTHER_PENDING), 'uninstall-other-operation-pending')
         selection = h.slots.selection()[1]
@@ -98,10 +101,8 @@ class Uninstall:
         _, _, states = h.requirements()
         for state in states:
             with closing(h.authority(state['project']).store(readonly=True)) as store:
-                for key, ref in scan_map(store.root().heads, store.load):
-                    if key.startswith('work:'):
-                        require(ref.kind == 'work.head' and decode_envelope(ref, store.load(ref)).payload['phase'] not in ('active','paused'),
-                                'uninstall-active-work')
+                _, pending_work, ordinary_active = removal_work(store)
+                require(not pending_work and not ordinary_active, 'uninstall-active-work')
         receipt = decode_canonical(f.read(self.root / 'trust/state.json'))
         slot = h.slots.verify(selected)
         location = h.slots.root / 'slots' / slot.slot

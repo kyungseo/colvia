@@ -104,6 +104,66 @@ A brief lock on any checked file can produce a message asking you to check permi
 
 On macOS, Colvia continues to read the files directly when checking the work folder of an ordinary Work.
 
+<a id="protected-git-work" name="protected-git-work"></a>
+
+## Start a protected Work in a Git project
+
+When protected Work is available in your [environment](reference.md#protected-git-environments), ask your agent to start a new protected Work. Before you approve the plan, check which file operations are available in your setup, then review the files and checks in the plan. If an approved file needs a new parent folder, the plan shows the file and the folders it requires.
+
+Approve the plan, then start the Work. Colvia launches the verified CLI in a protected session. The agent edits the approved files in a separate folder, where the session limits direct writes to the approved scope. Colvia runs the approved checks on the inputs and the exact revision it submits. If resubmission is available in your setup, you can ask the agent to revise and resubmit within the same scope. Earlier revisions and their check results remain available. If you cannot resubmit or need to change the scope, keep the existing revision and ask for a new plan.
+
+A Windows Codex review may show “Codex final decision unconfirmed.” Codex did not provide a verifiable final decision for that turn. Colvia verified its protection checks and sealed the changes for review. Inspect the changes before deciding whether to accept the review.
+
+When you accept, Colvia applies the changes in the revision you reviewed. Unrelated files and existing Git staging stay in place. If someone has edited the same target, Colvia stops before overwriting it. If you need to check how other changes work together with yours, run that check after applying the submission. Applying approved files may create folders in the original project. If application stops, a folder already created can remain empty. Check the Work status before continuing.
+
+### Network access and development tools
+
+The default network mode limits permitted connections to the Work. If a test needs `localhost`, check the [supported environments](reference.md#protected-git-environments) for the connection types verified in your setup. If a test needs another service, approve the connection for the project only if your environment offers that option. The agent’s file writes still follow the approved file scope. A database or other connected service acts with its own permissions. Check what the service can access before approving the connection.
+
+If a macOS test picks a free port automatically, check whether your setup supports that option. If your setup supports specific ports, use one if the test lets you set it and the project has approved the connection. A service on the same Mac can also respond on an allowed address and port.
+
+Set up the tools and dependencies your project needs in your usual development environment. Where Prettier reuse is supported, the check uses the Prettier files named in the plan as read-only inputs. Check whether the protected session can use any other tools or dependencies you need. If the session cannot run a tool, check the path shown by the agent. Use an ordinary Work if your project needs tools or connections the protected session cannot use.
+For a supported protected PowerShell npm check, install Node.js and npm in the standard Windows location. Colvia checks that local Node before the command and runs its own sealed check with the bundled Node.
+
+<a id="protected-tool-preparation" name="protected-tool-preparation"></a>
+
+### If a protected Work cannot start
+
+- **First-time tool setup.** On Windows, Colvia checks your existing official CLI and runs the verified files from their installed location. For protected Work, use the official standalone Codex 0.172.0 or later, with the companion files shown in the preview. Some npm installations lack `codex-exec-server.exe`. Follow the official standalone installation link in the preview if a component is missing. Colvia verifies the installed package, including the tools it can launch, and checks startup protection before sending the Work. If `rg.exe` has no matching verification record, approve preparation to fetch its official ripgrep ZIP and compare the bytes. If verification fails, Colvia stops protected Work. Claude Code 2.1.333 or later also runs in place after publisher, architecture and startup verification. Colvia uses the MXC and internal-check Node from its verified installation. The preparation preview shows download, copy and space requirements. A usable installed CLI is neither copied nor downloaded again. The Work can still need disk space for its working copy.
+- **Interrupted download or low disk space.** Open the preparation preview again. After restoring the connection or freeing the space shown, use the displayed preparation command. A verified private copy can be reused.
+- **Dedicated sign-in.** When Colvia asks you to sign in, use the displayed command in your own terminal. Use the official personal subscription sign-in. The protected session uses its dedicated configuration.
+- **A Work stopped.** Reopen the same Work by title or use the status command it showed. Check work-copy edits, original-project application and any review still available. If application stopped, the recovery preview shows each affected file. Use a recovery command only when the Work view offers it. On macOS, a system-tool verification message means the installed `sandbox-exec` must be checked for this combination.
+
+If Colvia reports a Git attribute error, check the named attribute and the [line-ending requirements](reference.md#protected-git-environments). For a path error, check the connected project and [where Colvia is installed](reference.md#locations). When your current environment can run ordinary Work and Colvia offers that option, you can explicitly choose a new ordinary Work. If Windows blocks installation, see [Windows security software](install.md#windows-install-security). If an update stops, see [update recovery](maintenance.md#update-recovery).
+
+On Windows, blocking has not been verified for actions carried out through WMI, Windows Task Scheduler, or Windows Shell COM.
+
+<a id="pseudonym-copy"></a>
+
+## Work with a pseudonym copy
+
+[Try the pseudonym copy walkthrough](pseudonym-copy.md) with a sample request for proposals.
+
+> Use a pseudonym copy of the RFP to draft requirements.md.
+
+1. Choose the original outside the project in the Colvia window. Keep the file, its path, real names and the mapping out of chat. Check the [supported environment](reference.md#protected-git-environments), target Markdown file and scope before approving.
+2. Review the suggested locations and search for missed items. Approving the full preview sends the copy. Closing the window before delivery stops the process.
+3. Check the cited slide or page in the review. Compare marked omissions such as images, scans or tables with your original on this device.
+4. You can then ask, “Use the same material to draft an implementation plan.” Each document has its own Work. Approve reuse of the original in the new local dialog. For revisions, check and approve changes to the scope from the relevant review.
+5. Open each review (V4) and choose the document and revision to restore on your device. Names return and masked text stays masked. The agent receives a save status and result ID.
+
+| Format | What the copy contains |
+| --- | --- |
+| PPTX | Slide text and locations |
+| Text-layer PDF | Readable text and tables with page locations |
+| DOCX | Readable body text and tables |
+| XLSX | Readable sheets and cells |
+| MD, TXT, CSV | UTF-8 text or table rows and fields |
+
+The approved copy and each result can contain up to 128 KiB. Each edit request can contain up to 20 KiB, so use sections for longer edits. If a limit is reached, check the local notice or Work status and split the input or result as needed. Check the installed protected Work preview for your supported setup. See what happens to [mappings and restored files](records.md#pseudonym-retention) when you remove or reinstall Colvia.
+
+The original, mapping, and restored file stay on your device. Select a separate approved copy for any material you want to share through the knowledge portal. Removing and reinstalling Colvia under the same account preserves Work records and the mapping. Version 0.7 has no dedicated mapping list or individual deletion control.
+
 <a id="work-lifecycle" name="work-lifecycle"></a>
 
 ## Switch to another Work or take a break
@@ -291,7 +351,7 @@ Use a separate registered working folder per Work and a separate destination in 
 
    On physical Windows 11 x64 devices, use a standard account and a local NTFS project. For two Claude workers or one Claude and one Codex worker, check the two Work names, providers and assigned files in Claude Code CLI, then allow the Bash request once. For two Codex workers, ask Codex to prepare the group, open PowerShell in the destination project and run `.\colvia.cmd parallel`. Select the group and enter the displayed `START-…` code to approve both scopes. Later, enter the separate `APPLY-…` code only after reviewing both submissions and the file check results. You can leave either decision open by pressing Enter without a code.
 
-   Before a worker starts on x64, the launcher checks that its executable matches a verified version (Claude Code 2.1.330 or Codex CLI 0.172.0). Claude workers require a Claude Pro login and Codex workers require a ChatGPT login. If an installed update is unrecognized, use the [separate-folder workflow](#child-works).
+   On Windows x64, parallel Codex workers use your verified official standalone installation of Codex 0.172.0 or later. Colvia runs the installed files in place. Claude workers use verified Claude Code 2.1.333 or later from its existing location. Sign in with your personal Claude subscription or ChatGPT account, as appropriate. If the worker’s installed CLI does not qualify, use the [separate-folder workflow](#child-works).
 3. Review every exact submitted version and its changes alongside the required integration check results. Colvia runs checks on a separate copy of the combined files and protects the original folder. On Windows x64, use a file-based check, such as comparing the generated CSV with the expected contents. Windows x64 grouped checks do not support browser execution. On macOS, approved checks can read files your account can read and use local loopback connections. Ordinary writes outside the test copy are blocked. Use trusted check commands, since these checks are scoped to ordinary file effects and do not contain untrusted code or operating-system services. Ignored, non-regular and opaque entries are not copied. Agree on the runtime and environment before approval, and keep secrets out of check output because it is retained in records and backups.
 4. Decide once whether to accept all results and apply them to the original folder. Colvia verifies the applied files before recording every acceptance together. Failed or unavailable required checks block this step. Commit and push remain separate decisions.
 
@@ -327,7 +387,7 @@ If a missing worktree blocks a command, [check its Git registration](git.md#git-
 ## What to know in the current Preview
 
 - Use separate working folders for independent edits. If both agents need to change the same file, or an interrupted operation has an unknown outcome, pause and check the current state before continuing.
-- The current Preview does not start an agent directly to write or revise documents. Start the task in your usual Codex or Claude Code session. See [how to check Colvia’s document execution settings](reference.md#execution-readiness).
+- Start ordinary Work in your usual Codex or Claude Code session. Use the [protected Work preview](#protected-git-work) to see whether Colvia can start a verified CLI for a protected session.
 - Messages and materials you share with an agent follow the AI service’s data handling settings.
 
 ---

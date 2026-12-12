@@ -70,30 +70,95 @@ class CLITests(unittest.TestCase):
 from unittest.mock import patch
 sys.path.insert(0,sys.argv.pop(1))
 from colvia.cli import main
+native_error=int(sys.argv.pop(1))
 original=os.open
 def guarded(path,*args,**kwargs):
     if path=='source.csv' and kwargs.get('dir_fd') is not None:
-        raise PermissionError(errno.EACCES,'fixture denied',path)
+        error=PermissionError(errno.EACCES,'fixture denied',path)
+        if native_error:
+            error.winerror=native_error
+        raise error
     return original(path,*args,**kwargs)
 with patch('colvia.platforms.posix.os.open',side_effect=guarded):
     raise SystemExit(main())
 """
         prefix=list(self.prefix);prefix[4]=script
-        for machine in (True,False):
-            result=subprocess.run(prefix+(['--json'] if machine else [])+[
-                'ordinary','submit','report','--summary','draft',
-                '--passed','원본 보존::same','--passed','집계 대조::five'],
-                capture_output=True,text=True,timeout=20)
-            self.assertEqual(2,result.returncode,result.stdout+result.stderr)
-            self.assertNotIn('Traceback',result.stderr)
-            message=json.loads(result.stdout)['message'] if machine else result.stdout
-            if machine:self.assertEqual('access-denied',json.loads(result.stdout)['error'])
-            for misleading in ('기록 폴더','허용해 주세요','변경하지 않았','작업이 없습니다',str(self.home),'fixture denied'):
-                self.assertNotIn(misleading,message)
-            self.assertIn('현재 상태',message)
-            self.assertEqual(before,self.call('ordinary','view','report'))
+        operation='submit-after-file-unlock'
+        arguments=['--operation',operation,'ordinary','submit','report','--summary','draft',
+                   '--passed','원본 보존::same','--passed','집계 대조::five']
+        for native_error,machine in ((0,True),(5,False),(32,True),(32,False),(33,True)):
+            with self.subTest(winerror=native_error,machine=machine):
+                result=subprocess.run(prefix[:6]+[str(native_error)]+prefix[6:]
+                                      +(['--json'] if machine else [])+arguments,
+                                      capture_output=True,text=True,timeout=20)
+                self.assertEqual(2,result.returncode,result.stdout+'\n'+result.stderr)
+                self.assertNotIn('Traceback',result.stderr)
+                if machine:
+                    value=json.loads(result.stdout)
+                    self.assertEqual('access-denied',value['error'])
+                    self.assertEqual('access-denied',value['interruption']['first_failure'])
+                    self.assertEqual('submit',value['interruption']['stage'])
+                    message=value['message']
+                else:
+                    message=result.stdout
+                for misleading in ('기록 폴더','허용해 주세요','변경하지 않았','작업이 없습니다',str(self.home),'fixture denied'):
+                    self.assertNotIn(misleading,message)
+                self.assertEqual(native_error==32,'다른 프로그램이 파일을 사용 중' in message)
+                self.assertEqual(native_error!=32,'접근 권한' in message)
+                self.assertIn('현재 상태',message)
+                self.assertIn('멈춘 단계 · 제출',message)
+                current=self.call('ordinary','view','report')
+                interruption=current.pop('interruption')
+                self.assertEqual('access-denied',interruption['first_failure'])
+                self.assertEqual(before,current)
+                self.assertFalse(self.call('operation',operation)['recorded'])
         self.assertEqual('draft',(self.root/'report.md').read_text())
         self.assertEqual(b'type,count\nrefund,5\n',(self.root/'source.csv').read_bytes())
+
+        review=self.call(*arguments)
+        self.assertEqual(('review',1),(review['state'],review['revision']))
+        self.assertTrue(self.call('operation',operation)['recorded'])
+        refusal=self.call(*arguments,code=2)
+        self.assertEqual('work-not-active',refusal['error'])
+        stored=self.call('ordinary','review','report')
+        self.assertEqual((1,review['receipt']),(stored['revision'],stored['receipt']))
+
+    def test_file_use_error_after_submission_preserves_the_published_result(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        from colvia.cli import main
+        from colvia.work import WorkService
+
+        plan=self.plan()
+        self.call('ordinary','approve','report','--receipt',plan['receipt'],'--statement','진행')
+        self.call('ordinary','start','report')
+        (self.root/'report.md').write_text('draft')
+        operation='submit-before-file-lock-reply'
+        arguments=['--operation',operation,'ordinary','submit','report','--summary','draft',
+                   '--passed','원본 보존::same','--passed','집계 대조::five']
+        publish=WorkService._publish
+
+        def publish_then_report_lock(service,*args,**kwargs):
+            publish(service,*args,**kwargs)
+            error=PermissionError('synthetic failure after publication')
+            error.winerror=32
+            raise error
+
+        with patch.object(WorkService,'_publish',publish_then_report_lock),redirect_stdout(StringIO()) as output:
+            status=main(self.prefix[6:]+['--json']+arguments)
+        value=json.loads(output.getvalue())
+        self.assertEqual((2,'access-denied'),(status,value['error']))
+        self.assertIn('다른 프로그램이 파일을 사용 중',value['message'])
+        self.assertIn('현재 상태를 먼저 확인',value['message'])
+        self.assertNotIn('synthetic failure',value['message'])
+        self.assertEqual('unknown',value['interruption']['new_review'])
+        self.assertTrue(self.call('operation',operation)['recorded'])
+        stored=self.call('ordinary','review','report')
+        self.assertEqual(1,stored['revision'])
+        self.assertEqual('work-not-active',self.call(*arguments,code=2)['error'])
+        self.assertEqual(stored,self.call('ordinary','review','report'))
 
     def test_repeat_options_and_candidate_pagination(self):
         self.plan();plan=self.call('ordinary','plan-review','report')

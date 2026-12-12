@@ -71,7 +71,9 @@ This preview does not run Git. Read the file to check the path, file hash and `r
 "$HOME/Library/Application Support/Colvia/bin/colvia" manage git-register --plan git-registration.json --receipt "RECEIPT_FROM_PREVIEW"
 ```
 
-When applying a registration, the manager verifies the selected executable’s hash and checks its version. The hash covers that executable; you still need to trust the Git installation and its dependencies.
+If Colvia reports a change after a Git update, preview the new Git executable. The preview shows the existing registration under `previous` and the new path and SHA-256 under `plan`. To check the version before approval, run the executable from a Git installation you trust with `--version`. The preview lists the path and argument under `version_check`.
+
+Once you approve the replacement, apply it with `--replace`. Colvia checks the executable’s hash again and displays the registered path, version, and SHA-256. Reopen the same Work in an already connected project. If you cancel before applying, the existing registration stays in place. If Colvia cannot confirm the outcome, check `previous` in a fresh preview before continuing. Registering Git leaves your project files and index intact.
 
 <a id="git-worktree-registration" name="git-worktree-registration"></a>
 

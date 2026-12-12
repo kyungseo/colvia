@@ -23,6 +23,18 @@ Use these pairs when writing new material or editing an existing passage. Choose
 
 In Korean, “금액 옆에 통화 단위를 표시해 달라고 요청했습니다” leaves the requester and recipient implicit. When the record supports the roles, use “검토자가 에이전트에게 금액 옆에 통화 단위를 표시해 달라고 요청했습니다.” Use “내가” or “you” for a past decision only when the context establishes who made it. Apply the same distinction in captions, diagram arrows and alt text.
 
+#### Give the reader one short request
+
+Start with the result the reader wants. Explain separately what the user will see, what stays local and when a decision is needed. Use a real label from the installed interface for each action. A placeholder illustrates an input. Keep its label and any required format visible after typing.
+
+| Short Korean example | What to explain beside it |
+| --- | --- |
+| “이 프로젝트 지식 포털 열어줘.” | Show where to check which folders are included, open a matching passage and return to the results. Distinguish searching locally from sending content to an agent. |
+| “제안요청서를 가명 처리해서 요구사항을 정리해 줘.” | Show how to choose the original locally, review the proposed changes and stop before sharing. Only promise source references if the workflow requires and verifies them. |
+| “받은 앱 파일을 Finder에서 두 번 클릭하세요.” | Place the application name next to the action it performs. Use the corresponding Windows action in a Windows guide. |
+
+See [interface guidelines](interface-guidelines.md) for the checks to make before capturing a screen.
+
 #### Current capability and a planned presentation improvement
 
 This Korean example distinguishes an available query from a proposed improvement to how its results are presented.

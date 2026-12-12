@@ -1,0 +1,609 @@
+"""ARM64's approved-file callback and same-turn edit binding."""
+from dataclasses import replace
+from hashlib import sha256
+import json
+from pathlib import Path
+from queue import Queue
+from time import monotonic
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from colvia.codec import RecordError, canonical_bytes
+from colvia.platforms.windows_codex_edit_calls import (
+    FileEditCalls, PlannedFileEdits, approved_file_read_tool,
+)
+from colvia.platforms.windows_codex_file_editor import EDIT_TOOL, FileEditReceipt
+from colvia.platforms.windows_codex_first_work import _turn_result
+from colvia.platforms.windows_codex_job_monitor import JobMonitor
+from colvia.platforms.windows_codex_pseudonym_calls import PseudonymCalls
+from colvia.platforms.windows_codex_startup_channel import StartupChannel, record_channel_refusal
+from colvia.platforms.windows_codex_native_inputs import PORTABLE_DIGEST
+from colvia.platforms.windows_codex_scoped_startup import inspect_startup, prepare_scope
+from colvia.platforms.windows_job import JobMemberIdentity, PrimaryTokenObservation
+from colvia.platforms.windows_pseudonym_work import PseudonymWork
+
+TARGET = r'C:\Work\editing\approved.js'
+INITIAL = b'export const x = 1;\n'
+CHANGED = b'export const x = 2;\n'
+THREAD = 'thread'
+TURN = 'turn'
+READ = approved_file_read_tool()['name']
+INPUT = {'file_id': 'approved-file'}
+CHILD = JobMemberIdentity(20, 5, 'd'*64)
+TOKEN = PrimaryTokenObservation(False, True, True, True, (4, 4, 4))
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def notification(tool, ident, arguments, *, done=False, result=None):
+    item = {'type': 'dynamicToolCall', 'tool': tool, 'id': ident, 'arguments': arguments,
+            'status': 'completed' if done else 'inProgress'}
+    if done:
+        item['success'] = True
+        if result is not None:
+            item['contentItems'] = result
+    return item
+
+
+def request(tool, ident, arguments, *, turn=TURN):
+    return {'jsonrpc':'2.0', 'id':ident + '-request', 'method':'item/tool/call',
+            'params':{'tool':tool,'callId':ident,'threadId':THREAD,'turnId':turn,'arguments':arguments}}
+
+
+class FixtureEditor:
+    def __init__(self, channel, target=TARGET):
+        self.channel = channel
+        self.target = target
+        self.current = INITIAL
+        self.binding = None
+        self.children = []
+        scope = prepare_scope(work_sha256='f'*64, architecture='arm64', executable=r'C:\Tool\bin\codex.exe',
+                              edit=r'C:\Work\editing', scratch=r'C:\Work\scratch', home=r'C:\Colvia\codex-home',
+                              writes=[target], protected=[r'C:\Original'],
+                              native_inventory_sha256=PORTABLE_DIGEST['arm64'],
+                              host_environment={'SYSTEMROOT':r'C:\Windows'})
+        self.launch = replace(scope, code_mode_host=True, file_worker=True)
+
+    def read(self, path):
+        if str(path) != self.target:
+            raise AssertionError('unexpected projection path')
+        return self.current
+
+    def apply(self, before, replacement, *, authorize_input, binding):
+        binding.verify(self.launch, self.channel, self.target, before, replacement)
+        authorize_input()
+        self.binding = binding
+        self.current = replacement
+        child = replace(CHILD, pid=CHILD.pid+len(self.children))
+        self.children.append(child)
+        return FileEditReceipt(before, digest(replacement), 'e'*64, child, TOKEN, binding.digest())
+
+
+class ExpandedOrdinaryFileWorker(unittest.TestCase):
+    def setUp(self):
+        self.wire = []
+        self.channel = SimpleNamespace(thread_id=THREAD, work_turn_id=TURN, _send=self.wire.append)
+        self.targets = [TARGET, TARGET.replace('approved', 'second'), TARGET.replace('approved', 'third')]
+        self.editors = {}
+        for number, (target, size) in enumerate(zip(self.targets, (20, 35, 50)), 1):
+            editor = FixtureEditor(self.channel)
+            editor.launch = replace(editor.launch, expanded_file_worker=True)
+            editor.current = b'x'*2047 + '가'.encode() + ('\n이전 문장 %d\n' % number).encode()
+            editor.current += b'z'*(size*1024-len(editor.current))
+            editor.read = lambda path, editor=editor, target=target: editor.current if path == target else None
+
+            def apply(before, replacement, *, authorize_input, binding, editor=editor,
+                      target=target, number=number):
+                binding.verify(editor.launch, self.channel, target, before, replacement)
+                authorize_input()
+                editor.current = replacement
+                return FileEditReceipt(before, digest(replacement), 'e'*64,
+                                       JobMemberIdentity(20+number, 5, 'd'*64), TOKEN, binding.digest())
+
+            editor.apply = apply
+            self.editors[target] = editor
+        self.initial = {target: editor.current for target, editor in self.editors.items()}
+        targets = {f'file-{number}':(target, digest(self.initial[target]))
+                   for number, target in enumerate(self.targets, 1)}
+        self.calls = PlannedFileEdits(self.channel, THREAD, targets,
+                                      lambda target: self.editors[target].read(target), self.editors.__getitem__)
+
+    def read_page(self, file_id, offset, ident):
+        args = {'file_id':file_id, 'offset_bytes':offset}
+        self.calls.notification('item/started', notification(READ, ident, args))
+        self.calls.request(request(READ, ident, args), TURN)
+        reply = self.wire[-1]['result']['contentItems']
+        self.calls.notification('item/completed', notification(READ, ident, args, done=True, result=reply))
+        return reply
+
+    def test_three_large_unicode_files_preserve_unedited_bytes_and_bind_child_receipts(self):
+        expected = {}
+        members = []
+        for number, target in enumerate(self.targets, 1):
+            file_id = f'file-{number}'
+            first = self.read_page(file_id, 0, f'first-{number}')
+            self.assertEqual(first[-1]['text'], 'x'*2047)
+            self.assertTrue(first[1]['text'].endswith('Next byte offset: 2047'))
+            following = self.read_page(file_id, 2047, f'second-{number}')
+            self.assertTrue(following[-1]['text'].startswith('가'))
+            self.assertEqual(first[0], following[0])
+            old, new = f'이전 문장 {number}', f'승인된 수정 {number}'
+            args = dict(file_id=file_id, before_sha256=digest(self.initial[target]), old_text=old, new_text=new)
+            ident = f'edit-{number}'
+            self.calls.notification('item/started', notification(EDIT_TOOL, ident, args))
+            self.calls.request(request(EDIT_TOOL, ident, args), TURN)
+            self.calls.notification('item/completed', notification(EDIT_TOOL, ident, args, done=True))
+            replacement = self.initial[target].replace(old.encode(), new.encode())
+            self.assertEqual(self.editors[target].current, replacement)
+            expected[target] = digest(replacement)
+            members.append(JobMemberIdentity(20+number, 5, 'd'*64))
+        self.assertEqual(self.calls.postimages(), expected)
+        self.assertEqual(len(self.calls.closed_digest(members)), 64)
+        with self.assertRaises(RecordError):
+            self.calls.closed_digest(members[:-1])
+
+    def test_a_partial_edit_requires_a_unique_anchor_and_an_approved_file(self):
+        self.read_page('file-1', 0, 'first')
+        with self.assertRaises(RecordError):
+            self.read_page('file-1', 2048, 'wrong-offset')
+        target = self.targets[0]
+        args = dict(file_id='outside', before_sha256=digest(self.initial[target]), old_text='xxx', new_text='changed')
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/started', notification(EDIT_TOOL, 'outside', args))
+        args['file_id'] = 'file-1'
+        self.calls.notification('item/started', notification(EDIT_TOOL, 'edit', args))
+        with self.assertRaises(RecordError):
+            self.calls.request(request(EDIT_TOOL, 'edit', args), TURN)
+        self.assertEqual(self.editors[target].current, self.initial[target])
+
+
+class Arm64OrdinaryFileWorker(unittest.TestCase):
+    def setUp(self):
+        self.wire = []
+        self.channel = SimpleNamespace(thread_id=THREAD, work_turn_id=TURN, _send=self.wire.append)
+        self.editor = FixtureEditor(self.channel)
+        self.calls = FileEditCalls(self.channel, THREAD, TARGET, self.editor.read, self.editor, arm64=True)
+        self.edit = {'file_id':'approved-file','before_sha256':digest(INITIAL),'new_text':CHANGED.decode()}
+
+    def read(self):
+        self.calls.notification('item/started', notification(READ, 'read', INPUT))
+        self.calls.request(request(READ, 'read', INPUT), TURN)
+        reply = self.wire[0]['result']['contentItems']
+        self.assertEqual(reply, [{'type':'inputText','text':'Approved copy SHA-256 ' + digest(INITIAL)},
+                                 {'type':'inputText','text':INITIAL.decode()}])
+        self.assertNotIn(TARGET, str(self.wire))
+        self.calls.notification('item/completed', notification(READ, 'read', INPUT, done=True, result=reply))
+
+    def test_same_approved_copy_requires_read_edit_and_its_closed_child(self):
+        self.read()
+        self.calls.notification('item/started', notification(EDIT_TOOL, 'edit', self.edit))
+        self.calls.request(request(EDIT_TOOL, 'edit', self.edit), TURN)
+        self.calls.notification('item/completed', notification(EDIT_TOOL, 'edit', self.edit, done=True))
+        self.assertEqual(self.calls.postimages(), {TARGET:digest(CHANGED)})
+        self.assertIsNone(self.editor.binding.grant_sha256)
+        self.assertEqual(self.editor.binding.turn, TURN)
+        self.assertEqual(len(self.calls.closed_digest((CHILD,))), 64)
+        with self.assertRaises(RecordError):
+            self.calls.closed_digest(())
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/started', notification(READ, 'late-read', INPUT))
+
+    def test_outside_read_wrong_turn_and_unconfirmed_read_cannot_edit(self):
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/started', notification(EDIT_TOOL, 'edit', self.edit))
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/started', notification(READ, 'read', {'file_id':r'C:\Original\secret.js'}))
+        self.calls.notification('item/started', notification(READ, 'read', INPUT))
+        with self.assertRaises(RecordError):
+            self.calls.request(request(READ, 'read', INPUT, turn='foreign'), TURN)
+        with self.assertRaises(RecordError):
+            self.calls.request(request(READ, 'read', {**INPUT, 'path':r'C:\Original\secret.js'}), TURN)
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/completed', notification(READ, 'read', INPUT, done=True, result=[]))
+        self.assertEqual(self.wire, [])
+        self.assertEqual(self.editor.current, INITIAL)
+
+    def test_projection_changed_after_read_cannot_be_replaced(self):
+        self.read()
+        self.editor.current = b'unplanned change\n'
+        changed = dict(self.edit,before_sha256=digest(self.editor.current))
+        self.calls.notification('item/started', notification(EDIT_TOOL, 'edit', changed))
+        with self.assertRaises(RecordError):
+            self.calls.request(request(EDIT_TOOL, 'edit', changed), TURN)
+        self.assertIsNone(self.editor.binding)
+        self.assertEqual(len(self.wire), 1)
+
+    def test_pseudonym_does_not_accept_the_ordinary_file_read(self):
+        calls = FileEditCalls(self.channel, THREAD, TARGET, self.editor.read, self.editor,
+                              pseudonym_work=object(), arm64=True)
+        with self.assertRaises(RecordError):
+            calls.notification('item/started', notification(READ, 'read', INPUT))
+        self.assertEqual(self.wire, [])
+
+
+def notice(method, **params):
+    return {'method':method,'params':{'threadId':THREAD,'turnId':TURN,**params}}
+
+
+class PseudonymPort:
+    commitment = 'c'*64
+    grant = {'project_id':'p','document_id':'d','copy_id':'c','result_id':'r'}
+    copy = {'status':'ready','copy_id':'c','markdown':'anonymous','before_sha256':digest(INITIAL)}
+    def __init__(self):
+        self.delivered = False
+
+    def prepare(self):
+        return self.copy
+
+    def delivered_to(self, thread, turn):
+        if (thread, turn) != (THREAD, TURN):
+            raise AssertionError('foreign delivery')
+        self.delivered = True
+
+    def authorize_edit(self, thread, turn, _target):
+        if not self.delivered or (thread, turn) != (THREAD, TURN):
+            raise AssertionError('copy was not delivered for the edit')
+
+    def check_text(self, text):
+        if text != CHANGED.decode():
+            raise AssertionError('unexpected edit')
+
+    def finish(self, postimage):
+        if not self.delivered or postimage != digest(CHANGED):
+            raise AssertionError('copy delivery or approved edit was not verified')
+
+
+class Arm64FileWorkerReceiver(unittest.TestCase):
+    def test_pseudonym_ready_reply_drives_full_and_followup_edits(self):
+        for stale_digest in (False, True):
+            with self.subTest(stale_digest=stale_digest):
+                self.replay_pseudonym_ready(stale_digest=stale_digest)
+
+    def test_pseudonym_empty_target_accepts_explicit_empty_anchor(self):
+        self.replay_pseudonym_ready(stale_digest=False, empty_target=True)
+
+    def replay_pseudonym_ready(self, *, stale_digest, empty_target=False):
+        replies = []
+
+        def send(_handle, payload):
+            replies.append(json.loads(payload))
+            return len(payload)
+
+        channel = StartupChannel(SimpleNamespace(write_pipe=send), None, 1, 2, 3, monotonic()+4)
+        channel.thread_id = THREAD
+        channel.work_progress = {}
+        target = r'C:\Work\editing\notes.md'
+        editor = FixtureEditor(channel, target)
+        editor.launch = replace(editor.launch, pseudonym=True)
+        initial = b'' if empty_target else INITIAL
+        editor.current = initial
+        approved = editor.launch.writes[0]
+        markdown = '# Approved synthetic copy\n'
+        replacement = '# Approved edit\nNext review\n'
+        final = replacement.replace('Next review', 'Review confirmed')
+        registration = SimpleNamespace(sha256='a'*64)
+        grant = {
+            'work':'fixture', 'target':approved.name, 'registration_sha256':registration.sha256,
+            'project_id':'fixture-project', 'document_id':'fixture-document',
+            'copy_id':'fixture-copy', 'result_id':'fixture-result',
+            'source_sha256':digest(b'synthetic-original'), 'names_sha256':digest(b'{}'),
+        }
+        raw = canonical_bytes(grant)
+        root = Path('/fixture') / 'pseudonym-work' / digest(raw)
+        files = Mock()
+        files.read.return_value = raw
+        files.exists.return_value = False
+        service = SimpleNamespace(authority=SimpleNamespace(root=root.parent.parent, files=files),
+                                  current_binding=lambda: (registration, None))
+        plan = SimpleNamespace(payload={'pseudonym_grant':digest(raw), 'work':grant['work'],
+                                        'preimages':{approved.name:{}}})
+        driver = SimpleNamespace(prepare=lambda: markdown, ready=lambda: True,
+                                 safe_for_agent=lambda text: text == markdown,
+                                 safe_for_result=lambda text: text in (replacement, final))
+        work = PseudonymWork(service,plan,lambda: None,lambda: editor.current,driver,digest(initial))
+        edits = FileEditCalls(channel, THREAD, approved, editor.read, editor, arm64=True,
+                              pseudonym_work=work, namespace='colvia')
+        calls = PseudonymCalls(channel, THREAD, work, edits)
+
+        def exchange(tool, ident, args):
+            start = dict(notification(tool, ident, args), namespace='colvia')
+            yield notice('item/started', item=start)
+            frame = request(tool, ident, args)
+            frame['params'].update(namespace='colvia', supportedResultFormat='structuredContent')
+            yield frame
+            reply = replies[-1]
+            self.assertEqual(reply['id'], frame['id'])
+            self.assertTrue(reply['result']['success'])
+            items = reply['result']['contentItems']
+            end = dict(notification(tool, ident, args, done=True, result=items), namespace='colvia')
+            yield notice('item/completed', item=end)
+
+        def peer():
+            yield {'id':1,'result':{'turn':{'id':TURN,'status':'inProgress'}}}
+            yield notice('turn/started', turn={'id':TURN,'status':'inProgress'})
+            yield from exchange('prepare_copy','prepare',
+                                {key:grant[key] for key in ('project_id','document_id','copy_id')})
+            ready = json.loads(replies[-1]['result']['contentItems'][0]['text'])
+            self.assertEqual(ready, {'status':'ready','copy_id':grant['copy_id'],
+                                     'file_id':'approved-file','before_sha256':digest(initial),
+                                     'markdown':markdown,'target_empty':empty_target})
+            edit = {'file_id':ready['file_id'],'before_sha256':ready['before_sha256'],'new_text':replacement}
+            if empty_target:
+                edit['old_text'] = ''
+            yield from exchange(EDIT_TOOL,'replace',edit)
+            after = replies[-1]['result']['contentItems'][0]['text'].rsplit(maxsplit=1)[-1]
+            self.assertEqual(after, digest(replacement.encode()))
+            yield from exchange(EDIT_TOOL,'adjust',
+                                {'file_id':ready['file_id'],
+                                 'before_sha256':ready['before_sha256'] if stale_digest else after,
+                                 'old_text':'Next review','new_text':'Review confirmed'})
+            answer = {'id':'final','type':'agentMessage','phase':'final_answer',
+                      'text':'The approved edit is complete.','moderation':None}
+            yield notice('item/completed', item=answer)
+            yield notice('turn/completed', turn={'id':TURN,'status':'completed','error':None,
+                                                 'itemsView':'summary','items':[answer]})
+
+        frames = peer()
+        channel.frames = SimpleNamespace(get=lambda timeout: next(frames))
+        if stale_digest:
+            with self.assertRaisesRegex(RecordError, 'scoped-git-codex-file-callback-unproven'):
+                _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
+                             edit_calls=calls)
+            self.assertEqual([reply['id'] for reply in replies], ['prepare-request','replace-request'])
+            self.assertEqual(editor.current, replacement.encode())
+        else:
+            outcome = _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
+                                   edit_calls=calls)
+            self.assertEqual(outcome, (TURN, (), {}, {target:digest(final.encode())}))
+            self.assertEqual(editor.current, final.encode())
+            self.assertEqual(editor.binding.grant_sha256, work.commitment)
+            with self.assertRaises(RecordError):
+                calls.closed_digest(editor.children[:1])
+            self.assertEqual(len(calls.closed_digest(editor.children)), 64)
+            self.assertEqual([reply['id'] for reply in replies],
+                             ['prepare-request','replace-request','adjust-request'])
+        files.read.assert_called_once_with(root/'grant.json', 8192)
+
+    def test_distinct_edit_notification_checks_do_not_record_arguments(self):
+        args = {'file_id':'approved-file', 'before_sha256':digest(INITIAL),
+                'new_text':'private synthetic replacement'}
+        for method, overrides, expected in (
+            ('item/started', {'namespace':'foreign'}, 'edit-notification-tool'),
+            ('item/started', {'id':'private synthetic id'}, 'edit-notification-id'),
+            ('item/started', {'arguments':{**args, 'file_id':'private synthetic path'}},
+             'edit-notification-arguments-file-id'),
+            ('item/started', {'arguments':{**args, 'unexpected':'private synthetic field'}},
+             'edit-notification-arguments-fields'),
+            ('item/started', {'arguments':{**args, 'old_text':None}},
+             'edit-notification-arguments-anchor'),
+            ('item/started', {'arguments':{**args, 'new_text':''}},
+             'edit-notification-arguments-replacement'),
+            ('item/started', {'status':'completed'}, 'edit-notification-start-binding'),
+            ('item/completed', {}, 'edit-notification-completion-binding'),
+        ):
+            with self.subTest(check=expected):
+                channel = SimpleNamespace(work_progress={})
+                editor = FixtureEditor(channel)
+                edits = FileEditCalls(channel, THREAD, TARGET, editor.read, editor,
+                                      arm64=True, pseudonym_work=object(), namespace='colvia')
+                item = dict(notification(EDIT_TOOL, 'edit', args), namespace='colvia')
+                item.update(overrides)
+                with self.assertRaises(RecordError) as refusal:
+                    edits.notification(method, item)
+                record_channel_refusal(channel, refusal.exception)
+                self.assertEqual(channel.work_progress, {'first_refusal': {
+                    'stage':expected, 'code':'scoped-git-codex-file-callback-unproven',
+                }})
+                self.assertEqual(editor.current, INITIAL)
+                self.assertIsNone(editor.binding)
+
+    def test_ordinary_and_pseudonym_edits_require_the_colvia_namespace(self):
+        for pseudonym in (False, True):
+            for namespace in (None, 'foreign'):
+                with self.subTest(pseudonym=pseudonym, namespace=namespace):
+                    self.replay(pseudonym, edit_namespace=namespace)
+
+    def replay(self, pseudonym, *, blocked_tool=None, late_system_error=False, override_turn=None,
+               edit_namespace='colvia'):
+        wire = []
+        def send(_handle, payload):
+            wire.append(json.loads(payload))
+            return len(payload)
+
+        channel = StartupChannel(SimpleNamespace(write_pipe=send), None, 1, 2, 3, monotonic()+1)
+        channel.thread_id = THREAD
+        channel.work_progress = {}
+        editor = FixtureEditor(channel)
+        work = PseudonymPort() if pseudonym else None
+        editor.launch = replace(editor.launch, pseudonym=pseudonym)
+        edits = FileEditCalls(channel, THREAD, TARGET, editor.read, editor, arm64=True, pseudonym_work=work,
+                              namespace='colvia')
+        calls = PseudonymCalls(channel, THREAD, work, edits) if pseudonym else edits
+
+        def callback(name, ident, arguments, result=None, *, namespace=None):
+            begin = notification(name, ident, arguments)
+            end = notification(name, ident, arguments, done=True, result=result)
+            frame = request(name, ident, arguments, turn=override_turn or TURN)
+            if namespace:
+                begin['namespace'] = end['namespace'] = frame['params']['namespace'] = namespace
+            frame['params']['supportedResultFormat'] = 'structuredContent'
+            return [notice('item/started', item=begin), frame, notice('item/completed', item=end)]
+
+        frames = [{'id':1,'result':{'turn':{'id':TURN,'status':'inProgress'}}},
+                  notice('turn/started', turn={'id':TURN,'status':'inProgress'})]
+        if blocked_tool is not None:
+            frames.append(notice('item/started', item={'type':blocked_tool,'id':'untrusted'}))
+        if pseudonym:
+            ids = {key:value for key,value in work.grant.items() if key != 'result_id'}
+            frames += callback('prepare_copy','prepare',ids,[{'type':'inputText','text':canonical_bytes(work.copy).decode()}],namespace='colvia')
+        else:
+            items = [{'type':'inputText','text':'Approved copy SHA-256 ' + digest(INITIAL)},
+                     {'type':'inputText','text':INITIAL.decode()}]
+            frames += callback(READ,'read',INPUT,items,namespace='colvia')
+        frames += callback(EDIT_TOOL,'edit',{'file_id':'approved-file','before_sha256':digest(INITIAL),
+                                             'new_text':CHANGED.decode()},namespace=edit_namespace)
+        answer = {'id':'final','type':'agentMessage','phase':'final_answer',
+                  'text':'The approved edit is complete.','moderation':None}
+        frames += [notice('item/completed',item=answer),
+                   notice('turn/completed',turn={'id':TURN,'status':'completed','error':None,
+                                                  'itemsView':'summary','items':[answer]})]
+        if late_system_error:
+            frames.append({'method':'thread/status/changed','params':{'threadId':THREAD,
+                                                                         'status':{'type':'systemError'}}})
+        channel.frames = Queue()
+        for frame in frames:
+            channel.frames.put_nowait(frame)
+        if blocked_tool is not None or override_turn is not None or edit_namespace != 'colvia':
+            with self.assertRaises(RecordError):
+                _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
+                             edit_calls=calls)
+            self.assertEqual(editor.current, INITIAL)
+            if edit_namespace != 'colvia':
+                self.assertEqual([item['id'] for item in wire],
+                                 ['prepare-request' if pseudonym else 'read-request'])
+            else:
+                self.assertEqual(wire, [])
+            return
+        outcome = _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
+                               edit_calls=calls)
+        self.assertEqual(outcome, (TURN, (), {}, {TARGET:digest(CHANGED)}))
+        self.assertEqual(channel.work_turn_permission, 'unconfirmed')
+        self.assertEqual(editor.binding.grant_sha256, work.commitment if pseudonym else None)
+        self.assertEqual(len(calls.closed_digest((CHILD,))), 64)
+        channel.work_turn_finished = True
+        if late_system_error:
+            with self.assertRaises(RecordError):
+                channel.check_owned_work_tail()
+        else:
+            channel.check_owned_work_tail()
+
+    def test_arm64_plain_and_pseudonym_turns_keep_policy_and_edit_proof(self):
+        for pseudonym in (False, True):
+            with self.subTest(pseudonym=pseudonym):
+                self.replay(pseudonym)
+
+    def test_arm64_file_worker_rejects_unowned_tools_and_other_turn(self):
+        for pseudonym in (False, True):
+            for kind in ('commandExecution','fileChange'):
+                with self.subTest(pseudonym=pseudonym,kind=kind):
+                    self.replay(pseudonym,blocked_tool=kind)
+            with self.subTest(pseudonym=pseudonym):
+                self.replay(pseudonym,override_turn='foreign')
+
+    def test_arm64_followup_thread_error_blocks_review(self):
+        for pseudonym in (False, True):
+            with self.subTest(pseudonym=pseudonym):
+                self.replay(pseudonym,late_system_error=True)
+
+
+class FileWorkerJobObservation(unittest.TestCase):
+    def setUp(self):
+        self.retained = self.member(None)
+        self.retained._read_primary_token = Mock(return_value=TOKEN)
+        handles = SimpleNamespace(pid=10, matches_assigned_child=lambda: True, members=lambda: (10,),
+                                  snapshot=lambda: SimpleNamespace(total=1, active=1, root_exited=False),
+                                  open_member=Mock(return_value=self.retained))
+        self.monitor = JobMonitor(handles)
+        self.addCleanup(self.monitor.close)
+        self.monitor.before_turn()
+
+    @staticmethod
+    def member(token):
+        return SimpleNamespace(identity=CHILD, observed_token=token, confirm_identity=lambda: CHILD,
+                               _read_primary_token=Mock(side_effect=RecordError('token-already-observed')),
+                               exited=lambda: False, close=Mock())
+
+    def test_retains_worker_with_matching_once_observed_audit_token(self):
+        audited = self.member(TOKEN)
+        self.assertIs(self.monitor.retain_edit_worker(audited), self.retained)
+        audited._read_primary_token.assert_not_called()
+        self.retained._read_primary_token.assert_called_once_with()
+
+    def test_missing_or_different_audit_token_and_elevated_worker_are_refused(self):
+        elevated = replace(TOKEN, elevated=True)
+        for audited_token, retained_token in ((None, TOKEN), (replace(TOKEN, restricting_sids=False), TOKEN),
+                                               (elevated, elevated)):
+            with self.subTest(audited=audited_token, retained=retained_token):
+                worker = self.member(audited_token)
+                self.retained.observed_token = retained_token
+                with self.assertRaises(RecordError):
+                    self.monitor.retain_edit_worker(worker)
+                worker._read_primary_token.assert_not_called()
+
+
+class Arm64RoutingReady(unittest.TestCase):
+    def test_pseudonym_start_registers_edit_and_document_tools_in_one_protocol_format(self):
+        launch = replace(FixtureEditor(None).launch, pseudonym=True)
+        grant = {key: f'approved-{key}' for key in ('project_id', 'document_id', 'copy_id', 'result_id')}
+        responses = {
+            'initialize': {'platformOs': 'windows', 'platformFamily': 'windows', 'codexHome': str(launch.home)},
+            'account/read': {'account': {'type': 'chatgpt'}},
+            'config/read': {},
+            'windowsSandbox/readiness': {'status': 'ready'},
+            'mcpServerStatus/list': {},
+        }
+        captured = []
+
+        def call(method, params):
+            if method == 'thread/start':
+                captured.append(params['dynamicTools'])
+                raise RecordError('fixture-thread-start')
+            return responses[method]
+
+        channel = SimpleNamespace(call=call, notify=Mock(), protected_host=object())
+        with (
+            patch('colvia.platforms.windows_codex_scoped_startup.read_requirements'),
+            patch('colvia.platforms.windows_codex_scoped_startup._config_admitted'),
+            patch('colvia.platforms.windows_codex_scoped_startup._empty_mcp'),
+            self.assertRaisesRegex(RecordError, 'fixture-thread-start'),
+        ):
+            inspect_startup(channel, launch, pseudonym_work=SimpleNamespace(grant=grant, initial=digest(INITIAL)))
+
+        (namespace,), = captured
+        self.assertEqual((namespace['type'], namespace['name']), ('namespace', 'colvia'))
+        self.assertEqual([tool['name'] for tool in namespace['tools']],
+                         [EDIT_TOOL, 'prepare_copy'])
+        for tool in namespace['tools']:
+            self.assertEqual(tool['type'], 'function')
+            self.assertNotIn('namespace', tool)
+        prepare = namespace['tools'][1]['inputSchema']
+        self.assertEqual(prepare['required'], ['project_id', 'document_id', 'copy_id'])
+        self.assertFalse(prepare['additionalProperties'])
+        for key in prepare['required']:
+            self.assertEqual(prepare['properties'][key]['enum'], [grant[key]])
+
+    def test_arm64_file_worker_reuses_exact_routing_notice_before_reading_the_account(self):
+        cases = (('workspaceRoutingReady', 'plus', True),
+                 ('workspaceRoutingReady', 'new-provider-plan', True),
+                 ('workspaceRoutingReady', None, True),
+                 ('workspaceRoutingReady', 7, False),
+                 ('unexpectedChange', 'plus', False))
+        for pseudonym in (False, True):
+            for reason, plan, valid in cases:
+                with self.subTest(pseudonym=pseudonym, reason=reason, plan=plan):
+                    launch = replace(FixtureEditor(None).launch,pseudonym=pseudonym)
+                    channel = StartupChannel(None,None,None,None,None,0)
+                    channel.protected_host = object()
+                    channel.notify = Mock()
+
+                    def call(method, params):
+                        if method == 'initialize':
+                            return dict(platformOs='windows',platformFamily='windows',codexHome=str(launch.home))
+                        self.assertEqual((method,params),('account/read',{'refreshToken':False}))
+                        frame = dict(jsonrpc='2.0',method='account/updated',emittedAtMs=1,
+                                     params=dict(authMode='chatgpt',planType=plan,reason=reason))
+                        channel._notification(frame)
+                        return {'account':None}
+
+                    channel.call = call
+                    refusal = 'scoped-git-codex-login-required' if valid else 'scoped-git-codex-startup-transport-unproven'
+                    with self.assertRaisesRegex(RecordError,refusal):
+                        inspect_startup(channel,launch)
+                    self.assertIs(channel.routing_ready_seen,valid)
+
+
+if __name__ == '__main__':
+    unittest.main()

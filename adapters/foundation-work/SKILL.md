@@ -5,14 +5,15 @@ description: Resume work through installed Colvia; preserve scope, prepare revie
 
 # Colvia
 
-Colvia retains work and decisions. You do the work; the person decides scope and acceptance. Use the project's managed launcher, never a source checkout, PATH Python, private script or another project's records.
+The person decides scope and acceptance. Use the managed launcher. Avoid source checkouts, PATH Python, private scripts and other projects’ records.
 
 ## Enter and resume
 
-Read project rules. Use `./colvia` (macOS) or `.\colvia.cmd` (PowerShell), with `--json` before the command.
-For project-overview or next-work requests, run `--json project status` once, including older connections. Reuse its JSON, showing reviews first among rows read. Qualify partial results. Read `guide work` for a project-wide answer or to open a shown submission.
+Read project rules. Use `./colvia` or PowerShell `.\colvia.cmd`, with `--json` before commands.
+In a new user-facing Codex or Claude session, run `manage update-check` once. Open a requested portal first. Skip background workers and protected editing copies. Follow `guide management` for available updates and completion.
+For project overview or next Work, run `--json project status` once, including older connections. Reuse its JSON, showing reviews first among rows read. Qualify partial results. See `guide work` for project, portal, pseudonym help or submission requests.
 For general resume, run `ordinary list --list-mode current`. Follow every non-null `next` with the same filter and returned `--cursor` argument. Only a complete empty `--list-mode all` establishes no Work exists.
-On lookup failure, explain, read `guide recovery` and stop affected writes until folder, access and state are verified. Conversation can continue. Preview new connections; ask plain or Git only if offered and undecided. Read `guide management` for Git setup or conversion.
+On lookup failure, explain, read `guide recovery` and stop affected writes until folder, access and state are verified. Preview new connections; ask plain or Git only if offered and undecided. Read `guide management` for Git setup or conversion.
 
 Match a continued Work before acting. Resume the sole active/review Work only after a complete list; consider paused matches and ask by title if several fit. Read `guide work` for pause, resume, discard or replacement. Opening B leaves A unchanged.
 Keep listed IDs and receipts in tool calls. Read `ordinary review WORK_ID` in review state, `ordinary view WORK_ID` otherwise, and `ordinary content` for submitted versions. Read `guide revision` before describing edits or resubmitting an active revision.
@@ -22,13 +23,11 @@ When resuming before a first submission, report the latest note and current file
 
 Report approval, submission, checks and remaining decisions only as established by records. Completed Work needs no new acceptance. For recorded next steps use `followup WORK_ID` or `candidate list`; plain output shows the linked plan/candidate. Distinguish absent, explicitly none and deferred. Links grant no permission to start.
 
-Read `guide work` for past decisions, priorities and Work dependencies.
-
 ## Next action
 
-- Match follow-up Work from the request/conversation; check its goal, state and approved scope. Continue active work. For concrete changes to submitted/accepted versions, use `guide revision` and preserve earlier decisions. For other states read `guide work` before editing.
+- Match follow-up Work from the request/conversation; check its goal, state and approved scope. Continue active work. For changes to submitted or accepted versions, use `guide revision` and preserve earlier decisions. For other states read `guide work` before editing.
 - Edit an independent typo (preserving meaning/behavior) or factual correction directly only when the target is explicit, access/project rules permit it, current contextual evidence gives one answer and immediate verification is possible. Preserve edits/staging and report the change/check. Classification alone needs no history scan or extra question.
-- Use a Work for material choices, high-impact guidance (e.g. deletion or permissions), or required review, retention or handoff. Honor a request for a submission or acceptance record. Resolve conflicting evidence before editing.
+- Use a Work for material choices, high-impact advice, required review, retention or handoff. Honor a request for a submission or acceptance record. Resolve conflicting evidence before editing.
 
 On every route, stop before exceeding requested/approved scope. Report in-scope changes, propose the addition and wait for approval.
 

@@ -1,8 +1,13 @@
 """Project overview from one published root. Reading never observes workspace files."""
+from collections import Counter
+from unicodedata import normalize
+
 from .codec import RecordError, require
 from .maps import map_get, scan_map
 from . import progress, work_lifecycle, work_dependencies
-from .records import application_registry, head_summary, link
+from .records import application_registry, head_summary, link, text
+from .scoped_git_records import PREFIX, read_work_chain, select_work_head
+from .storage.sqlite import _token
 
 WINDOW = 200
 ROW_BYTES = 4 * 1024**2
@@ -29,8 +34,177 @@ class ReadBudget:
         return self.store.load(ref)
 
 
-def _row(key, ref, heads, load, workspace):
-    if map_get(heads, 'group-member:' + key.removeprefix('work:'), load) is not None:
+def _accepted_fields(head, result, decision):
+    require(result is not None and decision is not None and decision.payload['action'] == 'accept',
+            'acceptance-required')
+    return dict(work=head.payload['work'], title=head.payload['title'], workspace=head.payload['workspace'],
+                archived=head.payload['archived'], revision=result.payload['revision'],
+                submission=result.ref.sha256, decision=decision.ref.sha256)
+
+
+
+def read_scoped_work(key, ref, load):
+    registry = application_registry()
+    return read_work_chain(ref, key.removeprefix(PREFIX),
+                           lambda item: registry.inspect(item, load(item), required=True))
+
+
+def _scoped_fields(work, chain, load):
+    registry = application_registry()
+    plan = chain['plan']
+    en = link(plan, 'enrollment')
+    enrollment = registry.inspect(en, load(en), required=True)
+    reg = link(enrollment, 'registration')
+    registration = registry.inspect(reg, load(reg), required=True)
+    fields = dict(work=work, title=plan.payload['title'], workspace=registration.payload['workspace'],
+                  archived=False, view_command='scoped-git view ' + work)
+    if 'submission' in chain:
+        result = chain['submission']
+        revision = chain.get('revision')
+        fields.update(revision=revision.payload['number'] if revision else 1, submission=result.ref.sha256)
+    return fields
+
+
+def _scoped_paths(chain):
+    plan = chain['plan']
+    if plan.payload.get('pseudonym_grant'):
+        return []
+    result = chain['submission']
+    if result.ref.version == 1:
+        return [plan.payload['target']]
+    return sorted(result.payload.get('paths', result.payload.get('changes', ())))
+
+
+def _scoped_body(ref, load, *, text_limit=65536):
+    if ref is None:
+        return {'exists':False}
+    from .bodies import body_bytes, descriptor
+
+    info = descriptor(ref, load(ref)).payload
+    result = dict(exists=True, size=info['size'], sha256=info['sha256'], text=None, display='too-large')
+    if info['size'] <= text_limit:
+        data = b''.join(body_bytes(ref, load))
+        try:
+            body = data.decode('utf-8')
+        except UnicodeError:
+            body = None
+        if body is None or '\0' in body:
+            result['display'] = 'binary'
+        else:
+            result.update(text=body, display='text')
+    return result
+
+
+def _scoped_accepted(service, store, root, key, ref, *, path, revision, submission, knowledge=False):
+    from .scoped_git import ScopedGitWork
+
+    work = key.removeprefix(PREFIX)
+    chain = read_scoped_work(key, ref, store.load)
+    require('acceptance' in chain and next(iter(chain)) == 'acceptance', 'work-not-currently-accepted')
+    value = dict(kind='accepted-work', **_scoped_fields(work, chain, store.load),
+                 decision=ref.sha256, files=_scoped_paths(chain))
+    plan = chain['plan']
+    if knowledge and plan.payload.get('pseudonym_grant'):
+        value['files'] = list(chain['submission'].payload['paths'])
+        value['pseudonym'] = True
+    require((revision is None or value['revision'] == revision) and
+            (submission is None or value['submission'] == submission), 'accepted-result-changed')
+    if path is not None:
+        require(path in value['files'], 'path-not-in-accepted-result')
+        scoped = ScopedGitWork(store, service.workspace, None, runner=object())
+        before = None if knowledge else scoped.original_refs(plan).get(path)
+        after = scoped.reviewed_refs(plan, chain['submission']).get(path)
+        value['content'] = {name:value[name] for name in ('work','title','revision','submission')}
+        value['content'].update(path=path, before=_scoped_body(before, store.load),
+                                after=_scoped_body(after, store.load,text_limit=1024**2 if knowledge else 65536))
+    require(store.root().ref == root.ref, 'list-changed')
+    return value
+
+
+def _scoped_row(key, ref, load, workspace, *, accepted):
+    work = key.removeprefix(PREFIX)
+    chain = read_scoped_work(key, ref, load)
+    state = next(iter(chain))
+    if accepted != (state == 'acceptance') or state == 'released':
+        return None
+    value = dict(_scoped_fields(work, chain, load), state=state)
+    if 'submission' in chain:
+        paths = _scoped_paths(chain)
+        count = len(chain['submission'].payload['paths']) if chain['plan'].payload.get('pseudonym_grant') else len(paths)
+        value.update(submitted_paths=paths[:5], submitted_file_count=count)
+    if accepted:
+        return dict(value, group='accepted', decision=ref.sha256)
+    group, action = {
+        'plan': ('plan', '보호 계획과 범위 살펴보기'),
+        'approval': ('continue', '승인한 범위에서 시작하기'),
+        'revision': ('revision', '승인된 수정 요청 확인하기'),
+        'start': ('unavailable', '같은 Work의 실행 상태 먼저 확인하기'),
+        'abandoned': ('unavailable', '원본과 검토판 상태 확인하기'),
+        'session': ('continue', '보호 실행 결과를 봉인하고 제출하기'),
+        'submission': ('review', '제출본 검토하기'),
+        'effect': ('unavailable', '같은 Work의 반영 복구 상태 확인하기'),
+    }[state]
+    return dict(value, group=group, here=workspace==value['workspace'],
+                head=ref.sha256, plan=chain['plan'].ref.sha256, next_action=action)
+
+
+def accepted_result(service, *, work=None, title=None, path=None, revision=None, submission=None, knowledge=False):
+    """Read one accepted submission from the current project without using workspace bytes."""
+    store = service.store
+    root = store.root()
+    if title is not None:
+        text(title, 256)
+        query = normalize('NFC', title)
+        registry = application_registry()
+        budget = ReadBudget(store)
+        choices = []
+        for key, ref in scan_map(root.heads, store.load):
+            if not key.startswith(('work:', PREFIX)):
+                continue
+            require(budget.total + ref.byte_length <= WINDOW_BYTES, 'work-title-search-incomplete')
+            budget.row = 0
+            if key.startswith(PREFIX):
+                work = key.removeprefix(PREFIX)
+                chain = read_scoped_work(key, ref, budget.load)
+                item = dict(work=work, title=chain['plan'].payload['title'], state=next(iter(chain)),
+                            archived=False, view_command='scoped-git view ' + work)
+            else:
+                require(ref.kind == 'work.head', 'wrong-work-head')
+                head = registry.inspect(ref, budget.load(ref), required=True).payload
+                require(key == 'work:' + head['work'], 'wrong-work-head')
+                item = dict(work=head['work'], title=head['title'], state=head['phase'], archived=head['archived'])
+            if normalize('NFC', item['title']) == query:
+                choices.append(item)
+        require(store.root().ref == root.ref, 'list-changed')
+        require(choices, 'work-title-not-found')
+        if len(choices) > 1:
+            return dict(kind='accepted-title-matches', items=sorted(choices, key=lambda row: row['work'])[:20],
+                        match_count=len(choices))
+        work = choices[0]['work']
+    _token(work)
+    key, ref = select_work_head(lambda name: map_get(root.heads, name, store.load), work)
+    require(ref is not None, 'work-not-found')
+    if key.startswith(PREFIX):
+        return _scoped_accepted(service, store, root, key, ref, path=path, revision=revision, submission=submission, knowledge=knowledge)
+    head, _, result, decision = head_summary(ref, store.load)
+    require(head.payload['work'] == work, 'wrong-work-head')
+    require(head.payload['phase'] == 'completed', 'work-not-currently-accepted')
+    value = dict(kind='accepted-work', **_accepted_fields(head, result, decision))
+    require((revision is None or value['revision'] == revision) and
+            (submission is None or value['submission'] == submission), 'accepted-result-changed')
+    value['files'] = result.payload['changed']
+    if path is not None:
+        require(path in value['files'], 'path-not-in-accepted-result')
+        content = service.result_content(work,path,revision=value['revision'],
+                                         text_limit=1024**2 if knowledge else 65536,include_before=not knowledge)
+        require(content['submission'] == value['submission'], 'accepted-result-changed')
+        value['content'] = content
+    require(store.root().ref == root.ref, 'list-changed')
+    return value
+
+
+def _row(key, ref, heads, load, workspace, *, accepted=False):
+    if not accepted and map_get(heads, 'group-member:' + key.removeprefix('work:'), load) is not None:
         return None
     head, plan, result, decision = head_summary(ref, load)
     p = head.payload
@@ -38,6 +212,13 @@ def _row(key, ref, heads, load, workspace):
     if ref.version == 2:
         work_lifecycle.validate_content(ref, load)
     state = p['phase']
+    if accepted:
+        if state != 'completed':
+            return None
+        fields = _accepted_fields(head, result, decision)
+        paths = result.payload['changed']
+        return dict(**fields, group='accepted', state=state, submitted_paths=paths[:5],
+                    submitted_file_count=len(paths))
     if p['archived'] or state in ('completed', 'discarded'):
         return None
     item = dict(work=p['work'], title=p['title'], workspace=p['workspace'],
@@ -99,16 +280,18 @@ def _position(cursor, root):
     return after, offset
 
 
-def project_status(store, workspace, *, limit=20, cursor=None):
+def project_status(store, workspace, *, limit=20, cursor=None, accepted=False):
     require(type(limit) is int and 1 <= limit <= 20, 'invalid-page-limit')
     root = store.root()
-    after, offset = _position(cursor, root.ref.sha256)
+    cursor_scope = root.ref.sha256 + ('.accepted' if accepted else '')
+    after, offset = _position(cursor, cursor_scope)
     budget = ReadBudget(store)
-    try:
-        _, dependencies = work_dependencies._snapshot(store.project,root.heads,budget.load)
-        relation_error = None
-    except RecordError as exc:
-        dependencies, relation_error = [], exc.code
+    dependencies, relation_error = [], None
+    if not accepted:
+        try:
+            _, dependencies = work_dependencies._snapshot(store.project,root.heads,budget.load)
+        except RecordError as exc:
+            relation_error = exc.code
     rows = []
     last = None
     more = False
@@ -117,7 +300,7 @@ def project_status(store, workspace, *, limit=20, cursor=None):
             more = True
             break
         last = key
-        if not key.startswith(('work:', 'group:')):
+        if not key.startswith(('work:', PREFIX) if accepted else ('work:', PREFIX, 'group:')):
             continue
         budget.row = 0
         try:
@@ -125,10 +308,13 @@ def project_status(store, workspace, *, limit=20, cursor=None):
                 from .group_view import snapshot
                 row = snapshot(ref, root.heads, budget.load, workspace, details=False)
                 if row['state'] == 'completed': row = None
+            elif key.startswith(PREFIX):
+                row = _scoped_row(key, ref, budget.load, workspace, accepted=accepted)
             else:
-                row = _row(key, ref, root.heads, budget.load, workspace)
-            if row and dependencies and key.startswith('work:'):
-                related = work_dependencies.relations(dependencies,row['work'],root.heads,budget.load,limit=4)
+                row = _row(key, ref, root.heads, budget.load, workspace, accepted=accepted)
+            if row and not accepted and key.startswith(('work:', PREFIX)):
+                related = work_dependencies.relations(dependencies, row['work'], root.heads, budget.load,
+                                                      limit=4) if dependencies else {'items': [], 'more': False}
                 if related['items']:
                     if row['state'] == 'active':
                         for relation in related['items']:
@@ -136,21 +322,31 @@ def project_status(store, workspace, *, limit=20, cursor=None):
                             if relation['direction'] == 'requires' and result.get('revision_requested'):
                                 relation['continuing_during_revision'] = True
                     row['dependencies'] = related
+                if row['state'] in ('approved', 'approval', 'revision'):
+                    required = [item for item in related['items'] if item['direction'] == 'requires']
+                    pending = {item['result']['status'] for item in required} - {'accepted'}
+                    incomplete = related['more'] and sum(a == row['work'] for a, _ in dependencies) > len(required)
+                    if relation_error or incomplete or pending - {'waiting'}:
+                        row['next_action'] = '시작 전에 필요한 선행 결과 확인하기'
+                    elif pending:
+                        row['next_action'] = '선행 Work 결과 수락을 기다리기'
         except RecordError as exc:
-            row = dict(work=key.split(':',1)[1], group='unavailable', error=exc.code,
+            work = key.removeprefix(PREFIX) if key.startswith(PREFIX) else key.split(':',1)[1]
+            row = dict(work=work, group='unavailable', error=exc.code,
                        next_action='기록을 확인한 뒤 다시 조회하기')
         if row is not None:
             rows.append(row)
-    rows.sort(key=lambda row: (tuple(GROUPS).index(row['group']), row['work']))
+    groups = ('accepted', 'unavailable') if accepted else tuple(GROUPS)
+    rows.sort(key=lambda row: (groups.index(row['group']), row['work']))
     require(not offset or offset < len(rows), 'list-changed-or-invalid-cursor')
     page = rows[offset:offset + limit]
     next_cursor = None
     if offset + len(page) < len(rows):
-        next_cursor = _cursor(root.ref.sha256, after, offset + len(page))
+        next_cursor = _cursor(cursor_scope, after, offset + len(page))
     elif more:
-        next_cursor = _cursor(root.ref.sha256, last, 0)
+        next_cursor = _cursor(cursor_scope, last, 0)
     require(store.root().ref == root.ref, 'list-changed')
-    counts = {group: sum(item['group'] == group for item in page) for group in GROUPS}
+    counts = {group: sum(item['group'] == group for item in page) for group in groups}
     work_partial = bool(cursor or next_cursor or counts['unavailable'])
     dependency_partial = bool(relation_error or any(
         item.get('parent_submission', {}).get('error') or
@@ -158,7 +354,7 @@ def project_status(store, workspace, *, limit=20, cursor=None):
         any(peer['peer_unavailable'] or peer['result']['status'] == 'unknown'
             for peer in item.get('dependencies', {}).get('items', []))
         for item in page))
-    return dict(kind='project-status', project=store.project, root=root.ref.sha256,
+    return dict(kind='project-accepted' if accepted else 'project-status', project=store.project, root=root.ref.sha256,
                 items=page, counts=counts, next=next_cursor,
                 dependency_error=relation_error,
                 work_partial=work_partial, dependency_partial=dependency_partial,
@@ -166,6 +362,23 @@ def project_status(store, workspace, *, limit=20, cursor=None):
 
 
 def render(value, printable):
+    if value['kind'] == 'project-accepted':
+        lines = []
+        for row in value['items']:
+            if row['group'] == 'unavailable':
+                lines.append(f"확인 필요 · {printable(row['work'])}")
+                continue
+            work = printable(row['work'])
+            label = ' · 보관됨' if row['archived'] else ''
+            lines.append(f"수락 · {printable(row['title'])} ({work}) · 제출본 {row['revision']}판{label}")
+            command = ('scoped-git view ' + work if row.get('view_command') else 'ordinary accepted ' + work)
+            lines.append(f"  {command} --revision {row['revision']}")
+        if value['partial']:
+            lines.append('일부 수락 기록만 표시합니다.')
+        if value['next']:
+            lines.append('더 보기 · project status --accepted --cursor ' + value['next'])
+        return '\n'.join(lines) or '현재 수락 상태인 Work가 없습니다.'
+
     def short(text):
         safe = printable(text)
         return safe if len(safe) <= 72 else safe[:71] + '…'
@@ -179,14 +392,19 @@ def render(value, printable):
         lines.append('일부 기록만 표시합니다. 다른 검토 요청이 있을 수 있습니다.')
     if value.get('dependency_error'):
         lines.append('의존 관계 기록을 확인할 수 없습니다.')
-    for item in items:
-        title = short(item.get('title', item['work']))
+    titles = [short(item.get('title', item['work'])) for item in items]
+    repeated = Counter(titles)
+    for item, title in zip(items, titles):
+        if repeated[title] > 1:
+            title += f" ({printable(item['work'])})"
         if item.get('resumed'):
             title += ' (재개)'
         place = ' (다른 작업 폴더)' if item.get('here') is False else ''
         reason = item.get('reason')
         reason = short(reason) + ' · ' if reason and reason != item['next_action'] else ''
         lines.append(f"{GROUPS[item['group']]} · {title}{place} — {reason}{short(item['next_action'])}")
+        if item.get('view_command'):
+            lines.append('  ' + printable(item['view_command']))
         if item.get('parent_submission'):
             lines.append('  ' + work_dependencies.gate_line(item['parent_submission']))
         if item.get('dependencies'):

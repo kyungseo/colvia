@@ -94,7 +94,7 @@ class Git:
         self.executable, self.stamp, self.sha256 = inspect_executable(executable)
         require(expected_sha256 is None or self.sha256 == expected_sha256, 'managed-git-changed')
         require(expected_stamp is None or self.stamp == expected_stamp, 'git-registration-review-changed')
-        self.env={k:v for k,v in (os.environ if environment is None else environment).items() if not k.startswith('GIT_')}
+        self.env={k:v for k,v in (os.environ if environment is None else environment).items() if not k.upper().startswith('GIT_')}
         self.env.update(GIT_OPTIONAL_LOCKS='0',GIT_NO_LAZY_FETCH='1',GIT_TERMINAL_PROMPT='0',GIT_PAGER='cat',LC_ALL='C')
         # A fixture may explicitly remove only user/system configuration, never
         # inject a foreign worktree/index/alternate object store through GIT_*.
@@ -123,10 +123,11 @@ class Git:
             yield
             require(file_stamp(self.executable) == self.stamp, 'git-executable-changed')
 
-    def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024):
+    def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024,isolate_attributes=False):
+        environment = dict(self.env,GIT_ATTR_NOSYSTEM='1') if isolate_attributes else self.env
         with self.guard_executable():
             result=run([str(self.executable),'--no-optional-locks','-c','core.fsmonitor=false',
-                        '-c','core.untrackedCache=false','-C',str(root),*args],cwd=root,env=self.env,
+                        '-c','core.untrackedCache=false','-C',str(root),*args],cwd=root,env=environment,
                        input_bytes=input_bytes,output_limit=limit)
         require(result.code in allowed,'git-observation-unavailable')
         return result
@@ -239,10 +240,12 @@ class Git:
         info=self._run(root,('rev-parse','--path-format=absolute','--git-path','info/exclude'),limit=32768)
         return _absolute(root,info.stdout.rstrip(b'\n'))
 
-    def policy(self,topology,inventory,*,info_path=None):
+    def policy(self,topology,inventory,*,info_path=None,checkout_eol=False):
         from ..observation import Policy,PolicySource
         root=Path(topology.root.path)
         pattern=r'^(core\.(ignorecase|precomposeunicode|filemode|symlinks|excludesfile|sparsecheckout|sparsecheckoutcone)|extensions\.(worktreeconfig|partialclone))$'
+        if checkout_eol:
+            pattern = pattern[:-2] + r'|core\.(autocrlf|eol|safecrlf|attributesfile))$'
         result=self._run(root,('config','--null','--show-origin','--get-regexp',pattern),allowed=(0,1),limit=1024*1024)
         fields=result.stdout.split(b'\0');require(fields[-1]==b'','invalid-git-config')
         fields=fields[:-1];require(len(fields)%2==0,'invalid-git-config')

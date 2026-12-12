@@ -11,7 +11,7 @@ from .package import stage_archive,descriptor
 from .slots import pointer
 from .native_entry import NativeEntryUpdate
 from .notice_app import MacNoticeFiles
-from .reauthentication import forward_allowed,effective,renew
+from .reauthentication import forward_allowed,effective,renew,target_identity
 
 def inspect_release(home,operation):
     """Read release and activation evidence without fetching or changing state."""
@@ -25,13 +25,25 @@ def inspect_release(home,operation):
     require(plan['operation']==operation and plan['channel']==intent['channel'] and
             plan['before']==intent['before'],'release-operation-mismatch')
     result.update(state='prepared',prepared=True,receipt=hashlib.sha256(raw).hexdigest(),target=plan['target'],activations=[])
+    followup_required = False
     for child in sorted((home.root/'operations').iterdir(),key=lambda p:p.name):
         if child.name!=operation+'-activate' and not child.name.startswith(operation+'-resume-'):continue
         f.private_directory(child)
         if not f.exists(child/'intent.json'):continue
         value=decode_canonical(f.read(child/'intent.json'))
         require(value['operation']==child.name and value['target']==plan['target'],'release-child-operation-mismatch')
-        result['activations'].append(dict(operation=child.name,**home.inspect_update(child.name)))
+        try:
+            activation = home.inspect_update(child.name)
+        except RecordError as error:
+            if error.code != 'manager-update-followup-required':
+                raise
+            # A later, completed resume can establish the outcome even when
+            # the live records have moved on from an interrupted attempt.
+            followup_required = True
+            activation = dict(state='followup-required')
+        result['activations'].append(dict(operation=child.name,**activation))
+    require(not followup_required or any(row['state']=='completed' for row in result['activations']),
+            'manager-update-followup-required')
     if f.exists(area/'rollback.json'):
         rollback=decode_canonical(f.read(area/'rollback.json',4*1024*1024))
         own={row['name']:row['token'].encode() for row in rollback['components']}
@@ -45,7 +57,13 @@ def inspect_release(home,operation):
     result['selected']=home.slots.selection()[1]['selected']==plan['target']
     result['native_pending']=f.exists(home.root/'native-update.json')
     result['app_pending']=f.exists(home.root/'notice-app.pending')
-    if result['selected'] and not result['native_pending'] and not result['app_pending']:result['state']='current' if plan['unchanged'] else 'updated'
+    if result['selected'] and not result['native_pending'] and not result['app_pending']:
+        result['state'] = 'current' if plan['unchanged'] else 'updated'
+        if result['state'] == 'updated':
+            from .completion import read_completion
+            completion = read_completion(home, plan)
+            if completion is not None:
+                result['completion'] = completion
     return result
 
 
@@ -83,7 +101,30 @@ class ReleaseUpdate:
             return renew(self.home,self.trust,operation=operation,original=expected,download=plan['download'],
                          renewal=renewal,cancelled=cancelled)
 
-    def prepare(self,*,operation,target,cancelled=lambda:False):
+    def _expectation(self,selection,download):
+        return hashlib.sha256(canonical_bytes({'before':selection,'target':target_identity(download)})).hexdigest()
+
+    def check(self,target):
+        with self.home.files.exclusion(self.home.root/'management.lock',shared=True):
+            require(not self.home.files.exists(self.home.root/'uninstall.json'),'uninstall-transition-pending')
+            require(not self.home.files.exists(self.home.root/'native-update.json'),'native-entry-update-pending')
+            require(not self.home.files.exists(self.home.root/'notice-app.pending'),'notice-app-update-pending')
+            before,selection=self.home.slots.selection()
+            current=self.home.slots.verify(selection['selected'])
+            download=self.trust.inspect(target)
+            info=descriptor(download['custom'],channel=self.channel,os_name=self.home.os_name,
+                            architecture=self.home.architecture)
+            require(self.home.slots.selection()[0]==before,'runtime-selection-changed')
+            installed=dict(release=current.release,sequence=current.sequence)
+            if info['manifest_sha256']==current.manifest_sha256:
+                require(installed=={key:info[key] for key in installed},'release-descriptor-mismatch')
+                return dict(state='current',installed=installed)
+            require(info['sequence']>selection['high_sequence'],'runtime-sequence-rollback')
+            return dict(state='available',installed=installed,
+                        candidate=dict(release=info['release'],sequence=info['sequence']),
+                        expected=self._expectation(selection,download))
+
+    def prepare(self,*,operation,target,cancelled=lambda:False,expected=None):
         _token(operation)
         with self.home.files.exclusion(self.home.root/'management.lock'):
             self._reinstall_guard(operation)
@@ -100,6 +141,8 @@ class ReleaseUpdate:
             current=None
             def present(description):
                 nonlocal current
+                if expected is not None:
+                    require(expected==self._expectation(selection,description),'release-update-approval-changed')
                 if self.replacement:return False
                 info=descriptor(description.get('custom'),channel=self.channel,os_name=self.home.os_name,architecture=self.home.architecture)
                 if info['manifest_sha256']!=selection['selected']['manifest_sha256']:return False

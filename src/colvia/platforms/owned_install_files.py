@@ -16,18 +16,23 @@ def present(path):
     return True
 
 
-def _info(files,path):
+def _info(files,path,*,provider_directory=False):
     path=Path(path)
     if hasattr(files,'api'):
         a=files.api
         with a.ancestors(path),a.opened(path) as handle:
-            v=a.state(handle,path);a.private(handle,directory=v['directory'])
+            v=a.state(handle,path)
+            a.private(handle,directory=v['directory'] and not provider_directory)
+            require(not provider_directory or v['directory'],'purge-provider-directory-changed')
             require(v['directory'] or v['links']==1,'initial-node-hardlink')
             return dict(kind='directory' if v['directory'] else 'file',identity=list(v['identity']),mode='100644',permissions=0)
     for parent in (path,*path.parents):require(not parent.is_symlink(),'initial-node-symlink')
     v=path.lstat();directory=stat.S_ISDIR(v.st_mode)
     require(v.st_uid==os.getuid() and (directory or (stat.S_ISREG(v.st_mode) and v.st_nlink==1)),'initial-node-not-regular')
-    if directory:files.private_directory(path)
+    if provider_directory:
+        require(directory and v.st_mode&0o022==0,'purge-provider-directory-changed')
+    elif directory:
+        files.private_directory(path)
     birth=getattr(v,'st_birthtime_ns',round(getattr(v,'st_birthtime',0)*1_000_000_000))
     require(birth>0,'initial-node-identity-unavailable')
     return dict(kind='directory' if directory else 'file',identity=[v.st_dev,v.st_ino,birth],
@@ -40,9 +45,11 @@ def capture(files,path):
     require(_info(files,path)==before,'initial-node-changed')
     return dict(before,size=len(raw),sha256=hashlib.sha256(raw).hexdigest())
 
-def move(files,source,destination,expected,*,parent_identities=None,verified_tree=False):
+def move(files,source,destination,expected,*,parent_identities=None,verified_tree=False,
+         inspect=None):
+    inspect = capture if inspect is None else inspect
     source=Path(source);destination=Path(destination)
-    require(source!=destination and capture(files,source)==expected,'initial-node-changed')
+    require(source!=destination and inspect(files,source)==expected,'initial-node-changed')
     parents={p:files.directory_identity(p) for p in (source.parent,destination.parent)}
     require(parent_identities is None or all(parents.get(p)==v for p,v in parent_identities.items()),'initial-parent-changed')
     require(all(v[0]==expected['identity'][0] for v in parents.values()),'initial-node-volume-mismatch')
@@ -53,7 +60,7 @@ def move(files,source,destination,expected,*,parent_identities=None,verified_tre
         from ..storage.windows import local_path
         a=files.api
         with a.ancestors(source),a.ancestors(destination):
-            require(capture(files,source)==expected,'initial-node-changed')
+            require(inspect(files,source)==expected,'initial-node-changed')
             a.ok(a.MoveFileExW(local_path(source),local_path(destination),8))
         for parent in parents:files.sync_directory(parent)
     else:
@@ -63,11 +70,11 @@ def move(files,source,destination,expected,*,parent_identities=None,verified_tre
         try:
             require(list((os.fstat(left).st_dev,os.fstat(left).st_ino))==parents[source.parent] and
                     list((os.fstat(right).st_dev,os.fstat(right).st_ino))==parents[destination.parent],'initial-parent-changed')
-            require(capture(files,source)==expected,'initial-node-changed')
+            require(inspect(files,source)==expected,'initial-node-changed')
             rename(left,source.name,right,destination.name)
         finally:os.close(right);os.close(left)
     require(all(files.directory_identity(p)==v for p,v in parents.items()) and
-            not present(source) and capture(files,destination)==expected,'initial-node-move-unconfirmed')
+            not present(source) and inspect(files,destination)==expected,'initial-node-move-unconfirmed')
 
 def remove_empty(files,path,expected):
     path=Path(path);require(expected['kind']=='directory' and capture(files,path)==expected,'initial-directory-changed')

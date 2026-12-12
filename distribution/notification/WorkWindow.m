@@ -106,13 +106,131 @@ static NSString *readDetail(NSString *event) {
     NSURL *bin = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
     NSTask *reader = [NSTask new];
     reader.executableURL = [bin URLByAppendingPathComponent:@"colvia-manage"];
-    reader.arguments = @[@"notice-detail", @"--event", event];
+    reader.arguments = @[@"notice-detail", @"--event", event, @"--view-model"];
     return readDetailTask(reader, 25);
 }
 
-@interface WorkWindow : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
+static NSString *const loading = @"작업 기록을 확인하고 있습니다.";
+
+static NSDictionary *noticeView(NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    id value = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![value isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *view = value;
+    if (![view[@"version"] isEqual:@1]) return nil;
+    for (NSString *key in @[@"tone",@"title",@"status",@"revision",@"result",@"source_impact",@"review",@"next_action"])
+        if (![view[key] isKindOfClass:NSString.class]) return nil;
+    NSArray *files = view[@"files"];
+    NSNumber *extra = view[@"additional_files"];
+    if (![files isKindOfClass:NSArray.class] || files.count > 20 ||
+        ![extra isKindOfClass:NSNumber.class] || extra.integerValue < 0) return nil;
+    for (id name in files) if (![name isKindOfClass:NSString.class]) return nil;
+    return view;
+}
+
+static NSTextField *noticeLabel(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color) {
+    NSTextField *label = [NSTextField wrappingLabelWithString:text];
+    label.font = [NSFont systemFontOfSize:size weight:weight];
+    label.textColor = color;
+    label.selectable = YES;
+    label.maximumNumberOfLines = 0;
+    [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return label;
+}
+
+static NSStackView *noticeStack(NSArray<NSView *> *children, CGFloat spacing) {
+    NSStackView *stack = [NSStackView stackViewWithViews:children];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = spacing;
+    for (NSView *child in children) [child.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    return stack;
+}
+
+static NSBox *noticeCard(NSArray<NSView *> *children) {
+    NSBox *box = [NSBox new];
+    box.boxType = NSBoxCustom;
+    box.borderWidth = 1;
+    box.borderColor = NSColor.separatorColor;
+    box.cornerRadius = 10;
+    box.fillColor = NSColor.controlBackgroundColor;
+    NSStackView *stack = noticeStack(children, 8);
+    NSView *container = box.contentView;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:container.topAnchor constant:12],
+        [stack.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:14],
+        [stack.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-14],
+        [stack.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-12],
+    ]];
+    return box;
+}
+
+static NSStackView *noticeSections(NSString *text) {
+    NSColor *label = NSColor.labelColor, *secondary = NSColor.secondaryLabelColor;
+    NSDictionary *view = noticeView(text);
+    if (!view) {
+        BOOL checking = [text isEqualToString:loading];
+        NSString *explanation = checking || [text isEqualToString:receiverMissing] ? text : missing;
+        return noticeStack(@[
+            noticeLabel(checking ? @"작업 기록 확인 중" : @"알림을 열 수 없어요", 23, NSFontWeightSemibold, label),
+            noticeLabel(explanation, 14, NSFontWeightRegular, secondary),
+        ], 12);
+    }
+    BOOL attention = [view[@"tone"] isEqualToString:@"attention"];
+    NSMutableArray<NSView *> *sections = [NSMutableArray array];
+    [sections addObject:noticeLabel(view[@"status"], 13, NSFontWeightSemibold,
+                                   attention ? label : NSColor.controlAccentColor)];
+    if ([view[@"revision"] length])
+        [sections addObject:noticeLabel(view[@"revision"], 13, NSFontWeightMedium, secondary)];
+    [sections addObject:noticeLabel(view[@"title"], 24, NSFontWeightSemibold, label)];
+    [sections addObject:noticeLabel(view[@"result"], 15, NSFontWeightRegular, label)];
+    [sections addObject:noticeCard(@[
+        noticeLabel(@"문서 변경과 검토판", 13, NSFontWeightSemibold, label),
+        noticeLabel(view[@"source_impact"], 14, NSFontWeightRegular, label),
+        noticeLabel(view[@"review"], 14, NSFontWeightRegular, label),
+    ])];
+    NSMutableArray<NSView *> *files = [NSMutableArray arrayWithObject:
+        noticeLabel(@"결과 파일", 13, NSFontWeightSemibold, label)];
+    for (NSString *name in view[@"files"]) {
+        NSTextField *row = noticeLabel(name, 14, NSFontWeightRegular, label);
+        row.lineBreakMode = NSLineBreakByCharWrapping;
+        [files addObject:row];
+    }
+    if (files.count == 1)
+        [files addObject:noticeLabel(@"이 알림에 표시할 결과 파일이 없습니다.", 13, NSFontWeightRegular, secondary)];
+    if ([view[@"additional_files"] integerValue])
+        [files addObject:noticeLabel([NSString stringWithFormat:@"파일 %@개가 더 있습니다. 프로젝트에서 확인하세요.",
+                                     view[@"additional_files"]], 13, NSFontWeightRegular, secondary)];
+    [sections addObject:noticeCard(files)];
+    [sections addObject:noticeCard(@[
+        noticeLabel(@"다음에 할 일", 13, NSFontWeightSemibold, label),
+        noticeLabel(view[@"next_action"], 14, NSFontWeightRegular, label),
+    ])];
+    return noticeStack(sections, 12);
+}
+
+@interface NoticeWindowBody : NSView
+@end
+
+@implementation NoticeWindowBody
+- (void)drawRect:(NSRect)dirty {
+    [NSColor.windowBackgroundColor setFill];
+    NSRectFill(dirty);
+}
+@end
+
+@interface NoticeDocumentView : NSView
+@end
+
+@implementation NoticeDocumentView
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface WorkWindow : NSObject <NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate>
 @property(strong) NSWindow *window;
-@property(strong) NSTextView *text;
+@property(strong) NSScrollView *scroll;
 @property NSUInteger sequence;
 @end
 
@@ -120,30 +238,89 @@ static NSString *readDetail(NSString *event) {
 - (void)applicationWillFinishLaunching:(NSNotification *)note {
     [UNUserNotificationCenter currentNotificationCenter].delegate = self;
 }
+- (void)makeWindow {
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,580)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    self.window.title = @"Colvia · 맡긴 작업";
+    self.window.releasedWhenClosed = NO;
+    self.window.contentMinSize = NSMakeSize(350,280);
+    self.window.delegate = self;
+    NSView *body = [NoticeWindowBody new];
+    self.window.contentView = body;
+    self.scroll = [NSScrollView new];
+    self.scroll.hasVerticalScroller = YES;
+    self.scroll.drawsBackground = NO;
+    NSButton *close = [NSButton buttonWithTitle:@"닫기" target:self.window action:@selector(performClose:)];
+    close.keyEquivalent = @"\033";
+    close.bezelColor = NSColor.controlAccentColor;
+    NSTextField *footer = noticeLabel(@"이 창은 기록을 보여줍니다. 수락은 프로젝트에서 합니다.",
+                                     12, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    footer.selectable = NO;
+    NSBox *divider = [NSBox new];
+    divider.boxType = NSBoxSeparator;
+    for (NSView *view in @[self.scroll, close, footer, divider]) {
+        view.translatesAutoresizingMaskIntoConstraints = NO;
+        [body addSubview:view];
+    }
+    [close.widthAnchor constraintGreaterThanOrEqualToConstant:80].active = YES;
+    [close setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [close setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scroll.topAnchor constraintEqualToAnchor:body.topAnchor],
+        [self.scroll.leadingAnchor constraintEqualToAnchor:body.leadingAnchor],
+        [self.scroll.trailingAnchor constraintEqualToAnchor:body.trailingAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:divider.topAnchor],
+        [divider.leadingAnchor constraintEqualToAnchor:body.leadingAnchor],
+        [divider.trailingAnchor constraintEqualToAnchor:body.trailingAnchor],
+        [divider.bottomAnchor constraintEqualToAnchor:close.topAnchor constant:-12],
+        [close.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-12],
+        [close.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-24],
+        [footer.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:24],
+        [footer.trailingAnchor constraintEqualToAnchor:close.leadingAnchor constant:-12],
+        [footer.centerYAnchor constraintEqualToAnchor:close.centerYAnchor],
+        [footer.topAnchor constraintGreaterThanOrEqualToAnchor:divider.bottomAnchor constant:4],
+        [footer.bottomAnchor constraintLessThanOrEqualToAnchor:body.bottomAnchor constant:-4],
+    ]];
+    self.window.initialFirstResponder = close;
+    [self.window center];
+}
+- (void)present:(NSString *)text {
+    NSView *content = [NoticeDocumentView new];
+    NSStackView *sections = noticeSections(text);
+    sections.translatesAutoresizingMaskIntoConstraints = NO;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:sections];
+    self.scroll.documentView = content;
+    [NSLayoutConstraint activateConstraints:@[
+        [content.topAnchor constraintEqualToAnchor:self.scroll.contentView.topAnchor],
+        [content.leadingAnchor constraintEqualToAnchor:self.scroll.contentView.leadingAnchor],
+        [content.widthAnchor constraintEqualToAnchor:self.scroll.contentView.widthAnchor],
+        [sections.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
+        [sections.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24],
+        [sections.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24],
+        [sections.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
+    ]];
+    [self.window.contentView layoutSubtreeIfNeeded];
+    [self.scroll.contentView scrollToPoint:NSZeroPoint];
+    [self.scroll reflectScrolledClipView:self.scroll.contentView];
+    if (self.window.firstResponder == content || self.window.firstResponder == self.window)
+        [self.window makeFirstResponder:self.window.initialFirstResponder];
+}
 - (void)show:(NSString *)event {
     const NSUInteger generation = ++self.sequence;
-    if (!self.window) {
-        self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,540,340)
-            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
-            backing:NSBackingStoreBuffered defer:NO];
-        self.window.title = @"Colvia · 맡긴 작업"; self.window.releasedWhenClosed = NO;
-        NSScrollView *scroll = [NSTextView scrollableTextView];
-        self.text = (NSTextView *)scroll.documentView;
-        self.text.editable = NO; self.text.richText = NO; self.text.automaticLinkDetectionEnabled = NO;
-        self.text.textContainerInset = NSMakeSize(18,18);
-        self.text.font = [NSFont systemFontOfSize:15];
-        self.window.contentView = scroll;
-        [self.window center];
-    }
-    self.text.string = @"작업 기록을 확인하고 있습니다.";
-    [self.window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
+    if (!self.window) [self makeWindow];
+    [self present:loading];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         NSString *value = readDetail(event);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation == self.sequence) { self.text.string = value; [self.text scrollRangeToVisible:NSMakeRange(0,0)]; }
+            if (generation == self.sequence) [self present:value];
         });
     });
 }
+- (void)windowWillClose:(NSNotification *)note { ++self.sequence; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)r
          withCompletionHandler:(void (^)(void))done {

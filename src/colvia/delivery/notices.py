@@ -36,6 +36,8 @@ class Notices:
             head,_,result,_=head_summary(link(outcome,'head'),self.store.load)
             original=dict(kind=kind,title=head.payload['title'],state=head.payload['phase'],summary=result.payload['summary'] if result else None,
                 files=result.payload['changed'] if result else [])
+            if result is not None:
+                original['revision'] = result.payload['revision']
         else:
             from ..execution.journal import ExecutionJournal
             executed=self.delivery.obj(link(outcome,'execution'))

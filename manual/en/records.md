@@ -4,7 +4,7 @@
 
 What Colvia keeps, how to back up and restore records, and how to continue with existing records after moving a project folder.
 
-[What Colvia keeps](#retained-contents) · [Back up and restore](#backup) · [Continue after moving a folder](#move) · [Check a move from the command line](#move-cli)
+[What Colvia keeps](#retained-contents) · [Pseudonym-copy files](#pseudonym-retention) · [Back up and restore](#backup) · [Continue after moving a folder](#move) · [Check a move from the command line](#move-cli)
 
 <a id="retained-contents" name="retained-contents"></a>
 
@@ -24,6 +24,19 @@ When a Work plan is recorded, Colvia keeps the existing contents of the listed f
 Records live in the operating system’s user-data directory, not in the project folder. See [files and folders](reference.md#locations) for the location.
 
 The space and processing time needed for records and backups depend on the number of files and how much changes. Records accumulate over time, so check available space in projects with large files.
+
+<a id="pseudonym-retention" name="pseudonym-retention"></a>
+
+## What happens to pseudonym-copy files?
+
+| Action | Files and records |
+| --- | --- |
+| Export and restore project records | The export contains Work records and submitted review contents. Keep the external original, the owner-area copy of the original, the mapping, and local restorations separately. |
+| Move or disconnect a project | The original stays at the location you selected outside the project. The owner-area copy, mapping, and local restorations stay on the same device. |
+| Discard a Work | The Work ends and its records and owner-area files are retained. Version 0.7 has no dedicated mapping list or individual deletion control. |
+| Remove and reinstall Colvia | Removing and reinstalling under the same account preserves Work records and pseudonym-copy files. [Complete removal](maintenance.md#remove-all) is a separate operation and stops before deletion if the files to remove cannot be verified. |
+
+Open restored files on your device. In agent chat, use only the Work or review ID needed to find the record.
 
 <a id="backup" name="backup"></a>
 
