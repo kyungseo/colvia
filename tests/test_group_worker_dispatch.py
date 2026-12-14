@@ -60,7 +60,7 @@ class WorkerAdapterTests(unittest.TestCase):
                     dispatch_plan(group,'pair','claude',assignments,{'claude':'claude.exe'},root/'journal')
 
     def test_managed_instruction_is_the_only_added_read(self):
-        from colvia.project_setup import BLOCK, LEGACY_BLOCK
+        from colvia.project_setup import BLOCK, LEGACY_BLOCK, PORTAL_BLOCK
         from colvia.platforms.project_launcher import project_block
         from colvia.platforms.windows_observation import Observer
         from test_foundation_windows_observation import FilesDouble
@@ -84,10 +84,12 @@ class WorkerAdapterTests(unittest.TestCase):
                 self.assertEqual((instruction, raw), (guide, expected))
                 config = codex_policy(root, [approved], base / 'scratch', base / 'control', instruction)
             legacy = project_block(LEGACY_BLOCK, 'windows')
-            guide.write_bytes(legacy)
-            with managed_instruction(root, [approved], observer=observer) as (instruction, raw):
-                self.assertEqual((instruction, raw), (guide, legacy))
-                self.assertEqual(codex_policy(root, [approved], base / 'scratch', base / 'control', instruction), config)
+            portal = project_block(PORTAL_BLOCK, 'windows')
+            for old in (legacy, portal):
+                guide.write_bytes(old)
+                with managed_instruction(root, [approved], observer=observer) as (instruction, raw):
+                    self.assertEqual((instruction, raw), (guide, old))
+                    self.assertEqual(codex_policy(root, [approved], base / 'scratch', base / 'control', instruction), config)
             guide.write_bytes(expected)
             permissions = tomllib.loads(config)['permissions']['colvia_worker']['filesystem']
             self.assertEqual(permissions[str(guide)], 'read')
@@ -95,7 +97,7 @@ class WorkerAdapterTests(unittest.TestCase):
             self.assertTrue(all(permissions[str(peer)] == 'deny' for peer in peers))
             with self.assertRaises(RecordError), managed_instruction(root, [guide], observer=observer):
                 self.fail('Managed instructions were admitted for writing')
-            for wrong in (b'x' * len(expected), b'x' * len(legacy), b'user preface' + expected, BLOCK, expected + b' '):
+            for wrong in (b'x' * len(expected), b'x' * len(legacy), b'x' * len(portal), b'user preface' + expected, BLOCK, expected + b' '):
                 guide.write_bytes(wrong)
                 with self.assertRaises(RecordError), managed_instruction(root, [approved], observer=observer):
                     self.fail('Unrecognized instructions were admitted')
@@ -210,6 +212,11 @@ class WorkerAdapterTests(unittest.TestCase):
             checks.assert_called_once_with(tools.files,Path('/official/release/codex-path'),
                                            search_member=search,architecture='x64')
             checks.reset_mock()
+            with self.assertRaisesRegex(RecordError,'group-worker-executable-unqualified'):
+                with tools.hold_installed_codex(requested='/other/codex.exe'):
+                    self.fail('An unverified requested executable was admitted')
+            self.assertEqual(active,[])
+            checks.assert_not_called()
             search = (120, 'c'*64)
             with self.assertRaisesRegex(RecordError,'scoped-git-codex-runtime-changed'):
                 with tools.hold_installed_codex():
@@ -388,7 +395,7 @@ class WorkerAdapterTests(unittest.TestCase):
                 with patch('colvia.platforms.windows_job.JobAPI',return_value=api):
                     with self.assertRaisesRegex(ClaudeWorkerFailure, code) as result:
                         run_claude_worker(root/'irrelevant.exe',root,[root/'approved.txt'],session,{},
-                                          'synthetic goal',cancelled=threading.Event(),seconds=3)
+                                          'synthetic goal',cancelled=threading.Event(),startup_seconds=3)
                 self.assertNotIn('--model',api.start.call_args.args[0])
                 self.assertNotIn('--max-turns',api.start.call_args.args[0])
                 detail=result.exception.diagnostics
@@ -398,6 +405,60 @@ class WorkerAdapterTests(unittest.TestCase):
                 self.assertNotIn(b'private-raw-input',canonical_bytes(detail))
                 job.stop.assert_called_once_with()
                 job.close.assert_called_once_with()
+
+    def test_claude_parallel_continues_when_real_turn_messages_arrive(self):
+        from queue import Queue
+        from types import SimpleNamespace
+
+        from colvia.platforms import windows_claude_worker
+        root = Path.cwd()
+        approved = root/'approved.txt'
+        session = 'fixture-session'
+        handshake = [
+            {'type':'control_response','response':{'subtype':'success','request_id':'startup',
+                                                  'response':{'current_permission_mode':'manual'}}},
+            {'type':'control_response','response':{'subtype':'success','request_id':'mcp',
+                                                  'response':{'mcpServers':[]}}},
+            {'type':'system','subtype':'init','session_id':session,'cwd':str(root),
+             'tools':['Read','Edit','Write'],'mcp_servers':[],'permissionMode':'manual'},
+        ]
+        edit = {'type':'tool_use','name':'Edit','id':'edit-call','input':{'file_path':str(approved)}}
+        messages = [dict(type='assistant', session_id=session,
+                         message={'id':f'message-{i}', 'content':[edit] if i == 11 else
+                                  [{'type':'text','text':f'Completed part {i}'}]})
+                    for i in range(12)]
+        result = [
+            {'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'edit-call'}]}},
+            {'type':'result','session_id':session,'subtype':'success','is_error':False},
+        ]
+        packets = handshake + messages + result
+        stream = iter((b''.join(json.dumps(frame).encode()+b'\n' for frame in packets), b''))
+        api = Mock()
+        job = api.start.return_value
+        job.active.return_value = 0
+        job.code.return_value = 0
+        api.pipe.side_effect = [(1,2),(3,4),(5,6)]
+        api.read_pipe.side_effect = lambda handle,size: next(stream) if handle==3 else b''
+        api.write_pipe.side_effect = lambda handle,data: len(data)
+        clock = SimpleNamespace(now=0)
+        job.exited.side_effect = lambda: clock.now >= 14_400 + 48 * 11
+        class SimulatedProvider(Queue):
+            def get(self, *args, **kwargs):
+                item = super().get(*args, **kwargs)
+                if item[0] == 'line' and json.loads(item[1]).get('type') == 'assistant':
+                    clock.now += 14_400 if clock.now == 0 else 48
+                return item
+        with patch('colvia.platforms.windows_job.JobAPI', return_value=api), \
+             patch.object(windows_claude_worker, 'Queue', SimulatedProvider), \
+             patch.object(windows_claude_worker, 'time',
+                          SimpleNamespace(monotonic=lambda:clock.now, monotonic_ns=lambda:clock.now*10**9)):
+            outcome = run_claude_worker(root/'unused.exe',root,[approved],session,{},
+                                        'synthetic goal',cancelled=threading.Event(),startup_seconds=90)
+        self.assertEqual(outcome['writes'], ['approved.txt'])
+        self.assertTrue(outcome['job_closed'])
+        self.assertEqual(clock.now, 14_400 + 48 * 11)
+        job.stop.assert_not_called()
+        job.close.assert_called_once_with()
 
     def test_claude_preflight_accepts_official_personal_pro_and_max(self):
         from colvia.platforms.windows_group_workers import examine
@@ -597,6 +658,44 @@ class GroupDispatchTests(GroupFixture,unittest.TestCase):
         with self.assertRaises(RecordError):
             self.group.candidate(operation=self.op(),group='pair')
 
+
+    def test_coordinator_interrupt_reuses_finished_lane_without_launching_either_again(self):
+        from concurrent.futures import wait as original_wait
+
+        controller, plan = self.dispatch()
+        started = []
+        cancelled = threading.Event()
+        waiting = threading.Event()
+
+        def worker(item, session, _area):
+            started.append(item['work'])
+            if item['work']=='member1':
+                waiting.set()
+                if not cancelled.wait(5):
+                    raise TimeoutError('coordinator did not signal cancellation')
+                raise RecordError('process-cancelled')
+            self.assertTrue(waiting.wait(5))
+            (Path(item['source_path'])/'report.md').write_bytes(b'alpha\n')
+            return dict(identity=session,provider=item['provider'],exit=0,job_closed=True,writes=item['scope'])
+
+        worker.cancelled = cancelled
+
+        def interrupt_after_one(pending, **opts):
+            if len(pending)==1:
+                raise KeyboardInterrupt()
+            return original_wait(pending,**opts)
+
+        with (patch('colvia.group_worker_dispatch.wait',side_effect=interrupt_after_one),
+              self.assertRaises(KeyboardInterrupt)):
+            controller.run(plan,receipt=plan['dispatch_receipt'],statement='Approve exact group',native=worker)
+        result = controller.resume()
+        self.assertEqual(result['workers']['member0']['phase'],'submitted')
+        self.assertEqual(result['workers']['member1']['reason'],'group-worker-incomplete')
+        self.assertEqual(result['submitted'],1)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(controller.resume(),result)
+        self.assertCountEqual(started,['member0','member1'])
+        self.assertEqual((self.root/'report.md').read_bytes(),b'synthetic report\n')
 
     def test_approval_published_before_checkpoint_is_recovered_without_launch(self):
         controller, plan = self.dispatch()

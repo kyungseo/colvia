@@ -91,6 +91,7 @@ class API:
             ('DuplicateHandle',W.BOOL,(W.HANDLE,W.HANDLE,W.HANDLE,C.POINTER(W.HANDLE),W.DWORD,W.BOOL,W.DWORD)),
             ('GetCurrentProcess',W.HANDLE,()),('LocalFree',C.c_void_p,(C.c_void_p,)),
             ('GetFileInformationByHandleEx',W.BOOL,(W.HANDLE,C.c_int,C.c_void_p,W.DWORD)),
+            ('SetFileInformationByHandle',W.BOOL,(W.HANDLE,C.c_int,C.c_void_p,W.DWORD)),
             ('GetFinalPathNameByHandleW',W.DWORD,(W.HANDLE,W.LPWSTR,W.DWORD,W.DWORD)),
             ('GetVolumeInformationByHandleW',W.BOOL,(W.HANDLE,W.LPWSTR,W.DWORD,C.POINTER(W.DWORD),C.POINTER(W.DWORD),C.POINTER(W.DWORD),W.LPWSTR,W.DWORD)),
             ('GetDriveTypeW',W.UINT,(W.LPCWSTR,)),('FlushFileBuffers',W.BOOL,(W.HANDLE,)),
@@ -292,12 +293,14 @@ class WindowsFiles:
         with os.fdopen(fd,'r+b' if write else 'rb') as stream:yield stream
 
     @contextmanager
-    def read_stream(self,path,limit):
+    def read_stream(self,path,limit,*,with_stamp=False):
         a=self.api
         with a.ancestors(path),a.opened(path,access=0x80020000,share=1) as handle:
             before=a.state(handle,path);a.private(handle)
             require(not before['directory'] and before['links']==1 and before['size']<=limit,'invalid-lifecycle-file')
-            with self._stream_handle(handle) as stream:yield stream
+            stamp = (before['identity'],before['links'],before['size'],before['write'],before['change']) if with_stamp and before['change'] > 0 else None
+            with self._stream_handle(handle) as stream:
+                yield (stream,stamp) if with_stamp else stream
             require(a.state(handle,path)==before,'lifecycle-file-changed')
             with a.opened(path,share=1) as current:require(a.state(current,path)['identity']==before['identity'],'lifecycle-file-changed')
 
@@ -362,7 +365,12 @@ class WindowsFiles:
         self.api.ok(self.api.FlushFileBuffers(msvcrt.get_osfhandle(fd)))
     def replace(self,path,raw,expected,*,limit=16384):
         a=self.api;require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
-        temporary=prepared_path(Path(path),uuid.uuid4().hex);self.create(temporary,raw)
+        # The replacement is already unpublished and uniquely named. Creating
+        # it through create() would append a second preparation suffix.
+        temporary=prepared_path(Path(path),uuid.uuid4().hex)
+        local_path(temporary)
+        self._write_new(temporary,raw)
+        require(self.read(temporary,len(raw))==raw,'lifecycle-file-changed')
         with a.ancestors(path):
             require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
             a.ok(a.MoveFileExW(local_path(temporary),local_path(path),9)) # REPLACE_EXISTING | WRITE_THROUGH, no copy
@@ -374,6 +382,24 @@ class WindowsFiles:
         with a.ancestors(path):
             require(self.read(path)==expected,'lifecycle-pointer-conflict');a.ok(a.DeleteFileW(local_path(path)))
         self.sync_directory(Path(path).parent)
+    def remove_failed_check_input(self, path, expected, identity, parent_identity):
+        path = Path(path)
+        a = self.api
+        # The exclusive handle prevents a writer, link, rename or replacement
+        # between verification and marking this exact NTFS file for deletion.
+        with a.ancestors(path), a.opened(path, access=0x80030000, share=0) as handle:
+            before = a.state(handle, path)
+            a.private(handle)
+            require(self.directory_identity(path.parent) == parent_identity and
+                    list(before['identity']) == identity and not before['directory'] and
+                    before['links'] == 1 and before['size'] == len(expected), 'lifecycle-file-changed')
+            with self._stream_handle(handle) as stream:
+                require(stream.read(len(expected)+1) == expected, 'lifecycle-file-changed')
+            require(a.state(handle, path) == before, 'lifecycle-file-changed')
+            disposition = a.W.BOOL(True)
+            a.ok(a.SetFileInformationByHandle(handle, 4, C.byref(disposition), C.sizeof(disposition)))
+        self.sync_directory(path.parent)
+
     def empty_lock(self, path):
         return self.exclusion(path, create_empty=True)
 

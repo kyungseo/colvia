@@ -25,9 +25,9 @@ Colvia Preview targets macOS on Apple Silicon and Windows 11 on x64 and ARM64, w
 
 Use the official command for your operating system to install Colvia. For an existing installation, [check for updates](maintenance.md#update) through the installed manager. If setup or an update stops, see [updates and recovery](maintenance.md#update-recovery) for the procedure that matches its state. To resume applying a submission from an isolated folder, first check the preparation record and the destination connection.
 
-Depending on the agent, you may need to grant access to the Colvia record folder in addition to the project folder. Tested Windows x64 setups include the Codex app with user approval and write access to one designated record folder, and Codex CLI 0.167.1 with the Windows sandbox backend set to `mxc`. Verification varies by app version and approval mode.
+In ordinary Work, your agent edits files directly. Files may change before acceptance. Check the location if the app or CLI requests access to your records. Earlier Windows x64 tests with Codex CLI 0.167.1 covered ordinary Work. Protected Work has the requirements below.
 
-The space and processing time needed for records and backups depend on the number of files and how much changes. Records accumulate over time, so check available space in projects with large files.
+The space and processing time needed for records and backups depend on the number of files and how much changes. Records accumulate over time, so check available space in projects with large files. [Check which old installation files you can safely remove](maintenance.md#update-space)
 
 <a id="protected-git-environments" name="protected-git-environments"></a>
 
@@ -35,15 +35,17 @@ The space and processing time needed for records and backups depend on the numbe
 
 Use the combination shown in your installed build’s support table. A personal subscription sign-in to the official CLI is required. If Colvia asks for dedicated sign-in, use the official sign-in command shown for that combination. Organization-managed accounts and API-key authentication are outside the protected Work scope of this Preview.
 
-| Operating system and architecture | Agent | Feature under verification | Tool and account conditions |
+In protected Git Work on Windows, Colvia runs the agent in a separate copy and applies only accepted changes to your project. You need Git and Windows 11 build 26300 or later. Check Settings → System → About. Use official standalone Codex 0.172.0 or later with its companion files, or Claude Code 2.1.333 or later. The installation must also pass [tool and protection checks](work.md#protected-tool-preparation). If preparation stops, follow the preview to check the required tools and sign-in.
+
+| Operating system and architecture | Agent | Features to check in the preview | Tool and account conditions |
 | --- | --- | --- | --- |
-| Windows 11 x64 | Codex CLI | Protected Git Work. An existing-file edit, sealed check, and review have passed on a signed build. Editing, adding, deleting and renaming in one review still needs final device verification. | Verified Codex with companion files, checker and Microsoft Execution Containers (MXC). Dedicated ChatGPT sign-in. |
-| Windows 11 ARM64 | Codex CLI | Protected Git Work. Device verification of the default start for ordinary files is pending. | Verified Codex with companion files, checker and MXC. Dedicated ChatGPT sign-in. |
-| Windows 11 x64 | Codex CLI | Protected pseudonym copy. Device verification is pending. | Verified Codex and its companion files, the bundled checker and MXC, and a dedicated ChatGPT sign-in. |
-| Windows 11 ARM64 | Codex CLI | Protected PPTX pseudonym copy. Device verification of the new managed home is pending. | Verified Codex with companion files, checker and MXC. Dedicated ChatGPT sign-in. |
-| Windows 11 x64 | Claude Code | Protected Git Work. The final installer will be checked through approved changes, explicit acceptance and application. | Verified Claude Code, checker and MXC. Dedicated Claude personal subscription sign-in. |
-| Windows 11 ARM64 | Claude Code | Protected Git Work. The final installer will be checked through approved changes, explicit acceptance and application. | Verified Claude Code, checker and MXC. Dedicated Claude personal subscription sign-in. |
-| macOS Apple Silicon | Claude Code | Protected PPTX pseudonym copy. A normal request reached V4 on a signed build. V4 after local masking confirmation still needs device verification. | Verified Claude Code and checker, and verified system `sandbox-exec`. Official Claude personal subscription sign-in when requested. |
+| Windows 11 x64 | Codex CLI | Protected Git Work | Verified Codex with companion files, checker and Microsoft Execution Containers (MXC). Dedicated ChatGPT sign-in. |
+| Windows 11 ARM64 | Codex CLI | Protected Git Work | Verified Codex with companion files, checker and MXC. Dedicated ChatGPT sign-in. |
+| Windows 11 x64 | Codex CLI | Protected pseudonym copy. Check availability in the installed protected Work preview. [Document formats](work.md#pseudonym-copy) | Verified Codex and its companion files, the bundled checker and MXC, and a dedicated ChatGPT sign-in. |
+| Windows 11 ARM64 | Codex CLI | Protected pseudonym copy. Check availability in the installed protected Work preview. [Document formats](work.md#pseudonym-copy) | Verified Codex with companion files, checker and MXC. Dedicated ChatGPT sign-in. |
+| Windows 11 x64 | Claude Code | Protected Git Work | Verified Claude Code, checker and MXC. Dedicated Claude personal subscription sign-in. |
+| Windows 11 ARM64 | Claude Code | Protected Git Work | Verified Claude Code, checker and MXC. Dedicated Claude personal subscription sign-in. |
+| macOS Apple Silicon | Claude Code | Protected pseudonym copy. Check availability in the installed protected Work preview. [Document formats](work.md#pseudonym-copy) | Verified Claude Code and checker, and verified system `sandbox-exec`. Official Claude personal subscription sign-in when requested. |
 
 See [start a protected Work](work.md#protected-git-work) for preparation and recovery. Check the plan for available file operations, resubmission, Prettier reuse and Work-local `localhost` connections before approving. When Colvia shows support for explicit line endings, the submitted files must match the configured `eol=lf` or `eol=crlf` setting. Colvia applies the bytes you reviewed. If a different Git attribute blocks the plan, check the attribute in the message.
 
@@ -157,7 +159,7 @@ Call it as `colvia-manage` or through the project launcher’s `manage`. Some co
 | `detach-preview`, `detach` | Disconnects a project. |
 | `move-preview`, `move-apply`, `move-status`, `move-resume` | Carries an existing connection over to a moved folder. |
 | `git-register-preview`, `git-register` | Registers the Git executable to use. |
-| `notice-enable`, `notice-disable`, `notice-check` | Turns notifications on and off and checks them. |
+| `notice-enable --mode auto`, `notice-mode`, `notice-disable`, `notice-check` | Enable automatic alerts, read the preference, turn off alerts or check registration. Use `notice-mode requested` for alerts only on request. |
 | `restore-prepare`, `restore-apply`, `rebind-preview`, `rebind` | Restores a backup and connects the restored records to a folder. |
 | `repair-preview`, `repair-apply` | Recovers to a compatible previous runtime. Available only in the recovery mode started with the `--repair` option (for example `colvia-manage --repair repair-preview`). A recovery target compatible with the current records must exist. |
 
@@ -188,6 +190,19 @@ Removal and reinstallation use the official installer script, not the manager. S
 <a id="problems" name="problems"></a>
 
 ## When something goes wrong
+
+Ask “Can you check Colvia?” The agent checks the installation and connected project first. It can then check the protected tool and storage readiness or notification receiver if relevant. Ask “Are my files OK?” to see what Colvia verified about the original files, which review you can reopen, what remains unknown and what to do next.
+
+To check directly, run the relevant command through the connected folder’s launcher. For example, use `.\colvia.cmd --json manage status` in Windows PowerShell or `./colvia --json manage status` on macOS.
+
+| Check | Command |
+| --- | --- |
+| Installation and account | `--json manage status` |
+| Connected project | `--json project status` |
+| Protected Work readiness | `--json manage protected-tools-preview codex` or `claude-code`. Add `--pseudonym` for a pseudonym copy. |
+| Notification receiver | `--json manage notice-check` |
+
+These checks leave your files, settings and installation in place. You decide whether to submit a report.
 
 Ask the agent to reopen the same Work by title, or use the Work ID with `ordinary view WORK_ID` for ordinary Work or `scoped-git view WORK_ID` for protected and pseudonym Work. If a Work stops, the interruption and the Work you reopen show its title, where it stopped, what reached the project files, whether there is a new review and which earlier review you can open, and one next action.
 

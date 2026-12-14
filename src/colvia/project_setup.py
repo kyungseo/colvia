@@ -7,6 +7,7 @@ from pathlib import Path
 from dataclasses import asdict
 from contextlib import contextmanager,nullcontext
 import base64,hashlib,os,shlex,uuid,sys
+from .ui_language import ui_text
 from .codec import canonical_bytes,decode_canonical,require
 from .binding import persistent,Locator,ProjectBinding,WorkspaceRegistration,require_connection_root,same_plain_location
 from .connection import Connections,PROJECT_KEY,workspace_key,workspace_payload
@@ -23,7 +24,7 @@ from .storage.sqlite import _token
 
 LEGACY_BLOCK=b'<!-- colvia:managed:start -->\nThis project uses Colvia to retain agreed scope, submitted results and human decisions.\nRead `./colvia guide` once. For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`. Use command help only for the next needed action.\nProject rules still apply. An approved task includes preparation of its reviewable result; final result acceptance remains separate.\nDo not quote internal identifiers or instruction paths in normal replies.\n<!-- colvia:managed:end -->\n'
 
-BLOCK = LEGACY_BLOCK.replace(
+PORTAL_BLOCK = LEGACY_BLOCK.replace(
     b'Read `./colvia guide` once.',
     b'In an ordinary local chat, if the user explicitly asks to open this project\'s '
     b'knowledge search portal and `open_project_knowledge_portal` is registered, '
@@ -31,6 +32,13 @@ BLOCK = LEGACY_BLOCK.replace(
     b'For another project, ask to switch chats. After the portal opens, read the general CLI guide.\n'
     b'For other tasks or if the tool is unavailable, read `./colvia guide` once.',
 )
+
+BLOCK = PORTAL_BLOCK.replace(
+    b'For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`.',
+    b'For an overview or to resume in a new chat, use `./colvia --json project status`. '
+    b'Pick the recorded Work kind and state. For accepted results use `./colvia --json project status --accepted`.',
+)
+
 
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def topology_value(top):
@@ -60,7 +68,9 @@ class ProjectSetup:
                 if reason:
                     preview['git_choice_unavailable_reason'] = reason
                     return preview
-                preview['question'] = '일반 폴더로 연결할까요? Git을 쓰려면 새 Git 저장소를 만드는 미리보기를 먼저 확인하세요.'
+                preview['question'] = ui_text(
+                    '일반 폴더로 연결할까요? Git을 쓰려면 새 Git 저장소를 만드는 미리보기를 먼저 확인하세요.',
+                    'Connect this as an ordinary folder? To use Git, first review creating a new Git repository.')
             return preview
     def require_identity_capability(self,top):
         if self.runtime_lease is not None and persistent(top.root):
@@ -107,7 +117,7 @@ class ProjectSetup:
         # Normalize tuple-valued topology members to the canonical JSON shape.
         value=decode_canonical(canonical_bytes(value))
         return dict(plan=value,receipt=sha(canonical_bytes(value)),files=[c['path'] for c in value['changes']],
-                    question='이 폴더에 Colvia를 적용할까요? 기존 파일과 규칙을 보존하고 작업 기록은 별도 보관합니다.')
+                    question=ui_text('이 폴더에 Colvia를 적용할까요? 기존 파일과 규칙을 보존하고 작업 기록은 별도 보관합니다.', 'Connect this folder to Colvia? Its files and rules will be preserved. Work records will be stored separately.'))
     def _changes(self,plan):
         return [{**c,'before':unpack(c['before']),'after':unpack(c['after'])} for c in plan['changes']]
     def _port(self,authority,plan):

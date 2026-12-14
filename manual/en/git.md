@@ -94,7 +94,11 @@ Git’s bulk cleanup can affect several registrations. Preserve the contents of 
 
 ## Put an accepted result into Git
 
-To put [the version you accepted](#git-and-colvia-records) into Git, review the selected files, the change preview and your current staging area, then approve the integration separately.
+After you [accept a result](#git-and-colvia-records) in a connected project, say **“Commit this.”** Your agent identifies the revision and starts Colvia’s checks. If several results match, choose the one you want. If none is accepted, review the submission first.
+
+Check the files, changes including earlier edits, commit message and any unchecked items. Approve that preview separately to commit. Other staged files stay staged. Nothing is pushed.
+
+If a check blocks the commit or the result cannot be verified, the agent stops. It will not use a direct Git commit to bypass the check. See below for what to fix.
 
 <a id="git-credential-check" name="git-credential-check"></a>
 
@@ -102,7 +106,7 @@ To put [the version you accepted](#git-and-colvia-records) into Git, review the 
 
 ### If the credential check stops a commit
 
-Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit the message. This check covers Git changes prepared through Colvia. Previously stored Work and Git history keep their original contents.
+Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit only the message. In either case, review and approve a fresh preview. This check covers Git changes prepared through Colvia. Previously stored Work and Git history keep their original contents.
 
 Colvia blocks additions and edits to `.env`, `.env.local`, `.env.production`, and any file inside a `secrets/` directory. These names are matched case-insensitively at every level of the project. To share settings, keep `.env.example` or `.env.template` outside `secrets/` and use environment references for real values. Templates still go through the content check. The same protection covers `.netrc` (including `_netrc` on Windows), Terraform state files (`*.tfstate`), and backups (`*.tfstate.backup` or `*.tfstate.<digits>.backup`). Keystores (`.p12`, `.pfx`, `.jks`, `.keystore`) are also protected by path. When you delete a tracked file at a protected path, the preview shows the deletion and withholds its contents.
 
@@ -112,17 +116,25 @@ If you delete a protected file and include an exact copy of its contents at anot
 
 **Including images and fonts.** Colvia accepts PNG, JPEG (`.jpg` or `.jpeg`), GIF, WebP and ICO images, and WOFF, WOFF2, TTF and OTF fonts, when the extension matches the file signature. It skips credential checks inside these files. Before approving the commit, review each path and format in the preview or in the JSON field `unchecked_assets` (for example, `{"logo.png": "PNG"}`). Protected paths and exact-copy checks still apply. SVG files go through the text check.
 
-**When another file stops the candidate.** An image or font with a mismatched signature, a PDF, an archive, a database, an executable or another unsupported binary stops preparation. You can first integrate Works that exclude that file. If the file needs a separate commit, review its contents yourself before committing it with Git. Keep private keys and actual passwords out of the commit. Text must be UTF-8. Any line longer than 256 KiB stops the candidate, including in minified JavaScript or CSS.
+**When another file stops the candidate.** An image or font with a mismatched signature, a PDF, an archive, a database, an executable or another unsupported binary stops preparation. You can first integrate Works that exclude that file. Review the blocked file’s format and contents yourself. Keep private keys and actual passwords out of the commit. Text must be UTF-8. Any line longer than 256 KiB stops the candidate, including in minified JavaScript or CSS.
 
 When the previous contents of the same file contain a recognized credential or cannot be inspected, the preview identifies the deletion or shows the new content with the old side withheld. If Colvia says the previous preview contains material it cannot display, prepare a new preview. Preparing a commit candidate creates Git objects. Applying it to your current branch and staging area is approved separately, after you review the candidate.
 
 ### Check staging and repository state
 
+For pseudonymous work, check only the accepted project output. Keep restored copies and mappings out of the commit. If a protected Work commit is interrupted, finish [recovery](#git-recovery) with the same version first. Older versions may not read the new record.
+
 Colvia preserves changes staged for other files. To protect your staged changes, Colvia stops if the staged content for a selected file matches neither the current commit nor the accepted result.
+
+After you resolve and commit a merge, Colvia preserves Git's conflict undo records and unrelated staging when it applies an approved commit. Automatic integration verifies the checksum of Git index versions 2, 3 and 4. Git's `feature.manyFiles` can use version 4 and omit the checksum by default. If a checksum is absent, or the repository uses split or sparse index, keep the current index and settings. Check which workflow your project supports. Finish any active Git operation or unresolved conflict before opening a new Colvia preview.
 
 Changing branches, pulling or rebasing during a Work does not automatically approve a new baseline. Colvia keeps changes outside the scope visible and requires checking how to continue. Independently connecting a repository subfolder, or automatically converting a folder between Git and non-Git operation, is outside the current Preview’s supported workflow. Symlinks and submodules can remain protected, but are not editable targets.
 
-If hooks are present or automatic integration conditions are not met, Colvia does not disable hooks or reset the index on its own. When continuing through manual Git operations, compare the accepted result with the contents you intend to commit.
+If hooks are present or automatic integration conditions are not met, Colvia does not disable hooks or reset the index on its own. Registering Git LFS alone does not block a commit. Colvia stops if a filter applies to a selected file or if it cannot verify the attributes. Ask “Which files need a conversion?” Windows settings such as `core.autocrlf=true` or `input` alone do not block a commit. Accepted LF text can proceed when Git would keep those bytes and explicit line-ending rules agree. A file with LF endings and an explicit CRLF rule stops the commit.
+
+For both ordinary and protected Work, say “Commit this” to preview any line-ending conversions. For example, if Git would store the 12 CRLF endings in `report.md` as LF and restore them as CRLF on checkout with the same settings, the preview lists the file and count separately. Approve the commit including the conversions to proceed. The accepted revision and working file keep their original CRLF bytes.
+
+Colvia stops if the text to convert has mixed endings or a lone CR, if the indexed file already contains CRLF, or if the conversion is uncertain. Submit and accept any file changes before preparing another preview. Colvia also stops if explicit `core.safecrlf=true` or `warn` could flag a checkout change, or if a conversion policy is active while committing `.gitattributes`. Signing requirements and hooks can also stop a commit. Keep these safeguards in place.
 
 <a id="git-recovery" name="git-recovery"></a>
 

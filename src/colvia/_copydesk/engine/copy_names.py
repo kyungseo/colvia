@@ -106,7 +106,7 @@ KEEP = object()
 
 
 class RegisteredNames:
-    def __init__(self, names):
+    def __init__(self, names, *, name_limit=64, spelling_limit=128):
         self.names = tuple(names)
         self.options = defaultdict(list)
         self.primary = {}
@@ -117,16 +117,16 @@ class RegisteredNames:
         self.confirm_merge = None
         error = PreviewError("등록 이름·별칭·대체 이름의 값과 중복을 확인해 주세요.",
                              "Check the registered names, aliases and replacements for invalid or duplicate entries.")
-        if len(self.names) > 64 or sum(len(n.aliases) for n in self.names) > 128:
+        if len(self.names) > name_limit or sum(len(n.aliases) for n in self.names) > 128:
             raise error
         for name in self.names:
-            if (not re.fullmatch(r"(?:" + "|".join(KINDS) + r") [A-Z]+", name.replacement)
+            if (not re.fullmatch(r"(?:" + "|".join(KINDS) + r") [A-Z]+(?:-[0-9]+)?", name.replacement)
                     or name.replacement in self.counts):
                 raise error
             self.counts[name.replacement] = self.alias_counts[name.replacement] = 0
             for spelling in (name.original, *name.aliases):
                 validate_text(spelling)
-                if not spelling.strip() or spelling.strip() != spelling or len(spelling)>128 or any(c in spelling for c in "\r\n\t"):
+                if not spelling.strip() or spelling.strip() != spelling or len(spelling)>spelling_limit or any(c in spelling for c in "\r\n\t"):
                     raise error
                 token = key(spelling)
                 if name in self.options[token]:

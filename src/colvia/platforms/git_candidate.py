@@ -29,6 +29,62 @@ def validate_candidate_input(message, identity):
     validate_git_author(identity)
 
 
+EOL_ERROR = 'git-line-ending-conversion-required'
+
+
+def crlf_count(chunks, entry, *, allow_lf):
+    """Verify the original, including a CRLF split between retained chunks."""
+    sha = hashlib.sha256()
+    size = cr = lf = pairs = 0
+    pending = False
+    for part in chunks:
+        require(type(part) is bytes, 'invalid-git-body')
+        if not part:
+            continue
+        sha.update(part)
+        size += len(part)
+        cr += part.count(b'\r')
+        lf += part.count(b'\n')
+        pairs += part.count(b'\r\n') + int(pending and part.startswith(b'\n'))
+        pending = part.endswith(b'\r')
+    require(size == entry['size'] and sha.hexdigest() == entry['sha256'], 'git-body-mismatch')
+    require((not cr and (allow_lf or not lf)) or cr == lf == pairs, EOL_ERROR)
+    return pairs
+
+
+def lf_chunks(chunks):
+    pending = b''
+    for chunk in chunks:
+        data = pending + chunk
+        pending = b'\r' if data.endswith(b'\r') else b''
+        if pending:
+            data = data[:-1]
+        if data:
+            yield data.replace(b'\r\n', b'\n')
+    require(not pending, EOL_ERROR)
+
+
+def conversion_record(path, entry, chunks, count, algorithm):
+    size = entry['size'] - count
+    oid = hashlib.new(algorithm, ('blob %d\0' % size).encode())
+    original, converted = hashlib.sha256(), hashlib.sha256()
+    remaining = count
+
+    def verified():
+        nonlocal remaining
+        for part in lf_chunks(chunks):
+            remaining -= part.count(b'\n')
+            require(b'\r' not in part, EOL_ERROR)
+            original.update(part.replace(b'\n', b'\r\n'))
+            converted.update(part)
+            oid.update(part)
+            yield part
+    inspect_chunks(verified(), path)
+    require(remaining == 0 and original.hexdigest() == entry['sha256'], EOL_ERROR)
+    return dict(crlf_count=count, accepted_sha256=entry['sha256'],
+                git_sha256=converted.hexdigest(), oid=oid.hexdigest())
+
+
 class GitCandidate:
     child_pending=False
     @contextmanager
@@ -41,6 +97,9 @@ class GitCandidate:
             self.locked=True
             try:yield
             finally:self.locked=False
+
+    def child_options(self,args):
+        return {}
 
     def command(self,args,*,input_bytes=b'',input_path=None,index=None,identity=None,allowed=(0,),event=lambda *_:None,invocation=lambda *_:None):
         require(asdict(location(self.root))==self.root_identity,'git-workspace-moved')
@@ -60,12 +119,110 @@ class GitCandidate:
             # Both native runners return only after verifying child closure.
             require(not self.child_pending,'git-child-outcome-unknown')
             self.child_pending=True
-            result=self.children.run(command,cwd=self.root,env=env,input_bytes=input_bytes,input_path=input_path,event=event)
+            result=self.children.run(command,cwd=self.root,env=env,input_bytes=input_bytes,input_path=input_path,event=event,
+                                     **self.child_options(args))
             self.child_pending=False
         require(result.code in allowed,'git-integration-command-failed')
         return result
 
-    def observe_config(self,top,paths):
+    def _check_attributes(self,paths,*source,index=None,text_values=None):
+        names=('filter','text','eol','working-tree-encoding','ident')
+        request=b''.join(path.encode()+b'\0' for path in paths)
+        unavailable='git-attributes-unavailable'
+        try:
+            result=self.command(['check-attr','-z','--stdin',*source,*names],
+                                input_bytes=request,index=index)
+        except RecordError as exc:
+            if exc.code!='git-integration-command-failed':raise
+            raise RecordError(unavailable) from None
+        require(not result.stderr,unavailable)
+        parts=result.stdout.split(b'\0')
+        require(parts[-1]==b'' and len(parts)==1+3*len(paths)*len(names),unavailable)
+        offset=0
+        for path in paths:
+            attributes = {}
+            for name in names:
+                require(parts[offset]==path.encode() and parts[offset+1]==name.encode(),unavailable)
+                value=parts[offset+2]
+                attributes[name] = value
+                require(value in (b'unspecified',b'unset') or
+                        (name=='text' and value in (b'auto',b'set')) or
+                        (name=='eol' and value in (b'crlf',b'lf')),'git-transform-not-supported')
+                offset+=3
+            if text_values is not None:
+                text_values[path] = (attributes['text'], attributes['eol'])
+        return result.stdout
+
+    @staticmethod
+    def _line_endings(conf,attributes):
+        # Preserve the exact accepted bytes. Never run a clean driver or
+        # change user configuration to prove that a conversion is harmless.
+        off={'false','no','off','0'}
+        on={'true','yes','on','1'}
+        def setting(key,default,allowed):
+            values=[v.lower() for v in conf.get(key,[default])]
+            require(all(v in allowed for v in values),'git-transform-not-supported')
+            return values[-1]
+        auto=setting('core.autocrlf','false',on | off | {'input'})
+        eol=setting('core.eol','native',{'lf','crlf','native'})
+        safe=setting('core.safecrlf','false',on | off | {'warn'})
+        checkout_crlf=auto in on or (auto in off and
+            (eol=='crlf' or (eol=='native' and os.name=='nt')))
+        policy = {}
+        for path, (text, ending) in attributes.items():
+            explicit = ending in (b'crlf', b'lf')
+            if text == b'unset' or (text == b'unspecified' and auto in off and not explicit):
+                continue
+            target = ending == b'crlf' if explicit else checkout_crlf
+            policy[path] = (target, target and (safe not in off or explicit))
+        return policy
+
+    @staticmethod
+    def _literal_batches(paths):
+        # Bound the command line, including Windows quoting and long names.
+        remaining = list(paths)
+        while remaining:
+            batch, size = {}, 0
+            while remaining and size < 12000:
+                path = remaining.pop()
+                batch[path.encode()] = path
+                size += 2 * len(path.encode()) + 3
+            yield batch
+
+    def _confirm_crlf(self, paths):
+        # Ask Git for its classification without running a clean/smudge driver.
+        for batch in self._literal_batches(paths):
+            result = self.git._run(self.root, ['--literal-pathspecs', 'ls-files', '--eol',
+                                   '--cached', '--others', '-z', '--', *batch.values()])
+            require(not result.stderr and result.stdout.endswith(b'\0'), EOL_ERROR)
+            for row in result.stdout[:-1].split(b'\0'):
+                meta, sep, name = row.partition(b'\t')
+                require(sep and name in batch, EOL_ERROR)
+                del batch[name]
+                fields = meta.split(None, 2)
+                require(len(fields) == 3 and fields[0] in (b'i/', b'i/lf', b'i/none')
+                        and fields[1] == b'w/crlf' and fields[2].strip() in (
+                            b'attr/', b'attr/text', b'attr/text=auto',
+                            b'attr/text eol=crlf', b'attr/text=auto eol=crlf'), EOL_ERROR)
+            require(not batch, EOL_ERROR)
+
+    def _converted(self, policy, changes, body, assets, context):
+        selected = {entry['path']: entry for entry in context['selected']}
+        conversions = {}
+        for path, (target, guarded) in policy.items():
+            entry = changes[path]
+            if entry is None:
+                continue
+            count = crlf_count(body(path), entry, allow_lf=not guarded)
+            if count:
+                require(target and path not in assets, EOL_ERROR)
+                require(entry == selected.get(path), 'git-accepted-files-changed')
+                conversions[path] = conversion_record(path, entry, body(path), count, context['algorithm'])
+        if conversions:
+            self._confirm_crlf(conversions)
+        return conversions
+
+    def observe_config(self,top,paths,branch,algorithm,*,line_endings=None):
         # Use the original read port so configured hook paths remain visible.
         raw=self.git._run(self.root,('config','--null','--list','--show-origin'),limit=4*1024*1024).stdout
         values=self.git._run(self.root,('config','--null','--list'),limit=4*1024*1024).stdout
@@ -76,15 +233,24 @@ class GitCandidate:
             conf.setdefault(key,[]).append(value)
         disabled=lambda v:v.lower() in ('false','no','off','0')
         for key,values in conf.items():
-            if key in ('core.autocrlf','core.sparsecheckout','core.sparsecheckoutcone','index.sparse','index.skiphash','commit.gpgsign'):
+            if key in ('core.sparsecheckout','core.sparsecheckoutcone','index.sparse'):
+                require(all(disabled(v) for v in values),'git-index-sparse-extension')
+            if key=='core.splitindex':
+                require(all(disabled(v) for v in values),'git-index-split-extension')
+            if key=='index.skiphash':
+                require(all(disabled(v) for v in values),'git-index-checksum-disabled')
+            if key=='commit.gpgsign':
                 require(all(disabled(v) for v in values),'git-config-requires-manual-integration')
             if key=='core.sharedrepository':require(all(v in ('0','false','umask') for v in values),'git-shared-repository-manual-integration')
-            if key=='core.eol':require(all(v=='native' for v in values),'git-transform-not-supported')
             if key.startswith('extensions.'):
                 require(key in ('extensions.objectformat','extensions.worktreeconfig','extensions.refstorage'),'git-extension-not-supported')
                 if key=='extensions.refstorage':require(values==['files'],'git-ref-storage-not-supported')
             require(not key.endswith('.promisor') or all(disabled(v) for v in values),'git-promisor-not-supported')
-            require(not key.startswith('filter.'),'git-transform-not-supported')
+        # A registered driver alone does not transform a path. Refuse driver
+        # names indistinguishable from check-attr's two inactive markers.
+        drivers={key[7:].rpartition('.')[0] for key in conf if key.startswith('filter.')}
+        require(not drivers.intersection({'unset','unspecified'}),'git-transform-not-supported')
+        require('attr.tree' not in conf and 'GIT_ATTR_SOURCE' not in self.env,'git-attributes-unavailable')
         common=Path(top.common.path)
         for name in ('MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','REBASE_HEAD','BISECT_LOG','rebase-apply','rebase-merge','sequencer'):
             require(absent(Path(top.gitdir.path)/name),'git-operation-in-progress')
@@ -100,11 +266,28 @@ class GitCandidate:
             for child in hooks.iterdir():
                 if child.name.endswith('.sample'):continue
                 self.require_inactive_hook(child)
-        attrs=self.command(['check-attr','-z','--stdin','filter','text','eol','working-tree-encoding','ident'],
-                           input_bytes=b'\0'.join(p.encode() for p in paths)+b'\0').stdout
-        parts=attrs.split(b'\0');require(parts[-1]==b'' and (len(parts)-1)%3==0,'git-attributes-unavailable')
-        require(all(parts[i] in (b'unspecified',b'unset') for i in range(2,len(parts)-1,3)),'git-transform-not-supported')
-        return digest(raw+attrs),str(hooks)
+        ref=self.ref(branch,algorithm)
+        attributes={}
+        attrs=self._check_attributes(paths,text_values=attributes)
+        policy=self._line_endings(conf,attributes)
+        if line_endings is not None:
+            line_endings.update(policy)
+        if policy:
+            require(not any(PurePosixPath(p).name.casefold()=='.gitattributes' for p in paths),
+                    'git-transform-not-supported')
+        if drivers or policy:
+            # A local edit must not hide a filter still in the index or HEAD.
+            # These views are gates. Their identities are bound separately
+            # and can change during our own approved ref/index transition.
+            for source in (['--cached'] if ref is None else ['--cached', '--source='+ref]):
+                view = {}
+                self._check_attributes(paths, source, text_values=view)
+                if line_endings is not None:
+                    for path in policy:
+                        if view[path] != attributes[path]:
+                            # A local override must never authorize conversion.
+                            line_endings[path] = (False, policy[path][1])
+        return digest(raw+attrs),str(hooks),ref
 
     def ref(self,branch,algorithm):
         result=self.command(['show-ref','--verify','--hash',branch],allowed=(0,1,128))
@@ -118,7 +301,7 @@ class GitCandidate:
         raw=self.command(['for-each-ref','--format=%(refname)',branch]).stdout
         require(not raw,'git-ref-unavailable');return None
 
-    def snapshot(self,paths):
+    def snapshot(self,paths,*,line_endings=None):
         require(self.locked,'git-integration-lock-required')
         top=self.git.topology(self.root);require(top.root.path==str(self.root),'git-root-required')
         algorithm=self.command(['rev-parse','--show-object-format']).stdout.strip().decode('ascii')
@@ -135,19 +318,22 @@ class GitCandidate:
             if not absent(target):read_file(target,64*1024*1024)
         members=self.git._run(self.root,('worktree','list','--porcelain','-z')).stdout
         require(members.split(b'\0').count(b'branch '+branch.encode())==1,'git-branch-in-another-worktree')
-        config,hooks=self.observe_config(top,paths);index=Path(top.gitdir.path)/'index'
+        config,hooks,ref=self.observe_config(top,paths,branch,algorithm,line_endings=line_endings);index=Path(top.gitdir.path)/'index'
         i0=None if absent(index) else read_file(index,LIMIT)
         parsed=Index(algorithm,()) if i0 is None else parse(i0,algorithm)
         topology=asdict(top);topology['members']=list(topology['members'])
         return dict(topology=topology,algorithm=algorithm,branch=branch,head=rawhead.hex(),
-            ref=self.ref(branch,algorithm),index=None if i0 is None else digest(i0),
+            ref=ref,index=None if i0 is None else digest(i0),
             index_native=None if i0 is None else self.file_id(index),index_mode=None if i0 is None else self.index_mode(index),config=config,hooks=hooks,
             selected=list(selected(self.root,paths,byte_limit=2*1024*1024*1024,
                 modes={path:format(e.mode,'o') for path,e in parsed.by_path().items()})),tool=self.git.identity),i0,parsed
 
-    def tree(self,oid,algorithm):
+    def tree(self,oid,algorithm,*,paths=None):
         if oid is None:return {}
-        raw=self.read_objects(['ls-tree','-r','-z','--full-tree',oid]);entries=[]
+        args = ['ls-tree','-r','-z','--full-tree',oid]
+        if paths is not None:
+            args = ['--literal-pathspecs', *args, '--', *paths]
+        raw=self.read_objects(args);entries=[]
         for row in raw.split(b'\0'):
             if not row:continue
             header,name=row.split(b'\t',1);mode,kind,sha=header.split(b' ')
@@ -233,7 +419,8 @@ class GitCandidate:
         require(self.locked,'git-integration-lock-required');_token(operation)
         validate_candidate_input(message, identity)
         paths=sorted(changes);require(0<len(paths)<=100000,'git-selection-limit')
-        context,i0,index=self.snapshot(paths);head=self.tree(context['ref'],context['algorithm'])
+        line_endings={}
+        context,i0,index=self.snapshot(paths,line_endings=line_endings);head=self.tree(context['ref'],context['algorithm'])
         # Reject an exact, nonempty copy of a removed or replaced sensitive blob in
         # another selected path before writing any candidate body or object.
         sensitive_oids = {head[p].oid for p in paths if changes[p] is None and p in head and protected_git_path(p)}
@@ -249,7 +436,20 @@ class GitCandidate:
                     oid.update(chunk)
                 if oid.digest() in sensitive_oids:
                     raise GitContentRefusal('protected-copy', path, None)
+        conversions = self._converted(line_endings, changes, body, assets, context)
+        if conversions:
+            original = body
+            changes = changes.copy()
+            for path, row in conversions.items():
+                if bytes.fromhex(row['oid']) in sensitive_oids:
+                    raise GitContentRefusal('protected-copy', path, None)
+                changes[path] = dict(changes[path], size=changes[path]['size']-row['crlf_count'],
+                                     sha256=row['git_sha256'])
+
+            def body(path):
+                return lf_chunks(original(path)) if path in conversions else original(path)
         area=self.scratch/operation;self.files.create_directory(area);after={}
+        staged=index.by_path()
         for n,path in enumerate(paths):
             entry=changes[path]
             if entry is None:after[path]=None;continue
@@ -263,11 +463,19 @@ class GitCandidate:
             require(count==entry['size'] and sha.hexdigest()==entry['sha256'],'git-body-mismatch')
             oid=self.command(['hash-object','-w','--no-filters','--stdin'],input_path=source).stdout.strip()
             require(oid.decode()==gitsha.hexdigest(),'git-blob-body-mismatch')
-            native=(index.by_path().get(path) or head.get(path))
+            native=(staged.get(path) or head.get(path))
             after[path]=Entry(native.native if native else path.encode(),int(entry['mode'],8),bytes.fromhex(oid.decode()))
         i1,tree_index=integrate(index,head,after)
         for name,raw in [('i0',i0 or b''),('i1',i1),('candidate-index',tree_index)]:self.files.create(area/name,raw)
         tree=self.command(['write-tree'],index=area/'candidate-index').stdout.strip().decode()
+        if any(PurePosixPath(p).name.casefold()=='.gitattributes' for p in paths):
+            # The commit index excludes unrelated staging. The replacement
+            # index retains it, so their inherited attributes may differ.
+            for view in ('candidate-index','i1'):
+                attributes={}
+                self._check_attributes(paths,'--cached',index=area/view,text_values=attributes)
+                require(not any(v in (b'set',b'auto') or e in (b'lf',b'crlf') for v,e in attributes.values()),
+                        'git-transform-not-supported')
         args=['commit-tree','--no-gpg-sign',tree]
         if context['ref'] is not None:args+=['-p',context['ref']]
         commit=self.command(args,input_bytes=message.encode(),identity=identity).stdout.strip().decode()
@@ -278,6 +486,15 @@ class GitCandidate:
         self.files.create(area/'diff',patch)
         now,_,_=self.snapshot(paths);require(now==context,'git-candidate-context-changed')
         manifest=dict(operation=operation,context=context,paths=paths,new=commit,tree=tree,i1=digest(i1),diff=digest(patch),message=message,author=identity)
+        if conversions:
+            manifest['line_endings'] = conversions
+            updated = parse(i1, context['algorithm']).by_path()
+            for batch in self._literal_batches(conversions):
+                stored = self.tree(tree, context['algorithm'], paths=batch.values())
+                for path in batch.values():
+                    require(path in stored and path in updated and
+                            stored[path].content == updated[path].content == after[path].content
+                            and stored[path].oid.hex() == conversions[path]['oid'], EOL_ERROR)
         self.files.create(area/'manifest',canonical_bytes(manifest));return manifest
 
     def verify_manifest(self,m,*,objects=True):

@@ -4,7 +4,6 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from time import monotonic
 from uuid import uuid4
 
 from ..codec import require
@@ -231,8 +230,6 @@ class WindowsFileEditor:
             api.private(handle)
             require(not initial['directory'] and initial['links']==1 and
                     sha256(self.files.read(self.target,LIMIT)).hexdigest()==before,_ERROR)
-            remaining = int(self.channel.deadline-monotonic())
-            require(remaining >= 2,_ERROR)
             observe_parent = nullcontext(monitor.handles) if binding_sha is not None else parent_observation(parent)
             with observe_parent as outer:
                 audit = retained = None
@@ -262,9 +259,10 @@ class WindowsFileEditor:
                     require(audit is None,_ERROR)
                     audit = sealed
 
-                result = checker.request(edit,scratch,settings,args,allowed=(self.target,),
-                    seconds=min(15,remaining-1),request_id=invocation,observe_final=observe,parent_job=parent.job,
-                    input_bytes=replacement,observe_health=self.channel._guard)
+                with self.channel.quiet_work(17):
+                    result = checker.request(edit,scratch,settings,args,allowed=(self.target,),
+                        seconds=15,request_id=invocation,observe_final=observe,parent_job=parent.job,
+                        input_bytes=replacement,observe_health=self.channel._guard)
             require(result.code==0 and result.stdout.strip()==_ACK and not result.stderr and audit is not None,_ERROR)
             current = api.state(handle,self.target)
             require(current['identity']==initial['identity'] and not current['directory'] and current['links']==1,_ERROR)

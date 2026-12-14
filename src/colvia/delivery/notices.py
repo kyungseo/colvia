@@ -47,7 +47,10 @@ class Notices:
         return event, request, original
 
     def details(self,delivery,*,project,instance,event_ref):
-        _, request, original = self.original_details(delivery, project=project, instance=instance, event_ref=event_ref)
+        # Page only immutable record walks. Heads still force a fresh transaction.
+        with self.store.immutable_reads():
+            _, request, original = self.original_details(
+                delivery, project=project, instance=instance, event_ref=event_ref)
         return self.current_details(request.payload['work'], original)
 
     def current_details(self, work, original):
@@ -58,12 +61,17 @@ class Notices:
         return dict(work=work,original=original,current=current,workspace_connected=connected,
             next_action='review_in_project' if connected else 'reconnect_project',click_accepts=False)
     def emit(self,*,operation,delivery,port):
-        event,_,_=self.event(delivery);emission=emission_key(delivery)
+        with self.store.immutable_reads():
+            event, _, _ = self.event(delivery)
+        emission = emission_key(delivery)
         require(self.store.head(emission) is None,'notice-emission-already-attempted')
         port.check(event.payload['receiver'])
         intent=record('notice.emission',dict(delivery=delivery,phase='intent'),{'event':('decision',event.ref),'previous':('provenance',None)})
         def validate(view):
-            require(view.head(notice_key(delivery))==event.ref,'notice-event-changed');self.event(delivery,ref=event.ref,load=view)
+            # A separate short read scope per commit, never across port I/O.
+            with self.store.immutable_reads():
+                require(view.head(notice_key(delivery)) == event.ref, 'notice-event-changed')
+                self.event(delivery, ref=event.ref, load=view)
         # A lost acknowledgement here never authorizes calling the port.
         self.store.commit_heads(operation=operation+'-intent',expected={emission:None},changes={emission:intent[0]},objects=[intent],validate=validate)
         try:

@@ -22,18 +22,34 @@ class BundleTests(unittest.TestCase):
             guides={'manual/en/README.md':self.guide,'manual/ko/README.md':self.guide},licenses={'LICENSE':self.notice,'THIRD_PARTY_NOTICES.md':self.notice},
             output=self.root/'bundle.zip',release='synthetic',sequence=1,os_name='macos',architecture='arm64',python_entry='python',python_version='3.14.7',sqlite_version='3.54.0')
     def tearDown(self):self.tmp.cleanup()
-    def windows_receiver(self, architecture, *, subsystem=2):
+    def windows_receiver(self, architecture, *, subsystem=2, resource=False):
         import struct
-        header = bytearray(256)
+        header = bytearray(320)
         header[:2] = b'MZ'
         struct.pack_into('<I', header, 60, 96)
         header[96:100] = b'PE\x00\x00'
         for offset,value in ((100,{'arm64':0xaa64, 'x64':0x8664}[architecture]), (116,112), (120,0x20b), (188,subsystem)):
             struct.pack_into('<H',header,offset,value)
-        gui = self.root/'receiver.exe'
+        struct.pack_into('<H', header, 102, 1)
+        header[232:237] = b'.rsrc' if resource else b'.text'
+        struct.pack_into('<I', header, 248, 16)
+        gui = self.root/('launcher.exe' if resource else 'receiver.exe')
         gui.write_bytes(header)
         gui.chmod(0o700)
         return gui
+
+    def windows_launcher(self, architecture):
+        return self.windows_receiver(architecture, subsystem=3, resource=True)
+
+    def test_windows_bundle_rejects_unbranded_console_entry(self):
+        launcher = self.windows_receiver('x64', subsystem=3)
+        native = self.root/'unbranded.exe'
+        launcher.rename(native)
+        config = dict(self.kw, os_name='windows', architecture='x64', native_entry=native,
+                      windows_notice_entry=self.windows_receiver('x64'))
+        with self.assertRaisesRegex(RecordError,'bundle-launcher-icons-required'):
+            bundle.assemble(**config)
+        self.assertFalse(config['output'].exists())
 
     def test_windows_bundle_refuses_missing_receiver_before_writing_zip(self):
         for architecture in ('arm64','x64'):
@@ -42,6 +58,36 @@ class BundleTests(unittest.TestCase):
                 with self.assertRaisesRegex(RecordError,'bundle-windows-notice-entry-required'):
                     bundle.assemble(**self.kw)
                 self.assertFalse(self.kw['output'].exists())
+
+    def test_windows_bundle_pins_manifest_root_and_nested_directories(self):
+        from pathlib import PurePosixPath
+        from colvia.updates.windows_payload import PINNED_INVENTORY_LIMIT
+
+        self.assertEqual(PINNED_INVENTORY_LIMIT, 2048)
+        config = dict(self.kw, os_name='windows', architecture='x64',
+                      native_entry=self.windows_launcher('x64'), windows_notice_entry=self.windows_receiver('x64'))
+        bundle.assemble(**config)
+        with zipfile.ZipFile(config['output']) as archive:
+            names = archive.namelist()
+        base_count = len(names) + len({parent for name in names for parent in PurePosixPath(name).parents})
+        extra = self.verifier / 'extra'
+        extra.mkdir()
+        for i in range(PINNED_INVENTORY_LIMIT - base_count - 1):
+            (extra / f'{i}.txt').touch()
+        config['output'] = self.root / 'at-budget.zip'
+        bundle.assemble(**config)
+
+        nested = extra / 'new-directory'
+        nested.mkdir()
+        (nested / 'overflow.txt').touch()
+        for architecture in ('arm64', 'x64'):
+            with self.subTest(architecture=architecture):
+                config.update(architecture=architecture, native_entry=self.windows_launcher(architecture),
+                              windows_notice_entry=self.windows_receiver(architecture),
+                              output=self.root / f'over-budget-{architecture}.zip')
+                with self.assertRaisesRegex(RecordError, 'bundle-windows-pinned-inventory-limit'):
+                    bundle.assemble(**config)
+                self.assertFalse(config['output'].exists())
 
     def test_windows_bundle_rejects_console_or_wrong_architecture_receiver(self):
         self.kw.update(os_name='windows',windows_notice_entry=self.windows_receiver('arm64',subsystem=3))
@@ -67,7 +113,7 @@ class BundleTests(unittest.TestCase):
                 raw = self.windows_receiver(architecture,subsystem=3).read_bytes()
                 node.write_bytes(raw)
                 config = dict(self.kw,os_name='windows',architecture=architecture,
-                              windows_notice_entry=self.windows_receiver(architecture),
+                              native_entry=self.windows_launcher(architecture), windows_notice_entry=self.windows_receiver(architecture),
                               windows_protected_node=node,licenses=licenses,
                               output=self.root/('node-'+architecture+'.zip'))
                 with (patch.object(supply,'windows_node_image',
@@ -117,10 +163,12 @@ class BundleTests(unittest.TestCase):
         for architecture in ('arm64','x64'):
             self.kw.update(os_name='windows',architecture=architecture,output=self.root/(architecture+'.zip'))
             gui = self.windows_receiver(architecture)
+            native = self.windows_launcher(architecture)
+            self.kw['native_entry'] = native
             result=bundle.assemble(**self.kw,windows_notice_entry=gui)
             with zipfile.ZipFile(self.kw['output']) as archive:
                 self.assertEqual(gui.read_bytes(),archive.read('native/colvia-notice.exe'))
-                self.assertEqual(self.native.read_bytes(),archive.read('native/colvia.exe'))
+                self.assertEqual(native.read_bytes(),archive.read('native/colvia.exe'))
             staged=self.stage_checked(result)
             for filename in GUIDE_FILES.values():
                 self.assertEqual((self.kw['source']/'adapters/foundation-work'/filename).read_bytes(),
@@ -137,6 +185,7 @@ class BundleTests(unittest.TestCase):
                               output=self.root/(label+'-pptx.zip'))
                 if system == 'windows':
                     config['windows_notice_entry'] = self.windows_receiver(architecture)
+                    config['native_entry'] = self.windows_launcher(architecture)
                 bundle.assemble(**config)
                 with zipfile.ZipFile(config['output']) as archive:
                     present = set(archive.namelist())
@@ -193,6 +242,7 @@ class BundleTests(unittest.TestCase):
         result=bundle.assemble(**self.kw,notice_app=app)
         with zipfile.ZipFile(self.kw['output']) as z:
             self.assertTrue({PREFIX+p for p in PARTS}<=set(z.namelist()))
+            self.assertFalse(any('/ColviaWork.app/' in name for name in z.namelist()))
             self.assertIn('native-notices',decode_canonical(z.read('manifest.json'))['features'])
         self.stage_checked(result)
         self.assertFalse(result['runtime_execution_verified'])
@@ -231,7 +281,17 @@ class BundleTests(unittest.TestCase):
                            'among the records checked', 'A high rank grants no permission to start'):
                 self.assertIn(phrase, work_guide)
             short = entry.guide()
-            self.assertIn('Qualify partial results', short)
+            for wording in ('커밋하자', '커밋해 줘', 'commit this', 'guide git',
+                            'git-integration prepare', 'Never fall back to `git commit`'):
+                self.assertIn(wording, short)
+            git = entry.guide('git')
+            for phrase in ('project status --accepted', 'unchecked_assets', 'diff_sha256',
+                           'Never substitute `git commit`', 'resubmit', 'correct only the message'):
+                self.assertIn(phrase, git)
+            self.assertLess(git.index('git-integration prepare'), git.index('new explicit approval'))
+            self.assertLess(git.index('new explicit approval'), git.index('git-integration apply'))
+            self.assertIn('initial baseline', git)
+            self.assertIn('A partial or failed lookup cannot establish that no Work exists.', short)
             self.assertLessEqual(len(short.encode()), 5000)
             self.assertLessEqual(len(short.splitlines()), 75)
             for topic in TOPIC_NAMES:
@@ -244,6 +304,60 @@ class BundleTests(unittest.TestCase):
             document.unlink()
             with self.assertRaisesRegex(RecordError, 'managed-guide-unavailable'):
                 entry.guide('work')
+
+    def test_local_removal_contains_only_its_platform_wrapper(self):
+        from colvia.guide_topics import LOCAL_REMOVAL_SCRIPTS
+
+        for platform, architecture in (('macos', 'arm64'), ('windows', 'arm64'), ('windows', 'x64')):
+            with self.subTest(platform=platform, architecture=architecture):
+                config = dict(self.kw, os_name=platform, architecture=architecture,
+                              output=self.root/f'{platform}-{architecture}-removal.zip')
+                if platform == 'windows':
+                    config.update(native_entry=self.windows_launcher(architecture),
+                                  windows_notice_entry=self.windows_receiver(architecture))
+                bundle.assemble(**config)
+                expected = LOCAL_REMOVAL_SCRIPTS[platform]
+                with zipfile.ZipFile(config['output']) as archive:
+                    names = {name for name in archive.namelist()
+                             if name.startswith('adapters/colvia-work/local-removal.')}
+                    member = 'adapters/colvia-work/' + expected
+                    self.assertEqual({member}, names)
+                    contents = archive.read(member)
+                    if platform == 'macos':
+                        original = config['source']/'distribution/macos-local-removal.pl'
+                        self.assertEqual(original.read_bytes(), contents)
+                    else:
+                        self.assertEqual(bundle.windows_removal_guide(architecture), contents)
+                        self.assertIn(f"-Architecture '{architecture}'".encode(), contents)
+
+    def test_installed_local_removal_wrapper_is_returned_from_verified_bytes(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        from colvia.cli import main
+        from colvia.management import ManagerHome
+        from colvia.managed_entry import ManagedEntry
+
+        result = bundle.assemble(**self.kw)
+        home = ManagerHome.create(self.root/'home', os_name='macos', architecture='arm64')
+        slot = self.stage_checked(result, home.slots)
+        pointer = dict(slot=slot.slot, manifest_sha256=result['manifest_sha256'])
+        home.slots.initialize(pointer)
+        with patch('colvia.managed_entry.process_runtime', return_value=(slot.python, '3.14.7', '3.54.0')), \
+             patch('colvia.managed_entry.current_platform', return_value=('macos', 'arm64')):
+            entry = ManagedEntry(home.root, pointer=pointer)
+        original = self.kw['source']/'distribution/macos-local-removal.pl'
+        output = io.StringIO()
+        with patch.object(entry, 'workspace', side_effect=AssertionError('wrapper opened project records')), \
+             contextlib.redirect_stdout(output):
+            self.assertEqual(0, main(['--json', 'guide', 'local-removal'], entry=entry))
+        self.assertEqual({'guide': original.read_text()}, json.loads(output.getvalue()))
+        installed = Path(slot.product).parent/'adapters/colvia-work/local-removal.pl'
+        expected = installed.read_bytes()
+        installed.write_bytes(bytes([expected[0] ^ 1]) + expected[1:])
+        with self.assertRaisesRegex(RecordError, 'managed-guide-changed'):
+            entry.guide('local-removal')
 
     def test_foundation_guides_resolve_inside_the_prepared_archive(self):
         import posixpath,re

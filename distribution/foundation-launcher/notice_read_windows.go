@@ -18,7 +18,11 @@ const noticeReadLimit = 60 * time.Second
 // Audit only the fixed read operation, not its result body or the environment.
 // New files receive an explicit owner-only ACL; existing ACLs never change.
 func noticeRead(self string, args ...string) (string, error) {
-	if !(len(args) == 1 && args[0] == "notice-identity" || (len(args) == 5 || len(args) == 6 && args[5] == "--view-model") && (args[0] == "notice-detail" || args[0] == "notice-original") && args[1] == "--event" && validNoticeKey(args[2]) && args[3] == "--route-sha256" && digestPattern.MatchString(args[4])) {
+	return noticeReadCommand([]string{self, "manage", "--management-root", noticeRoot}, args...)
+}
+
+func noticeReadCommand(prefix []string, args ...string) (string, error) {
+	if !validNoticeReadArgs(args) {
 		return "", errors.New("notice-read-arguments")
 	}
 	if err := privateRoot(noticeRoot); err != nil {
@@ -62,10 +66,14 @@ func noticeRead(self string, args ...string) (string, error) {
 	if err = log.Sync(); err != nil {
 		return "", errors.New("notice-log-unavailable")
 	}
-	command := append([]string{self, "manage", "--management-root", noticeRoot}, args...)
+	command := append(append([]string(nil), prefix...), args...)
 	result := runNoticeProcess(command, noticeRoot, noticeReadLimit, 131072)
 	if result.Code == "ok" && strings.TrimSpace(result.Stdout) == "" {
 		result.Code = "empty-output"
+	}
+	// A chat view can carry local navigation data. Keep its diagnostics to process metadata.
+	if len(args) == 6 && args[5] == "--chat-view" {
+		result.Stderr = ""
 	}
 	if err = enc.Encode(map[string]any{"stage": "finished", "utc": time.Now().UTC().Format(time.RFC3339Nano), "result": result}); err != nil {
 		return "", errors.New("notice-log-unavailable")
@@ -78,21 +86,14 @@ func noticeRead(self string, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(result.Stdout), nil
 }
-func validNoticeKey(key string) bool {
-	if len(key) != 32 || key != strings.ToLower(key) {
-		return false
-	}
-	_, err := hex.DecodeString(key)
-	return err == nil
-}
 func noticeFailureText(err error) string {
 	if err != nil && err.Error() == "notice-timeout" {
-		return "작업 기록 조회가 제한 시간(60초)을 넘었습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과를 확인하고 알림 진단 기록을 전달해 주세요."
+		return noticeLabel("작업 기록 조회가 제한 시간(60초)을 넘었습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과를 확인하고 알림 진단 기록을 전달해 주세요.", "The Work record took longer than 60 seconds to open. Project files are unchanged. Check the result in chat and share the notification diagnostic log.")
 	}
 	if err != nil && err.Error() == "notice-log-unavailable" {
-		return "알림 진단 기록을 저장할 수 없어 조회를 중단했습니다. 프로젝트 채팅에서 관리 홈 접근 상태를 확인해 주세요."
+		return noticeLabel("알림 진단 기록을 저장할 수 없어 조회를 중단했습니다. 프로젝트 채팅에서 관리 홈 접근 상태를 확인해 주세요.", "The lookup stopped because Colvia could not save its diagnostic log. Check access to the Colvia installation in the project chat.")
 	}
-	return "이 알림의 기록을 열 수 없습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과와 알림 진단 기록을 확인해 주세요."
+	return noticeLabel("이 알림의 기록을 열 수 없습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과와 알림 진단 기록을 확인해 주세요.", "Colvia could not open this notification’s record. Project files are unchanged. Check the result and notification diagnostic log in the project chat.")
 }
 
 // Same owner-only protected DACL contract as the existing Windows file adapter.

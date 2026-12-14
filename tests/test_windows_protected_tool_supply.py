@@ -218,20 +218,19 @@ class WindowsProtectedSupplyTests(unittest.TestCase):
                     service.verify_selected(bound)
                     members = {image.path for image in package.images}
                     self.assertEqual(set(seen),members)
-                    with service.hold_installed_codex(codex_engines=(hashes['agent'],),requested=agent) as selected:
-                        self.assertEqual(selected,bound['agent'] | {'version':package.version})
-                        self.assertEqual(held,members)
                     self.assertEqual(held,set())
-                    with (self.assertRaisesRegex(RecordError,'group-worker-executable-unqualified'),
-                          service.hold_installed_codex(codex_engines=(hashes['agent'],),requested=slot/'codex.exe')):
-                        self.fail('The caller path supplanted the qualified installed package')
-                    with (self.assertRaisesRegex(RecordError,'protected-tool-agent-choice-required'),
-                          service.hold_installed_codex(codex_engines=('0'*64,))):
-                        self.fail('A release without this qualified engine was used')
-                    with self.assertRaisesRegex(RecordError,'scoped-git-codex-search-path-unverified'):
-                        with service.hold_installed_codex(codex_engines=(hashes['agent'],)):
-                            (usual/'bin').mkdir(parents=True)
-                            (usual/'codex-path').write_bytes(b'unexpected helper path')
+                    self.assertEqual(service.select(hashes,codex_engines=(hashes['agent'],)),no_copy_paths)
+                    wrong = bound | {'agent':bound['agent'] | {'path':str(slot/'codex.exe')}}
+                    with self.assertRaisesRegex(RecordError,'scoped-git-codex-runtime-changed'):
+                        service.verify_selected(wrong)
+                    with self.assertRaisesRegex(RecordError,'protected-tool-agent-choice-required'):
+                        service.select(hashes,codex_engines=('0'*64,))
+                    (usual/'bin').mkdir(parents=True)
+                    (usual/'codex-path').write_bytes(b'unexpected helper path')
+                    observer = SimpleNamespace(opened=lambda path: nullcontext((0, {'directory':path.is_dir()})))
+                    with (patch('colvia.platforms.windows_observation.Observer',return_value=observer),
+                          self.assertRaisesRegex(RecordError,'protected-tool-codex-search-path-unverified')):
+                        service.select(hashes,codex_engines=(hashes['agent'],))
                     (usual/'codex-path').unlink()
                     package_available = False
                     incomplete = service.preview()
@@ -241,9 +240,8 @@ class WindowsProtectedSupplyTests(unittest.TestCase):
                     self.assertIn('공식 설치',tool_setup_message(incomplete))
                     with self.assertRaisesRegex(RecordError,'scoped-git-codex-runtime-changed'):
                         service.verify_selected(bound)
-                    with (self.assertRaisesRegex(RecordError,'protected-tool-agent-choice-required'),
-                          service.hold_installed_codex(codex_engines=(hashes['agent'],))):
-                        self.fail('Codex without its signed companion was used')
+                    with self.assertRaisesRegex(RecordError,'protected-tool-agent-choice-required'):
+                        service.select(hashes,codex_engines=(hashes['agent'],))
                     install.assert_not_called()
                 fetch.assert_not_called()
 

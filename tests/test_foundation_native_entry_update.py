@@ -22,6 +22,12 @@ class NativeEntryTests(unittest.TestCase):
     def apply(self,**kwargs):return self.updater.apply(operation='update',receipt=self.preview['receipt'],**kwargs)
     def resume(self,**kwargs):return self.updater.resume(operation='update',receipt=self.preview['receipt'],**kwargs)
     def test_064_project_opens_the_new_session_guide_and_existing_work_after_update(self):
+        self.check_updated_guides(change_before_resume=False)
+
+    def test_064_changed_project_requires_another_backup_before_guide_update(self):
+        self.check_updated_guides(change_before_resume=True)
+
+    def check_updated_guides(self, *, change_before_resume):
         from contextlib import closing, redirect_stdout
         from io import StringIO
         import json
@@ -78,6 +84,8 @@ class NativeEntryTests(unittest.TestCase):
 
         self.content['adapters/colvia-work/SKILL.md']=(Path(__file__).resolve().parents[1]/
                                                        'adapters/foundation-work/SKILL.md').read_bytes()
+        self.content['adapters/colvia-work/git.md'] = (Path(__file__).resolve().parents[1] /
+                                                      'adapters/foundation-work/git.md').read_bytes()
         notes = package_highlights('0.7.0', 'macos', 'arm64')
         self.content[HIGHLIGHTS_PATH] = canonical_bytes(notes)
         self.content['adapters/colvia-work/management.md'] = (Path(__file__).resolve().parents[1] /
@@ -92,6 +100,16 @@ class NativeEntryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError,'synthetic interruption before activation'):
             service.apply(operation='existing-update',receipt=plan['receipt'],checkpoint=interrupt)
+        backups_root = self.home.root/'backups'
+        backup, = backups_root.iterdir()
+        original, = backup.glob('*.colvia-export')
+        original_digest = hashlib.sha256(original.read_bytes()).digest()
+        if change_before_resume:
+            _, store, workspace = entry().workspace(project,readonly=False)
+            with closing(store):
+                changed = WorkService(store,workspace).plan(operation='between',work='intervening',
+                    title='New work while interrupted',goal='Keep this record',scope=['between.md'],checks=['Read'])
+                self.assertTrue(changed['receipt'])
         self.assertEqual('updated',service.resume(operation='existing-update',receipt=plan['receipt'])['state'])
         _,store,workspace=entry().workspace(project,readonly=False)
         with closing(store):
@@ -99,7 +117,13 @@ class NativeEntryTests(unittest.TestCase):
                 title='New ordinary Work',goal='Continue after the update',scope=['next.md'],checks=['Review'])
             self.assertTrue(followup['receipt'])
         activations = inspect_release(self.home,'existing-update')['activations']
-        self.assertEqual([row['state'] for row in activations],['followup-required','completed'])
+        self.assertEqual(hashlib.sha256(original.read_bytes()).digest(), original_digest)
+        expected = ['followup-required','completed'] if change_before_resume else ['completed']
+        self.assertEqual([row['state'] for row in activations],expected)
+        self.assertEqual(activations[0]['operation'], backup.name)
+        self.assertEqual({row['operation'] for row in activations}, {p.name for p in backups_root.iterdir()})
+        if change_before_resume:
+            self.assertTrue(list((backups_root/activations[1]['operation']).glob('*.colvia-export')))
         selected = self.manager.selection()[0]
         backups = sorted((self.home.root/'backups').iterdir())
         self.assertEqual('updated',service.resume(operation='existing-update',receipt=plan['receipt'])['state'])
@@ -112,6 +136,9 @@ class NativeEntryTests(unittest.TestCase):
         for _agent in ('Codex','Claude'):
             renewed=entry()
             self.assertIn('manage update-check',renewed.guide())
+            self.assertIn('커밋하자', renewed.guide())
+            self.assertIn('git-integration prepare', renewed.guide('git'))
+            self.assertIn('git-integration apply', renewed.guide('git'))
             self.assertIn('guide management', renewed.guide())
             self.assertIn('manage update --expected VALUE --operation OPERATION', renewed.guide('management'))
             stdout=StringIO()
@@ -128,18 +155,23 @@ class NativeEntryTests(unittest.TestCase):
             self.assertEqual({'release': '0.6.4', 'sequence': 12}, completion['previous'])
             self.assertEqual({'release': '0.7.0', 'sequence': 13}, completion['installed'])
             self.assertEqual(notes['highlights'], completion['highlights'])
-            self.assertIn('knowledge open', completion['highlights']['en'][-1])
+            self.assertIn('Search the full text', completion['highlights']['en'][-1])
             self.assertEqual('https://github.com/colvia/downloads/releases/tag/v0.7.0',
                              completion['release_notes_url'])
 
-        stdout = StringIO()
-        with redirect_stdout(stdout):
-            status = main(['--root', str(project), 'manage', 'update-status', 'existing-update'], entry=entry())
-        self.assertEqual(0, status)
-        lines = stdout.getvalue().splitlines()
-        self.assertEqual('0.6.4 → 0.7.0 업데이트 완료', lines[0])
-        self.assertEqual(['• ' + line for line in notes['highlights']['ko']], lines[1:-1])
-        self.assertTrue(lines[-1].endswith(completion['release_notes_url']))
+        for language, heading in (
+            ('ko', '0.6.4 → 0.7.0 업데이트 완료'),
+            ('en', '0.6.4 → 0.7.0 update complete'),
+        ):
+            with self.subTest(language=language):
+                stdout = StringIO()
+                with patch('colvia.updates.completion.ui_language', return_value=language), redirect_stdout(stdout):
+                    status = main(['--root', str(project), 'manage', 'update-status', 'existing-update'], entry=entry())
+                self.assertEqual(0, status)
+                lines = stdout.getvalue().splitlines()
+                self.assertEqual(heading, lines[0])
+                self.assertEqual(['• ' + line for line in notes['highlights'][language]], lines[1:-1])
+                self.assertTrue(lines[-1].endswith(completion['release_notes_url']))
 
         notes_file = self.manager.root / 'slots' / 'existing-update' / HIGHLIGHTS_PATH
         notes_file.write_bytes(canonical_bytes(package_highlights('0.7.0', 'windows', 'x64')))

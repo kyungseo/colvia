@@ -15,7 +15,7 @@
 ## Developing Colvia · Colvia 개발
 
 - [Contributing](../CONTRIBUTING.md) · [기여 안내](../CONTRIBUTING.ko.md)
-- [Development workflow · 개발 절차](development/WORKFLOW.md) · [Development index · 개발 문서 목록](development/README.md)
+- [Maintainer workflow · 유지보수자 절차](development/WORKFLOW.md) · [Development index · 개발 문서 목록](development/README.md)
 - [Document language · 문서별 언어 기준](development/document-ownership.md#document-language)
 - [Preview source and verification · Preview 구현과 검증 기록](development/FEAT-20261106-002-record-foundation.md) · [Validation guidance · 검사 선택 기준](MAINTAINING.md#evidence-reuse-and-selection)
 - [Agent instructions · 에이전트 지침](../AGENTS.md) · [Claude Code instructions · Claude Code 지침](../CLAUDE.md)

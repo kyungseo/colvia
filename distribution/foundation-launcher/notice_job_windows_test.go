@@ -148,6 +148,13 @@ func init() {
 		os.Exit(0)
 	}
 }
+func TestNoticeActivationRejectsAnExecutableOutsideItsReceiverDirectory(t *testing.T) {
+	handled, err := platformNotice(t.TempDir(), true, []string{"notice-activate"}, []string{"unreachable"})
+	if !handled || err == nil || err.Error() != "notice-receiver-source-required" {
+		t.Fatal(handled, err)
+	}
+}
+
 func TestNoticePrivateAudit(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "owner-only")
 	sa, free, err := noticeSecurity()
@@ -166,7 +173,8 @@ func TestNoticePrivateAudit(t *testing.T) {
 	noticeRoot = root
 	defer func() { noticeRoot = old }()
 	t.Setenv("COLVIA_NOTICE_READ_TEST", "1")
-	text, err := noticeRead(os.Args[0], "notice-identity")
+	// The first identity lookup uses the launcher's verified command prefix.
+	text, err := noticeReadCommand([]string{os.Args[0], "manage", "--management-root", root}, "notice-identity")
 	if err != nil || text != "synthetic identity" {
 		t.Fatal(text, err)
 	}

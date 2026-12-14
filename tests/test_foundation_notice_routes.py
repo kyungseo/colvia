@@ -270,7 +270,7 @@ class NoticeRouteTests(unittest.TestCase):
     def test_route_failure_after_emission_intent_never_calls_receiver_or_retries(self):
         with patch.object(self.routes,'persist',side_effect=OSError('synthetic disk failure')):
             result=self.notices.emit(operation='send',delivery='handoff',port=RoutedReceiver(self.routes,self.receiver))
-        self.assertEqual('unknown',result['notification']);self.assertEqual([],self.receiver.calls)
+        self.assertEqual('failed',result['notification']);self.assertEqual([],self.receiver.calls)
         with self.assertRaisesRegex(RecordError,'already-attempted'):self.emit()
     def test_invalid_identifier_cannot_open_arbitrary_path(self):
         for event in ('../home','A'*32,'a'*31,'a'*33):

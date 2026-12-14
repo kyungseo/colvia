@@ -10,6 +10,7 @@ import json
 from pathlib import PureWindowsPath
 import re
 
+from ..pseudonym_limits import PSEUDONYM_RESULT_LIMIT
 from ..codec import require
 from ..execution import schema
 from .codex_managed_policy import confirm_requirements, read_requirements
@@ -373,7 +374,7 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
                     'For a long document write the opening with one unique continuation marker, then replace '
                     'that marker using old_text and the next section in new_text. Use the confirmed SHA-256 '
                     'from each edit for the next one. Keep each request within 20 KiB UTF-8 and omit the '
-                    'marker from the final edit. The completed Markdown may be up to 128 KiB.')
+                    f'marker from the final edit. The completed Markdown may be up to {PSEUDONYM_RESULT_LIMIT // 1024} KiB.')
     if owned_check is not None:
         from .windows_codex_owned_check import owned_check_spec
 

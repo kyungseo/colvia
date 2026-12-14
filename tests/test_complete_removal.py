@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from colvia.codec import RecordError
 from colvia.project_setup import ProjectSetup
+from colvia.ui_language import set_ui_preference, ui_scope
 from colvia.updates.purge import CompleteRemoval
 from colvia.updates.lease import RuntimeLease
 import test_foundation_uninstall as uninstall_fixture
@@ -46,6 +47,224 @@ class RemovalTests(unittest.TestCase):
             self.purge = CompleteRemoval(self.home.root, self.home.files, 'macos', 'arm64','test-cleanup')
             guard.assert_called_once()
 
+    def private_fixture(self):
+        from types import SimpleNamespace
+        from colvia.pseudonym_intake import ensure_pseudonym_store
+        service = SimpleNamespace(authority=self.fixture.authority,
+            current_binding=lambda: (SimpleNamespace(sha256='a'*64), SimpleNamespace(root=SimpleNamespace(path=self.fixture.project))))
+        return service, ensure_pseudonym_store(service)
+
+    def test_empty_private_store_and_mixed_use_removal(self):
+        from hashlib import sha256
+        from colvia.knowledge import publish_catalog
+        from colvia.pseudonym_intake import request_copy
+        from test_foundation_binding import P, I
+        service, folder = self.private_fixture()
+        self.assertEqual('purge-preview', self.purge.preview(True)['state'])
+        source = self.fixture.base/'external.txt'
+        source.write_bytes(b'Example only')
+        saved = self.fixture.base/'saved.md'
+        saved.write_bytes(b'owner copy')
+        publish_catalog(self.home.root, P, I, self.home.files, {'version':1,'documents':[]}, {})
+        self.assertEqual(1, self.purge.preview(True)['account_file_counts']['knowledge_profiles'])
+        copy = request_copy(service, 'report', 'report.md', select=lambda *_: [str(source), {}])
+        self.assertEqual('approved', copy['status'])
+        grant, = [p for p in folder.iterdir() if p.is_dir()]
+        restore = grant/('v4-' + 'd'*32 + '.md')
+        self.home.files.create(restore, b'owner copy')
+        self.home.files.create(restore.with_suffix('.sha'), sha256(restore.read_bytes()).hexdigest().encode('ascii'))
+        view = self.purge.preview(True)
+        self.assertGreaterEqual(view['account_file_counts']['pseudonym_files'], 7)
+        self.assertIn('removal_warning',view)
+        self.assertNotIn(grant.name,str(view))
+        self.assertNotIn(source.name,str(view))
+        self.assertTrue(restore.exists())
+        restore.write_bytes(b'changed by owner')
+        with self.assertRaises(RecordError):
+            self.purge.apply(view['receipt'],exclude=True)
+        self.assertEqual(b'changed by owner',restore.read_bytes())
+        restore.write_bytes(b'owner copy')
+        view = self.purge.preview(True)
+        def interrupt(phase):
+            if phase == 'after-db':
+                raise InterruptedError
+        with self.assertRaises(InterruptedError):
+            self.purge.apply(view['receipt'], exclude=True, checkpoint=interrupt)
+        self.assertEqual('account-removed',self.purge.apply(view['receipt'],resume=True)['state'])
+        self.assertFalse(self.home.root.exists())
+        self.assertFalse(self.purge.held.exists())
+        self.assertEqual(b'Example only', source.read_bytes())
+        self.assertEqual(b'owner copy', saved.read_bytes())
+        self.assertEqual(b'User rules.\n', self.rules.read_bytes())
+
+    def test_private_store_rejects_new_unowned_items_and_links(self):
+        _, folder = self.private_fixture()
+        initial = self.rules.read_bytes()
+        before = self.purge.preview(True)
+        extra = folder/'notes.md'
+        extra.write_bytes(b'not mine')
+        with self.assertRaises(RecordError):
+            self.purge.apply(before['receipt'],exclude=True)
+        self.assertEqual(b'not mine',extra.read_bytes())
+        self.assertEqual(initial,self.rules.read_bytes())
+        self.assertFalse(self.purge.journal.exists())
+        extra.unlink()
+        link = folder/('i-'+'a'*32+'.lock')
+        link.symlink_to(self.rules)
+        with self.assertRaises(RecordError):
+            self.purge.preview(True)
+        link.unlink()
+        outside = self.fixture.base/'outside'
+        outside.write_bytes(b'')
+        os.link(outside,link)
+        with self.assertRaises(RecordError):
+            self.purge.preview(True)
+        self.assertTrue(outside.exists())
+        self.assertEqual(initial,self.rules.read_bytes())
+
+    def test_private_store_empty_removal_and_bad_profile(self):
+        from colvia.knowledge import profile_path
+        from test_foundation_binding import P
+        self.private_fixture()
+        path = profile_path(self.home.root,P)
+        self.home.files.create(path,b'{}')
+        with self.assertRaises(RecordError):
+            self.purge.preview(True)
+        self.assertEqual(b'{}',path.read_bytes())
+        path.unlink()
+        receipt = self.purge.preview(True)['receipt']
+        self.assertEqual('account-removed',self.purge.apply(receipt,exclude=True)['state'])
+
+    def test_purge_after_export_restore_reconnect_preserves_external_backup(self):
+        from colvia.backup_service import export_backup
+        from colvia.cli import read_locator
+        from colvia.graph import BACKUP_GRAPH
+        from colvia.records import application_registry
+        from colvia.restored_setup import RestoredSetup
+        from colvia.restore_manager import RestoreManager
+
+        project = read_locator(self.root,None).project
+        authority = self.home.authority(project)
+        scratch = self.fixture.base/'scratch'
+        scratch.mkdir(mode=0o700)
+        backup = self.fixture.base/'external.backup'
+        export_backup(authority, destination=backup, scratch=scratch, operation='save',
+                      graph_budget=BACKUP_GRAPH,registry=application_registry(),retire_audit=True)
+        raw = backup.read_bytes()
+        manager = RestoreManager(self.home)
+        prepared = manager.prepare(operation='restore',archive=backup)
+        with self.assertRaises(RecordError):
+            self.purge.preview(True)
+        manager.apply(operation='restore',receipt=prepared['receipt'])
+        done = self.home.root/'operations/restore/restore-completed.json'
+        done.unlink()
+        with self.assertRaisesRegex(RecordError,'authority-binding-mismatch'):
+            self.purge.preview(True)
+        manager.resume(operation='restore',receipt=prepared['receipt'])
+        self.assertTrue(done.is_file())
+        setup = RestoredSetup(self.home)
+        preview = setup.preview(project,self.root)
+        setup.start(operation='rebind',plan=preview['plan'],receipt=preview['receipt'],statement='restore')
+        with self.assertRaises(RecordError):
+            self.purge.preview(True)
+        for _ in preview['plan']['changes']:
+            setup.resume('rebind')
+        from colvia.codec import canonical_bytes, decode_canonical
+        rebind = self.home.root/'operations/rebind/rebind.json'
+        original = rebind.read_bytes()
+        altered = decode_canonical(original)
+        altered['statement'] = 'different operation'
+        rebind.write_bytes(canonical_bytes(altered))
+        with self.assertRaisesRegex(RecordError, 'purge-restore-unverified'):
+            self.purge.preview(True)
+        rebind.write_bytes(original)
+        done.unlink()
+        with self.assertRaisesRegex(RecordError,'purge-restore-unverified'):
+            self.purge.preview(True)
+        manager.resume(operation='restore',receipt=prepared['receipt'])
+        receipt = self.purge.preview(True)['receipt']
+        unknown = self.home.root/'operations/restore/backup-scratch/keep.txt'
+        unknown.write_bytes(b'user bytes')
+        with self.assertRaises(RecordError):
+            self.purge.apply(receipt,exclude=True)
+        self.assertEqual(b'user bytes',unknown.read_bytes())
+        unknown.unlink()
+        receipt = self.purge.preview(True)['receipt']
+        self.assertEqual('account-removed',self.purge.apply(receipt,exclude=True)['state'])
+        self.assertEqual(raw,backup.read_bytes())
+        self.assertEqual(b'User rules.\n',self.rules.read_bytes())
+
+    def test_purge_verifies_completed_moves_and_retired_detach(self):
+        from colvia.backup_service import export_backup
+        from colvia.cli import read_locator
+        from colvia.codec import canonical_bytes, decode_canonical
+        from colvia.graph import BACKUP_GRAPH
+        from colvia.move_setup import MoveSetup
+        from colvia.records import application_registry
+        from colvia.restore_manager import RestoreManager
+        from colvia.restored_setup import RestoredSetup
+
+        project = read_locator(self.root, None).project
+        authority = self.home.authority(project)
+        backup = self.fixture.base/'external.backup'
+        scratch = self.fixture.base/'scratch'
+        scratch.mkdir(mode=0o700)
+        export_backup(authority, destination=backup, scratch=scratch, operation='save',
+                      graph_budget=BACKUP_GRAPH, registry=application_registry(), retire_audit=True)
+        original_backup = backup.read_bytes()
+
+        mover = MoveSetup(self.home)
+        first = self.root.with_name('first-move')
+        self.root.rename(first)
+        preview = mover.preview(project, first)
+        mover.start(operation='move-one', plan=preview['plan'], receipt=preview['receipt'], statement='Move once')
+        setup = ProjectSetup(self.home)
+        _, store, detach, changes = setup.detach_context(project, first)
+        with closing(store):
+            preview = detach.preview(changes)
+        setup.detach_begin(operation='disconnect', project=project, root=first,
+                           receipt=preview['receipt'], statement='Disconnect')
+        for _ in changes:
+            setup.detach_resume('disconnect')
+
+        manager = RestoreManager(self.home)
+        restored = manager.prepare(operation='restore', archive=backup)
+        manager.apply(operation='restore', receipt=restored['receipt'])
+        rebind = RestoredSetup(self.home)
+        preview = rebind.preview(project, first)
+        rebind.start(operation='rebind', plan=preview['plan'], receipt=preview['receipt'], statement='Restore')
+        for _ in preview['plan']['changes']:
+            rebind.resume('rebind')
+
+        second = first.with_name('second-move')
+        first.rename(second)
+        preview = mover.preview(project, second)
+        mover.start(operation='move-two', plan=preview['plan'], receipt=preview['receipt'], statement='Move again')
+
+        receipt = self.home.root/'operations/move-one/move.json'
+        original_receipt = receipt.read_bytes()
+        modified = decode_canonical(original_receipt)
+        modified['statement'] = 'Changed movement record'
+        receipt.write_bytes(canonical_bytes(modified))
+        with self.assertRaisesRegex(RecordError, 'connection-move-operation-conflict'):
+            self.purge.preview(True)
+        self.assertTrue(receipt.is_file())
+        receipt.write_bytes(original_receipt)
+
+        retired = authority.root/'effects/disconnect-0/000000.original'
+        intact = retired.read_bytes()
+        retired.write_bytes(intact+b'changed')
+        with self.assertRaisesRegex(RecordError, 'purge-owned-file-changed'):
+            self.purge.preview(True)
+        self.assertEqual(intact+b'changed', retired.read_bytes())
+        retired.write_bytes(intact)
+
+        approved = self.purge.preview(True)['receipt']
+        outcome = self.purge.apply(approved, exclude=True)
+        self.assertEqual('account-removed', outcome['state'])
+        self.assertEqual(original_backup, backup.read_bytes())
+        self.assertEqual(b'User rules.\n', (second/'AGENTS.md').read_bytes())
+
     def test_first_preview_exclusion_and_resume_after_db(self):
         previous = self.home.root.parent/'Colvia-bootstrap-old'
         previous.mkdir()
@@ -74,6 +293,72 @@ class RemovalTests(unittest.TestCase):
         self.assertFalse(self.purge.journal.exists())
         self.assertTrue(previous.is_dir())
 
+    def test_approved_handoff_survives_removal_and_a_documents_only_connection(self):
+        from colvia.cli import read_locator
+        from colvia.workspace import LocalWorkspace
+        from colvia.project_status import project_status
+        from colvia.work import WorkService
+        from test_foundation_project_setup import SetupFixture
+
+        plan_file = self.root / 'PLAN.md'
+        result_file = self.root / 'report.md'
+        first_plan = '# Delivery project\n\nMilestone: verify receipt handling.\n'
+        result = '# Receipt check\n\nConfirmed two valid receipts. Retry after service recovery.\n'
+        handoff = (
+            first_plan + '\nAdopted: retry three times to prevent duplicate charges.\n'
+            'Previously proposed five retries. Review when charge deduplication is available.\n'
+            'Verified: [two valid receipts](report.md). Still open: stopped-service recovery.\n'
+            'Next: reproduce the service outage and confirm no duplicate charge.\n'
+        )
+        plan_file.write_text(first_plan, encoding='utf-8')
+        locator = read_locator(self.root, None)
+        with closing(self.home.authority(locator.project).store()) as store:
+            workspace = LocalWorkspace(store, self.root, locator.workspace,
+                                       locator_reader=lambda: read_locator(self.root, None))
+            work = WorkService(store, workspace)
+            new = work.plan(operation='handoff-plan', work='handoff', title='Receipt handoff',
+                            goal='Preserve the decision and evidence', scope=['PLAN.md', 'report.md'],
+                            checks=['Check local links'])
+            work.approve(operation='handoff-approve', work='handoff', receipt=new['receipt'],
+                         statement='Update the plan and the receipt report')
+            work.start(operation='handoff-start', work='handoff')
+            result_file.write_text(result, encoding='utf-8')
+            review = work.submit(operation='handoff-review', work='handoff', summary='Record receipt checks',
+                                 checks=[dict(name='Check local links', status='passed', detail='Read both files')])
+            work.revise(operation='handoff-revise', work='handoff', receipt=review['receipt'],
+                        statement='Include the first action after an outage')
+            plan_file.write_text(handoff, encoding='utf-8')
+            revision = work.submit(operation='handoff-final', work='handoff', summary='Record the next action',
+                                   checks=[dict(name='Check local links', status='passed', detail='Read both files')])
+            work.accept(operation='handoff-accept', work='handoff', receipt=revision['receipt'],
+                        statement='The checked scope and follow-up are clear')
+            accepted, = project_status(store, workspace, accepted=True)['items']
+            self.assertEqual(2, accepted['revision'])
+
+        preview = self.purge.preview(True)
+        self.assertEqual('purge-preview', preview['state'])
+        self.assertEqual('account-removed', self.purge.apply(preview['receipt'], exclude=True)['state'])
+        self.assertFalse(self.home.root.exists())
+        self.assertFalse((self.root / '.colvia-link.json').exists())
+        self.assertEqual(handoff, plan_file.read_text(encoding='utf-8'))
+        self.assertEqual(result, result_file.read_text(encoding='utf-8'))
+
+        other = self.fixture.base / 'clean-account'
+        other.mkdir()
+        fresh = SetupFixture()
+        fresh.manager_fixture(other)
+        preview = fresh.setup.preview(self.root)
+        fresh.setup.start(operation='reconnect-documents', plan=preview['plan'],
+                          receipt=preview['receipt'], statement='Connect only the retained project')
+        for _ in preview['plan']['changes']:
+            fresh.setup.resume('reconnect-documents')
+        fresh_project = preview['plan']['project']
+        with closing(fresh.manager.authority(fresh_project).store(readonly=True)) as new_store:
+            from colvia.work import work_key
+            self.assertIsNone(new_store.head(work_key('handoff')))
+        self.assertEqual(handoff, plan_file.read_text(encoding='utf-8'))
+        self.assertEqual(result, result_file.read_text(encoding='utf-8'))
+
     def provisioned_and_regular_profiles(self):
         owned = {
             'protected-tools/codex-pinned/bin/codex.exe': b'Colvia private managed tool',
@@ -101,7 +386,10 @@ class RemovalTests(unittest.TestCase):
 
     def test_complete_removal_claims_only_owned_protected_tool_paths(self):
         owned, ordinary = self.provisioned_and_regular_profiles()
+        with ui_scope(self.home):
+            set_ui_preference('en')
         view = self.purge.preview(True)
+        self.assertIn('ui-language.json', view['permanent_account_items'])
         self.assertEqual('purge-preview',view['state'])
         roots = {'protected-tools','claude-home','codex-home'}
         self.assertTrue(roots <= set(view['permanent_account_items']))
@@ -132,6 +420,10 @@ class RemovalTests(unittest.TestCase):
 
     def test_uninstall_with_records_preserves_owned_and_ordinary_profiles(self):
         owned, ordinary = self.provisioned_and_regular_profiles()
+        with ui_scope(self.home):
+            set_ui_preference('en')
+        preference = self.home.root/'ui-language.json'
+        owned[preference.name] = preference.read_bytes()
         command = self.fixture.removal
         view = command.preview('keep-tools')
         self.assertFalse(any(name.split('/')[0] in {'protected-tools','claude-home','codex-home'}

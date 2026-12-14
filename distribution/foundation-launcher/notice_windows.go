@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
@@ -12,6 +13,15 @@ import (
 )
 
 var noticeRoot string
+var noticeLanguage = "en"
+
+func noticeLabel(ko, en string) string {
+	if noticeLanguage == "ko" {
+		return ko
+	}
+	return en
+}
+
 var appID string
 var cls syscall.GUID
 var callbackID = syscall.GUID{Data1: 0x53e31837, Data2: 0x6600, Data3: 0x4a81, Data4: [8]byte{0x93, 0x95, 0x75, 0xcf, 0xfe, 0x74, 0x6f, 0x94}}
@@ -115,23 +125,29 @@ func registerNoticeWindow() (*uint16, uintptr, error) {
 	return name, module, nil
 }
 
-func noticeWindow(self string, root string) error {
+func noticeWindow(self, root string, identityCommand []string) error {
 	noticeRoot = root
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	syscall.NewLazyDLL("kernel32.dll").NewProc("FreeConsole").Call()
-	ids, err := noticeRead(self, "notice-identity")
+	raw, err := noticeReadCommand(identityCommand, "notice-identity", "--ui-context")
 	if err != nil {
 		return err
 	}
-	fields := strings.Fields(ids)
-	if len(fields) != 2 {
-		return errors.New("등록한 알림 앱 정보를 확인해 주세요.")
+	var identity struct {
+		App      string `json:"app"`
+		CLSID    string `json:"cls"`
+		Language string `json:"language"`
 	}
-	appID = fields[0]
-	hr, _, _ := ole.NewProc("CLSIDFromString").Call(ptr(utf(fields[1])), ptr(&cls))
+	if err := json.Unmarshal([]byte(raw), &identity); err != nil || identity.App == "" || identity.CLSID == "" ||
+		(identity.Language != "ko" && identity.Language != "en") {
+		return errors.New(noticeLabel("등록한 알림 앱 정보를 확인해 주세요.", "Check the registered notification app."))
+	}
+	noticeLanguage = identity.Language
+	appID = identity.App
+	hr, _, _ := ole.NewProc("CLSIDFromString").Call(ptr(utf(identity.CLSID)), ptr(&cls))
 	if int32(hr) < 0 {
-		return errors.New("알림 앱 식별값을 확인해 주세요.")
+		return errors.New(noticeLabel("알림 앱 식별값을 확인해 주세요.", "Check the notification app identity."))
 	}
 	add := syscall.NewCallback(func(self uintptr) uintptr { return 2 })
 	release := syscall.NewCallback(func(self uintptr) uintptr { return 1 })
@@ -141,13 +157,13 @@ func noticeWindow(self string, root string) error {
 	callback.vt = &ctable[0]
 	hr, _, _ = ole.NewProc("CoInitializeEx").Call(0, 0)
 	if int32(hr) < 0 {
-		return errors.New("Windows 알림 수신을 시작할 수 없습니다.")
+		return errors.New(noticeLabel("Windows 알림 수신을 시작할 수 없습니다.", "Could not start the Windows notification receiver."))
 	}
 	defer ole.NewProc("CoUninitialize").Call()
 	var cookie uint32
 	hr, _, _ = ole.NewProc("CoRegisterClassObject").Call(ptr(&cls), ptr(&factory), 4, 1, ptr(&cookie))
 	if int32(hr) < 0 {
-		return errors.New("Windows 알림 수신기를 등록할 수 없습니다.")
+		return errors.New(noticeLabel("Windows 알림 수신기를 등록할 수 없습니다.", "Could not register the Windows notification receiver."))
 	}
 	defer ole.NewProc("CoRevokeClassObject").Call(uintptr(cookie))
 	setDPI := user.NewProc("SetProcessDpiAwarenessContext")
@@ -222,24 +238,28 @@ func noticeWindow(self string, root string) error {
 				var work noticeRect
 				user.NewProc("SystemParametersInfoW").Call(0x30, 0, ptr(&work), 0)
 				width, height := view.px(690), view.px(590)
+				left, top := uintptr(0x80000000), uintptr(0) // CW_USEDEFAULT when the work area is unavailable.
 				if work.right > work.left && work.bottom > work.top {
-					width = min(width, int(work.right-work.left))
-					height = min(height, int(work.bottom-work.top))
+					areaWidth, areaHeight := int(work.right-work.left), int(work.bottom-work.top)
+					width = min(width, areaWidth)
+					height = min(height, areaHeight)
+					left = uintptr(int(work.left) + (areaWidth-width)/2)
+					top = uintptr(int(work.top) + (areaHeight-height)/2)
 				}
-				window, _, _ = user.NewProc("CreateWindowExW").Call(0x10000, ptr(class), ptr(utf("Colvia · 맡긴 작업")),
-					0x00cf0000, 0x80000000, 0, uintptr(width), uintptr(height), 0, 0, module, 0)
+				window, _, _ = user.NewProc("CreateWindowExW").Call(0x10000, ptr(class), ptr(utf(noticeLabel("Colvia · 맡긴 작업", "Colvia · Delegated Work"))),
+					0x00cf0000, left, top, uintptr(width), uintptr(height), 0, 0, module, 0)
 				if window == 0 {
-					return errors.New("상세 창을 열 수 없습니다.")
+					return errors.New(noticeLabel("상세 창을 열 수 없습니다.", "Could not open the detail window."))
 				}
 				view.window = window
 				activeNoticeView = view
 				if !view.controls() {
 					user.NewProc("DestroyWindow").Call(window)
-					return errors.New("상세 내용을 표시할 수 없습니다.")
+					return errors.New(noticeLabel("상세 내용을 표시할 수 없습니다.", "Could not display the details."))
 				}
 				view.layout()
 			}
-			activeNoticeView.show(noticeMessage("맡긴 작업", "기록 확인 중", "이 알림과 연결된 작업 기록을 확인하고 있습니다."))
+			activeNoticeView.show(noticeMessage(noticeLabel("맡긴 작업", "Delegated Work"), noticeLabel("기록 확인 중", "Checking the record"), noticeLabel("이 알림과 연결된 작업 기록을 확인하고 있습니다.", "Checking the Work linked to this notification.")))
 			user.NewProc("ShowWindow").Call(window, 5)
 			user.NewProc("SetForegroundWindow").Call(window)
 			if opening {
@@ -263,30 +283,27 @@ func noticeWindow(self string, root string) error {
 			go func(n uint64, key string) {
 				event, digest, ok := strings.Cut(key, ":")
 				if !ok {
-					view := noticeMessage("이전 알림", "프로젝트 확인 필요", "프로젝트에서 해당 작업의 결과를 다시 확인해 주세요.")
+					view := noticeMessage(noticeLabel("이전 알림", "Earlier notification"), noticeLabel("프로젝트 확인 필요", "Check the project"), noticeLabel("프로젝트에서 해당 작업의 결과를 다시 확인해 주세요.", "Open this Work in the project to review its result."))
 					results <- rendered{n, view, true}
 					return
 				}
-				read := func(action string) (noticePresentation, error) {
-					raw, err := noticeRead(self, action, "--event", event, "--route-sha256", digest, "--view-model")
-					if err != nil {
-						return noticePresentation{}, err
-					}
-					return parseNoticePresentation(raw)
-				}
-				original, err := read("notice-original")
-				if err != nil {
-					view := noticeMessage("알림을 열 수 없습니다", "기록 확인 필요", noticeFailureText(err))
+				read := func(args ...string) (string, error) { return noticeRead(self, args...) }
+				current, target, currentErr, originalErr := readNoticeViews(read, event, digest)
+				if originalErr != nil {
+					view := noticeMessage(noticeLabel("알림을 열 수 없습니다", "Could not open the notification"), noticeLabel("기록 확인 필요", "Check the Work record"), noticeFailureText(originalErr))
 					results <- rendered{n, view, true}
 					return
 				}
-				results <- rendered{n, original, false}
-				current, err := read("notice-detail")
-				if err != nil {
-					original.Tone = "attention"
-					original.Status += " · 현재 상태 확인 필요"
-					original.NextAction = noticeFailureText(err)
-					current = original
+				if target != nil {
+					// Add a navigation action only after its Windows surface proves exact resume.
+					current.NextAction += "\n\n" + noticeLabel(
+						"이 창에서 원래 대화를 열 수 없습니다. 기존 대화를 직접 열거나 다른 대화에서 이 Work를 확인하세요.",
+						"Open the original chat directly, or look up this Work in another chat.")
+				}
+				if currentErr != nil {
+					current.Tone = "attention"
+					current.Status += noticeLabel(" · 현재 상태 확인 필요", " · Current state unconfirmed")
+					current.NextAction = noticeFailureText(currentErr)
 				}
 				results <- rendered{n, current, true}
 			}(sequence, id)

@@ -40,7 +40,7 @@ def _scope(selection):
             if (pointer := selection[key]) is not None}
 
 
-def _release_records(home, areas):
+def _release_records(home, areas, *, activations=None):
     """Find completed operations and retain every pointer named by a pending one."""
     completed, protected = {}, set()
     finished_children = {}
@@ -71,6 +71,8 @@ def _release_records(home, areas):
                         intent['operation'] == child_name and intent['target'] == target and
                         intent['selection_sha256'] == digest(canonical_bytes(value['before'])) and
                         done['selection']['selected'] == target, _ERROR)
+                if activations is not None:
+                    activations.append((child, intent, done, value))
                 succeeded = True
             if not succeeded:
                 protected.update({target['slot'], *_scope(value['before'])})
@@ -147,8 +149,8 @@ def _tree(files, root, expected):
     return nodes
 
 
-def _slot_plan(home, target):
-    root = home.slots.root/'slots'/target['slot']
+def _slot_plan(home, target, *, retired=None):
+    root = home.slots.root/'slots'/target['slot'] if retired is None else retired
     manifest, _ = _read(home.files, root/'manifest.json')
     hashes, dirs = _slot_members(manifest, target)
     expected = hashes.keys() | dirs
@@ -156,7 +158,12 @@ def _slot_plan(home, target):
     require(set(nodes) == expected and
             all(nodes[name].get('sha256') == value for name, value in hashes.items()) and
             all(nodes[name]['kind'] == 'directory' for name in dirs), _ERROR)
-    home.slots.verify(target)
+    if retired is None:
+        home.slots.verify(target)
+    else:
+        from .slots import verify_payload
+        verify_payload(root, target["slot"], target["manifest_sha256"], files=home.files,
+                       os_name=home.os_name, architecture=home.architecture)
     return {'manifest': manifest, 'nodes': nodes}
 
 
@@ -170,6 +177,7 @@ def _record(home, area, completed):
             plan['home'] == files.directory_identity(home.root) and
             type(plan['targets']) is list and plan['targets'], _ERROR)
     seen = set()
+    retired = None
     for row in plan['targets']:
         operation = row['operation']
         require(operation in completed and operation not in seen, _ERROR)
@@ -181,6 +189,15 @@ def _record(home, area, completed):
             require(type(download.get('staged')) is str and
                     row['archive']['kind'] == 'file' and row['archive_bytes'] == download['length'] and
                     row['archive']['sha256'] == download['sha256'], _ERROR)
+        if row.get('retired') is not None:
+            from .removal_history import retired_slots
+            if retired is None:
+                retired = retired_slots(home)
+            require(operation in retired and row['slot'] is not None, _ERROR)
+            history, index, node = retired[operation]
+            require(row['retired'] == [history.operation, index] and
+                    node['slot'] == pointer and history.reinstall in completed and
+                    row['slot']['nodes']['.'] == node['snapshot'], _ERROR)
         if row['slot'] is not None:
             hashes, dirs = _slot_members(row['slot']['manifest'], pointer)
             nodes = row['slot']['nodes']
@@ -203,7 +220,12 @@ def _sources(home, plan):
         if row['archive'] is not None:
             yield home.root/'operations'/name/'release.zip', {'.': row['archive']}
         if row['slot'] is not None:
-            yield home.slots.root/'slots'/row['target']['slot'], row['slot']['nodes']
+            if row.get('retired') is not None:
+                operation, index = row['retired']
+                source = home.root/'operations'/operation/'retired'/str(index)
+            else:
+                source = home.slots.root/'slots'/row['target']['slot']
+            yield source, row['slot']['nodes']
 
 
 
@@ -299,6 +321,13 @@ def retirement_evidence(home):
     return archives, slots, receiver_hashes, records
 
 
+def _retired_for_cleanup(home):
+    if home.os_name != "windows":
+        return {}
+    from .removal_history import retired_slots
+    return retired_slots(home)
+
+
 class ReleaseCleanup:
     def __init__(self, home):
         self.home = home
@@ -318,25 +347,46 @@ class ReleaseCleanup:
             completed, busy = _release_records(home, _areas(home))
             yield completed, busy | _scope(selection)
 
-    def _make_plan(self, completed, protected, archives, slots):
+    def _make_plan(self, completed, protected, archives, slots, *, archive_operation=None):
         home, files = self.home, self.files
         targets = []
         plan = dict(version=1, home=files.directory_identity(home.root),
                     selection=home.slots.selection()[1], targets=targets)
+        selected = plan['selection']['selected']
+        retired = _retired_for_cleanup(home) if selected is not None else {}
         for operation, (pointer, record_hash, download) in sorted(completed.items()):
+            unselected = pointer['slot'] not in (protected | slots.keys())
+            held = None
+            if unselected and operation in retired:
+                history, index, node = retired[operation]
+                if history.reinstall in completed and node['slot'] == pointer and (
+                        pointer['manifest_sha256'] == selected['manifest_sha256']):
+                    held = home.root/'operations'/history.operation/'retired'/str(index)
+                    require(present(held) and not present(home.slots.root/'slots'/operation), _ERROR)
+            if archive_operation is not None and operation != archive_operation and held is None:
+                continue
+            if archive_operation is None and unselected and held is None and not present(home.slots.root/'slots'/operation):
+                continue
             archive, slot = None, None
-            if download.get('staged') is not None and operation not in archives:
+            same_archive = held is None or (selected['slot'] in completed and
+                                      download['sha256'] == completed[selected['slot']][2]['sha256'])
+            if same_archive and download.get('staged') is not None and operation not in archives:
                 path = home.root/'operations'/operation/'release.zip'
                 require(type(download['staged']) is str, _ERROR)
                 archive = _fingerprint(files, path)
                 require(archive.get('sha256') == download['sha256'] and
                         path.stat().st_size == download['length'], _ERROR)
-            if pointer['slot'] not in (protected | slots.keys()):
+            if held is not None:
+                slot = _slot_plan(home, pointer, retired=held)
+                require(slot['nodes']['.'] == node['snapshot'], _ERROR)
+            elif archive_operation is None and unselected:
                 slot = _slot_plan(home, pointer)
             if archive or slot:
                 targets.append(dict(operation=operation, target=pointer, release_sha256=record_hash,
                                     archive=archive, archive_bytes=download['length'] if archive else 0,
                                     slot=slot))
+                if held is not None:
+                    targets[-1]['retired'] = [history.operation, index]
                 try:
                     canonical_bytes(plan)
                 except RecordError as error:
@@ -357,7 +407,7 @@ class ReleaseCleanup:
                     archives=[row['operation'] for row in rows if row['archive']],
                     slots=[row['target']['slot'] for row in rows if row['slot']])
 
-    def preview(self, *, completed_operation=None):
+    def preview(self, *, completed_operation=None, archive_only=False):
         with self._locked() as (completed, protected):
             archives, slots, pending, _ = _journals(self.home, completed)
             if pending:
@@ -367,21 +417,53 @@ class ReleaseCleanup:
                 operation = completed.get(completed_operation)
                 if operation is None or operation[0] != self.home.slots.selection()[1]['selected']:
                     return dict(state='release-cleanup-deferred', reason='release-cleanup-update-not-confirmed')
-            plan = self._make_plan(completed, protected, archives, slots)
+            require(not archive_only or completed_operation is not None, _ERROR)
+            archive_operation = completed_operation if archive_only else None
+            plan = self._make_plan(completed, protected, archives, slots, archive_operation=archive_operation)
             if not plan['targets']:
                 return self._result(plan, state='nothing-to-clean', receipt=None)
             raw = canonical_bytes(plan)
             return self._result(plan, state='release-cleanup-preview', receipt=digest(raw))
 
+    def finish_update(self, operation, output):
+        # Keep the replayable installer-cleanup receipt independent.
+        result = output['cleanup'] = self.after_update(operation)
+        if self.home.os_name in ('windows', 'macos') and result['state'] in (
+                'release-cleanup-complete', 'nothing-to-clean'):
+            from .backup_retention import rotate
+            output['backup_retention'] = rotate(self.home, operation)
+
     def after_update(self, operation):
+        result = self._after_activation(operation, archive_only=False)
+        if result['state'] != 'release-cleanup-deferred':
+            return result
+        # An unverified older payload must not retain every subsequent
+        # download. Rebuild the scoped plan under the same completion guards.
+        archive = self._after_activation(operation, archive_only=True)
+        if archive['state'] == 'release-cleanup-resume-required':
+            return archive
+        if archive['state'] == 'release-cleanup-complete':
+            result['archive_cleanup'] = archive
+        return result
+
+    def after_install(self, operation):
+        """Retire just the current installation archive after its durable completion."""
+        return self._after_activation(operation, archive_only=True)
+
+    def _after_activation(self, operation, *, archive_only):
         # Updating and cleaning are independent effects. A cleanup refusal cannot
         # invalidate an already committed update or turn unknown files into candidates.
         receipt = None
         try:
-            review = self.preview(completed_operation=operation)
+            if archive_only:
+                review = self.preview(completed_operation=operation, archive_only=True)
+            else:
+                review = self.preview(completed_operation=operation)
             if review['state'] != 'release-cleanup-preview':
                 return review
             receipt = review['receipt']
+            if archive_only:
+                return self.apply(receipt, archive_operation=operation)
             return self.apply(receipt)
         except (OSError, ValueError, TypeError, KeyError) as error:
             reason = error.code if isinstance(error, RecordError) else 'release-cleanup-access-unavailable'
@@ -391,11 +473,19 @@ class ReleaseCleanup:
                     raw = self.files.read(area/'plan.json', METADATA_LIMIT)
                     if digest(raw) == receipt:
                         return dict(state='release-cleanup-resume-required', receipt=receipt, reason=reason)
+                except FileNotFoundError:
+                    if archive_only and present(area):
+                        try:
+                            self.files.private_directory(area)
+                            if not any(area.iterdir()):
+                                return dict(state="release-cleanup-resume-required", receipt=receipt, reason=reason)
+                        except (OSError, RecordError):
+                            pass
                 except (OSError, RecordError):
                     pass
             return dict(state='release-cleanup-deferred', reason=reason)
 
-    def apply(self, receipt, *, checkpoint=lambda _: None):
+    def apply(self, receipt, *, checkpoint=lambda _: None, archive_operation=None):
         require(type(receipt) is str and re.fullmatch('[a-f0-9]{64}', receipt), _ERROR)
         home, files = self.home, self.files
         area = home.root/'operations'/('release-cleanup-'+receipt)
@@ -404,7 +494,18 @@ class ReleaseCleanup:
             require(not pending or pending == [receipt], 'release-cleanup-resume-required')
             if not present(area/'plan.json'):
                 require(not present(area) or not any(area.iterdir()), _ERROR)
-                plan = self._make_plan(completed, protected, archives, slots)
+                # An interrupted create may leave an empty journal. Try only the
+                # exact current archive plan before rebuilding the ordinary plan.
+                current = self.home.slots.selection()[1]["selected"]
+                if pending and archive_operation is None and current is not None:
+                    scoped = self._make_plan(completed, protected, archives, slots,
+                                             archive_operation=current["slot"])
+                    if scoped["targets"] and digest(canonical_bytes(scoped)) == receipt:
+                        archive_operation = current["slot"]
+                require(archive_operation is None or
+                        (current is not None and current["slot"] == archive_operation),
+                        "release-cleanup-review-changed")
+                plan = self._make_plan(completed, protected, archives, slots, archive_operation=archive_operation)
                 raw = canonical_bytes(plan)
                 require(plan['targets'] and digest(raw) == receipt,
                         'release-cleanup-review-changed')
@@ -418,6 +519,11 @@ class ReleaseCleanup:
                 return self._result(plan, state='release-cleanup-complete', receipt=receipt)
             require(not any(row['slot'] is not None and row['target']['slot'] in protected
                             for row in plan['targets']), _ERROR)
+            if not deleting:
+                selected = self.home.slots.selection()[1]['selected']
+                require(all(row.get('retired') is None or (selected is not None and
+                            row['target']['manifest_sha256'] == selected['manifest_sha256'])
+                            for row in plan['targets']), 'release-cleanup-review-changed')
             work = [(source, nodes, area/f'payload-{i:06d}')
                     for i, (source, nodes) in enumerate(_sources(home, plan))]
             names = {held.name for _, _, held in work}

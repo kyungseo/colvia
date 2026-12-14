@@ -104,6 +104,30 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertEqual(self.runner.checks,0)
         self.original_and_index()
 
+    def test_windows_first_commit_is_separate_from_checkout_failure(self):
+        self.command('symbolic-ref','HEAD','refs/heads/new-baseline')
+        before = self.scope_head()
+        source = self.target.read_bytes()
+        index = (self.root/'.git/index').read_bytes()
+        with self.qualified():
+            preview = self.managed('work','preview',self.work_name,*self.selection)
+            self.assertEqual(('protected-unavailable','scoped-git-first-commit-required'),
+                             (preview['state'],preview['reason']['code']))
+            self.assertNotIn('ordinary_command',preview)
+            self.assertTrue(any(phrase in preview['reason']['message'].lower()
+                                for phrase in ('first commit', '첫 커밋')))
+            from colvia.connect_readiness import readiness_reason
+            for selector, phrase in ((lambda ko,en: ko, '별도로 승인'), (lambda ko,en: en, 'approve it separately')):
+                with patch('colvia.connect_readiness.ui_text', side_effect=selector):
+                    self.assertIn(phrase,readiness_reason('scoped-git-first-commit-required')['message'])
+            broken = self.root/'.git/refs/heads/new-baseline'
+            broken.write_bytes(b'invalid reference\n')
+            failed = self.managed('work','preview',self.work_name,*self.selection)
+            self.assertEqual(('protected-unavailable','git-observation-unavailable'),
+                             (failed['state'],failed['reason']['code']))
+        self.assertEqual((before, source, index),
+                         (self.scope_head(),self.target.read_bytes(),(self.root/'.git/index').read_bytes()))
+
     def test_qualified_but_missing_inputs_does_not_offer_ordinary_as_default(self):
         before = self.scope_head()
         with self.qualified():

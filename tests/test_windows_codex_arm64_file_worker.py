@@ -407,7 +407,7 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                     self.replay(pseudonym, edit_namespace=namespace)
 
     def replay(self, pseudonym, *, blocked_tool=None, late_system_error=False, override_turn=None,
-               edit_namespace='colvia'):
+               edit_namespace='colvia', long_turn=False):
         wire = []
         def send(_handle, payload):
             wire.append(json.loads(payload))
@@ -467,8 +467,26 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
             else:
                 self.assertEqual(wire, [])
             return
-        outcome = _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
-                               edit_calls=calls)
+        def finish():
+            return _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
+                                edit_calls=calls)
+
+        if long_turn:
+            clock = [0]
+            receive = channel.frames.get
+
+            def delayed_frame(timeout):
+                clock[0] += 14_400 if clock[0] == 82 else 41
+                return receive(timeout=timeout)
+
+            with (patch('colvia.platforms.windows_codex_startup_channel.time.monotonic',
+                        side_effect=lambda: clock[0]),
+                  patch.object(channel.frames, 'get', side_effect=delayed_frame)):
+                channel.begin_work_turn()
+                outcome = finish()
+                self.assertGreater(clock[0], 14_400)
+        else:
+            outcome = finish()
         self.assertEqual(outcome, (TURN, (), {}, {TARGET:digest(CHANGED)}))
         self.assertEqual(channel.work_turn_permission, 'unconfirmed')
         self.assertEqual(editor.binding.grant_sha256, work.commitment if pseudonym else None)
@@ -484,6 +502,11 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
         for pseudonym in (False, True):
             with self.subTest(pseudonym=pseudonym):
                 self.replay(pseudonym)
+
+    def test_arm64_plain_and_pseudonym_reach_review_inputs_after_four_hours_quiet(self):
+        for pseudonym in (False, True):
+            with self.subTest(pseudonym=pseudonym):
+                self.replay(pseudonym, long_turn=True)
 
     def test_arm64_file_worker_rejects_unowned_tools_and_other_turn(self):
         for pseudonym in (False, True):

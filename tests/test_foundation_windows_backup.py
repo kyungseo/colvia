@@ -24,6 +24,9 @@ class DestinationDouble:
         return dict(identity=(s.st_dev,s.st_ino),size=s.st_size,write=s.st_mtime_ns,change=s.st_ctime_ns)
     def create(self,name):return self.files.create_stream(self.parent/name)
     def read(self,name,limit):return self.files.read_stream(self.parent/name,limit)
+    def discard_verified(self,name,expected):
+        require(self.stamp(name)==expected and (self.parent/name).lstat().st_nlink==1,'backup-file-changed')
+        (self.parent/name).unlink()
     def publish(self,prepared,name,expected):
         require(self.stamp(prepared)==expected,'backup-file-changed')
         fd=open_directory(self.parent)
@@ -44,6 +47,7 @@ class WindowsBackupTests(unittest.TestCase):
     test_competing_destination=fixture.BackupServiceTests.test_competing_publication_refuses_and_preserves_other_file
     test_cancel_preserves_unpublished=fixture.BackupServiceTests.test_cancel_after_verification_never_publishes
     test_failed_receipt_separate=fixture.BackupServiceTests.test_failed_receipt_reports_successful_file_separately
+    test_replaced_or_linked=fixture.BackupServiceTests.test_replaced_or_linked_temporary_is_never_cleaned
     test_changed_prepared_refuses=fixture.BackupServiceTests.test_changed_file_after_full_readback_refuses_publication
     test_new_history_keeps_pinned_root=fixture.BackupServiceTests.test_advancing_history_does_not_invalidate_pinned_backup_or_hide_newer_data
 
@@ -64,6 +68,60 @@ class WindowsBackupTests(unittest.TestCase):
         self.assertTrue(all(len(p.name)==21 for p in self.scratch.iterdir()))
         receipt=json.loads(self.authority.files.read(self.authority.root/'last-export.json'))
         self.assertEqual(operation,receipt['operation'])
+
+    def test_managed_export_retires_only_its_verified_transient_index(self):
+        self.scratch.chmod(0o700)  # Match the manager's private per-project scratch.
+        existing = self.scratch/'older.db'
+        existing.write_bytes(b'preserve older attempt')
+        result = self.export(retire_audit=True)
+        self.assertTrue(result['published'])
+        self.assertNotIn('audit_cleanup_deferred', result)
+        self.assertEqual([existing], list(self.scratch.iterdir()))
+        self.assertEqual(b'preserve older attempt', existing.read_bytes())
+        snapshot = self.import_snapshot(self.destination.read_bytes())
+        try:self.assertEqual(self.before, snapshot.audit.root)
+        finally:snapshot.close()
+        store = self.authority.store(readonly=True)
+        try:self.assertEqual(self.before, store.root().ref)
+        finally:store.close()
+
+    def test_interrupted_or_replaced_index_is_preserved(self):
+        self.scratch.chmod(0o700)
+        def stop(phase):
+            if phase == 'flushed':
+                raise InterruptedError(phase)
+        with self.assertRaises(InterruptedError):
+            self.export(retire_audit=True, checkpoint=stop)
+        first = set(self.scratch.iterdir())
+        self.assertEqual(1, len(first))
+        lost_identity = b'unverified replacement'
+        def replace(phase):
+            if phase == 'published':
+                changed, = set(self.scratch.iterdir()) - first
+                newer = self.scratch/'unverified'
+                newer.write_bytes(lost_identity)
+                os.replace(newer, changed)
+        result = self.export(retire_audit=True, checkpoint=replace)
+        self.assertTrue(result['published'])
+        self.assertTrue(result['audit_cleanup_deferred'])
+        changed, = set(self.scratch.iterdir()) - first
+        self.assertEqual(lost_identity, changed.read_bytes())
+
+    def test_legacy_audit_must_match_every_verified_export_object(self):
+        import sqlite3
+        from colvia.updates.purge_inventory import _verify_recorded_backup
+
+        result = self.export()
+        audit, = self.scratch.iterdir()
+        proof = _verify_recorded_backup(self.authority.files, self.destination, result, audit)
+        self.assertEqual(proof['kind'], 'file')
+        with sqlite3.connect(audit) as db:
+            db.execute("UPDATE nodes SET size = size + 1 WHERE kind != 'state.root'")
+        db.close()
+        with self.assertRaisesRegex(RecordError, 'purge-backup-audit-changed'):
+            _verify_recorded_backup(self.authority.files, self.destination, result, audit)
+        self.assertTrue(audit.is_file())
+        self.assertTrue(self.destination.is_file())
 
     def test_audit_name_collision_preserves_prior_bytes_without_retry(self):
         retained=self.scratch/('a-'+16*'a'+'.db');retained.write_bytes(b'prior audit')

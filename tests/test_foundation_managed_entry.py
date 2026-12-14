@@ -42,7 +42,7 @@ class ManagedEntryTests(unittest.TestCase):
             yield
 
     @contextlib.contextmanager
-    def windows_proof_fixture(self, *, create_entry=True):
+    def windows_proof_fixture(self, *, create_entry=True, architecture='x64'):
         from copy import copy
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -61,7 +61,8 @@ class ManagedEntryTests(unittest.TestCase):
         files.identity = identity
         slots = copy(self.manager)
         slots.files = files
-        home = SimpleNamespace(root=self.home.root, files=files, slots=slots)
+        home = SimpleNamespace(root=self.home.root, files=files, slots=slots,
+                               os_name='windows', architecture=architecture)
         recheck, closed = Mock(), Mock()
         verified = self.entry.lease.verified
 
@@ -73,21 +74,76 @@ class ManagedEntryTests(unittest.TestCase):
             return verified
 
         with contextlib.ExitStack() as resources, patch(
-                'colvia.managed_entry.current_platform', return_value=('windows', 'x64')), patch(
+                'colvia.managed_entry.current_platform', return_value=('windows', architecture)), patch(
                 'colvia.managed_entry.ManagerHome', return_value=home), patch(
                 'colvia.managed_entry.process_runtime', return_value=self.runtime), patch.object(
                 slots, 'verify', side_effect=inventory) as verify:
             entry = ManagedEntry(home.root, pointer=self.one, _resources=resources) if create_entry else None
             yield entry, verify, recheck, closed
 
+    def test_portal_open_rechecks_and_releases_before_serving(self):
+        def serve(snapshot, name, **options):
+            full.assert_called_once()
+            confirm.assert_called_once_with()
+            closed.assert_called_once_with()
+            self.assertIsNone(entry._inventory)
+            options['notify']("http://127.0.0.1:1234")
+            return 'requested'
+
+        with self.windows_proof_fixture() as (entry, full, confirm, closed), patch(
+                'colvia.knowledge_portal.serve', side_effect=serve) as served, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, main(['--root', str(self.root), '--json', 'knowledge', 'open'], entry=entry))
+            served.assert_called_once()
+
+    def test_portal_open_never_serves_with_unconsumed_or_changed_inventory(self):
+        for stage in ('before-store', 'during-recheck'):
+            with self.subTest(stage=stage), self.windows_proof_fixture() as (entry, full, confirm, closed), patch(
+                    'colvia.knowledge_portal.serve') as served, contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.ExitStack() as stack:
+                    if stage == 'before-store':
+                        stack.enter_context(patch.object(entry, 'git', side_effect=RecordError('test-unavailable')))
+                    else:
+                        confirm.side_effect = RecordError('slot-file-changed')
+                    self.assertNotEqual(0, main(['--root', str(self.root), '--json', 'knowledge', 'open'], entry=entry))
+                served.assert_not_called()
+                self.assertIsNone(entry._inventory)
+                closed.assert_called_once_with()
+                self.assertEqual(int(stage == 'during-recheck'), confirm.call_count)
+
+    def test_chat_checks_each_open_without_holding_startup_inventory(self):
+        from colvia.knowledge_chat import ChatPortal
+        binding = self.locator.project, self.locator.instance, self.locator.workspace
+
+        def chat(entry, argument):
+            self.assertIsNone(entry._inventory)
+            closed.assert_called_once_with()
+            client = ChatPortal(entry, self.root, binding)
+            with patch('colvia.managed_entry._portal_slots', side_effect=lambda slots: slots) as route, patch.object(
+                    client, 'open_verified', return_value={}) as opened:
+                client.open()
+                client.open()
+                self.assertEqual(2, route.call_count)
+                self.assertEqual(2, opened.call_count)
+            return 0
+
+        with self.windows_proof_fixture() as (entry, full, confirm, closed), patch(
+                'colvia.knowledge_chat.main', side_effect=chat) as invoked:
+            self.assertEqual(0, main(['knowledge', 'mcp', ':'.join(binding)], entry=entry))
+            invoked.assert_called_once()
+            self.assertEqual(3, full.call_count)
+            confirm.assert_not_called()
+
     def test_connected_open_consumes_only_one_inventory_proof(self):
         from colvia.updates.lease import open_managed_store
 
         with self.windows_proof_fixture() as (entry, full, confirm, closed):
+            from colvia.managed_entry import authority_for_project
+
             slots = entry.home.slots
+            authority = authority_for_project(entry, P)
             with patch.object(slots.files, 'directory_identity', wraps=slots.files.directory_identity) as identity:
                 for expected in (1, 2):
-                    with contextlib.closing(open_managed_store(self.authority, slots,
+                    with contextlib.closing(open_managed_store(authority, slots,
                             expected_pointer=self.one, _entry=entry, readonly=True)) as store:
                         self.assertIsNotNone(store.root().ref)
                     self.assertEqual(expected, full.call_count)
@@ -95,6 +151,118 @@ class ManagedEntryTests(unittest.TestCase):
                     closed.assert_called_once_with()
             self.assertEqual([entry.home.root, slots.root, slots.root/'slots/one'],
                              [call.args[0] for call in identity.call_args_list])
+
+    def test_protected_and_pseudonym_commands_consume_proof_before_dispatch(self):
+        import json
+
+        statements = ['--receipt', 'fixture', '--statement', 'fixture']
+        routes = (
+            ['scoped-git', 'start', 'fixture'],
+            ['scoped-git', 'submit', 'fixture'],
+            ['scoped-git', 'revise', 'fixture', *statements],
+            ['scoped-git', 'recovery-preview', 'fixture'],
+            ['scoped-git', 'resolve-start', 'fixture'],
+            ['scoped-git', 'resolve-effect', 'fixture', *statements],
+            ['scoped-git', 'request-copy', 'fixture', '--target', 'notes.md'],
+            ['scoped-git', 'restore-review', 'fixture', '--revision', '1', '--submission', '1' * 64],
+        )
+        for architecture in ('arm64', 'x64'):
+            for argv in routes:
+                with self.subTest(architecture=architecture, action=argv[1]), self.windows_proof_fixture(
+                        architecture=architecture) as (entry, full, confirm, closed):
+                    output = io.StringIO()
+
+                    def dispatch(args, store, workspace, authority, **kwargs):
+                        self.assertEqual((P, W), (store.project, workspace.workspace))
+                        self.assertIsNone(entry._inventory)
+                        confirm.assert_called_once_with()
+                        closed.assert_called_once_with()
+                        full.assert_called_once()
+                        return {'status': 'closed'}
+
+                    with patch('colvia.cli.dispatch', side_effect=dispatch) as delegated, contextlib.redirect_stdout(output):
+                        self.assertEqual(0, main(['--root', str(self.root), '--json', *argv], entry=entry),
+                                         output.getvalue())
+                    self.assertEqual('closed', json.loads(output.getvalue())['status'])
+                    delegated.assert_called_once()
+
+    def test_delivery_resolves_workspace_and_transfers_proof_only_to_this_notification(self):
+        with self.windows_proof_fixture() as (entry, full, confirm, closed):
+            def send(actual_entry, project, delivery, *, scope, store):
+                self.assertIs(entry, actual_entry)
+                self.assertEqual((P, 'fixture'), (project, delivery))
+                confirm.assert_called_once_with()
+                self.assertTrue(scope.active)
+                self.assertFalse(store.readonly)
+                self.assertIsNone(entry._inventory)
+                full.assert_called_once()
+                return {'delivery': delivery, 'notification': 'emitted', 'accepted': False}
+
+            with patch('colvia.notice_manager.send', side_effect=send) as sent, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(['--root', str(self.root), '--json', 'delivery', 'notify', 'fixture'], entry=entry))
+                sent.assert_called_once()
+            closed.assert_called_once_with()
+            self.assertFalse(sent.call_args.kwargs['scope'].active)
+
+    def test_interrupted_connected_open_releases_proof_and_next_open_runs_full_verification(self):
+        with self.windows_proof_fixture() as (entry, full, confirm, closed):
+            with patch.object(entry, 'git', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                entry.workspace(self.root, readonly=True)
+            closed.assert_called_once_with()
+            confirm.assert_not_called()
+            self.assertIsNone(entry._inventory)
+            _, store, _ = entry.workspace(self.root, readonly=True)
+            store.close()
+            self.assertEqual(2, full.call_count)
+            confirm.assert_not_called()
+
+    def test_inventory_proof_cannot_be_transferred_to_another_process_or_foreign_store(self):
+        from copy import copy
+        from colvia.updates.lease import open_managed_store
+
+        with self.windows_proof_fixture() as (entry, full, confirm, closed):
+            authority = copy(self.authority)
+            authority.files = entry.home.files
+            # Forked or otherwise unrelated execution must verify for itself.
+            with patch('colvia.managed_entry.os.getpid', return_value=entry._inventory_owner[0] + 1):
+                with contextlib.closing(open_managed_store(authority, entry.home.slots,
+                        expected_pointer=self.one, _entry=entry, readonly=True)):
+                    pass
+            confirm.assert_not_called()
+            closed.assert_not_called()
+            self.assertEqual(2, full.call_count)
+            # The same project identifier alone cannot lend the proof to
+            # a store object from a different file/ownership context.
+            with contextlib.closing(open_managed_store(self.authority, entry.home.slots,
+                    expected_pointer=self.one, _entry=entry, readonly=True)):
+                pass
+            self.assertEqual(3, full.call_count)
+            confirm.assert_not_called()
+            closed.assert_called_once_with()
+
+    def test_inventory_proof_does_not_cross_threads_or_project_directories(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from copy import copy
+        from colvia.managed_entry import authority_for_project
+
+        with self.windows_proof_fixture() as (entry, full, confirm, closed):
+            authority = authority_for_project(entry, P)
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                self.assertIsNone(worker.submit(
+                    entry._take_verified_lease, authority, entry.home.slots, self.one).result(timeout=10))
+            full.assert_called_once()
+            confirm.assert_not_called()
+            closed.assert_not_called()
+            foreign = copy(authority)
+            foreign.root = self.base / 'unrelated-authority'
+            self.assertIsNone(entry._take_verified_lease(foreign, entry.home.slots, self.one))
+            full.assert_called_once()
+            confirm.assert_not_called()
+            closed.assert_called_once_with()
+            with contextlib.closing(authority.store(readonly=True)):
+                pass
+            self.assertEqual(2, full.call_count)
+            confirm.assert_not_called()
 
     def test_manager_forwarding_releases_inventory_before_lifecycle_dispatch(self):
         with self.windows_proof_fixture() as (entry, full, confirm, closed):
@@ -126,7 +294,9 @@ class ManagedEntryTests(unittest.TestCase):
             with self.subTest(route=route), self.windows_proof_fixture(create_entry=False) as (_, full, confirm, closed):
                 def open_store(entry):
                     self.assertEqual(carries_proof, entry._inventory is not None)
-                    return open_managed_store(self.authority, entry.home.slots,
+                    from colvia.managed_entry import authority_for_project
+
+                    return open_managed_store(authority_for_project(entry, P), entry.home.slots,
                                               expected_pointer=entry.pointer, _entry=entry, readonly=True)
 
                 def workspace(entry, root, *, readonly):
@@ -174,9 +344,12 @@ class ManagedEntryTests(unittest.TestCase):
 
         with self.windows_proof_fixture() as (entry, full, confirm, closed):
             slots = entry.home.slots
+            from colvia.managed_entry import authority_for_project
+
+            authority = authority_for_project(entry, P)
             with patch.object(slots.files, 'identity', return_value=('different-file',)), self.assertRaisesRegex(
                     RecordError, 'slot-file-changed'):
-                open_managed_store(self.authority, slots, expected_pointer=self.one, _entry=entry)
+                open_managed_store(authority, slots, expected_pointer=self.one, _entry=entry)
             full.assert_called_once()
             confirm.assert_not_called()
             closed.assert_called_once_with()
@@ -186,9 +359,12 @@ class ManagedEntryTests(unittest.TestCase):
 
         with self.windows_proof_fixture() as (entry, full, confirm, closed):
             slots = entry.home.slots
+            from colvia.managed_entry import authority_for_project
+
+            authority = authority_for_project(entry, P)
             with patch.object(slots, 'selection', return_value=(b'changed', {'selected': self.two})) as select:
                 with self.assertRaisesRegex(RecordError, 'runtime-entry-selection-changed'):
-                    open_managed_store(self.authority, slots, expected_pointer=self.one, _entry=entry)
+                    open_managed_store(authority, slots, expected_pointer=self.one, _entry=entry)
                 self.assertEqual(2, select.call_count)
             full.assert_called_once()
             confirm.assert_not_called()

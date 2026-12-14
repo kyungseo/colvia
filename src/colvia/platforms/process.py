@@ -11,7 +11,8 @@ class ProcessResult:
     stderr:bytes
 
 
-def run(argv,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024):
+def run(argv,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,git_progress=False):
+    require(type(git_progress) is bool and (not git_progress or sys.platform=='darwin'),'invalid-process-budget')
     if sys.platform=='win32':
         from .windows_process import run as native
         return native(argv,cwd=cwd,env=env,input_bytes=input_bytes,seconds=seconds,output_limit=output_limit)
@@ -22,6 +23,15 @@ def run(argv,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024):
     child=subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE,start_new_session=True)
     selector=selectors.DefaultSelector();out=bytearray();err=bytearray();offset=0
+    progress=None
+    if git_progress:
+        from .darwin_git_progress import LocalGitProgress
+        progress=LocalGitProgress(seconds)
+
+    def remaining():
+        if progress is not None:
+            return progress.remaining(child.pid,len(out)+len(err))
+        return deadline-time.monotonic()
     try:
         for stream,label in ((child.stdout,'stdout'),(child.stderr,'stderr')):
             os.set_blocking(stream.fileno(),False);selector.register(stream,selectors.EVENT_READ,label)
@@ -29,9 +39,9 @@ def run(argv,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024):
             os.set_blocking(child.stdin.fileno(),False);selector.register(child.stdin,selectors.EVENT_WRITE,'stdin')
         else:child.stdin.close()
         while selector.get_map():
-            remaining=deadline-time.monotonic()
-            require(remaining>0,'process-timeout')
-            for key,mask in selector.select(remaining):
+            budget=remaining()
+            require(budget>0,'process-timeout')
+            for key,mask in selector.select(min(1,budget) if progress is not None else budget):
                 if key.data=='stdin':
                     try:offset+=os.write(key.fd,input_bytes[offset:offset+65536])
                     except BrokenPipeError:offset=len(input_bytes)
@@ -42,8 +52,14 @@ def run(argv,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024):
                     else:
                         require(len(out)+len(err)+len(raw)<=output_limit,'process-output-limit')
                         (out if key.data=='stdout' else err).extend(raw)
-        try:code=child.wait(timeout=max(0,deadline-time.monotonic()))
-        except subprocess.TimeoutExpired:raise RecordError('process-timeout') from None
+        while True:
+            budget=max(0,remaining())
+            try:
+                code=child.wait(timeout=min(1,budget) if progress is not None else budget)
+                break
+            except subprocess.TimeoutExpired:
+                if progress is None or remaining()<=0:
+                    raise RecordError('process-timeout') from None
         return ProcessResult(code,bytes(out),bytes(err))
     finally:
         selector.close()

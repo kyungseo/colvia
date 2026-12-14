@@ -2,15 +2,21 @@
 
 [User guide](README.md) · [한국어](../ko/install.md) · English
 
+Installation, updates and protected tool setup need a direct HTTPS connection to their official download endpoints. For a network that requires a proxy, ask the network administrator for an approved direct connection before starting these operations. On a managed PC, ask your IT administrator if your organization’s execution policy blocks the official installer or update. Leave the policy and security settings in place.
+
 Install Colvia once for the operating-system account that will use it. Connect each project folder you want to use with that installation.
 
 [Install](#install) · [Check the installed version](#check-installed-version) · [Connect a project folder](#connect) · [If access is blocked](#access)
 
 ## Before you begin
 
-- Install Codex or Claude Code and sign in.
+We recommend at least 1 GB of free disk space before you install or update Colvia. Downloading and unpacking the installer files requires temporary space. Backing up Work records or installing additional tools may require more space.
+
+- Open the Codex or Claude Code installation you already use. If you do not have either, install one. Sign in when your tool asks you to.
 - Check that your operating system and agent are among the [supported environments](reference.md#environments).
 - You may need to approve OS execution or notifications and sign in to your Codex or Claude subscription yourself. The installer prepares the Python runtime Colvia uses.
+
+- On Mac, open Terminal in the account that will use Colvia. It installs into that account’s `~/Library/Application Support/Colvia`. Run the command without `sudo`. Each account keeps its own Colvia records and Codex or Claude login.
 
 <a id="install" name="install"></a>
 
@@ -67,9 +73,19 @@ Start a new task in an empty folder, or connect a folder that already contains y
 - A folder without Git: you can connect it as a regular folder. If the first connection offers a Git choice, answer “Use a regular folder” or “Start using Git here.” See [the conditions and changes for starting Git](#first-git). A subfolder inside a Git repository counts as part of that repository and can’t be connected on its own, so use a folder outside any Git repository.
 - An existing Git repository: you can use Git already registered with Colvia for the same account. If you have not registered the Git executable Colvia will use, your agent will ask you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview. Git registration applies to the account’s Colvia installation; the project connection applies to the selected folder.
 
+On Windows, connect from a fixed local NTFS drive. If a sync placeholder, shortcut or redirected location blocks the preview, keep the original files. For a folder you have never connected, use an unsynced local NTFS folder and ask for another preview. For a folder already connected, check the existing connection before moving it. See [continue after moving a project](records.md#move).
+
 In the connection preview your agent shows in the chat, check the folder, the launcher and guidance Colvia will add, and where it will store records. Then approve the connection. Colvia uses your existing project rules and appends its guidance to the agent instructions where applicable.
 
-Once connected, [start with what you want to do](work.md#start). For a first protected Work, use the plan preview to see whether your combination can prepare its dedicated tools and whether it needs a separate sign-in. See [protected Work preparation](work.md#protected-tool-preparation).
+Once connected, [start with what you want to do](work.md#start). On macOS, describe the change you want in your usual chat. Colvia uses ordinary Work, so you can review the result and accept it in the same project. On supported Windows setups, for a first protected Work, use the plan preview to see whether your combination can prepare its dedicated tools and whether it needs a separate sign-in. See [protected Work preparation](work.md#protected-tool-preparation).
+
+### Change the Colvia display language
+
+Colvia starts in Korean if your system display language is Korean. Otherwise, it starts in English. You can get started without choosing a language.
+
+If you prefer Korean, just say “Switch Colvia to Korean” at any time. To switch back, say “Switch Colvia to English.” To follow your device settings again, say “Use my system language for Colvia.”
+
+Ask in any connected project. Your choice applies to all your Colvia projects under the same user account on this device. Your conversation language and document contents stay the same.
 
 ### What a connection changes
 
@@ -80,15 +96,17 @@ Once connected, [start with what you want to do](work.md#start). For a first pro
 
 Colvia keeps Work records for each project in a local SQLite database in the operating system’s user-data directory. The project folder contains connection information and entry guidance. Apps and CLIs use the same dedicated launcher. The exact paths are listed under [files and folders](reference.md#locations).
 
-In a connected project, use `./colvia guide` on macOS or the project’s `colvia.cmd` on Windows (`.\colvia.cmd guide` in PowerShell). The agent then runs `ordinary list` through the same launcher to see the current Work.
+In a connected project, use `./colvia guide` on macOS or the project’s `colvia.cmd` on Windows (`.\colvia.cmd guide` in PowerShell). The agent uses the project overview from the same launcher to find both ordinary and protected Work. It checks accepted results when you ask for a version you already accepted.
 
 <a id="first-git"></a>
 
 ### Start Git during the first connection
 
+On supported Windows setups, connecting a folder to start new file work begins with a proposal to connect with Git and use protected Work. You can connect the folder on its own or defer Git.
+
 If the folder has never been connected and does not use Git, you can start Git during connection when the folder is on the same volume as Colvia’s local records and the two directories do not overlap. This works with an empty folder or one that already holds files.
 
-If you choose Git, check the folder path and the new local repository’s initial branch (`main`) in the connection preview. If Colvia also needs to register Git for your account, the same preview identifies the executable. Also check the launcher and guidance to be added and where records will be stored. Any Git repository already created and any registration already applied remain if you cancel the connection. Approve if those details are right, or cancel at the preview. Your files stay unstaged, and you can decide on a first commit or a remote later.
+If you choose Git, check the folder path and the new local repository’s initial branch (`main`) in the connection preview. If Colvia also needs to register Git for your account, the same preview identifies the executable. Also check the launcher and guidance to be added and where records will be stored. Any Git repository already created and any registration already applied remain if you cancel the connection. Approve if those details are right, or cancel at the preview. Your files stay unstaged. If protected Work needs a first commit, review the files it will include and decide on that commit separately. Connecting a remote is another decision.
 
 For a regular folder you already connected, follow the guide to [start using Git and keep the existing Work](git.md#adopt-git).
 

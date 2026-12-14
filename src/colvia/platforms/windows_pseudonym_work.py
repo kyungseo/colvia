@@ -19,14 +19,12 @@ EMPTY_EDIT_SHA256 = sha256(b'').hexdigest()
 EDIT_SIZE_ERROR = 'scoped-git-pseudonym-edit-too-large'
 RESULT_SIZE_ERROR = 'scoped-git-pseudonym-result-too-large'
 _IDENTIFIERS = ('project_id', 'document_id', 'copy_id', 'result_id')
-SOURCE_LIMIT = 8 * 1024 * 1024
+from ..pseudonym_limits import COPY_LIMIT, NAMES_LIMIT, PSEUDONYM_RESULT_LIMIT, SOURCE_LIMIT
 SOURCE_TYPES = frozenset(('.pptx','.docx','.xlsx','.md','.txt','.csv','.pdf'))
 _TOKEN = re.compile(r'[a-z0-9][a-z0-9-]{0,63}', re.ASCII)
 _LOCAL_TEXT_LIMIT = 8192
 # Leave room for tool metadata and threefold JSON escaping in a 64 KiB input frame.
 PSEUDONYM_EDIT_LIMIT = 20 * 1024
-PSEUDONYM_RESULT_LIMIT = 128 * 1024
-COPY_LIMIT = 128 * 1024
 _COPY_PART_LIMIT = 3584
 # A UTF-8 boundary can move the cut back by up to three bytes.
 _COPY_PART_MIN_FILL = _COPY_PART_LIMIT - 3
@@ -47,10 +45,21 @@ def inspect_grant(service, commitment, work, target):
     root = Path(service.authority.root) / 'pseudonym-work' / commitment
     raw = service.authority.files.read(root / 'grant.json', _LOCAL_TEXT_LIMIT)
     require(_sha(raw) == commitment, ERROR)
+    grant = validate_grant_record(raw)
+    require(grant['work'] == work and grant['target'] == target and
+            grant['registration_sha256'] == current.sha256, ERROR)
+    return root, grant
+
+
+def validate_grant_record(raw):
+    # Structural validation only. Execution must also verify the current binding.
     grant = decode_canonical(raw)
     required = set(_IDENTIFIERS) | {'work','target','registration_sha256','source_sha256','names_sha256'}
     require(type(grant) is dict and required <= grant.keys() <=
-            required | {'source_type','source_locator_sha256','manual_review','preview_sha256'}, ERROR)
+            required | {'source_type','source_locator_sha256','manual_review','preview_sha256','csv_headings'}, ERROR)
+    if 'csv_headings' in grant:
+        require(grant['csv_headings'] is True and grant.get('source_type') == '.csv'
+                and 'preview_sha256' in grant,ERROR)
     if 'manual_review' in grant:
         require(grant['manual_review'] is True, ERROR)
     if 'source_type' in grant:
@@ -60,12 +69,11 @@ def inspect_grant(service, commitment, work, target):
     if 'preview_sha256' in grant:
         digest(grant['preview_sha256'])
         require(grant.get('manual_review') is True,ERROR)
-    require(grant['work'] == work and grant['target'] == target and
-            grant['registration_sha256'] == current.sha256 and
-            all(type(grant[key]) is str and _TOKEN.fullmatch(grant[key]) is not None for key in _IDENTIFIERS), ERROR)
+    require(all(type(grant[key]) is str and _TOKEN.fullmatch(grant[key]) is not None for key in _IDENTIFIERS), ERROR)
+    digest(grant['registration_sha256'])
     digest(grant['source_sha256'])
     digest(grant['names_sha256'])
-    return root, grant
+    return grant
 
 
 _MILESTONES = ('mask-not-needed','mask-waiting','mask-confirmed','mask-closed','copy-delivered','restored')
@@ -98,12 +106,12 @@ def owner_inputs(service, plan):
     root, grant = inspect_grant(service,plan.payload['pseudonym_grant'],plan.payload['work'],target)
     files = service.authority.files
     source = files.read(root / 'source.pptx', SOURCE_LIMIT)
-    names = files.read(root / 'names.json', _LOCAL_TEXT_LIMIT)
+    names = files.read(root / 'names.json', NAMES_LIMIT)
     require(_sha(source) == grant['source_sha256'] and _sha(names) == grant['names_sha256'], ERROR)
+    from ..pseudonym_intake import _mapping
+
     mapping = decode_canonical(names)
-    require(type(mapping) is dict and len(mapping) <= 64 and
-            all(type(label) is str and 0 < len(label) <= 128 and
-                type(value) is str and 0 < len(value) <= 128 for label,value in mapping.items()), ERROR)
+    require(_mapping(mapping) == names, ERROR)
     return root, grant, source, mapping
 
 
@@ -121,6 +129,8 @@ def open_pseudonym_work(service, plan, checkpoint, read_edit, provider):
     else:
         source_type = grant.get('source_type')
         extra = {} if source_type is None else {'source_type':source_type}
+        if grant.get('csv_headings'):
+            extra['csv_headings'] = True
         driver_context = provider(source,mapping,checkpoint,**extra)
     checkpoint()
     original = read_edit()
@@ -149,7 +159,7 @@ def _wire_safe(response):
             and len(json.dumps(inner, ensure_ascii=False).encode('utf-8')) + _COPY_FRAME_HEADROOM <= 16384)
 
 
-def _copy_parts(candidate):
+def _copy_parts(candidate, reply=None):
     require(0 < len(candidate.encode('utf-8')) <= COPY_LIMIT, ERROR)
     # Prefer original locations, falling back to packed UTF-8 for a dense copy.
     slides = []
@@ -161,6 +171,20 @@ def _copy_parts(candidate):
     if len(parts) > COPY_PART_MAXIMUM:
         parts = _pack_copy([[candidate]])
     require(1 <= len(parts) <= COPY_PART_MAXIMUM, ERROR)
+    if reply is not None:
+        # Combine adjacent, validated-size chunks where the actual JSON
+        # encoding fits, so larger copies need fewer round trips. Keep the
+        # conservative split for high-escape text and the same wire ceiling.
+        compact = []
+        for section in parts:
+            merged = compact[-1] + section if compact else section
+            if compact and len(merged.encode('utf-8')) <= _LOCAL_TEXT_LIMIT and _wire_safe({
+                **reply, 'markdown':merged, 'part':COPY_PART_MAXIMUM, 'parts':COPY_PART_MAXIMUM
+            }):
+                compact[-1] = merged
+            else:
+                compact.append(section)
+        parts = compact
     return tuple(parts)
 
 
@@ -241,7 +265,7 @@ class PseudonymWork:
             require(self.driver.safe_for_agent(candidate) is True, ERROR)
             response = inline
         else:
-            self.parts = _copy_parts(candidate)
+            self.parts = _copy_parts(candidate,response)
             count = len(self.parts)
             for part, section in enumerate(self.parts, 1):
                 require(self.driver.safe_for_agent(section) is True, ERROR)

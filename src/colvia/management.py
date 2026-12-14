@@ -11,11 +11,12 @@ from .storage.authority import Authority
 from .storage.sqlite import _token
 from .storage.files import platform_files
 from .updates.slots import RuntimeSlots
+from .updates.space import windows_write_space
 from .updates.lease import open_managed_store
 from .effects import PENDING
 from .records import application_registry
-from .graph import AuditBudget
-from .backup_service import export_backup
+from .graph import BACKUP_GRAPH
+from .backup_service import export_backup, verify_published_backup
 
 class ManagerHome:
     def __init__(self,root,*,os_name,architecture,files=None):
@@ -58,7 +59,30 @@ class ManagerHome:
                 states.append(dict(project=project,pointer=authority.pointer_value(),root=store.root().ref.as_dict()))
             finally:store.close()
         return readers,writers,states
-    def update(self,*,operation,target,expected_selection,recovery=False,replacement=False,checkpoint=lambda _:None,activation_guard=lambda:None,expected_states=None,entry_activation=None):
+    def _has_exact_backups(self, area, intent, states):
+        # The earlier activation and its independent export remain the same
+        # recovery point. Missing provenance falls back to a fresh export.
+        files = self.files
+        try:
+            require(area.parent == self.root/'operations', 'manager-backup-operation-changed')
+            files.private_directory(area)
+            require(not files.exists(area/'completed.json') and
+                    decode_canonical(files.read(area/'intent.json')) == dict(intent, operation=area.name),
+                    'manager-backup-operation-changed')
+            prepared = decode_canonical(files.read(area/'prepared.json',4*1024*1024))
+            require(prepared['version'] == 1 and prepared['states'] == states
+                    and len(prepared['backups']) == len(states), 'manager-backup-state-changed')
+            for state, backup in zip(states, prepared['backups'], strict=True):
+                project = state['project']
+                path = self.root/'backups'/area.name/(project+'.colvia-export')
+                require(backup['published'] is True and backup['root'] == state['root'] and
+                        backup['destination'] == str(path), 'manager-backup-unconfirmed')
+                verify_published_backup(files, path, backup, project=project)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        return True
+
+    def update(self,*,operation,target,expected_selection,recovery=False,replacement=False,checkpoint=lambda _:None,activation_guard=lambda:None,expected_states=None,entry_activation=None,prepared_attempt=None):
         _token(operation)
         with self.files.exclusion(self.root/'management.lock'):
             if self.files.exists(self.root/'native-update.json'):
@@ -67,31 +91,52 @@ class ManagerHome:
             if self.files.exists(self.root/'notice-app.pending'):
                 pending=decode_canonical(self.files.read(self.root/'notice-app.pending'))
                 require(pending['target']==target and entry_activation is not None,'notice-app-update-pending')
-            area=self.root/'operations'/operation;self.files.create_directory(area)
-            self.files.create(area/'intent.json',canonical_bytes(dict(version=1,operation=operation,target=target,
-                selection_sha256=hashlib.sha256(expected_selection).hexdigest(),recovery=recovery,replacement=replacement)))
+            area = self.root/'operations'/operation
+            intent = dict(version=1, operation=operation, target=target,
+                          selection_sha256=hashlib.sha256(expected_selection).hexdigest(),
+                          recovery=recovery, replacement=replacement)
+
+            def start():
+                self.files.create_directory(area)
+                self.files.create(area/'intent.json', canonical_bytes(intent))
+
+            if prepared_attempt is None:
+                start()
+
             def preflight(candidate):
+                nonlocal area
                 # RuntimeSlots holds the exclusive lease. No managed-store
                 # transaction can publish between these reads and activation.
                 read,write,states=self.requirements()
                 require(expected_states is None or states==expected_states,'manager-review-state-changed')
                 require(read<=candidate.read_capabilities and write<=candidate.write_capabilities,'runtime-capability-unavailable')
-                destination=self.root/'backups'/operation;self.files.create_directory(destination)
-                backups=[]
-                for row in states:
-                    authority=self.authority(row['project']);scratch=area/row['project'];self.files.create_directory(scratch)
-                    result=export_backup(authority,destination=destination/(row['project']+'.colvia-export'),scratch=scratch,
-                        operation=operation+'-'+row['project'],graph_budget=AuditBudget(2_000_000,8_000_000,64*1024**3),registry=application_registry())
-                    require(result['published'] and result['root']==row['root'],'manager-backup-unconfirmed');backups.append(result)
-                require(self.requirements()==(read,write,states),'manager-project-state-changed')
-                self.files.create(area/'prepared.json',canonical_bytes(dict(version=1,states=states,backups=backups)))
+                unchanged = prepared_attempt is not None and self._has_exact_backups(prepared_attempt, intent, states)
+                if unchanged:
+                    require(self.requirements()==(read,write,states),'manager-project-state-changed')
+                    area = prepared_attempt
+                else:
+                    with windows_write_space(self, self.root/'backups', 'project-backup'):
+                        if prepared_attempt is not None:
+                            start()
+                        destination=self.root/'backups'/operation;self.files.create_directory(destination)
+                        backups=[]
+                        for row in states:
+                            authority=self.authority(row['project']);scratch=area/row['project'];self.files.create_directory(scratch)
+                            result=export_backup(authority,destination=destination/(row['project']+'.colvia-export'),scratch=scratch,
+                                operation=operation+'-'+row['project'],graph_budget=BACKUP_GRAPH,
+                                registry=application_registry(),retire_audit=self.os_name in ('windows','macos'))
+                            require(result['published'] and result['root']==row['root'],'manager-backup-unconfirmed');backups.append(result)
+                        require(self.requirements()==(read,write,states),'manager-project-state-changed')
+                        self.files.create(area/'prepared.json',canonical_bytes(dict(version=1,states=states,backups=backups)))
                 checkpoint('backed-up');activation_guard()
                 if entry_activation is not None:entry_activation()
                 activation_guard();return read,write
-            result=self.slots.activate(target,expected_selection=expected_selection,read_requirements=(),write_requirements=(),
-                                       recovery=recovery,replacement=replacement,before_activate=preflight)
+            with windows_write_space(self, self.slots.root, 'runtime-activation'):
+                result=self.slots.activate(target,expected_selection=expected_selection,read_requirements=(),write_requirements=(),
+                                           recovery=recovery,replacement=replacement,before_activate=preflight)
             checkpoint('activated')
-            self.files.create(area/'completed.json',canonical_bytes(dict(version=1,selection=result)))
+            with windows_write_space(self, area, 'activation-record'):
+                self.files.create(area/'completed.json',canonical_bytes(dict(version=1,selection=result)))
             return dict(state='updated',records_preserved=True,settings_preserved=True,recovery_available=result['recovery'] is not None)
     def inspect_update(self,operation):
         """Inspect an interrupted update without retrying or restoring old data."""

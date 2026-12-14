@@ -16,6 +16,7 @@ from typing import Callable, Iterable, Mapping
 
 from .codec import (Envelope, ObjectRef, decode_envelope, require,
                     validate_schema, verify_object)
+from .storage.sqlite_path import require_macos_sqlite_path
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,11 @@ class AuditBudget:
                     (self.objects, self.edges, self.total_bytes)), 'invalid-audit-budget')
 
 
+# User exports, automatic backups and restore must agree. The archive also
+# includes framing and a manifest, so check its actual length before publish.
+BACKUP_GRAPH = AuditBudget(2_000_000, 8_000_000, 64 * 1024**3)
+
+
 class _AuditLoader:
     """Fresh audit-only map summaries; no persistent authority or byte cache."""
     def __init__(self, db, load, cancelled):
@@ -186,6 +192,7 @@ class GraphAudit:
             # before creating either file; do not disable journaling to fit.
             require(len(str(path).encode('utf-16-le')) // 2 + len('-journal') <= 259,
                     'audit-path-too-long')
+        require_macos_sqlite_path(path,code='audit-path-too-long')
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         self.path, self.budget = path, budget

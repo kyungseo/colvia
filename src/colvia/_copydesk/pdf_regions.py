@@ -5,10 +5,19 @@ import re
 
 from colvia._copydesk.engine.copy_names import PreviewError
 
-MAX_PDF_PAGES = 200
+from colvia.pseudonym_limits import MAX_PDF_PAGES
+
+_MAX_TEXT_BYTES = 1024**2
+_MAX_REGIONS = 32768
 
 
 class PdfPageLimit(PreviewError):
+    def __init__(self, ko, en, pages):
+        super().__init__(ko, en)
+        self.pages = pages
+
+
+class PdfContentLimit(PreviewError):
     pass
 
 
@@ -143,6 +152,7 @@ def read_regions(raw, cancelled=None, progress=None):
     from .pdf_scan_text import extraction_page
 
     regions, pages = [], []
+    text_bytes = 0
     try:
         document = pdfplumber.open(BytesIO(raw))
     except pdfplumber.pdf.PdfminerException as exc:
@@ -153,6 +163,9 @@ def read_regions(raw, cancelled=None, progress=None):
     with document as doc:
         page_tree = resolve1(doc.doc.catalog.get('Pages'))
         declared = resolve1(page_tree.get('Count')) if isinstance(page_tree, dict) else None
+        if type(declared) is int and declared > MAX_PDF_PAGES:
+            raise PdfPageLimit(f'이 PDF는 {declared}쪽입니다. 현재 한 파일에 {MAX_PDF_PAGES}쪽까지 검토할 수 있습니다.',
+                               f'This PDF declares {declared} pages. The review limit is {MAX_PDF_PAGES}.', declared)
         try:
             page_count = len(doc.pages)
         except Exception:
@@ -162,9 +175,6 @@ def read_regions(raw, cancelled=None, progress=None):
                                'The original page count and order could not be verified. Export the PDF again or open the Word original.')
         if page_count == 0:
             raise PreviewError('페이지가 없는 PDF입니다.', 'This PDF has no pages.')
-        if page_count > MAX_PDF_PAGES:
-            raise PdfPageLimit(f'이 PDF는 {page_count}쪽입니다. 현재 한 파일에 {MAX_PDF_PAGES}쪽까지 검토할 수 있습니다.',
-                               f'This PDF has {page_count} pages. Copydesk can review up to {MAX_PDF_PAGES} pages per file.')
         if progress is not None:
             progress(0, page_count)
         for number, source in enumerate(doc.pages, 1):
@@ -181,12 +191,19 @@ def read_regions(raw, cancelled=None, progress=None):
                                    f'The dimensions of page {number} are outside the supported range.')
             try:
                 page = extraction_page(source)
-                regions.extend(page_regions(page, number))
+                group = page_regions(page, number)
             except PreviewError:
                 raise
             except Exception:
                 raise PreviewError(f'{number}쪽에서 본문과 표를 읽지 못했습니다.',
                                    f'The text and tables could not be read on page {number}.') from None
+            text_bytes += sum(len(region.text.encode('utf-8'))
+                              + sum(len(cell.encode('utf-8')) for row in region.rows for cell in row)
+                              for region in group)
+            if text_bytes > _MAX_TEXT_BYTES or len(regions) + len(group) > _MAX_REGIONS:
+                raise PdfContentLimit('PDF 텍스트 또는 구성 요소가 검토 한도를 넘었습니다.',
+                                      'PDF text or layout elements exceed the extraction limit.')
+            regions.extend(group)
             pages.append((source.width, source.height))
             source.close()
             if progress is not None:

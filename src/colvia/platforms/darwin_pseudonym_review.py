@@ -7,11 +7,10 @@ import subprocess
 from time import monotonic, sleep
 
 from ..codec import require
+from ..darwin_ui_brand import icon_prelude
+from ..ui_language import ui_text
 
 ERROR = 'scoped-git-pseudonym-copy-unproven'
-
-_CONTINUE = '계속'
-
 
 def window_owners():
     """Return PIDs that own an on-screen window. Window titles are not read."""
@@ -50,16 +49,25 @@ class MacReview:
         self.title, self.guard, self.owners, self.spawn = title, guard, owners, spawn
         self.process = None
         self.answer = None
+        self._continue_label = None
         self.closed_by_colvia = False
 
     def open(self, passages):
         require(self.process is None and 0 < len(passages) <= 12, ERROR)
-        text = '아래 항목을 가리고 계속할까요?\n\n' + '\n\n'.join(passages)
+        cancel = ui_text('취소', 'Cancel')
+        self._continue_label = ui_text('계속', 'Continue')
+        text = ui_text('아래 항목을 가리고 계속할까요?\n\n',
+                       'Mask these items and continue?\n\n') + '\n\n'.join(passages)
         require(len(text) <= 4096, ERROR)
-        script = ('var app=Application.currentApplication(); app.includeStandardAdditions=true;'
-                  'JSON.stringify(app.displayDialog(' + json.dumps(text,ensure_ascii=True) +
-                  ',{withTitle:' + json.dumps(self.title,ensure_ascii=True) +
-                  ',buttons:["취소","계속"],defaultButton:"취소",cancelButton:"취소",withIcon:"caution"}).buttonReturned)')
+        script = (icon_prelude() + 'var application = $.NSApplication.sharedApplication;'
+                  'application.setActivationPolicy(1); var alert = $.NSAlert.alloc.init;'
+                  'alert.icon = colviaAlertIcon(); alert.messageText = ' + json.dumps(self.title) +
+                  '; alert.informativeText = ' + json.dumps(text) +
+                  '; alert.addButtonWithTitle(' + json.dumps(cancel) + ');'
+                  'alert.addButtonWithTitle(' + json.dumps(self._continue_label) + ');'
+                  'alert.buttons.objectAtIndex(0).keyEquivalent = "\\u001b";'
+                  'application.activateIgnoringOtherApps(true);'
+                  'JSON.stringify(Number(alert.runModal) === 1001 ? ' + json.dumps(self._continue_label) + ' : "")')
         self.process = self.spawn(
             ['/usr/bin/osascript', '-l', 'JavaScript', '-'], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
@@ -77,7 +85,7 @@ class MacReview:
             return False
         if self.answer is None:
             self.answer = self.process.stdout.read(64).decode('utf-8', 'replace').strip().strip('"')
-        return self.process.returncode == 0 and self.answer == _CONTINUE
+        return self.process.returncode == 0 and self.answer == self._continue_label
 
     def state(self):
         if self.process is None:
@@ -102,4 +110,4 @@ class MacReview:
 
     @classmethod
     def create(cls, guard):
-        return cls('Colvia 가림 확인 ' + token_hex(12), guard)
+        return cls(ui_text('Colvia 가림 확인 ', 'Colvia · Review masks ') + token_hex(12), guard)

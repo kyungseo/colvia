@@ -6,6 +6,7 @@ import hashlib
 import secrets
 import uuid
 
+from .ui_language import ui_text
 from .adapters.git import discover, read_file
 from .binding import Locator, Membership, ProjectBinding, WorkspaceRegistration
 from .codec import ObjectRef, RecordError, canonical_bytes, decode_canonical, decode_envelope, require
@@ -141,9 +142,11 @@ class GitTransition(ProjectSetup):
         with self.runtime_lease.hold() if self.runtime_lease else nullcontext():
             with closing(authority.store(readonly=True)) as store:
                 plan = self._candidate(authority, store, Path(root))
-        action = '현재 Git 저장소를 사용합니다.' if plan['repository'] else '빈 Git 저장소(main)를 만듭니다.'
-        return dict(state='review', plan=plan, receipt=_digest(plan), question=action+
-                    ' 기존 작업 기록과 스테이징을 보존하고 이 폴더의 연결을 Git으로 전환할까요?')
+        action = (ui_text('현재 Git 저장소를 사용합니다.', 'Colvia will use the current Git repository.')
+                  if plan['repository'] else ui_text('빈 Git 저장소(main)를 만듭니다.', 'Colvia will create an empty Git repository on main.'))
+        question = ui_text('기존 작업 기록과 스테이징을 보존하고 이 폴더의 연결을 Git으로 전환할까요?',
+                           'Switch this folder to a Git connection and keep the existing Work records and staged changes?')
+        return dict(state='review', plan=plan, receipt=_digest(plan), question=action + ' ' + question)
 
     def start(self, *, operation, plan, receipt, statement, checkpoint=lambda phase: None):
         _token(operation)
@@ -267,7 +270,8 @@ class GitTransition(ProjectSetup):
         return dict(state='review', root=str(root), observed=observed, receipt=receipt,
                     changes_since_first_review=dict(working_files=files != plan['files'], examples=examples,
                         git_fields=git_changed, staged_count=len(staged), staged_examples=staged[:16]),
-                    question='현재 작업 파일과 Git 상태를 그대로 보존하며 같은 전환을 이어갈까요?')
+                    question=ui_text('현재 작업 파일과 Git 상태를 그대로 보존하며 같은 전환을 이어갈까요?',
+                                     'Resume this transition and preserve the current working files and Git state?'))
 
     def _apply(self, authority, store, area, value, checkpoint):
         plan = value['plan']

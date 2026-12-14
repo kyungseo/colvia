@@ -77,21 +77,29 @@ def line_copy(text, selection, lang, names, resolve, slide_notes=None, replaceme
 CSV_FIELD = re.compile(r'("(?:[^"]|"")*"|[^",\r\n]*)(,|\r\n|\r|\n|\Z)')
 
 
+class CsvStructureError(PreviewError):
+    pass
+
+
+class MarkdownStructureError(PreviewError):
+    pass
+
+
 def csv_rows(text):
     if not text:
-        raise PreviewError("CSV 머리글이 없습니다.", "The CSV header is missing.")
+        raise CsvStructureError("CSV 머리글이 없습니다.", "The CSV header is missing.")
     position = 0
     rows, cells = [], []
     while True:
         match = CSV_FIELD.match(text,position)
         if match is None:
-            raise PreviewError("CSV 따옴표나 열 구분을 확인해 주세요.", "Check the CSV quoting and column separators.")
+            raise CsvStructureError("CSV 따옴표나 열 구분을 확인해 주세요.", "Check the CSV quoting and column separators.")
         cell, sep = match.groups()
         cells.append(cell)
         position = match.end()
         if sep != ",":
             if rows and len(cells) != len(rows[0][0]):
-                raise PreviewError("CSV 열 개수가 다릅니다.", "The CSV rows have different column counts.")
+                raise CsvStructureError("CSV 열 개수가 다릅니다.", "The CSV rows have different column counts.")
             rows.append((cells,sep))
             cells = []
             if position == len(text):
@@ -136,15 +144,17 @@ def csv_copy(rows, selection, names, resolve, lang, replacements=None):
 
 def validate_markdown(text):
     if (re.search(r"[<>\[\]\x60]|^ {0,3}(?:---|\+\+\+|~~~)",text,re.M)):
-        raise PreviewError("이 Markdown 구문은 아직 미리볼 수 없습니다.", "This Markdown contains syntax outside the plain-text preview subset.")
+        raise MarkdownStructureError("이 Markdown 구문은 아직 미리볼 수 없습니다.", "This Markdown contains syntax outside the plain-text preview subset.")
 
 
-def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=None, confirm_merge=None, review_residual=None, slide_notes=None, question_required=True, replacements=None):
+def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=None, confirm_merge=None, review_residual=None, slide_notes=None, question_required=True, replacements=None,
+           name_limit=64, spelling_limit=128):
     validate_text(text)
     validate_text(question)
     if question_required and not question.strip():
         raise PreviewError("질문을 입력해 주세요.", "Enter a question.")
-    names = RegisteredNames(n if isinstance(n,Name) else Name(*n) for n in terms)
+    names = RegisteredNames((n if isinstance(n,Name) else Name(*n) for n in terms),
+                            name_limit=name_limit, spelling_limit=spelling_limit)
     if replacements is not None and review_residual is not None:
         raise ValueError('Replacement locations require a direct revision.')
     names.review_residual = review_residual

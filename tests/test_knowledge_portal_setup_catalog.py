@@ -11,11 +11,21 @@ from unittest.mock import patch
 
 from colvia.cli import main
 from colvia.codec import RecordError, canonical_bytes
-from colvia.knowledge import DOCUMENT_COUNT, DOCUMENT_LIMIT, Lookup, profile_path, register
+from colvia.knowledge import DOCUMENT_COUNT, Lookup, profile_path, register
+from colvia.knowledge_longtext import LOCAL_TEXT_LIMIT
 from colvia.knowledge_chat import setup
 from colvia.knowledge_portal import page, source_page
 from colvia.knowledge_select import select
 import test_knowledge_portal as fixture
+
+
+def setUpModule():
+    from unittest import addModuleCleanup
+    from unittest.mock import patch
+
+    korean = patch("colvia.ui_language.ui_language", return_value="ko")
+    korean.start()
+    addModuleCleanup(korean.stop)
 
 
 class SetupCatalogTests(unittest.TestCase):
@@ -35,6 +45,29 @@ class SetupCatalogTests(unittest.TestCase):
             code = main(["--root", str(self.root), "--json", "knowledge", *args], entry=self.entry)
         self.assertEqual(0, code, output.getvalue())
         return json.loads(output.getvalue())
+
+    def test_partial_folder_preview_does_not_report_unchecked_documents_as_excluded(self):
+        from colvia.knowledge_scope import ScopeManager
+        from colvia.knowledge_scope_view import manage_page
+
+        (self.docs/"alpha.md").write_text("# First\n\nApproved message.")
+        (self.docs/"omega.md").write_text("# Last\n\nLatePreviewMarker")
+        (self.docs/"notes.txt").write_text("Text was never selected.")
+        manager = ScopeManager(self.entry,self.root,self.binding)
+        with patch("colvia.knowledge_select.DOCUMENT_COUNT",1):
+            result = self.cli("select","--folder","docs")
+            self.assertTrue(result["folder_preview_partial"])
+            self.assertEqual(["knowledge-folder-format-not-selected"],[row["reason"] for row in result["exclude"]])
+            preview = manager.preview("add",["docs"])
+            self.assertTrue(preview["folder_preview_partial"])
+            with patch("colvia.ui_language.ui_language",return_value="en"):
+                rendered = manage_page(manager.view(),preview)
+            self.assertIn("Checked in this preview 1",rendered)
+            self.assertIn("Excluded: 1",rendered)
+            manager.apply(preview)
+        value = self.cli("search","LatePreviewMarker")
+        self.assertEqual("Last",value["results"][0]["title"])
+        self.assertTrue(any(note.startswith("등록 제외 1건") for note in value["notices"]))
 
     def test_local_setup_preserves_settings_and_trust_and_refuses_stale_receipt(self):
         codex_file = self.root / ".codex/config.toml"
@@ -73,6 +106,22 @@ class SetupCatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(RecordError, "knowledge-chat-settings-conflict"):
                 setup(self.entry, self.root, "claude")
 
+    def test_portal_folder_preview_explains_unread_documents(self):
+        from colvia.knowledge_scope import ScopeManager
+        from colvia.knowledge_scope_view import manage_page
+
+        (self.docs / "Notes.md").write_text("# Notes\n")
+        (self.docs / "Reference.pdf").write_bytes(b"%PDF-1.4\nSynthetic")
+        manager = ScopeManager(self.entry, self.root, self.binding)
+        preview = manager.preview("add", ["docs"])
+        self.assertEqual(("docs/Notes.md",), preview["include"])
+        html = manage_page(manager.view(), preview, ticket="synthetic", query="기억나는 문장")
+        self.assertIn("본문을 읽지 못한 문서 1개", html)
+        self.assertIn("필요한 문장을 Markdown으로 추가", html)
+        self.assertIn("<details open>", html)
+        self.assertNotIn("미추출", html)
+        self.assertIn('name="q" value="기억나는 문장"', html)
+
     def test_preview_external_and_existing_catalog_protection(self):
         project_note = self.docs / "plan.md"
         project_note.write_text("# 개인 프로젝트\n가명 사본 계획\n")
@@ -91,7 +140,7 @@ class SetupCatalogTests(unittest.TestCase):
         hard = self.docs / "hardlink.json"
         hard.hardlink_to(mapping)
         selected = [external, private, pdf, mapping]
-        view = select(self.entry, self.root, [self.docs], selected)
+        view = select(self.entry, self.root, [self.docs], selected, folder_choices=("json",))
         self.assertEqual({str(project_note), str(external)}, set(view["include"]))
         excluded = {row["path"]: row["reason"] for row in view["exclude"]}
         self.assertIn("미추출", excluded[str(pdf)])
@@ -102,14 +151,18 @@ class SetupCatalogTests(unittest.TestCase):
         self.assertEqual("knowledge-document-unsafe", excluded[str(hard)])
         external.write_text("# Changed deliberately before apply\n")
         with self.assertRaisesRegex(RecordError, "knowledge-selection-stale"):
-            select(self.entry, self.root, [self.docs], selected, receipt=view["receipt"])
+            select(self.entry, self.root, [self.docs], selected, receipt=view["receipt"], folder_choices=("json",))
         external.write_text("# Architecture · v0.5.0\n## 74쪽\n가명 사본 외부 발췌\n")
-        view = select(self.entry, self.root, [self.docs], selected)
-        result = select(self.entry, self.root, [self.docs], selected, receipt=view["receipt"])
+        view = select(self.entry, self.root, [self.docs], selected, folder_choices=("json",))
+        result = select(self.entry, self.root, [self.docs], selected, receipt=view["receipt"], folder_choices=("json",))
         self.assertEqual(("registered", 2), (result["state"], result["registered"]))
         hits = self.cli("search", "가명 사본")
         self.assertEqual(2, len(hits["results"]))
-        self.assertIn("미추출 1건", page(hits, self.root.name))
+        html = page(hits, self.root.name)
+        self.assertIn("등록할 때 본문을 읽지 못한 문서 1개", html)
+        self.assertIn("원본 제목·판·쪽 또는 슬라이드 번호", html)
+        self.assertNotIn("미추출", html)
+        self.assertIn("미추출 1건", " ".join(hits["notices"]))
         opened = self.cli("source", "--query", "가명 사본", "--result", "1")
         self.assertEqual("가명 사본 외부 발췌", opened["excerpt"])
         self.assertEqual("74쪽", opened["heading"])
@@ -164,9 +217,9 @@ class SetupCatalogTests(unittest.TestCase):
                   "first_page_seconds": round(first_seconds, 4), "first": first, "second_first_source": from_named}
         print("CATALOG_EVIDENCE", json.dumps(output, ensure_ascii=False))
         exact = Path(documents[-1]["path"])
-        exact.write_bytes(b"x" * DOCUMENT_LIMIT)
+        exact.write_bytes(b"x" * LOCAL_TEXT_LIMIT)
         self.assertEqual(300, self.cli("link", str(record))["documents"])
-        exact.write_bytes(b"x" * (DOCUMENT_LIMIT + 1))
+        exact.write_bytes(b"x" * (LOCAL_TEXT_LIMIT + 1))
         with self.assertRaisesRegex(RecordError, "knowledge-document-too-large"):
             register(self.home, *self.binding[:2], record, self.entry.home.files)
         over = {"version":1,"documents":documents + [

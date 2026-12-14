@@ -20,6 +20,7 @@ from ..scoped_git_records import (WINDOWS_AUDITED_PROFILE, WINDOWS_EXPANDED_AUDI
                                   validate_claude_launch)
 from ..storage.windows import WindowsFiles
 from . import windows_scoped_git_audit as audit
+from .provider_wait import ProviderWait
 from .windows_architecture import native_windows_architecture, require_windows_protection_build
 from .windows_job import JobAPI
 from .windows_paths import program_files
@@ -31,7 +32,9 @@ _NATIVE_MACHINE = {'x64': 0x8664, 'arm64': 0xAA64}
 _CLAUDE_VERSION = '2.1.333 (Claude Code)'
 _CLAUDE_TOOLS = 'Read,Edit,Write,PowerShell'
 _CLAUDE_GUARD = 'scoped-git-claude-permission-mode-unproven'
-_LAUNCH_SECONDS = 600
+_INTERACTIVE_POLL_SECONDS = .25
+_JOB_EXIT_GRACE_SECONDS = 5
+_JOB_STOP_SECONDS = 5
 _CHECK_SECONDS = 25
 _MANAGED_CHECK_SECONDS = 210
 _ROUTE_SECONDS = 45
@@ -194,14 +197,18 @@ class _ClaudeLoginExpiry:
         self.path = Path(auth_root)/'projects'/project/(session+'.jsonl')
         self.available = not os.path.lexists(self.path)
         self.identity = None
+        self.snapshot = None
         self.next_poll = 0.0
 
     def read_tail(self):
         api = self.files.api
         # Allow the CLI to append to its own transcript. Keep the pathname and
         # opened file bound while copying at most one bounded snapshot.
-        with api.ancestors(self.path), api.opened(self.path, access=0x80000080, share=3) as handle:
-            state = api.state(handle,self.path)
+        spelling = audit.transcript_spelling
+        with (api.ancestors(self.path, spellings=spelling, extended=True),
+              api.opened(self.path, access=0x80000080, share=3,
+                         path_spelling=spelling, extended=True) as handle):
+            state = api.state(handle, self.path, path_spelling=spelling)
             if state['directory'] or state['links']!=1:
                 return b''
             if self.identity is None:
@@ -209,10 +216,15 @@ class _ClaudeLoginExpiry:
             elif state['identity']!=self.identity:
                 self.available = False
                 return b''
+            snapshot = (state['size'], state['write'], state['change'])
+            if snapshot == self.snapshot:
+                return b''
             offset = max(0, state['size']-_CLAUDE_TRANSCRIPT_TAIL)
             with self.files._stream_handle(handle) as stream:
                 stream.seek(offset)
                 raw = stream.read(state['size']-offset)
+            if len(raw) == state['size']-offset:
+                self.snapshot = snapshot
         if offset:
             raw = raw.partition(b'\n')[2]
         return raw
@@ -242,6 +254,54 @@ class _ClaudeLoginExpiry:
                 return {'event':'claude-assistant-authentication-failed',
                         'sha256':sha256(line.removesuffix(b'\r')).hexdigest()}
         return None
+
+
+_CLAUDE_CANCELLED = 'scoped-git-windows-claude-cancelled'
+_CLAUDE_EXITED = 'scoped-git-windows-claude-process-exited'
+_CLAUDE_CHILD_EXIT_TIMEOUT = 'scoped-git-windows-claude-child-exit-timeout'
+_CLAUDE_LOGIN_FAILURE = 'scoped-git-windows-claude-login-expired'
+_CLAUDE_OBSERVATION_FAILURE = 'scoped-git-windows-claude-observation-failed'
+_CLAUDE_CANCEL_CODES = frozenset((130, 0xC000013A))
+_CLOSURE_UNPROVEN = 'scoped-git-session-closure-unproven'
+
+
+def _wait_interactive_claude(child, login_expiry):
+    waiting = ProviderWait('Windows Claude 보호 Work', 'Windows Claude protected Work', clock=time.monotonic)
+    exit_deadline = None
+    while True:
+        now = time.monotonic()
+        if expired := login_expiry.observe(now):
+            return _CLAUDE_LOGIN_FAILURE, expired
+        if child.exited():
+            if child.active() == 0:
+                code = child.code()
+                if code == 0:
+                    return None, None
+                return (_CLAUDE_CANCELLED if code in _CLAUDE_CANCEL_CODES else _CLAUDE_EXITED), None
+            if exit_deadline is None:
+                exit_deadline = now + _JOB_EXIT_GRACE_SECONDS
+            if now >= exit_deadline:
+                return _CLAUDE_CHILD_EXIT_TIMEOUT, None
+        else:
+            waiting.poll()
+        time.sleep(_INTERACTIVE_POLL_SECONDS)
+
+
+def _stop_interactive_claude(child):
+    try:
+        try:
+            drained = child.exited() and child.active() == 0
+        except (OSError, RecordError):
+            drained = False
+        if drained:
+            return
+        child.stop()
+        until = time.monotonic() + _JOB_STOP_SECONDS
+        while not (child.exited() and child.active() == 0):
+            require(time.monotonic() < until, _CLOSURE_UNPROVEN)
+            time.sleep(.05)
+    except (OSError, RecordError, KeyboardInterrupt) as error:
+        raise RecordError(_CLOSURE_UNPROVEN) from error
 
 
 class ScopedRunner:
@@ -491,7 +551,7 @@ class ScopedRunner:
                     if parent_job is not None:
                         def admit_input(_child,_transcript):
                             return observation.allow_file_input(observe_health)
-                        options.update(parent_job=parent_job,input_bytes=input_bytes,admit_input=admit_input)
+                        options.update(parent_job=parent_job,input_bytes=input_bytes,admit_input=admit_input,health=observe_health)
                     result = run([str(paths['mxc']),'--log-file',str(log),str(request)],observation=observation,**options)
                     observation.finish(result.code)
             if policy_verified is not None:
@@ -631,7 +691,6 @@ class ScopedRunner:
         edit = Path(config['edit'])
         cfg = directory/'session.json'
         login_expiry = _ClaudeLoginExpiry(self.files,config['auth_root'],edit,config['session'])
-        deadline = time.monotonic()+_LAUNCH_SECONDS
         with ExitStack() as stack:
             try:
                 for path,raw in pinned:
@@ -655,6 +714,11 @@ class ScopedRunner:
                 options['before_resume'] = verify_image
             try:
                 child = jobs.start(args,str(edit),agent_env,None,**options)
+            except KeyboardInterrupt:
+                # A failed suspended launch retains ownership and verifies
+                # process cleanup in JobAPI before rethrowing cancellation.
+                return {'closed':True,'protected':False,'child':'closed' if created else 'not-launched',
+                        'reason':'launch-failed','first_failure':_CLAUDE_CANCELLED}
             except (OSError,RecordError) as exc:
                 code = getattr(exc,'code','')
                 if live and code == 'scoped-git-agent-launch-unproven':
@@ -665,32 +729,27 @@ class ScopedRunner:
                     raise
                 return {'closed':True,'protected':False,'child':'not-launched','reason':'launch-failed'}
             try:
-                while True:
-                    now = time.monotonic()
-                    expired_login = login_expiry.observe(now)
-                    drained = child.exited() and child.active()==0
-                    if expired_login or now>=deadline:
-                        drained = drained or child.exited() and child.active()==0
-                        if not drained:
-                            child.stop()
-                            until = time.monotonic()+5
-                            while not (child.exited() and child.active()==0):
-                                require(time.monotonic()<until,'scoped-git-session-closure-unproven')
-                                time.sleep(.01)
-                        if expired_login:
-                            self.files.create(directory/'auth-failure.json',canonical_bytes(
-                                dict(expired_login,child='closed',job_active=0)))
-                            return {'closed':True,'protected':False,'child':'closed','reason':'agent-login-expired',
-                                    'start_issue':'scoped-git-agent-login-required'}
-                        if not drained:
-                            return {'closed':True,'protected':False,'child':'closed','reason':'timeout-or-child-active'}
-                    if drained:
-                        break
-                    time.sleep(.05)
-                if child.code()!=0:
-                    return {'closed':True,'protected':False,'child':'closed','reason':'process-error'}
+                try:
+                    failure, expired_login = _wait_interactive_claude(child, login_expiry)
+                except KeyboardInterrupt:
+                    failure, expired_login = _CLAUDE_CANCELLED, None
+                except (OSError, RecordError):
+                    failure, expired_login = _CLAUDE_OBSERVATION_FAILURE, None
+                if failure:
+                    _stop_interactive_claude(child)
+                    reason = 'timeout-or-child-active' if failure == _CLAUDE_CHILD_EXIT_TIMEOUT else 'process-error'
+                    result = {'closed':True,'protected':False,'child':'closed','reason':reason,
+                              'first_failure':failure,'failure_stage':'edit'}
+                    if expired_login:
+                        self.files.create(directory/'auth-failure.json',canonical_bytes(
+                            dict(expired_login,child='closed',job_active=0)))
+                        result['start_issue'] = 'scoped-git-agent-login-required'
+                    return result
             finally:
-                child.close()
+                try:
+                    child.close()
+                except (OSError, RecordError, KeyboardInterrupt) as error:
+                    raise RecordError(_CLOSURE_UNPROVEN) from error
         def wrapped(command, ident, payload_hash):
             prefix = '& '+' '.join(map(_quoted,_argv('route',cfg,ident)))+" '"
             suffix = "'; exit $LASTEXITCODE"
@@ -806,8 +865,9 @@ class ScopedRunner:
             except FileNotFoundError as error:
                 raise RecordError('scoped-git-check-entry-unproven') from error
             require(observed==token,'scoped-git-check-entry-unproven')
+        # request returns only after the owned Job and all its pipes are closed.
         return {'exit':result.code,'stdout':result.stdout.decode('utf-8','strict'),
-                'stderr':result.stderr.decode('utf-8','strict')}
+                'stderr':result.stderr.decode('utf-8','strict'),'closure_verified':True}
 
 
 def _route_seconds(config):

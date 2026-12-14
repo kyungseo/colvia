@@ -58,6 +58,7 @@ class ProtectedHost:
         self.launch = launch
         self.resources = resources
         self.app = self.host = self.deadline = self.connection = self.expected_app = None
+        self.disconnected = Event()
         self.work_turn_started = False
         self.stopped = Event()
         self.failed = Event()
@@ -135,14 +136,18 @@ class ProtectedHost:
             self.threads.append(thread)
         thread.start()
 
-    def begin_work_turn(self, deadline):
-        require(self.host is not None and not self.work_turn_started and
-                not self.expired() and deadline > self.deadline, _ERROR)
-        self.deadline = deadline
+    def begin_work_turn(self):
+        require(self.host is not None and not self.work_turn_started and not self.expired(), _ERROR)
         self.work_turn_started = True
 
     def expired(self):
-        return self.stopped.is_set() or self.failed.is_set() or monotonic() >= self.deadline
+        return (self.stopped.is_set() or self.failed.is_set()
+                or (not self.work_turn_started and monotonic() >= self.deadline))
+
+    def check_connected(self):
+        self.check()
+        if self.disconnected.is_set():
+            raise RecordError('scoped-git-codex-connection-closed')
 
     def accept(self):
         while not self.expired():
@@ -210,9 +215,10 @@ class ProtectedHost:
             except TimeoutError:
                 if not self.work_turn_started:
                     raise
-                # The approved tool can run quietly until the absolute Work deadline.
+                # A live admitted provider can be quiet while it works.
                 continue
             if not raw:
+                self.disconnected.set()
                 return
             delivered = self.report['to_host_bytes'] + len(raw)
             require(delivered <= _MAX_DIRECTION_BYTES, _ERROR)
@@ -223,6 +229,7 @@ class ProtectedHost:
         while not self.expired():
             raw = self.host.a.read_pipe(self.host.stdout, _BUFFER)
             if not raw:
+                self.disconnected.set()
                 return
             delivered = self.report['from_host_bytes'] + len(raw)
             require(delivered <= _MAX_DIRECTION_BYTES, _ERROR)

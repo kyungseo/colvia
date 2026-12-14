@@ -10,7 +10,24 @@ from .platforms.windows_pseudonym_work import ERROR, SOURCE_LIMIT, SOURCE_TYPES,
 from .scoped_git_records import digest, pseudonym_target
 from .storage.sqlite import _token
 
-NAMES_LIMIT = 8192
+from .pseudonym_limits import NAMES_COUNT, NAMES_LIMIT, NAME_CHARACTERS
+
+
+class MappingLimit(RecordError):
+    def __init__(self):
+        super().__init__('scoped-git-pseudonym-names-limit')
+
+
+
+class PseudonymSourcePathRefused(RecordError):
+    """The newly picked source failed a path check before review began."""
+
+
+_SOURCE_PATH_REFUSALS = frozenset({
+    'windows-reparse-or-changing-file', 'windows-local-ntfs-required', 'windows-final-path-mismatch',
+    'windows-local-path-required', 'windows-path-alias', 'windows-path-noncanonical',
+    'windows-parent-not-directory',
+})
 INTAKE_ERROR = 'scoped-git-pseudonym-owner-selection-required'
 SOURCE_CHANGED = 'scoped-git-pseudonym-source-changed'
 LOCATOR = 'source-locator.json'
@@ -136,22 +153,28 @@ def _mapping(raw):
     from ._copydesk.answer_names import LABEL
     from ._copydesk.engine.copy_names import key, validate_text
 
-    require(type(raw) is dict and len(raw) <= 64
-            and all(type(label) is str and len(label) <= 128 and LABEL.fullmatch(label)
-                    and type(value) is str and value == value.strip() and 0 < len(value) <= 128
+    require(type(raw) is dict, ERROR)
+    if len(raw) > NAMES_COUNT or any(type(value) is str and len(value) > NAME_CHARACTERS
+                                     for value in raw.values()):
+        raise MappingLimit()
+    require(all(type(label) is str and len(label) <= 128 and LABEL.fullmatch(label)
+                    and type(value) is str and value == value.strip() and 0 < len(value) <= NAME_CHARACTERS
                     for label, value in raw.items()), ERROR)
     for value in raw.values():
         validate_text(value)
     require(len({key(value) for value in raw.values()}) == len(raw), ERROR)
     encoded = canonical_bytes(raw)
-    require(len(encoded) <= NAMES_LIMIT, ERROR)
+    if len(encoded) > NAMES_LIMIT:
+        raise MappingLimit()
     return encoded
 
 
-def _outside(path, *roots):
+def _outside(path, service, topology, *, error=INTAKE_ERROR):
+    authority = service.authority
+    roots = Path(topology.root.path), Path(getattr(authority,'management_root',authority.root))
     real = path.resolve(strict=True)
     require(path == real and all(not real.is_relative_to(root.resolve(strict=True)) for root in roots),
-            INTAKE_ERROR)
+            error)
     return real
 
 
@@ -165,7 +188,7 @@ def verify_source(service, root, grant):
         path = Path(decode_canonical(locator))
         _, topology = service.current_binding()
         require(path.is_absolute() and path.suffix.lower() == grant.get('source_type','.pptx'), SOURCE_CHANGED)
-        selected = _outside(path, Path(topology.root.path), Path(service.authority.root))
+        selected = _outside(path, service, topology)
         require(_sha(read_file(selected,SOURCE_LIMIT)) == grant['source_sha256'], SOURCE_CHANGED)
         return locator
     except (OSError, ValueError, TypeError):
@@ -176,7 +199,7 @@ def _load_prior(service, registration, reuse):
     work, target = reuse
     prior = _read_index(service, registration, work, target)
     require(prior is not None, INTAKE_ERROR)
-    _, root, grant = prior
+    commitment, root, grant = prior
     files = service.authority.files
     source = files.read(root / 'source.pptx', SOURCE_LIMIT)
     names = files.read(root / 'names.json', NAMES_LIMIT)
@@ -184,7 +207,7 @@ def _load_prior(service, registration, reuse):
     require(_mapping(decode_canonical(names)) == names, ERROR)
     locator = verify_source(service,root,grant)
     return (source,names,grant['document_id'],grant.get('source_type','.pptx'),locator,
-            grant.get('manual_review',False),read_review_positions(files,root))
+            grant.get('manual_review',False),read_review_positions(files,root),commitment)
 
 
 def request_copy(service, work, target, *, select, reuse=None, review=None):
@@ -197,45 +220,72 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
         existing = _read_index(service, registration, work, target)
         if existing is not None:
             verify_source(service,existing[1],existing[2])
-            return _result(existing[2])
+            return {**_result(existing[2]), 'existing':True}
         prior = _load_prior(service, registration, reuse) if reuse is not None else None
         choice = True if prior and review is not None else select(work, target, prior[2] if prior else None)
         if choice is None:
             return {'kind': 'pseudonym-request', 'status': 'closed'}
         if prior:
             require(choice is True, INTAKE_ERROR)
-            source, names, document, source_type, locator, manual, positions = prior
+            source, names, document, source_type, locator, manual, positions, prior_id = prior
             require(_load_prior(service,registration,reuse) == prior, INTAKE_ERROR)
         else:
             require(type(choice) in (list,tuple) and len(choice) in (2,3)
                     and type(choice[0]) is str and (len(choice) == 2 or type(choice[2]) is bool), INTAKE_ERROR)
-            positions = None
+            positions = prior_id = None
             path, owner_mapping = choice[:2]
             manual = len(choice) == 3 and choice[2] is True
             path = Path(path)
             source_type = path.suffix.lower()
-            require(path.is_absolute() and source_type in SOURCE_TYPES, INTAKE_ERROR)
-            path = _outside(path, Path(topology.root.path), Path(service.authority.root))
+            require(path.is_absolute(), INTAKE_ERROR)
+            try:
+                path = _outside(path, service, topology,error='source-location')
+            except RecordError as error:
+                if error.code != 'source-location':
+                    raise
+                return {'kind':'pseudonym-request','status':'limit','reason':error.code}
+            except OSError:
+                return {'kind':'pseudonym-request','status':'limit','reason':'source-unavailable'}
+            if source_type not in SOURCE_TYPES:
+                return {'kind':'pseudonym-request','status':'limit','reason':'source-unsupported'}
             locator = canonical_bytes(str(path))
             require(len(locator) <= LOCATOR_LIMIT, INTAKE_ERROR)
-            if path.stat(follow_symlinks=False).st_size > SOURCE_LIMIT:
-                return {'kind':'pseudonym-request','status':'limit','reason':'source-size',
-                        'limit_bytes':SOURCE_LIMIT}
-            source = read_file(path,SOURCE_LIMIT)
-            require(bool(source), INTAKE_ERROR)
+            try:
+                if path.stat(follow_symlinks=False).st_size > SOURCE_LIMIT:
+                    return {'kind':'pseudonym-request','status':'limit','reason':'source-size',
+                            'limit_bytes':SOURCE_LIMIT}
+                source = read_file(path,SOURCE_LIMIT)
+            except RecordError as error:
+                if error.code in _SOURCE_PATH_REFUSALS:
+                    raise PseudonymSourcePathRefused(error.code) from None
+                raise
+            except OSError:
+                return {'kind':'pseudonym-request','status':'limit','reason':'source-unavailable'}
+            if not source:
+                return {'kind':'pseudonym-request','status':'limit','reason':'source-unreadable'}
             if source_type in ('.pptx','.docx','.xlsx'):
-                require(source.startswith(b'PK\x03\x04'), INTAKE_ERROR)
+                if not source.startswith(b'PK\x03\x04'):
+                    return {'kind':'pseudonym-request','status':'limit','reason':'office-unreadable'}
             elif source_type == '.pdf':
                 from .platforms.pdf_owner_text import available
-                require(available() and source.startswith(b'%PDF-'), INTAKE_ERROR)
+                if not available():
+                    return {'kind':'pseudonym-request','status':'limit','reason':'source-unsupported'}
+                if not source.startswith(b'%PDF-'):
+                    return {'kind':'pseudonym-request','status':'limit','reason':'pdf-unreadable'}
             else:
                 try:
                     source.decode('utf-8-sig')
                 except UnicodeDecodeError:
-                    require(False, INTAKE_ERROR)
+                    return {'kind':'pseudonym-request','status':'limit','reason':'source-unreadable'}
             names, document = _mapping(owner_mapping), 'document-' + token_hex(12)
         approved = None
-        draft_path = owner/f'i-{key[:32]}.draft'
+        # The same source bytes can have several independently approved mappings.
+        # A draft follows the prior approval and the mask selection it started with.
+        draft_key = key
+        if prior_id is not None:
+            prior_masks = _sha(positions) if positions is not None else None
+            draft_key = _sha(canonical_bytes([key,prior_id,prior_masks]))
+        draft_path = owner/f'i-{draft_key[:32]}.draft'
         earlier = None
         if review is not None:
             from .platforms.pptx_pseudonym_driver import ReviewLimit
@@ -253,15 +303,20 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
             names = _mapping(approved.names)
             positions = encode_review_positions(approved.document,approved.offsets)
             manual = True
-            if locator is not None:
-                selected = _outside(Path(decode_canonical(locator)),Path(topology.root.path),Path(service.authority.root))
-                require(read_file(selected,SOURCE_LIMIT) == source,SOURCE_CHANGED)
-            if prior:
-                require(_load_prior(service,registration,reuse) == prior,INTAKE_ERROR)
             if approved.preview is None:
+                # These choices remain local and bound to the reviewed bytes.
+                # A move of the original must not turn cancellation into approval or lose the draft.
                 if earlier is not None or approved.names or approved.offsets:
                     _save_draft(files,draft_path,earlier,source,names,positions)
                 return {'kind':'pseudonym-request','status':'closed'}
+            if locator is not None:
+                try:
+                    selected = _outside(Path(decode_canonical(locator)),service,topology)
+                    require(read_file(selected,SOURCE_LIMIT) == source,SOURCE_CHANGED)
+                except (OSError,RecordError):
+                    raise RecordError(SOURCE_CHANGED) from None
+            if prior:
+                require(_load_prior(service,registration,reuse) == prior,INTAKE_ERROR)
         current, current_topology = service.current_binding()
         require(current == registration and current_topology == topology, INTAKE_ERROR)
         grant = {'project_id': 'project-' + _sha(registration.sha256.encode())[:24],
@@ -274,6 +329,8 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
             grant['manual_review'] = True
         if approved is not None:
             grant['preview_sha256'] = _sha(approved.preview.encode('utf-8'))
+            if source_type == '.csv':
+                grant['csv_headings'] = True
         if locator is not None:
             grant['source_locator_sha256'] = _sha(locator)
         approval = canonical_bytes(grant)

@@ -276,8 +276,6 @@ def hold_verified_search_member(files, directory, expected, *, architecture='x64
 def run_owned_search(files, launch, channel, mxc, owner_root, checkpoint):
     """Observe two bounded searches in the Work Job before the approved check completes."""
     from subprocess import list2cmdline
-    from time import monotonic
-
     from .windows_codex_mxc_check import _observe_node
     from .windows_process import run
     from .windows_scoped_git import _CONTAINER, _host_env
@@ -299,7 +297,6 @@ def run_owned_search(files, launch, channel, mxc, owner_root, checkpoint):
     for label,target,expected in (('approved',approved,0),('denied',outside,2)):
         checkpoint()
         channel._guard()
-        require(channel.deadline - monotonic() > 13,_ERROR)
         request = owner_root/f'rg-{label}.json'
         argv = [str(rg),'--no-config','--threads','1','--fixed-strings',
                 '--no-filename','--color','never','--',pattern,'-',str(target)]
@@ -315,10 +312,11 @@ def run_owned_search(files, launch, channel, mxc, owner_root, checkpoint):
                 channel.job_monitor.retain_edit_worker(audit.work_child)
                 return True
 
-            result = run([str(mxc),'--log-file',str(log),str(request)],cwd=edit,env=env,
-                         seconds=12,output_limit=32768,observation=audit,
-                         parent_job=channel.child.job,input_bytes=b'colvia-search-stdin-control\n',
-                         admit_input=allow_input)
+            with channel.quiet_work(13):
+                result = run([str(mxc),'--log-file',str(log),str(request)],cwd=edit,env=env,
+                             seconds=12,output_limit=32768,observation=audit,
+                             parent_job=channel.child.job,input_bytes=b'colvia-search-stdin-control\n',
+                             admit_input=allow_input,health=channel._guard)
             audit.finish(result.code)
             require(result.code == expected and
                     result.stdout.replace(b'\r\n',b'\n') == (marker if expected == 0 else b'') and

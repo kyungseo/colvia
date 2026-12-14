@@ -4,23 +4,45 @@ from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
+from .ui_language import ui_text
 from .codec import RecordError, require
 from .presentation import display_path, failure
 
 _AGENT_NAMES = {'codex': 'Codex', 'claude-code': 'Claude Code'}
 _STATES = {
-    'ready': '바로 사용 가능',
-    'login-required': '전용 로그인 필요',
-    'setup-required': '추가 다운로드·공간 준비',
-    'unavailable': '현재 환경에서 사용 불가',
+    'ready': ('바로 사용 가능', 'Ready'),
+    'login-required': ('전용 로그인 필요', 'Dedicated sign-in required'),
+    'setup-required': ('추가 다운로드·공간 준비', 'Download or storage preparation required'),
+    'unavailable': ('현재 환경에서 사용 불가', 'Unavailable on this device'),
 }
 _READINESS_REASONS = {
-    'scoped-git-windows-build-unqualified': ('보호 Work에는 Windows 빌드 26300 이상이 필요합니다. '
-                                             'Windows 업데이트를 확인한 뒤 다시 미리보세요.'),
-    'scoped-git-mxc-capability-unproven': 'Windows의 MXC 보호 기능을 확인하지 못했습니다. 운영체제와 Colvia 설치를 확인한 뒤 다시 미리보세요.',
-    'group-worker-claude-managed-policy-unverified': '회사 Claude 관리 정책을 확인했습니다. 관리자가 보호 Work의 사용 조건을 확인해야 합니다.',
-    'scoped-git-claude-managed-unverified': '회사 Claude 관리 정책의 적용 상태를 확인하지 못했습니다. 관리 설정과 사용 범위를 확인해 주세요.',
-    'scoped-git-codex-managed-policy-unconfirmed': '이 기기의 Codex 관리 설정을 확인했습니다. 관리자가 보호 Work의 사용 조건을 확인해야 합니다.',
+    'protected-tool-login-check-timeout': (
+        '전용 로그인 상태 조회가 끝나지 않았습니다. 에이전트 업데이트나 보안 검사가 끝난 뒤 다시 미리보세요.',
+        'The dedicated sign-in check did not finish. Preview again after the agent update or security scan completes.',
+    ),
+    'scoped-git-first-commit-required': (
+        '보호 Work의 기준 커밋이 필요합니다. 첫 커밋에 넣을 파일을 확인하고 별도로 승인한 뒤 다시 미리보세요.',
+        'Protected Work needs a base commit. Review the files for the first commit, approve it separately, then preview again.',
+    ),
+    'git-observation-unavailable': (
+        'Git 상태를 확인할 수 없습니다. 저장소와 현재 브랜치를 확인한 뒤 같은 Work를 다시 미리보세요.',
+        'Colvia could not verify the Git state. Check the repository and branch, then preview the same Work again.',
+    ),
+    'scoped-git-windows-build-unqualified': (
+        '보호 Work에는 Windows 빌드 26300 이상이 필요합니다. Windows 업데이트를 확인한 뒤 다시 미리보세요.',
+        'Protected Work requires Windows build 26300 or later. Check Windows Update, then preview again.'),
+    'scoped-git-mxc-capability-unproven': (
+        'Windows의 MXC 보호 기능을 확인하지 못했습니다. 운영체제와 Colvia 설치를 확인한 뒤 다시 미리보세요.',
+        'Colvia could not verify Windows MXC protections. Check Windows and the Colvia installation, then preview again.'),
+    'group-worker-claude-managed-policy-unverified': (
+        '회사 Claude 관리 정책을 확인했습니다. 관리자가 보호 Work의 사용 조건을 확인해야 합니다.',
+        'A managed Claude policy was found. Ask the administrator to verify that protected Work is allowed.'),
+    'scoped-git-claude-managed-unverified': (
+        '회사 Claude 관리 정책의 적용 상태를 확인하지 못했습니다. 관리 설정과 사용 범위를 확인해 주세요.',
+        'Colvia could not verify the managed Claude policy. Check the settings and permitted scope.'),
+    'scoped-git-codex-managed-policy-unconfirmed': (
+        '이 기기의 Codex 관리 설정을 확인했습니다. 관리자가 보호 Work의 사용 조건을 확인해야 합니다.',
+        'Managed Codex settings were found. Ask the administrator to verify that protected Work is allowed.'),
 }
 _LOGIN_UNKNOWN = 'protected-tool-login-unconfirmed'
 _GIT_BLOCKED = 'scoped-git-worktree-required'
@@ -37,9 +59,7 @@ class ConnectionReadinessRefused(RecordError):
 
 def _profiles(home):
     platform = home.os_name, home.architecture
-    if platform == ('windows', 'x64'):
-        return (('codex', False), ('claude-code', False))
-    if platform == ('windows', 'arm64'):
+    if platform in (('windows', 'x64'), ('windows', 'arm64')):
         return (('codex', False), ('codex', True), ('claude-code', False))
     if platform == ('macos', 'arm64'):
         return (('claude-code', True),)
@@ -71,8 +91,25 @@ def _local_policy(home, agent):
         require(_local_policy_presence() == (False, False), 'scoped-git-claude-managed-unverified')
 
 
-def _windows_login(service, agent, images, program, directory, *, selected_codex=None):
+def _windows_login_status(argv, *, cwd, env, output_limit):
     from .platforms.windows_process import run
+
+    try:
+        return run(argv, cwd=cwd, env=env, seconds=10, output_limit=output_limit)
+    except RecordError as error:
+        if error.code != 'process-timeout':
+            raise
+    # Only a proved Job/pipe shutdown can surface process-timeout. Retry this
+    # read-only probe once for a cold launch, while the same images are held.
+    try:
+        return run(argv, cwd=cwd, env=env, seconds=30, output_limit=output_limit)
+    except RecordError as error:
+        if error.code != 'process-timeout':
+            raise
+        raise RecordError('protected-tool-login-check-timeout') from None
+
+
+def _windows_login(service, agent, images, program, directory, *, selected_codex=None):
     from .platforms.windows_protected_tool_sources import open_image
     from .platforms.windows_scoped_git import _agent_env, _host_env
 
@@ -86,7 +123,7 @@ def _windows_login(service, agent, images, program, directory, *, selected_codex
         if agent == 'codex':
             env = dict(_host_env(), CODEX_HOME=str(home))
             env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
-            observed = run([str(program), 'login', 'status'], cwd=home, env=env, seconds=10, output_limit=16384)
+            observed = _windows_login_status([str(program), 'login', 'status'], cwd=home, env=env, output_limit=16384)
             # The pinned CLI emits the status to stderr. No status body leaves this function.
             if observed.code == 0 and not observed.stdout.strip() and observed.stderr.strip() == b'Logged in using ChatGPT':
                 return True
@@ -94,7 +131,7 @@ def _windows_login(service, agent, images, program, directory, *, selected_codex
                 return False
         else:
             env = dict(_agent_env(), CLAUDE_CONFIG_DIR=str(home))
-            observed = run([str(program), 'auth', 'status'], cwd=home, env=env, seconds=10, output_limit=32768)
+            observed = _windows_login_status([str(program), 'auth', 'status'], cwd=home, env=env, output_limit=32768)
             value = json.loads(observed.stdout)
             require(type(value) is dict and type(value.get('loggedIn')) is bool, _LOGIN_UNKNOWN)
             if observed.code in (0, 1) and value['loggedIn'] is False:
@@ -104,7 +141,7 @@ def _windows_login(service, agent, images, program, directory, *, selected_codex
     raise RecordError(_LOGIN_UNKNOWN)
 
 
-def _dedicated_login(service, agent):
+def _dedicated_login(service, agent, *, codex_observations=None):
     from .platforms.observation_port import file_stamp
 
     service._release_catalog()
@@ -112,7 +149,20 @@ def _dedicated_login(service, agent):
     if agent == 'codex' and service.key[0] == 'windows':
         selected = service.current_verified_codex()
         require(selected is not None, _LOGIN_UNKNOWN)
-        return _windows_login(service, agent, (), Path(selected['path']), None, selected_codex=selected)
+        program = Path(selected['path'])
+        if codex_observations is None:
+            return _windows_login(service, agent, (), program, None, selected_codex=selected)
+        # The two Windows Codex profiles report the same local account sign-in.
+        # Each profile still verifies its release, tools and the selected image.
+        home = service._login_home()
+        home_id = tuple(service.files.directory_identity(home))
+        key = (home, home_id, program, selected['sha256'], selected['version'],
+               selected['rg_sha256'], selected['rg_size'])
+        if key not in codex_observations:
+            status = _windows_login(service, agent, (), program, None, selected_codex=selected)
+            require(tuple(service.files.directory_identity(home)) == home_id, _LOGIN_UNKNOWN)
+            codex_observations[key] = status
+        return codex_observations[key]
     packages, installed = service._choices()
     require(not service._existing_agent_required() or installed is not None, _LOGIN_UNKNOWN)
     _, name, relative = next(role for role in service.supply.roles if role[0] == 'agent')
@@ -145,7 +195,8 @@ def _dedicated_login(service, agent):
 
 
 def readiness_reason(code):
-    return {'code':code, 'message':_READINESS_REASONS.get(code) or failure(code)}
+    label = _READINESS_REASONS.get(code)
+    return {'code':code, 'message':ui_text(*label) if label else failure(code)}
 
 
 def _unavailable(base, code):
@@ -160,7 +211,7 @@ def _tools_summary(value):
     return {key:value[key] for key in keys if key in value}
 
 
-def _profile_readiness(entry, agent, pseudonym):
+def _profile_readiness(entry, agent, pseudonym, *, codex_observations=None):
     from .managed_scoped_git import qualified_profile
     from .protected_tools import ProtectedTools
 
@@ -181,7 +232,7 @@ def _profile_readiness(entry, agent, pseudonym):
             return dict(value, state='login-required', login='home-required', next_command=preview['prepare_command'],
                         login_command=preview['login_command'])
         if preview['state'] == 'ready':
-            if _dedicated_login(service, agent):
+            if _dedicated_login(service, agent, codex_observations=codex_observations):
                 return dict(value, state='ready', login='confirmed-locally', next_command='work preview')
             return dict(value, state='login-required', login='required', next_command=preview['login_command'])
         return _unavailable(value, preview.get('error', 'protected-tool-source-unavailable'))
@@ -205,9 +256,10 @@ def preview_connection_readiness(entry, preview, git, *, git_error=None):
             require_windows_protection_build()
         except RecordError as error:
             block = error.code
+    codex_observations = {}
     profiles = [
         _unavailable({'agent':agent, 'pseudonym':pseudonym}, block)
-        if block else _profile_readiness(entry, agent, pseudonym)
+        if block else _profile_readiness(entry, agent, pseudonym, codex_observations=codex_observations)
         for agent, pseudonym in _profiles(entry.home)
     ]
     return {'kind':'connection-readiness', 'os':entry.home.os_name, 'architecture':entry.home.architecture,
@@ -215,42 +267,42 @@ def preview_connection_readiness(entry, preview, git, *, git_error=None):
 
 
 def connection_readiness_lines(info):
-    lines = ['보호 Work 준비 · ' + info['os'] + ' ' + info['architecture']]
+    lines = [ui_text('보호 Work 준비 · ', 'Protected Work readiness · ') + info['os'] + ' ' + info['architecture']]
     git = info['git']
     lines.append('Git · ' + git['message'])
     if previous := git.get('previous'):
-        lines.append('등록한 Git · ' + display_path(previous['path']) + ' · ' + previous['version'] +
+        lines.append(ui_text('등록한 Git · ', 'Registered Git · ') + display_path(previous['path']) + ' · ' + previous['version'] +
                      ' · SHA-256 ' + previous['sha256'])
     if observed := git.get('observed'):
-        lines.append('현재 Git · ' + display_path(observed['path']) + ' · SHA-256 ' + observed['sha256'])
+        lines.append(ui_text('현재 Git · ', 'Current Git · ') + display_path(observed['path']) + ' · SHA-256 ' + observed['sha256'])
         if observed.get('version') is None:
-            lines.append('변경된 실행 파일의 버전은 출처를 확인한 뒤 조회하세요.')
+            lines.append(ui_text('변경된 실행 파일의 버전은 출처를 확인한 뒤 조회하세요.', 'Verify the source of the changed executable before checking its version.'))
     if git.get('next_command'):
         lines.append(git['next_command'])
     for row in info['profiles']:
-        agent = _AGENT_NAMES[row['agent']] + (' 가명 사본' if row['pseudonym'] else '')
-        lines.append(agent + ' · ' + _STATES[row['state']])
+        agent = _AGENT_NAMES[row['agent']] + (ui_text(' 가명 사본', ' pseudonym copy') if row['pseudonym'] else '')
+        lines.append(agent + ' · ' + ui_text(*_STATES[row['state']]))
         if 'reason' in row:
             lines.append(row['reason']['message'])
         if row['state'] == 'ready':
-            lines.append('전용 로그인 확인됨. 시작 시 보호 조건을 다시 확인합니다.')
+            lines.append(ui_text('전용 로그인 확인됨. 시작 시 보호 조건을 다시 확인합니다.', 'Dedicated sign-in verified. Colvia checks the protections again when the Work starts.'))
         if row.get('login') == 'home-required':
-            lines.append('전용 홈을 준비한 뒤 터미널에서 공식 로그인을 확인하세요.')
+            lines.append(ui_text('전용 홈을 준비한 뒤 터미널에서 공식 로그인을 확인하세요.', 'Prepare the dedicated home, then verify the official sign-in from the terminal.'))
         if 'login_command' in row:
             lines.append(row['login_command'])
         if row['state'] == 'login-required':
-            lines.append('평소 에이전트 로그인은 유지됩니다.')
+            lines.append(ui_text('평소 에이전트 로그인은 유지됩니다.', 'Your regular agent sign-in is preserved.'))
         tools = row.get('tools', {})
         if members := tools.get('required_members'):
-            lines.append('공식 설치 구성품 · ' + ', '.join(members))
+            lines.append(ui_text('공식 설치 구성품 · ', 'Official installation components · ') + ', '.join(members))
         if guide := tools.get('standalone_install_reference'):
-            lines.append('공식 standalone 설치 안내 · ' + guide)
+            lines.append(ui_text('공식 standalone 설치 안내 · ', 'Official standalone installation guide · ') + guide)
         if 'download_bytes' in tools:
-            for key, label in (('download_bytes', '내려받을 크기'), ('local_copy_bytes', '복사할 크기'),
-                               ('required_bytes', '필요한 공간'), ('available_bytes', '현재 여유 공간')):
-                lines.append(f'{label} · {tools[key]:,}바이트')
+            for key, label in (('download_bytes', ui_text('내려받을 크기', 'Download size')), ('local_copy_bytes', ui_text('복사할 크기', 'Copy size')),
+                               ('required_bytes', ui_text('필요한 공간', 'Space required')), ('available_bytes', ui_text('현재 여유 공간', 'Free space'))):
+                lines.append(ui_text(f'{label} · {tools[key]:,}바이트', f'{label} · {tools[key]:,} bytes'))
         if maximum := tools.get('rg_verification_download_max_bytes'):
-            lines.append(f'검색 도구 확인용 공식 ZIP · 최대 {maximum:,}바이트')
+            lines.append(ui_text(f'검색 도구 확인용 공식 ZIP · 최대 {maximum:,}바이트', f'Official search tool verification ZIP · up to {maximum:,} bytes'))
         if row.get('next_command'):
             lines.append(row['next_command'])
     return lines

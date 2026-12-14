@@ -3,10 +3,19 @@
 Manifest modes are logical release metadata on Windows. No POSIX owner/execute
 bits stand in for native SID/DACL, reparse, link or file-identity verification.
 """
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import hashlib,os
 from ..codec import require
 from .package import _portable
+
+
+PINNED_INVENTORY_LIMIT = 2048
+
+
+def pinned_inventory_size(paths):
+    """Count files and their directories, including the installed slot root."""
+    directories = {parent for name in paths for parent in PurePosixPath(name).parents}
+    return len(paths) + len(directories)
 
 
 def verify_inventory(root,expected,manifest_raw,manifest_sha256,files,*,cancelled=lambda:False):
@@ -63,7 +72,7 @@ def verify_pinned_inventory(root, expected, manifest_raw, manifest_sha256, files
 
     checks = {item['path']: (item['size'], item['sha256']) for item in expected}
     checks['manifest.json'] = (len(manifest_raw), manifest_sha256)
-    limit = 2048
+    limit = PINNED_INVENTORY_LIMIT
     api = files.api
     root = Path(root)
 

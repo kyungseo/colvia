@@ -390,8 +390,429 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         self.cli('approve','--receipt',plan['receipt'],'--statement','Owner approved the exact plan')
         return self.cli('start')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_closed_check_failures_reclaim_only_owned_inputs(self):
+        reference = b'// ' + b'x' * (2 * 1024 * 1024 - 4) + b'\n'
+        self.checker.write_bytes(reference)
+        self.command('add','--','check.ts')
+        self.command('commit','-qm','Large synthetic input','--','check.ts')
+        self.index = (self.root/'.git/index').read_bytes()
+        self.ready()
+        preserved = []
+
+        def fail(sealed, scratch, plan, inputs):
+            self.assertEqual((sealed/'check.ts').read_bytes(), reference)
+            sidecar = scratch/'failure-output.txt'
+            sidecar.write_bytes(b'private synthetic check diagnostic')
+            preserved.append(sidecar)
+            return dict(exit=1, stdout='', stderr='failed check', closure_verified=True)
+
+        def copies():
+            return list(self.authority.root.glob('scope-*/check-*/inputs/check.ts'))
+
+        with patch.object(self.runner,'check',side_effect=fail):
+            for _ in range(3):
+                self.cli('submit', error='scoped-git-check-failed')
+                self.assertEqual(copies(), [])
+        self.assertEqual(self.projection().read_bytes(), b'Owner edit; value = 42;\n')
+        self.assertEqual(len(preserved), 3)
+        self.assertTrue(all(path.read_bytes() == b'private synthetic check diagnostic' for path in preserved))
+        self.assertEqual(self.cli('view')['state'], 'session')
+        self.original_and_index()
+        def pass_check(sealed, scratch, plan, inputs):
+            self.assertEqual((sealed/'check.ts').read_bytes(), reference)
+            return dict(exit=0, stdout='passed check', stderr='', closure_verified=True)
+        with patch.object(self.runner,'check',side_effect=pass_check):
+            self.assertIn('receipt', self.cli('submit'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_check_retains_unclosed_replaced_and_changed_inputs(self):
+        self.ready()
+        copies = []
+
+        def fail(sealed, scratch, plan, inputs):
+            candidate = sealed/'check.ts'
+            copies.append(candidate)
+            if len(copies) == 1:
+                return dict(exit=1, stdout='', stderr='unconfirmed close')
+            if len(copies) == 2:
+                candidate.unlink()
+                self.authority.files.create(candidate, inputs['check.ts'])
+            else:
+                candidate.write_bytes(b'modified')
+            return dict(exit=1, stdout='', stderr='failed check', closure_verified=True)
+
+        with patch.object(self.runner,'check',side_effect=fail):
+            for _ in range(3):
+                self.cli('submit', error='scoped-git-check-failed')
+        self.assertEqual([path.read_bytes() for path in copies], [self.checker.read_bytes()]*2+[b'modified'])
+        self.assertEqual(self.cli('view')['state'], 'session')
+        self.original_and_index()
+
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_committed_review_retires_owned_check_inputs_and_keeps_history(self):
+        reference = b'// ' + b'x' * (2 * 1024 * 1024 - 4) + b'\n'
+        self.checker.write_bytes(reference)
+        self.command('add','--','check.ts')
+        self.command('commit','-qm','Large synthetic check input','--','check.ts')
+        self.index = (self.root/'.git/index').read_bytes()
+        self.ready()
+        observed = {}
+
+        def checker(sealed, scratch, plan, inputs):
+            self.assertEqual((sealed/'check.ts').read_bytes(), reference)
+            self.assertEqual(set(p.name for p in sealed.iterdir()), {'check.ts', 'value.ts'})
+            observed['root'] = sealed
+            observed['log'] = scratch/'sample.log'
+            observed['log'].write_bytes(b'Keep this checker diagnostic')
+            return dict(exit=0,stdout='Passed',stderr='',closure_verified=True)
+
+        with patch.object(self.runner,'check',side_effect=checker):
+            review = self.cli('submit')
+        self.assertEqual(list(observed['root'].iterdir()), [])
+        self.assertEqual(observed['log'].read_bytes(), b'Keep this checker diagnostic')
+        self.assertEqual(self.target.read_bytes(),b'Owner edit; value = 40;\n')
+        self.original_and_index()
+        body = b'Owner edit; value = 42;\n'
+        self.assertEqual(list(self.authority.root.glob('scope-*/editing/value.ts')), [])
+        self.assertEqual(self.cli('view','--revision','1')['reviewed'].encode(), body)
+        self.assertEqual(self.accept(review)['state'], 'acceptance')
+        self.assertEqual(self.target.read_bytes(), body)
+        self.assertEqual(self.cli('view','--revision','1')['reviewed'].encode(), body)
+        self.original_and_index()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_successful_check_with_unknown_closure_or_replaced_input_preserves_it(self):
+        observed = {}
+        for replacement in (False, True):
+            self.work_name = f'closure-or-replacement-{int(replacement)}'
+            self.ready()
+
+            def checker(sealed, scratch, plan, inputs):
+                observed['candidate'] = candidate = sealed/'check.ts'
+                observed['other'] = sealed/'value.ts'
+                if replacement:
+                    candidate.unlink()
+                    self.authority.files.create(candidate,inputs['check.ts'])
+                return dict(exit=0,stdout='Passed',stderr='',closure_verified=replacement)
+
+            with patch.object(self.runner,'check',side_effect=checker):
+                review = self.cli('submit')
+            self.assertEqual(review['state'], 'submission')
+            self.assertEqual(observed['candidate'].read_bytes(),self.checker.read_bytes())
+            self.assertEqual(observed['other'].exists(),not replacement)
+        self.original_and_index()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_check_inputs_survive_a_failed_submission_publication(self):
+        self.ready()
+        observed = {}
+
+        def checker(sealed, scratch, plan, inputs):
+            observed['paths'] = sorted(sealed.iterdir())
+            self.projection().write_bytes(b'Changed after check began')
+            return dict(exit=0,stdout='Passed',stderr='',closure_verified=True)
+
+        with patch.object(self.runner,'check',side_effect=checker):
+            self.cli('submit',error='scoped-git-candidate-changed')
+        self.assertEqual([p.name for p in observed['paths']], ['check.ts', 'value.ts'])
+        self.assertEqual(observed['paths'][0].read_bytes(),self.checker.read_bytes())
+        self.assertEqual(observed['paths'][1].read_bytes(),b'Owner edit; value = 42;\n')
+        self.assertEqual(self.cli('view')['state'], 'session')
+        self.original_and_index()
+
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_owned_editing_copies_are_recreated_from_reviews_on_consecutive_revisions(self):
+        cases = [b'Revised locally; value = 41;\n',
+                 b'Revised locally; value = 42;\n',
+                 b'Revised locally; value = 43;\n']
+        starting = [self.target.read_bytes(), *cases[:-1]]
+        scopes = []
+
+        def start(directory, plan):
+            index = len(scopes)
+            scopes.append(directory)
+            copy = directory/'editing'
+            self.assertEqual((copy/'value.ts').read_bytes(),starting[index])
+            self.assertEqual((copy/'check.ts').read_bytes(),self.checker.read_bytes())
+            (copy/'value.ts').write_bytes(cases[index])
+            (directory/'scratch'/'worker-note').write_bytes(b'Synthetic recovery note')
+            return dict(protected=True,closed=True,child='closed',probe_sha256='a'*64)
+
+        def check(sealed, scratch, plan, inputs):
+            return dict(exit=0,stdout='Passed',stderr='',closure_verified=True)
+
+        with patch.object(self.runner,'start',side_effect=start), \
+                patch.object(self.runner,'check',side_effect=check):
+            start_status = self.ready()
+            self.assertNotIn('editing_copy_inventory_sha256',start_status['session'])
+            for index,body in enumerate(cases,1):
+                review = self.cli('submit')
+                self.assertEqual(review['reviewed'].encode(),body)
+                self.assertEqual(list((scopes[-1]/'editing').iterdir()),[])
+                self.assertTrue((scopes[-1]/'start-outcome.json').is_file())
+                self.assertTrue((scopes[-1]/'scratch'/'worker-note').is_file())
+                for number in range(1,index+1):
+                    self.assertEqual(self.cli('view','--revision',str(number))['reviewed'].encode(), cases[number-1])
+                if index < len(cases):
+                    self.cli('revise','--receipt',review['revise_receipt'],'--statement','Revise the last review')
+                    self.cli('start')
+        self.assertEqual(self.target.read_bytes(),starting[0])
+        self.assertEqual(len(set(scopes)),len(cases))
+        self.assertEqual(self.accept(review)['state'],'acceptance')
+        self.assertEqual(self.target.read_bytes(),cases[-1])
+        self.original_and_index()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_scope_replacement_blocks_submission_and_preserves_interrupted_editing(self):
+        self.ready()
+        scope = self.projection().parent.parent
+        moved = scope.with_name('displaced-scope')
+        scope.rename(moved)
+        self.authority.files.create_directory(scope)
+
+        def check(sealed, scratch, plan, inputs):
+            return dict(exit=0,stdout='Passed',stderr='',closure_verified=True)
+
+        with patch.object(self.runner,'check',side_effect=check) as checker:
+            self.cli('submit',error='scoped-git-edit-identity')
+            self.assertFalse(checker.called)
+            self.assertEqual((moved/'editing'/'value.ts').read_bytes(),b'Owner edit; value = 42;\n')
+            scope.rmdir()
+            moved.rename(scope)
+            self.assertEqual(self.cli('view')['state'],'session')
+            review = self.cli('submit')
+        self.assertEqual(list((scope/'editing').iterdir()),[])
+        self.assertEqual(self.accept(review)['state'],'acceptance')
+        self.original_and_index()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_editing_retirement_leaves_replaced_clones_and_unknown_files(self):
+        self.ready()
+        copy = self.projection().parent
+        replaced = copy/'check.ts'
+        duplicate = copy/'not-in-the-approved-copy'
+        self.authority.files.create(duplicate,self.checker.read_bytes())
+        os.replace(duplicate,replaced)
+        duplicate.write_bytes(b'Separate evidence')
+
+        with patch.object(self.runner,'check',return_value=dict(exit=0,stdout='Passed',stderr='',closure_verified=True)):
+            review = self.cli('submit')
+        self.assertEqual(review['state'],'submission')
+        self.assertFalse((copy/'value.ts').exists())
+        self.assertEqual(replaced.read_bytes(),self.checker.read_bytes())
+        self.assertEqual(duplicate.read_bytes(),b'Separate evidence')
+        self.original_and_index()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin no-overwrite rename')
+    def test_editing_retirement_preserves_legacy_tampered_and_unclosed_copies(self):
+        from colvia.scoped_copy_retention import EditingCopies
+
+        for mode in ('legacy','tampered','unclosed'):
+            with self.subTest(mode=mode):
+                before = set(self.authority.root.glob('scope-*'))
+                self.work_name = mode
+                if mode == 'legacy':
+                    with patch.object(EditingCopies,'save',return_value=None):
+                        self.ready()
+                else:
+                    self.ready()
+                scope, = set(self.authority.root.glob('scope-*'))-before
+                if mode == 'tampered':
+                    (scope/'edit-ownership.json').write_bytes(b'{}')
+                with patch.object(self.runner,'check',
+                                  return_value=dict(exit=0,stdout='Passed',stderr='',closure_verified=mode!='unclosed')):
+                    self.assertEqual(self.cli('submit')['state'],'submission')
+                self.assertEqual((scope/'editing'/'value.ts').read_bytes(),b'Owner edit; value = 42;\n')
+                self.assertEqual((scope/'editing'/'check.ts').read_bytes(),self.checker.read_bytes())
+        self.original_and_index()
+
     def accept(self, revision, **kwargs):
         return self.cli('accept','--receipt',revision['receipt'],'--statement','Accept exact revision',**kwargs)
+
+    def git_candidate(self, action='prepare', operation='commit-review', *, message='Update value', receipt=None,
+                      error=None, work=None):
+        from test_foundation_git_candidate import AUTHOR
+        private = self.home/'integration'
+        private.mkdir(mode=0o700, exist_ok=True)
+        prefix = self.scoped_args('view')
+        args = prefix[:prefix.index('scoped-git')] + [
+            'git-integration', action, operation, '--scratch', str(private)]
+        if action == 'prepare':
+            args += ['--work', work or self.work_name, '--message', message, '--author-name', AUTHOR['name'],
+                     '--author-email', AUTHOR['email'], '--author-date', AUTHOR['date']]
+        if action == 'apply':
+            args += ['--receipt', receipt, '--statement', 'Record only the displayed change']
+        if action == 'recover':
+            args += ['--statement', 'Check the recorded outcome']
+        out = StringIO()
+        # Use the registered fixture Git with user/system config isolated.
+        with patch('colvia.cli.Git', return_value=self.git), redirect_stdout(out):
+            status = main(args)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data.get('error'), error, data)
+        self.assertEqual(status, 2 if error else 0, data)
+        return data
+
+    def test_git_preview_only_after_protected_acceptance_and_separate_approval(self):
+        import base64
+        self.ready()
+        submitted = self.cli('submit')
+        old = self.command('rev-parse','HEAD')
+        self.git_candidate(error='git-accepted-result-required')
+        self.accept(submitted)
+        self.command('config','filter.lfs.required','true')
+        self.command('config','core.autocrlf','true')
+        preview = self.git_candidate()
+        self.assertEqual(preview['state'], 'prepared')
+        self.assert_git_schema_boundary()
+        self.assertEqual(self.git_candidate('show')['receipt'], preview['receipt'])
+        self.assertEqual(preview['files'], ['value.ts'])
+        self.assertEqual(preview['unchecked_assets'], {})
+        self.assertEqual(preview['message'], 'Update value')
+        diff = base64.b64decode(preview['diff_base64'], validate=True)
+        self.assertEqual(sha256(diff).hexdigest(),preview['diff_sha256'])
+        self.assertIn(b'Owner edit; value = 42;',diff)
+        self.assertNotIn(b'Peer staged',diff)
+        other = self.git_candidate(operation='alternate', message='New message')
+        self.git_candidate('apply', receipt=other['receipt'], error='git-integration-review-changed')
+        self.assertEqual(old, self.command('rev-parse','HEAD'))
+        self.original_and_index()
+        result = self.git_candidate('apply', receipt=preview['receipt'])
+        self.assertEqual(result['commit'],preview['commit'])
+        self.assertEqual(self.command('show','HEAD:value.ts'),self.target.read_bytes())
+        self.assertEqual(self.command('diff','--cached','--name-only'),b'report.md\n')
+        self.assertEqual(self.command('show',':report.md'), b'Peer staged content\n')
+        self.assertEqual(self.peer.read_bytes(), b'Peer working change\n')
+        self.assertEqual(self.git_candidate('recover'),result)
+
+    def assert_git_schema_boundary(self):
+        from dataclasses import replace
+        from colvia.codec import encode_envelope
+        from colvia.git_integration import key
+        from colvia.records import application_registry, link
+        from colvia.scoped_git_records import select_work_head
+        registry = application_registry()
+        with closing(self.authority.store()) as store:
+            state = store.head(key('commit-review'))
+            plan_ref = link(registry.inspect(state,store.load(state),required=True),'plan')
+            plan = registry.inspect(plan_ref,store.load(plan_ref),required=True)
+            self.assertEqual(plan_ref.version,2)
+            broken = dict(plan.payload, links=dict(plan.payload['links'], accepted=[len(plan.edges)]))
+            with self.assertRaisesRegex(RecordError,'invalid-edge-index'):
+                registry.inspect(*encode_envelope(plan_ref.kind,2,broken,plan.edges),required=True)
+            invalid = dict(plan.payload,works=[])
+            with self.assertRaisesRegex(RecordError,'git-work-selection-invalid'):
+                registry.inspect(*encode_envelope(plan_ref.kind,2,invalid,plan.edges),required=True)
+            downgraded = encode_envelope(plan_ref.kind,1,plan.payload,plan.edges)
+            with self.assertRaisesRegex(RecordError,'dependency-kind-mismatch'):
+                registry.inspect(*downgraded,required=True)
+            edges = list(plan.edges)
+            i, = plan.payload['links']['accepted']
+            edges[i] = replace(edges[i],ref=replace(edges[i].ref,kind='work.head'))
+            wrong = encode_envelope(plan_ref.kind,2,plan.payload,tuple(edges))
+            with self.assertRaisesRegex(RecordError,'git-protected-acceptance-required'):
+                registry.inspect(*wrong,required=True)
+            with self.assertRaisesRegex(RecordError,'work-selection-ambiguous'):
+                select_work_head(lambda _: state, self.work_name)
+
+    def test_git_protected_stops_on_failed_check_and_changed_files(self):
+        self.ready()
+        self.accept(self.cli('submit'))
+        old = self.command('rev-parse','HEAD')
+        secret = 'ghp_' + 'SyntheticOnlyForTest12'*2
+        failure = self.git_candidate(message=secret,error='git-credential-blocked')
+        self.assertNotIn(secret, json.dumps(failure))
+        self.assertEqual(failure['finding']['location'],'commit-message')
+        with patch('colvia.git_integration.screen_candidate', side_effect=RecordError('git-attributes-unavailable')):
+            self.git_candidate(error='git-attributes-unavailable')
+        self.command('config','filter.synthetic.clean','touch invoked')
+        attrs=self.root/'.git/info/attributes'
+        attrs.write_text('value.ts filter=synthetic\n')
+        self.git_candidate(error='git-transform-not-supported')
+        self.assertFalse((self.root/'invoked').exists())
+        attrs.unlink()
+        self.command('config','--unset','filter.synthetic.clean')
+        self.target.chmod(0o755)
+        self.git_candidate(error='git-accepted-files-changed')
+        self.target.chmod(0o644)
+        previous = self.target.read_bytes()
+        self.target.unlink()
+        self.target.symlink_to(self.checker.name)
+        self.git_candidate(error='git-accepted-files-changed')
+        self.target.unlink()
+        self.target.write_bytes(previous)
+        approved = self.git_candidate(operation='after-repair')
+        self.target.write_bytes(b'Edited after preview\n')
+        self.git_candidate('apply','after-repair', receipt=approved['receipt'], error='git-integration-context-changed')
+        self.assertEqual(old,self.command('rev-parse','HEAD'))
+        self.original_and_index()
+        self.target.write_bytes(previous)
+        self.command('add','report.md')
+        changed = (self.root/'.git/index').read_bytes()
+        self.git_candidate('apply','after-repair',receipt=approved['receipt'],error='git-integration-context-changed')
+        self.assertEqual(old,self.command('rev-parse','HEAD'))
+        self.assertEqual(changed,(self.root/'.git/index').read_bytes())
+
+    def test_git_protected_change_set_uses_only_reviewed_postimages(self):
+        exe = str(self.git.executable)
+        plan = self.cli('plan','--synthetic-opt-in','--add','new.ts','--delete','value.ts',
+                        '--title','Replace selected file','--input','check.ts','--arg','check.ts',
+                        '--mxc',exe,'--agent',exe,'--checker',exe)
+        self.cli('approve','--receipt',plan['receipt'],'--statement','Approve replacement')
+        def edit(directory, plan):
+            (directory/'editing'/'new.ts').write_bytes(b'New synthetic content\n')
+            return dict(protected=True,closed=True,child='closed',probe_sha256='a'*64)
+        with patch.object(self.runner,'start',side_effect=edit), patch.object(self.runner,'check',
+                return_value=dict(exit=0,stdout='checked',stderr='')):
+            self.cli('start')
+            review = self.cli('submit')
+        self.accept(review)
+        self.assertFalse(self.target.exists())
+        self.target.write_bytes(b'Unexpected recreation\n')
+        self.git_candidate(error='git-accepted-files-changed')
+        self.target.unlink()
+        preview = self.git_candidate()
+        self.assertEqual(preview['files'],['new.ts','value.ts'])
+        self.git_candidate('apply',receipt=preview['receipt'])
+        self.assertEqual(self.command('show','HEAD:new.ts'),b'New synthetic content\n')
+        self.assertNotIn(b'value.ts',self.command('ls-tree','--name-only','HEAD').splitlines())
+
+    def test_git_protected_file_refusal_and_recovery(self):
+        from colvia.platforms.darwin_git import DarwinGit
+        from colvia.git_integration import GitIntegration
+        secret = 'ghp_' + 'SyntheticOnlyForTest12'*2
+        self.ready()
+        self.projection().write_bytes(secret.encode() + b'\n')
+        self.accept(self.cli('submit'))
+        old = self.command('rev-parse','HEAD')
+        blocked = self.git_candidate(error='git-credential-blocked')
+        self.assertNotIn(secret, json.dumps(blocked))
+        self.assertEqual(blocked['finding']['location'], 'value.ts')
+        self.assertEqual(old,self.command('rev-parse','HEAD'))
+        self.original_and_index()
+        self.work_name = 'corrected'
+        self.target.write_bytes(b'Owner edit; value = 40;\n')
+        self.ready()
+        self.git_candidate(error='git-accepted-result-required')
+        self.accept(self.cli('submit'))
+        preview = self.git_candidate(operation='corrected-preview')
+        with closing(self.authority.store()) as store:
+            workspace = LocalWorkspace(store,self.root,self.workspace,git=self.git,
+                                       locator_reader=lambda: read_locator(str(self.root), self.git))
+            service = GitIntegration(store,workspace,DarwinGit(self.root,self.home/'integration',self.git,create=False))
+            def interrupt(phase):
+                if phase == 'ref-observed':
+                    raise RuntimeError('fixture interruption')
+            with self.assertRaisesRegex(RuntimeError,'fixture interruption'):
+                service.apply('corrected-preview', receipt=preview['receipt'],statement='Approve correction',
+                              event=interrupt)
+        recovered = self.git_candidate('recover','corrected-preview')
+        self.assertEqual(recovered['commit'],preview['commit'])
+        self.assertEqual(self.command('show','HEAD:value.ts'),self.target.read_bytes())
+        self.assertEqual(self.command('show',':report.md'),b'Peer staged content\n')
 
     def projection(self):
         return next(self.authority.root.glob('scope-*/editing/value.ts'))
@@ -732,11 +1153,11 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                 if expanded:
                     (self.root/'helper.js').unlink()
 
-    def test_windows_managed_plan_has_twenty_references_and_an_explicit_check(self):
+    def test_windows_managed_plan_keeps_approved_references_and_an_explicit_check(self):
         from colvia.platforms.windows_codex_managed_runner import ManagedCodexRunner
         from colvia.scoped_git_records import check_input_count
 
-        references = [f'reference-{index:02d}.md' for index in range(21)]
+        references = [f'reference-{index:02d}.md' for index in range(72)]
         files = ['another.ts', 'unit.js', *references]
         for name in files:
             (self.root/name).write_bytes(b'synthetic committed file\n')
@@ -744,7 +1165,7 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         self.command('commit','-qm','Track the synthetic reference inputs','--',*files)
         executable = str(self.git.executable)
         targets = ['value.ts', 'another.ts', 'unit.js']
-        inputs = ['check.ts', *references[:20]]
+        inputs = ['check.ts', *references]
 
         for arch in ('x64', 'arm64'):
             for agent in ('codex', 'claude-code'):
@@ -755,12 +1176,12 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                     work = f'twenty-{arch}-{agent}'
                     with patch.object(self.runner, 'expands_multiple_edits',
                                       agent == 'codex' and ManagedCodexRunner.expands_multiple_edits, create=True):
-                        with self.assertRaisesRegex(RecordError, 'scoped-git-input-limit'):
-                            service.plan(f'{work}-overflow', work, targets, 'Too many references',
+                        with self.assertRaisesRegex(RecordError, 'scoped-git-overlapping-input'):
+                            service.plan(f'{work}-duplicate', work, targets, 'Duplicate reference',
                                          [*inputs,references[-1]], ['check.ts'], mxc=executable,
                                          agent=executable, checker=executable)
                         self.assertIsNone(store.head(PREFIX+work))
-                        service.plan(f'{work}-plan', work, targets, 'Review twenty references',
+                        service.plan(f'{work}-plan', work, targets, 'Review approved references',
                                      inputs, ['check.ts'], mxc=executable,
                                      agent=executable, checker=executable)
                     _, chain = service.get(work)
@@ -869,6 +1290,44 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         self.assertEqual(self.cli('view')['state'],'abandoned')
         self.cli('submit',error='scoped-git-closed-session-required')
         self.assertEqual(self.target.read_bytes(),b'Owner edit; value = 40;\n')
+
+    def test_idle_timeout_reports_original_review_and_next_action_with_closure_evidence(self):
+        from colvia.presentation import protected_interruption_message
+
+        code = 'scoped-git-codex-work-idle-timeout'
+        outcome = {'protected': False, 'reason': 'policy-unproven',
+                   'failure_stage': 'edit', 'first_failure': code}
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                self.work_name = f'idle-timeout-{int(closed)}'
+                plan = self.plan()
+                self.cli('approve', '--receipt', plan['receipt'], '--statement', 'Owner approved')
+                result = dict(outcome, closed=closed, child='closed' if closed else 'unknown')
+                error = ('scoped-git-session-abandoned' if closed
+                         else 'scoped-git-session-closure-unproven')
+                with patch.object(self.runner, 'start', return_value=result):
+                    stopped = self.cli('start', error=error)['interruption']
+                self.assertEqual(stopped['first_failure'], code)
+                self.assertEqual(stopped['execution_status'], 'closed' if closed else 'unknown')
+                self.assertEqual(stopped['next_action'], 'start-new-work' if closed else 'check-work-status')
+                if closed:
+                    self.assertEqual(stopped['project_application'], 'not-applied')
+                    self.assertEqual(stopped['new_review'], 'none')
+                for language, checks in (
+                    ('ko', ('한동안 확인하지 못해', '반영하지 않았고', '새 검토판도 생성되지 않았습니다', '새 Work로')),
+                    ('en', ('no new Work progress', 'project files were preserved', 'no new review was created', 'starting a new Work')),
+                ) if closed else (
+                    ('ko', ('한동안 확인하지 못해', '원본 반영 ·', '이번 실행의 새 검토판 ·',
+                            '종료됐는지 확인하지 못했습니다', '상태를 먼저 확인')),
+                    ('en', ('no new Work progress', 'Project files ·', 'New review in this run ·',
+                            'could not confirm that this Work ended', 'Check the Work status first')),
+                ):
+                    with patch('colvia.ui_language.ui_language', return_value=language), \
+                            patch('colvia.presentation.ui_language', return_value=language):
+                        message = protected_interruption_message(stopped)
+                    for check in checks:
+                        self.assertIn(check, message)
+        self.original_and_index()
 
     def test_unknown_closure_preserves_the_start_reservation(self):
         plan=self.plan()

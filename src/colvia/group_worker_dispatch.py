@@ -175,7 +175,7 @@ class Dispatch:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 finished = False
                 try:
-                    futures = {pool.submit(native, item, work[item['work']]['session'], self.area): item
+                    futures = {pool.submit(self._run_member, native, item, work[item['work']]['session']): item
                                for item in plan['members']}
                     pending = set(futures)
                     while pending:
@@ -191,9 +191,23 @@ class Dispatch:
                         cancelled.set()
             return self._collect(raw,state)
 
+    def _run_member(self, native, item, session):
+        from .platforms.provider_wait import record_provider_activity
+
+        with record_provider_activity(self.files,self.area,session):
+            return native(item,session,self.area)
+
+    def _snapshot_progress(self, lane):
+        from .platforms.provider_wait import read_provider_activity
+
+        activity = read_provider_activity(self.files,self.area,lane['session'])
+        if activity is not None:
+            lane['last_activity'] = activity
+
     def _worker_result(self, future, item, work):
         key = item['work']
         lane = work[key]
+        self._snapshot_progress(lane)
         try:
             evidence = future.result()
         except Exception as exc:
@@ -259,6 +273,7 @@ class Dispatch:
             changed = canonical_bytes(state) != raw
             for lane in state['work'].values():
                 if lane['phase'] in ('reserved','active'):
+                    self._snapshot_progress(lane)
                     lane.update(phase='stopped',reason='group-worker-incomplete')
                     changed = True
             if changed:
@@ -330,6 +345,8 @@ class Dispatch:
                                    lane.get('claude_diagnostics',{}).get('execution') in ('not-started','closed'))
             next_action = 'open-review' if review else ('check-claude-login' if confirmed_auth_stop else 'inspect-work')
             summaries[key] = dict(original_applied=False,new_review=review,next_action=next_action)
+            if lane.get('last_activity') is not None:
+                summaries[key]['last_activity'] = lane['last_activity']
         return dict(group=self.name,workers=state['work'],worker_outcomes=summaries,
                     submitted=sum(p=='submitted' for p in phases.values()),
                     ready_for_group_candidate=all(p=='submitted' for p in phases.values()))

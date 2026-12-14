@@ -2,9 +2,11 @@
 
 ## Colvia source development
 
-In a trusted Colvia source checkout, start with [Contributing](CONTRIBUTING.md), the [development index](docs/development/README.md), and the exact record that owns the task. Follow the [source workflow](docs/development/WORKFLOW.md) and [document and artifact placement](docs/development/document-ownership.md). Source work does not require installing Colvia or creating records in an installed project.
+For an independent proposal or report, follow [Contributing](CONTRIBUTING.md) or [기여 안내](CONTRIBUTING.ko.md). For code changes use a contributor-controlled fork and the [first change guide](docs/development/first-contribution.md). Respect the contributor’s authorization for edits, Git operations and external communication. Do not require an internal task record, an agent subscription or the upstream Owner’s permission for a contributor’s own branch or PR proposal.
 
-The human Owner decides material scope, result acceptance, and publication. Preserve source, existing records, and partial or unknown states. Keep credentials and private material out of source, examples, review packets, and public reports. Apply the authorization and review requirements in the current source workflow.
+For assigned maintenance, work in a shared integration checkout, or changes to official repository state beyond proposing or discussing a contribution, follow the [maintainer workflow](docs/development/WORKFLOW.md), [development index](docs/development/README.md) and [document placement](docs/development/document-ownership.md). This applies to assigned work in a fork as well. A contribution grants no upstream write or acceptance rights. If role or authority is unclear, inspect only and clarify before making changes.
+
+The human Owner decides material scope, result acceptance and publication. Preserve source, existing records and partial or unknown states. Keep private data and credentials out of source, tests, examples, review packets and public reports. Use the [private security channel](SECURITY.md#english) for vulnerabilities. No source contribution requires installing Colvia or creating a Work in a connected project.
 
 ## Work in a connected project
 

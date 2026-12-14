@@ -16,6 +16,15 @@ from colvia.work import WorkService
 import test_knowledge_portal_setup_catalog as cases
 
 
+def setUpModule():
+    from unittest import addModuleCleanup
+    from unittest.mock import patch
+
+    korean = patch("colvia.ui_language.ui_language", return_value="ko")
+    korean.start()
+    addModuleCleanup(korean.stop)
+
+
 class ContinuityTests(unittest.TestCase):
     def setUp(self):
         self.sample = cases.SetupCatalogTests()
@@ -178,14 +187,17 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual("전달 전 검수",item["next_work"][0]["title"])
         self.assertEqual("accepted",item["next_work"][0]["status"])
         declared = self.docs/"decision.md"
-        declared.write_text("# 문서 결정\n\n대조 표준을 확인한다.\n적용 Work: beta · 수락 2판\n")
+        proof = ' <!-- colvia-acceptance: '+support["work"]["decision"]+' | '+names[6]+' -->'
+        prefix = "# 문서 결정\n\n대조 표준을 확인한다.\n적용 Work: beta · 수락 "
+        declared.write_text(prefix+"2판"+proof+"\n")
         self.approve("--folder","docs")
         wrong = self.cli("search","대조 표준")["results"][0]["work_links"][0]
-        self.assertEqual(("conflict",2,1),(wrong["state"],wrong["revision"],wrong["accepted"]["revision"]))
-        declared.write_text("# 문서 결정\n\n대조 표준을 확인한다.\n적용 Work: beta · 수락 1판\n")
+        self.assertEqual(("conflict",2,1),(wrong["state"],wrong["revision"],wrong["local_revision"]))
+        self.assertNotIn("source",wrong)
+        declared.write_text(prefix+"1판"+proof+"\n")
         right = self.cli("search","대조 표준")["results"][0]["work_links"][0]
         self.assertEqual("verified",right["state"])
-        self.assertEqual(1,self.cli("source",right["source"])["work"]["revision"])
+        self.assertEqual(names[6],self.cli("source",right["source"])["path"])
 
         decision = self.cli("search","잘못된 단가를 제외")
         history = next(hit for hit in decision["results"] if hit["id"]=="beta")

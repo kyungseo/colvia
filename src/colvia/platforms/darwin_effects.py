@@ -114,6 +114,10 @@ class DarwinEffects:
             yield fd
         finally:os.close(fd)
 
+    def verify_roots(self):
+        with self._root(), self._authority():
+            pass
+
     @contextmanager
     def exclusion(self,*,create=True):
         require(not self.locked,'effect-lock-reentry')

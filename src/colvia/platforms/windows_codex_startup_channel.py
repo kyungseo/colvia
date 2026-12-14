@@ -11,6 +11,7 @@ from .codex_managed_policy import METHOD as REQUIREMENTS_READ
 from .windows_architecture import native_windows_architecture
 from .windows_codex_job_monitor import STARTUP_JOB_CHECKS, StartupMemberExitError
 from .windows_job import JobAPI
+from .provider_wait import ProviderWait
 
 _STARTUP = frozenset(('initialize','config/read',REQUIREMENTS_READ,'account/read','windowsSandbox/readiness',
                       'mcpServerStatus/list','thread/start'))
@@ -18,7 +19,10 @@ _ERROR = 'scoped-git-codex-startup-transport-unproven'
 _CLOSURE = 'scoped-git-codex-startup-closure-unknown'
 
 _ROUTING_READY = 'account/updated'
-_WORK_TURN_SECONDS = 240
+_PIPE_SEND_SECONDS = 15
+_APPROVED_OPERATION_MAX_SECONDS = 60
+_OPERATION_TIMEOUT = 'scoped-git-codex-approved-operation-timeout'
+_CONNECTION_CLOSED = 'scoped-git-codex-connection-closed'
 
 
 def _routing_ready_notice(frame):
@@ -40,7 +44,7 @@ _HOST_FAILURE_CHECKS = frozenset(('host.accept', 'host.peer', 'host.response',
                                  'host.stderr', 'host.pending-peers'))
 
 _SAFE_REFUSAL_CODES = frozenset((
-    _ERROR, _CLOSURE, 'scoped-git-codex-work-unproven',
+    _ERROR, _CLOSURE, _OPERATION_TIMEOUT, _CONNECTION_CLOSED, 'scoped-git-codex-work-unproven',
     'scoped-git-codex-owned-check-unproven', 'scoped-git-codex-file-callback-unproven',
     'scoped-git-codex-file-edit-unproven', 'scoped-git-codex-job-coverage-unproven',
     'scoped-git-codex-native-inputs-unproven', 'scoped-git-codex-managed-start-unproven',
@@ -92,9 +96,12 @@ def record_channel_refusal(channel, error):
 class StartupChannel:
     def __init__(self,api,child,stdin,stdout,stderr,deadline):
         self.api,self.child,self.stdin=api,child,stdin
-        self.deadline=deadline
+        self._deadline = deadline
+        self._quiet_deadline = 0
         self.frames=Queue(maxsize=32)
         self.failed=threading.Event()
+        self.stdout_eof=threading.Event()
+        self._wait = None
         self.readers=[]
         self.writer=None
         self.request_id=0
@@ -130,6 +137,8 @@ class StartupChannel:
                 while (frame:=lines.pop()) is not None:
                     self.frames.put_nowait(frame)
             lines.finish()
+            if not diagnostic:
+                self.stdout_eof.set()
         except (Full,OSError,RecordError) as error:
             if not self.finished:
                 progress = getattr(self, 'work_progress', None)
@@ -149,27 +158,61 @@ class StartupChannel:
                 self.close_errors.append(error)
                 self.failed.set()
 
+    @property
+    def deadline(self):
+        return min(self._deadline, self._quiet_deadline or float('inf'))
+
     def _guard(self):
         require(not self.finished and not self.failed.is_set(), _ERROR)
-        before_deadline = time.monotonic() < self.deadline
-        if not before_deadline:
-            progress = getattr(self, 'work_progress', None)
-            if progress is not None:
-                progress.setdefault('first_refusal', {'stage': getattr(self, 'work_check', 'transport-guard'), 'code': 'deadline-expired'})
-        require(before_deadline, _ERROR)
         if self.protected_host is not None:
             self.protected_host.check()
         if self.job_monitor is not None:
             self.job_monitor.sample()
+        if time.monotonic() >= self.deadline:
+            code = _OPERATION_TIMEOUT if self._quiet_deadline else _ERROR
+            if not self.work_turn_started:
+                progress = getattr(self, 'work_progress', None)
+                if progress is not None:
+                    progress.setdefault('first_refusal', {
+                        'stage':getattr(self, 'work_check', 'transport-guard'), 'code':'deadline-expired'})
+            raise RecordError(code)
+
+    def check_turn_wait(self):
+        # Called only after the queue is empty. A terminal frame already in
+        # the queue must still have its protocol and Job evidence checked.
+        self._guard()
+        require(not self.stdout_eof.is_set(), _CONNECTION_CLOSED)
+        if self.protected_host is not None:
+            self.protected_host.check_connected()
+        if self._wait is not None:
+            self._wait.poll()
 
     def begin_work_turn(self):
         self._guard()
         require(self.thread_id is not None and not self.work_turn_started, _ERROR)
-        deadline = time.monotonic() + _WORK_TURN_SECONDS
         if self.protected_host is not None:
-            self.protected_host.begin_work_turn(deadline)
-        self.deadline = deadline
+            self.protected_host.begin_work_turn()
+        self._deadline = float('inf')
         self.work_turn_started = True
+        self._wait = ProviderWait('Codex 보호 Work', 'Protected Codex Work', clock=time.monotonic)
+
+    def note_work_progress(self):
+        if self._wait is not None:
+            self._wait.note()
+
+    @contextmanager
+    def quiet_work(self, seconds):
+        # This deadline covers only a bounded, already-authorized native
+        # operation. It never applies to waiting for a provider response.
+        self._guard()
+        require(type(seconds) is int and 0 < seconds <= _APPROVED_OPERATION_MAX_SECONDS
+                and not self._quiet_deadline, _ERROR)
+        self._quiet_deadline = time.monotonic() + seconds
+        try:
+            yield
+            self._guard()
+        finally:
+            self._quiet_deadline = 0
 
     def _send(self,frame):
         # Only startup and Work requests can reach the App Server pipe.
@@ -211,8 +254,10 @@ class StartupChannel:
 
         self.writer=threading.Thread(target=send,daemon=True)
         self.writer.start()
-        while not done.wait(min(.05,max(0,self.deadline-time.monotonic()))):
+        send_deadline = time.monotonic() + _PIPE_SEND_SECONDS
+        while not done.wait(min(.05,max(0,min(self.deadline, send_deadline)-time.monotonic()))):
             self._guard()
+            require(time.monotonic() < send_deadline, _OPERATION_TIMEOUT)
         require(written.is_set(),_ERROR)
         self._guard()
 

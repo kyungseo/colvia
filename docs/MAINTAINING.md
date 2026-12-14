@@ -6,6 +6,8 @@ In the source repository, development of the current SQLite-based Colvia Preview
 
 Use these checks to keep official installs and updates available, preserve Work records, and keep protection claims backed by evidence. The operating cadence and upgrade support window are proposed defaults from the [maintenance draft](development/CHORE-20261204-001-post-release-maintenance.md). Apply the existing release and incident procedures within their approved scope. See [building and verifying Preview packages](development/preview-build-and-release.md) for the current build inputs and checks.
 
+Start with [regression selection](development/regression-testing.md) to trace an issue across features and compare release inputs. For package managers, hosted checks and publication recovery, follow the [build and distribution guide](development/preview-build-and-release.md#distribution-and-recovery). Keep the candidate results in the release record.
+
 ### Operating Calendar
 
 | When | Check | If action is needed |
@@ -60,6 +62,11 @@ Follow [evidence reuse and selection](#evidence-reuse-and-selection). Check ever
 3. Verify recovery on the affected path. For records, open and resume the affected Work. For distribution, check official installation or update using the released trust chain. Record the result and any remaining limits.
 4. Keep the current release, last known-good install and refresh, upcoming expiry, responsible operator, recovery references and pending decision in the existing release or operations record. Verify that the required recovery material can be opened. Close the immediate incident and track any durable fix in its existing work record.
 
+
+### Download connectivity
+
+Installation, updates and protected tool provisioning require direct HTTPS to the configured official endpoints. A proxy-only environment needs an approved direct route for these operations. Track explicit proxy support as a follow-up, including authenticated proxies, platform behavior and signed download verification.
+
 ## Earlier Continuation-1 Profile
 
 Continuation-1 profile; see [authorization and qualification](README.md#continuation-1).
@@ -108,6 +115,7 @@ Ordinary adopter intent/Work use does not require the product development suite.
 - Record, acceptance, writer, lifecycle or recovery changes: positive/refusal/interruption/recovery cases and complete normal/parent-optimized regression.
 - Tests or runner changes: verify the altered assertions, collection, fixture, isolation and execution semantics. A safety-oracle change belongs to safety validation; preserve the previous complete-run evidence separately from focused evidence for the new test source.
 - Runtime/platform additions: fixed focused and complete runs on the new combination, plus relevant existing-environment regression.
+- Work feature parity: for every user-facing change, run the same request on ordinary and protected Work, including Windows protected-first entry. Check discovery, the actual command, refusal, interruption, resume, the accepted revision and downstream use (history, knowledge, follow-up, Git and backup). Include mixed links and an older reader when records change. Record evidence for both modes. A justified difference needs its invariant, safe alternative, user guidance and a refusal test. A missing implementation or an untested path remains open. Repeat affected flows from the packaged candidate.
 - Release candidate: a complete regression anchor plus justified checks for every cumulative change, and exact-artifact lifecycle smoke. Run a new complete matrix when the anchor cannot support the changed behavior or environment; candidate naming or a whole-source digest change alone is not a reason to repeat it.
 
 Use focused checks during iteration; finish related corrections and documentation before freezing the candidate. Repeat a complete matrix for changed risk, an invalidated oracle, a failure or a concrete unresolved concern, not for each small edit. Source/control/runtime digests still detect input drift within a run; they do not automatically determine the next run's scope.
@@ -151,7 +159,9 @@ For protected Work, link the exact signed release manifest, its tool-supply inve
 
 ## Reading Budget And Claims
 
-The maintainer-only budget uses `tiktoken==0.13.0`, `o200k_base`: `AGENTS.md` at most 2,000 tokens; `AGENTS.md + README.md + docs/GETTING-STARTED.md` at most 4,000 tokens and three mandatory reads. Record exact files/tool/counts when measuring. It is not a runtime dependency and does not replace a fresh-reader exercise.
+Keep the maintainer entry short. Limit the mandatory entry set to the three files `AGENTS.md`, `README.md` and `docs/GETTING-STARTED.md`. The limit for `AGENTS.md` is 2,000 tokens. Record the other two counts and the sum for comparison only. The combined count has no pass or fail threshold. See [DR-0011](decisions/DR-0011-entry-reading-budget.md) for the change in scope.
+
+After relevant edits, measure the exact files with `tiktoken==0.13.0` and `o200k_base`. Record hashes, tool and cache identity, counts and any unavailable measurements. Keep the fresh-reader exercise, including finding the right starting point, action and recovery guidance. These checks belong to maintainers. Contributors and installed projects need no tokenizer.
 
 Commands and current docs change together. Public identity, license, version, distribution, native runtime admission and real adoption require their own evidence. Historical receipts are never rewritten to match a new source.
 
@@ -215,7 +225,7 @@ New continuation-1 detach plans and their enclosing receipts both use schema 5. 
 
 The retained entry-1 source uses schema 1 for init/repair and paired schema 2 for update/rollback, with `remove` containing exact old `hv2` only for the allowlisted checkout-1 transition and empty for same-entry switches. Validate both the ordinary lifecycle and [transition-specific admission/publication/replay](WORKSPACE-CONTRACT.md#entry-1-admission-and-publication), including captured-child references, OLD writer refusal, collisions and synchronization. A production runtime result without a valid `inventory_id` refuses; injected verifier doubles remain test-only seams.
 
-The historical P3 alignment did not issue an exact-artifact qualification receipt. Reading-budget evidence belongs to exact AGENTS/README/Getting Started bytes and the recorded tokenizer/cache environment, not to a moving candidate label. Lines/bytes and readability review are not token-budget PASS. After affected edits, measure the current inputs and bind the result to their hashes before claiming compliance.
+The historical P3 alignment did not issue an exact-artifact qualification receipt. Preserve earlier measurements and decisions under the rule in force at that time. Apply [Reading Budget And Claims](#reading-budget-and-claims) to the current bytes. Line counts, byte counts and readability judgments cannot establish compliance with a token ceiling.
 
 ## Delegation-1 Implementation Candidate
 

@@ -1,5 +1,6 @@
 """Stored records for the explicit source-only scoped Git candidate."""
 
+import json
 import ntpath
 import re
 import unicodedata
@@ -16,7 +17,9 @@ PREFIX = 'scoped-git:work:'
 LIMIT = 4 * 1024 * 1024
 TARGET_LIMIT = 8
 INPUT_LIMIT = 8
-WINDOWS_REFERENCE_LIMIT = 20
+# A Codex thread/start frame has a 16 KiB wire ceiling. Keep room for its
+# fixed tool schema and the other approved inputs by budgeting reference labels.
+WINDOWS_REFERENCE_METADATA_BYTES = 8 * 1024
 CHANGE_LIMIT = 64
 TOTAL_LIMIT = 32 * 1024 * 1024
 REVISION_STATEMENT_LIMIT = 4096
@@ -199,12 +202,19 @@ def pseudonym_receipt(value):
         digest(item)
 
 
+def check_reference_metadata(paths):
+    labels = {f'approved-reference-{i}': path for i, path in enumerate(paths, 1)}
+    # IDs occur in both the tool enum and the path-to-ID instructions.
+    wire = json.dumps(labels, ensure_ascii=False)
+    ids = json.dumps(list(labels), ensure_ascii=False)
+    require(len(json.dumps(wire, ensure_ascii=False).encode()) + len(ids.encode())
+            <= WINDOWS_REFERENCE_METADATA_BYTES, 'scoped-git-reference-metadata-limit')
+
+
 def check_input_count(inputs, *, admission=None, pseudonym=False):
     windows_work = (not pseudonym and type(admission) is dict and
                     admission.get('os') == 'windows' and admission.get('agent') in ('claude-code', 'codex'))
-    limit = WINDOWS_REFERENCE_LIMIT + 1 if windows_work else INPUT_LIMIT
-    # The approved check script itself is also a tracked, read-only input.
-    require(1 <= len(inputs) <= limit, 'scoped-git-input-limit')
+    require(bool(inputs) and (windows_work or len(inputs) <= INPUT_LIMIT), 'scoped-git-input-limit')
 
 
 def plan(p, *, multiple=False, minimum=2, pseudonym=False):
@@ -246,6 +256,9 @@ def plan(p, *, multiple=False, minimum=2, pseudonym=False):
 def check_plan(p):
     args=p['argv']
     require(type(args) is list and 0 < len(args) <= 16 and type(args[-1]) is str and args[-1] in p['inputs'], 'scoped-git-invalid-check')
+    admission = p.get('admission')
+    if type(admission) is dict and (admission.get('os'), admission.get('agent')) == ('windows', 'codex'):
+        check_reference_metadata(name for name in sorted(p['inputs']) if name != args[-1])
     for arg in args:
         text(arg, 4096)
     require(all(arg in ('--no-warnings','--disable-warning=ExperimentalWarning') for arg in args[:-1]),
@@ -585,6 +598,21 @@ WORK_HEAD_KINDS = frozenset('scoped-git.' + name for name in (
     'plan', 'approval', 'revision', 'start', 'abandoned', 'session',
     'submission', 'effect', 'acceptance', 'released',
 ))
+
+
+def revision_predecessor(revision, approval, inspect):
+    submitted = inspect(link(revision,'previous'))
+    session = inspect(link(submitted,'previous'))
+    started = inspect(link(session,'previous'))
+    previous = link(started,'previous')
+    if started.ref.version==1:
+        require(previous==approval.ref and revision.payload['number']==2,'scoped-git-invalid-chain')
+        return submitted,None
+    parent = inspect(previous)
+    require(link(parent,'approval')==approval.ref and
+            parent.payload['number']+1==revision.payload['number'],'scoped-git-invalid-chain')
+    return submitted,parent
+
 
 
 def read_work_chain(ref, work, inspect):

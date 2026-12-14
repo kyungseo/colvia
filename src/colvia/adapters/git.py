@@ -125,10 +125,15 @@ class Git:
 
     def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024,isolate_attributes=False):
         environment = dict(self.env,GIT_ATTR_NOSYSTEM='1') if isolate_attributes else self.env
+        options = {}
+        if sys.platform == 'darwin':
+            from ..platforms.darwin_git_progress import observes_objects
+            if observes_objects(args):
+                options = {'seconds':30, 'git_progress':True}
         with self.guard_executable():
             result=run([str(self.executable),'--no-optional-locks','-c','core.fsmonitor=false',
                         '-c','core.untrackedCache=false','-C',str(root),*args],cwd=root,env=environment,
-                       input_bytes=input_bytes,output_limit=limit)
+                       input_bytes=input_bytes,output_limit=limit,**options)
         require(result.code in allowed,'git-observation-unavailable')
         return result
 

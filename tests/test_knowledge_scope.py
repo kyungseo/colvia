@@ -14,6 +14,15 @@ from colvia.knowledge_scope import ScopeManager, source_key
 import test_knowledge_portal_setup_catalog as cases
 
 
+def setUpModule():
+    from unittest import addModuleCleanup
+    from unittest.mock import patch
+
+    korean = patch("colvia.ui_language.ui_language", return_value="ko")
+    korean.start()
+    addModuleCleanup(korean.stop)
+
+
 class ScopeTests(unittest.TestCase):
     def setUp(self):
         fixture=cases.SetupCatalogTests()
@@ -120,15 +129,15 @@ class ScopeTests(unittest.TestCase):
         _,_,managed=request("GET","/scope?"+urlencode({"q":"가명 + 사본"}),headers=cookie)
         self.assertIn("가명 + 사본",managed)
         status,_,long=request("GET","/scope?"+urlencode({"q":"a"*161}),headers=cookie)
-        self.assertEqual(400,status)
-        self.assertIn("160자까지",long)
-        self.assertNotIn("a"*160,long)
+        self.assertEqual(200,status)
+        self.assertIn("a"*161,long)
+        self.assertNotIn("160자까지",long)
         trusted={**cookie,"Origin":origin,"Content-Type":"application/x-www-form-urlencoded"}
         self.assertEqual(403,request("POST","/scope/preview",headers={**trusted,"Origin":"https://example.test"},body=form)[0])
         _,_,page=request("POST","/scope/preview",headers=trusted,body=form)
         ticket=re.search(r'name="ticket" value="([^"]+)"',page)[1]
-        self.assertEqual(3,len(chat.portal.scope_preview))
-        self.assertNotIn("가명 + 사본",repr(chat.portal.scope_preview))
+        self.assertEqual(1,len(chat.portal.scope_previews.entries))
+        self.assertNotIn("가명 + 사본",repr(chat.portal.scope_previews.entries))
         self.assertEqual({},self.scope.context()[3])
         _,_,page=request("GET","/scope",headers=cookie)
         self.assertNotIn(ticket,page)
@@ -173,12 +182,56 @@ class ScopeTests(unittest.TestCase):
         document.write_text("# 다른 판을 같은 위치에 놓은 합성 자료\n")
         self.assertFalse(self.scope.view()["direct"])
 
+    def test_first_page_reuses_verified_workspace_and_acceptance_listing(self):
+        from threading import Thread
+        from unittest.mock import patch
+
+        from colvia.knowledge_portal import Portal
+        from colvia.project_status import project_status
+
+        self.docs.rmdir()
+
+        def snapshot():
+            return managed_lookup(self.entry, self.root, expected=self.binding)[0].snapshot()
+
+        with Portal(snapshot, "Synthetic portal", scope_manager=self.scope) as portal:
+            worker = Thread(target=portal.run, daemon=True)
+            worker.start()
+            try:
+                def get(path, **headers):
+                    with closing(HTTPConnection("127.0.0.1", portal.server_port, timeout=5)) as client:
+                        client.request("GET", path, headers=headers)
+                        response = client.getresponse()
+                        return response.status, dict(response.getheaders()), response.read()
+
+                status, headers, _ = get("/start/" + portal.token)
+                self.assertEqual(303, status)
+                cookie = {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+                with (patch.object(self.entry, "workspace", wraps=self.entry.workspace) as open_workspace,
+                      patch("colvia.knowledge.project_status", wraps=project_status) as get_work):
+                    status, _, body = get("/", **cookie)
+                    self.assertEqual(200, status)
+                    self.assertIn(b"Synthetic portal", body)
+                    self.assertEqual(1, open_workspace.call_count)
+                    self.assertEqual([False, True], [call.kwargs["accepted"] for call in get_work.call_args_list])
+                    open_workspace.reset_mock()
+                    get_work.reset_mock()
+                    self.docs.mkdir()
+                    status, headers, _ = get("/", **cookie)
+                    self.assertEqual((303, "/scope"), (status, headers["Location"]))
+                    self.assertEqual(1, open_workspace.call_count)
+                    get_work.assert_not_called()
+            finally:
+                portal.finish("test")
+                worker.join(5)
+
     def test_empty_projects_are_not_prompted_and_verified_followup_is_visible(self):
         from colvia.planning import Planning
         from colvia.work import WorkService
 
+        self.docs.rmdir()
         self.assertFalse(self.scope.suggest())
-        (self.docs/"Plan.md").write_text("# 후속 선택 연습\n")
+        self.docs.mkdir()
         self.assertEqual(["docs"],self.scope.suggestion_names())
 
         path=self.root/"current.md"
@@ -198,6 +251,15 @@ class ScopeTests(unittest.TestCase):
                       scope=["later.md"],checks=["확인"])
             Planning(store).choose_followup(operation="select-followup",work="a",choice="work",target="b",
                                            statement="기존 수락판을 근거로 다음 검증")
+            # The recorded target has no dependency edge and lies below the first overview page.
+            from colvia.project_status import project_status
+            for index in range(20):
+                name = f"aa-{index:02}"
+                work.plan(operation=f"plan-{name}",work=name,title=f"Synthetic current work {index}",
+                          goal="Keep a current project record",scope=[f"{name}.md"],checks=["Check"])
+            overview = project_status(store,ws.workspace)
+            self.assertNotIn("b",[row["work"] for row in overview["items"]])
+            self.assertIsNotNone(overview["next"])
         result=next(row for row in self.hit("근거 문장") if row["id"]=="a")
         next_work,=result["next_work"]
         self.assertEqual(("b","recorded","work-followup"),(next_work["work"],next_work["status"],next_work["basis"]))

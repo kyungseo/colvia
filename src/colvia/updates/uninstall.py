@@ -179,7 +179,9 @@ class Uninstall:
                 require('slot' not in node and node['snapshot']['kind'] == kind, 'uninstall-intent-invalid')
 
     def _record(self):
-        raw = self.f.read(self.marker, LIMIT)
+        return self._read_record(self.f.read(self.marker, LIMIT))
+
+    def _read_record(self, raw):
         marker = decode_canonical(raw)
         require(type(marker) is dict and set(marker) == {'version', 'operation', 'sha256'} and marker['version'] == 1,
                 'uninstall-marker-invalid')
@@ -207,8 +209,11 @@ class Uninstall:
         return old if live else None
 
     def apply(self, operation, receipt, *, resume=False, checkpoint=lambda _: None):
+        from .windows_package import registration_snapshot, remove_registration
+
         area = self._area(operation)
         with self.f.exclusion(self.root / 'management.lock'), self.f.exclusion(self.home.slots.root / 'runtime.lock'):
+            approved_registration = registration_snapshot(self.root)
             if not present(self.marker):
                 require(not resume, 'uninstall-operation-not-started')
                 plan = self._snapshot(operation)
@@ -251,6 +256,7 @@ class Uninstall:
                 require(self.f.read(path) == done, 'uninstall-completion-changed')
             else:
                 self.f.create(path, done)
+            remove_registration(self.root, approved_registration)
             return dict(state='removed', operation=operation, records_preserved=True)
 
     def restore(self, operation, receipt, *, checkpoint=lambda _: None):
@@ -291,8 +297,12 @@ class Uninstall:
             else:
                 self.f.create(done, marker)
             self.f.remove(self.marker, marker)
-            return dict(state='removal-restored', operation=operation, records_preserved=True,
-                        windows_notifications_require_enable=plan['notice'] is not None)
+            result = dict(state='removal-restored', operation=operation, records_preserved=True,
+                          windows_notifications_require_enable=plan['notice'] is not None)
+            from .windows_package import synchronize_after_activation
+            if status := synchronize_after_activation(self.home, restore=True):
+                result['registration'] = status
+            return result
 
     def check_reinstall(self):
         marker, area, value = self._record()

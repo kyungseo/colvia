@@ -9,9 +9,57 @@ substitute evidence. A displayed event is not a successful click or result accep
 
 ## First connection
 
-Use the installed manager in the account that will use Colvia. For an unconnected folder, run `--json connect-preview ABSOLUTE_ROOT --save-plan`. The manager saves the exact preview in its private directory and returns `plan_path` and `receipt`. If it offers a Git choice, use the regular-folder preview for “later” or “just connect it.” For an explicit Git choice, add `--init-git`. If Git needs registering, include `--git-executable ABSOLUTE_PATH` for the person's selected executable. Show the account-wide effect, executable identity, project folder, branch and affected files. Apply the approved receipt with `connect --plan PLAN_PATH --receipt RECEIPT --statement STATEMENT --operation OPERATION`. Cancel by leaving the preview unapplied. Use the ordinary Git connection preview for an unconnected repository. For a folder already connected to Colvia, use the conversion below.
+A fresh installation prepares automatic alerts once, after the first successful
+connection. If the OS asks for permission, let the person decide. When a
+connected result from `connect`, `rebind` or their resume commands includes `notice_hint`, share
+that line once in the connection reply. Never infer it from the project count.
+A missing hint needs no setup. If `notice_setup` is `unconfirmed`, preserve
+the successful connection and continue. Do not retry registration or submit
+a test Work. On updates, keep existing preferences, including no registration.
+
+Use the installed manager in the account that will use Colvia. For an unconnected folder, run `--json connect-preview ABSOLUTE_ROOT --save-plan`. The manager saves the exact preview in its private directory and returns `plan_path` and `receipt`. If a Windows request combines first connection and new file work, offer the Git connection for the protected default when the preview can support it. For “just connect” or “Git later,” keep the folder plain unless the person chooses Git. On macOS, offer Git when the person asks for it or the project needs it. To preview a chosen Git setup, add `--init-git`. If Git needs registering, include `--git-executable ABSOLUTE_PATH` for the person's selected executable. Show the account-wide effect, executable identity, project folder, branch and affected files. Apply the approved receipt with `connect --plan PLAN_PATH --receipt RECEIPT --statement STATEMENT --operation OPERATION`. Cancel by leaving the preview unapplied. Use the ordinary Git connection preview for an unconnected repository. For a folder already connected to Colvia, use the conversion below.
+
+On Windows, if an initial preview stops at a sync placeholder, a link or an
+unverified filesystem, keep the project files. Suggest an unsynced local NTFS
+folder for a new connection. When a folder already has a connection, verify
+its status before asking the person to move anything. Use the existing move
+preview for a moved project.
 
 If an approved first connection is interrupted, use `connect-resume OPERATION` with the original ID. If the repository changed before connection files were prepared, explain the discrepancy. With the person’s agreement, use `connect-cancel OPERATION` to release the reservation and request a new preview. Any Git repository or account registration already created stays in place. Once connection files are prepared, continue the same operation; Colvia preserves unrelated staging. First connection does not stage, commit, create a remote or grant permission for those actions.
+
+On Windows, return to `work preview` after connection. If the repository lacks
+the commit needed for the protected base, show the exact files proposed for
+the first commit and give the person a separate decision. Check that those
+files do not include credentials, private Colvia records or unrelated changes.
+Keep the existing index intact until the person approves the specific Git
+action. Connection approval covers neither staging nor a commit. If they
+defer it, keep the connection and explain which Work path can continue under
+their existing choices. A connected ordinary Work stays on its recorded route.
+
+## Disconnect and reconnect
+
+For a backup request, use a new private file and private working directory outside connected projects, Git repositories and Colvia storage. Explain that exports contain unencrypted retained contents. Verify publication, report the location and distinguish a missing receipt from a failed export. Never retry an already published export just to save its receipt. Before a move or complete removal, explain that project files, private mappings, local restorations and portal scope are separate. Have the person save any needed restorations outside Colvia storage first. After reconnecting, review the portal scope before registering sources again.
+
+If the person intends to continue later, offer to leave the folder connected. For a requested disconnection, explain that the folder and records are preserved. If they want to resume from those records after disconnecting, export a backup while the project is still connected. A pending effect needs its existing recovery route.
+
+When someone returns to a detached folder, do not treat it as a new project. Identify the matching backup and verify the folder. After an explicitly reviewed restore, run the installed manager's `--json rebind-preview PROJECT ABSOLUTE_ROOT --save-plan`. Show the proposed changes. After approval use `rebind --plan PLAN_PATH --receipt RECEIPT --statement STATEMENT --operation OPERATION`. After interruption use `rebind-resume OPERATION` with the same ID. Check the original Work and exact review after reconnecting. If the person moved a still-connected folder, use the move preview for that folder. If the intended backup or move cannot be verified, preserve the files and history and explain what's missing.
+
+## Colvia display language
+
+When the first project connects successfully, include a short tip in the connection reply. Use the installed manager's `--json status` before connecting to identify zero projects, reusing that result if available. After confirmed success (`connected`), check `--json manage language` with the connected project launcher. Give the tip only for an automatic preference. Skip it on a preview, a failed or cancelled connection, an unknown state or a later project. Do not wait for a language choice.
+
+- For `ko`, say “Colvia 화면은 현재 한국어로 표시됩니다. 영어를 선호한다면 언제든지 ‘Colvia 화면을 영어로 바꿔줘’라고 말씀하세요.”
+- For `en`, say “Colvia is displaying in English. If you prefer Korean, just say ‘Switch Colvia to Korean’ at any time.”
+
+In a connected project, use the project launcher with `--json manage language` to read the saved preference and effective language. For an explicit request to change Colvia's display language, run the matching command directly with that launcher.
+
+| Request | Arguments |
+| --- | --- |
+| “Colvia 화면을 영어로 바꿔줘” or “Switch Colvia to English” | `--json manage language en` |
+| “Colvia 화면을 한국어로 바꿔줘” or “Switch Colvia to Korean” | `--json manage language ko` |
+| “시스템 언어를 따라줘” for Colvia or “Use my system language for Colvia” | `--json manage language auto` |
+
+Confirm the returned `preference` and `language` before reporting success. Explain that the setting applies to this user's Colvia projects on this device. If the command fails, leave the preference file alone and explain what could be verified. A question, an example, a translation request, a change of chat language or a switch limited to the current portal view never authorizes a saved change. Continue the conversation in the person's language.
 
 ## Start using Git in a connected folder
 
@@ -27,13 +75,44 @@ supply a different management root to bypass a refusal. On Windows use the
 project's `colvia.cmd` launcher with the same arguments. Installation, OS consent
 and subscription login are separate from approving a Work.
 
-For an explicitly requested result notification, first inspect
+When the person asks to turn on Colvia alerts (“Colvia 알림 켜줘”, “Colvia 자동 알림 켜줘” “Turn on Colvia notifications” or “Turn on automatic Colvia notifications”), use `manage notice-enable --mode auto` once,
+then let them allow OS notifications. Explain that reviews and situations needing a decision
+or help are included. For alerts only on request use `manage notice-mode requested`;
+switch back with `manage notice-mode auto`. Use `manage notice-disable` to stop and
+`manage notice-mode` to read the preference. Relay a returned `notice_hint` for interrupted setup. Registration is checked separately.
+An earlier installation without an explicit mode keeps requested-only behavior.
+Use plain `notice-enable` for a one-off request or a receiver reconnect. It never
+switches a requested-only user to automatic alerts. Use the explicit `--mode auto` command only on request. First connection handles its own default.
+Do not change the agent's own notification settings.
+
+Use normal submission for automatic alerts. Do not follow submission with delivery,
+a second submission or a second alert. Individual parallel workers stay quiet.
+If work must wait for a human decision with no alert from the command itself,
+ask the question in chat and call `work attention WORK_ID --kind ordinary` or
+`--kind protected` once from the connected project. Do not use this for routine progress,
+a pause requested by the person, or a question unrelated to a Work.
+For direct local submissions or decisions from the original conversation only,
+the global launcher option `--notice-client` before the command group accepts the
+same client names and restrictions as `--return-client` below. Omit when unsure.
+Never infer a conversation or expose private text in a banner.
+
+For a separate explicitly requested result notification, first inspect
 `./colvia --json manage notice-check`. If registration is needed, use the same
 manager's `notice-enable` only within authorization; OS consent may require the
 person. Use the returned receiver identity in `delivery prepare --step submit`
 with the exact Work, prepared summary and check results. Record the already-given
 scope approval with `delivery start`, then `delivery run`. This replaces the
-ordinary submit for that result; do not submit twice. After the delivery finishes,
+ordinary submit for that result; do not submit twice.
+
+When starting that requested notification directly from the person's local
+conversation, add `--return-client` to `delivery start` with exactly one of
+`codex-app`, `codex-cli`, `claude-desktop` (Code tab) or `claude-cli` for the
+current surface. Only use the direct conversation's shell. Omit this option
+for workers, nested agents, automation, remote sessions, or an uncertain
+origin. Never look up, supply or override a session ID. This optional local
+shortcut does not change the approved step. Do not repeat a start or send
+to repair a missing shortcut. Opening a conversation is the person's choice.
+After the delivery finishes,
 `delivery notify DELIVERY_ID` resolves this project's record location and calls
 the managed receiver once. An unknown emission is not permission to repeat it.
 Use `delivery view` or `delivery details` to find the retained result. Neither
@@ -46,4 +125,10 @@ Use the same launcher with `--json manage update-check` once per user-facing ses
 
 After activation lead with the previous and installed versions from `completion`, then show its localized highlights and release-notes link. If the response has no `completion`, including a run started with 0.6.4, ask the newly installed manager for `--json manage update-status OPERATION` using the original operation ID. Report the returned state if completion remains unconfirmed. If the update stops, show the manager’s failure reason and use that same status command to check the installed state. Read `guide recovery` and show the next action supported by the result.
 
-When asked to remove Colvia completely, open the installed maintenance guide at `manual/en/maintenance.md#remove-all` (Korean: `manual/ko/maintenance.md#remove-all`). Show the project paths, exclusions, Work records and backups before seeking one explicit approval. Keep the operation ID and receipt to resume. Use the record-preserving uninstall for ordinary removal.
+For a simple removal request, keep records by default. Explain the difference once. Complete removal also deletes account Work records, backups and Colvia settings. In a connected project use the verified manager from that same installation. You can call it with the project's launcher using `--json manage preview-local-removal --operation OPERATION --action uninstall-preview`. For a request that explicitly names complete removal, use `purge-preview` as the action. Show the preview's project paths, exclusions, records, backups and warnings before asking for one explicit approval. For complete removal use `--exclude-unavailable` only when the person expressly chooses to keep unavailable project folders. Reuse the operation ID and receipt and keep this choice for apply. The preview does not download a package or prepare a second runtime.
+
+After approval, use the verified local removal wrapper for that same installation. On a default installation, read it with the verified launcher's `--json guide local-removal` and use the returned `guide` value as the script. Finish this read before applying. On Mac, pass the script as standard input to `/usr/bin/perl - --uninstall OPERATION RECEIPT` or `/usr/bin/perl - --purge OPERATION RECEIPT`. On Windows, in a separate ordinary PowerShell process invoke the returned script with `-Action uninstall -Operation OPERATION -Receipt RECEIPT` or use `purge` with the same ID and receipt. For an approved exclusion, use `--exclude-unavailable` on Mac or `-ExcludeUnavailable` on Windows. Match the wrapper's default account home to the reviewed installation before invoking it. If it cannot be matched and verified, explain the blockage and show the documented recovery route for that installation. Keep the current Windows execution policy.
+
+Preserve the user approval and the wrapper's original resume evidence. If interrupted, use the same operation, receipt and verified stage with the wrapper's recovery command. If a Colvia process still holds the lock, report the actual state, keep the stage and provide the exact independent-terminal step if needed. Never terminate another session. If removal did not start and the installation or removal list changed, obtain a fresh preview and approval. A preparation warning with exit code 4 may follow completed removal. Check the printed result and management state before continuing. Do not repeat a completed removal to clear that warning.
+
+For details and recovery, open the installed maintenance guide at `manual/en/maintenance.md#remove-all` (Korean: `manual/ko/maintenance.md#remove-all`). If records were retained and the app is already removed, follow the documented route for that state. Preserve any preparation folder whose owner or contents the product cannot confirm.

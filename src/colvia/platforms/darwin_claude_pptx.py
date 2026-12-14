@@ -18,6 +18,7 @@ from .darwin_scoped_goal import ApprovedGoal
 from .darwin_scoped_native import NativePolicy
 from .darwin_work_processes import DarwinCommandlessProcesses
 from .pptx_pseudonym_driver import PagedReview, PptxDriver
+from ..pseudonym_limits import NAMES_LIMIT
 from .windows_pseudonym_work import ERROR, PSEUDONYM_RESULT_LIMIT, SOURCE_LIMIT, inspect_grant, open_pseudonym_work
 
 PROFILE='colvia-mac-claude-pptx'
@@ -38,7 +39,7 @@ def environment(scratch):
 
 
 @contextmanager
-def new_provider(source,names,checkpoint,*,source_type='.pptx'):
+def new_provider(source,names,checkpoint,*,source_type='.pptx',csv_headings=False):
     class Review:
         def __init__(self):
             self.review = MacReview.create(checkpoint)
@@ -50,7 +51,7 @@ def new_provider(source,names,checkpoint,*,source_type='.pptx'):
             self.review.close()
     review = PagedReview(Review)
     try:
-        yield PptxDriver(source,names,checkpoint,review,source_type=source_type)
+        yield PptxDriver(source,names,checkpoint,review,source_type=source_type,csv_headings=csv_headings)
     finally:
         review.close()
 
@@ -106,7 +107,7 @@ class PptxPort(DarwinClaudeInstalledPort):
                               f'승인된 사본 {safe_path}를 편집하세요. 긴 문서는 첫 구간 뒤에 유일한 이어쓰기 표지를 넣고 '
                               '다음 호출부터 old_text에 그 표지와 before_sha256에 직전 응답의 after_sha256을 사용하세요. '
                               '구간당 UTF-8 20 KiB 이내로 보내고 마지막 교체에서는 표지를 제거하세요. '
-                              '완성 Markdown의 한도는 128 KiB이며 해당 파일은 읽기 전용으로 열 수 있습니다. '
+                              f'완성 Markdown의 한도는 {PSEUDONYM_RESULT_LIMIT // 1024} KiB이며 해당 파일은 읽기 전용으로 열 수 있습니다. '
                               '편집이 확인되면 Colvia가 검토판을 발행할 수 있게 턴을 종료하세요. '
                               '가림 창이 닫히거나 취소되면 편집하지 마세요.')
                 require(owner.driver.safe_for_agent(instructions),ERROR)
@@ -128,7 +129,7 @@ class PptxPort(DarwinClaudeInstalledPort):
         require(head is chain.get('session') and chain['plan'].payload==plan,ERROR)
         root, grant=inspect_grant(self.service,plan['pseudonym_grant'],plan['work'],
                                  pseudonym_target(plan['preimages'])[0])
-        inputs = (('source.pptx','source_sha256',SOURCE_LIMIT),('names.json','names_sha256',8192))
+        inputs = (('source.pptx','source_sha256',SOURCE_LIMIT),('names.json','names_sha256',NAMES_LIMIT))
         for name,pin,limit in inputs:
             require(sha256(self.backend.files.read(root/name,limit)).hexdigest()==grant[pin],ERROR)
         self.backend.checker.prepare(root, plan['preimages'])

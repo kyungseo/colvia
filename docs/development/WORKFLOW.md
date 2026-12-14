@@ -1,6 +1,8 @@
 # Source Project Rules And Development Workflow
 
-Use these source-project rules to select, carry out, review, resume and close work on Colvia itself. The readers are the Owner, Driver, Reviewer and an agent explicitly directed to this source entry. [Agent Collaboration](#agent-collaboration) contains invocation requirements when agents are used.
+Independent contributors and their agents can use [Contributing](../../CONTRIBUTING.md) or [기여 안내](../../CONTRIBUTING.ko.md) through PR submission and discussion. They choose their tools. A contributor’s authorization governs their own fork and agent. An issue, PR or discussion alone grants no official repository access. Use only synthetic examples in public reports. Never request private review transcripts, operational logs or credentials in a PR.
+
+This workflow governs the Owner, maintainers and agents acting on assigned work, shared integration checkouts and official operations such as merging, releasing or changing repository settings. Assignment follows the task even in a fork. Do not assume maintenance privileges from a checkout, PR or review. When the role is unclear, restrict work to inspection until clarified.
 
 Reorganization and effective-state record: [DR-0006](../decisions/DR-0006-source-contributor-document-structure.md). Until the Owner accepts and activates its exact amendment, use the [retained accepted source procedures](../DECISION-GUIDE.md#retained-source-procedures). After that recorded activation, the identified version of this workflow owns the relocated task rules. Consult DR-0006 for the actual state; this entry does not activate them or install a runtime.
 
@@ -16,7 +18,7 @@ The document organization follows [Repository-Owned Rules](../REFERENCE.md#repos
 
 ## Source And Installed Project Entry
 
-For Colvia source development, the explicitly supplied [CONTRIBUTING entry](../../CONTRIBUTING.md) or [Development Index](README.md) leads here. Source tasks use the plain development procedure below; runtime installation and typed Work creation are not prerequisites.
+For assigned Colvia maintenance, the explicitly supplied [CONTRIBUTING entry](../../CONTRIBUTING.md) or [Development Index](README.md) leads here. Source tasks use the plain development procedure below; runtime installation and typed Work creation are not prerequisites.
 
 For a connected Colvia Preview project, follow its own rules and the [Preview project entry](../../AGENTS.md#work-in-a-connected-project). For an earlier profile, follow the entry documented for that release. This source-only workflow is not installed or required by that entry. The original protections for external contributors and adopter roles in this procedure remain applicable; this reorganization does not decide a licensing or public contribution policy.
 
@@ -64,11 +66,13 @@ Before a task record exists, use the Draft decision document that is itself the 
 
 ## Review And Evidence
 
-R0 reviews a plan before execution approval; R1 reviews the resulting change before result acceptance. Their separate boundaries apply by default to all changes, including tests, runners, safety oracles and behavior-preserving refactors. The only default exception is a pure typo or navigation correction. A pure typo correction does not change executable behavior, assertions, criteria or authority. HOTFIX is not an automatic waiver. For a pure typo or navigation correction, the approved plan may state bounded document checks instead. Any waiver or combination of an otherwise applicable R0/R1 requires the Owner's explicit recorded decision identifying the scope and reason; a Driver or Reviewer cannot silently supply it.
+For an incoming PR, even a merge without edits is integration work. Review the integration plan before execution approval. Reuse relevant PR tests and CI results as evidence for R1. They never replace the required reviews. Review remaining risk, complete affected documentation and host checks, and record the exact candidate before acceptance. The contributor need not reconstruct internal reviews or provide private evidence. Apply the review rules below to the integration work.
 
-Keep the review request, exact input identity, final reviewer response, Driver dispositions and actual Owner decisions distinct in the decision or its existing task record. Use `accept`, `revise`, `defend` or `needs-user` for each finding. Preserve the final reviewer response verbatim. Report actual model/session identity and any limits on independence. A static reading, executed check and reproduced counterexample are different evidence.
+R0 reviews a plan before execution approval; R1 reviews the resulting change before result acceptance. Their separate boundaries apply by default to all assigned and integration changes, including tests, runners, safety oracles and behavior-preserving refactors. The only default exception is a pure typo or navigation correction. A pure typo correction does not change executable behavior, assertions, criteria or authority. HOTFIX is not an automatic waiver. For a pure typo or navigation correction, the approved plan may state bounded document checks instead. Any waiver or combination of an otherwise applicable R0/R1 requires the Owner's explicit recorded decision identifying the scope and reason; a Driver or Reviewer cannot silently supply it.
 
-Keep the request, exact input identity, verbatim final reviewer response, Driver dispositions and actual Owner decisions distinct in the designated record (task record, subject Draft or [Preliminary Review Location](#preliminary-review-location)). For uncommitted inputs record the base and diff digest plus relevant inputs outside the diff. Detect drift before and after; an unexplained change invalidates the affected evidence. Preserve the records and exact bytes needed to support acceptance or closeout through an authorized commit or recoverable retention; a digest alone cannot restore them. Retain additional raw evidence only for a named recovery, qualification, reuse or delivery consumer, with its end condition. Never present a static inference as an executed test or a passing suite as Owner acceptance.
+Keep the exact request, input identity, verbatim final reviewer response, Driver dispositions and actual Owner decisions distinct in the designated record. Protect private material in its controlled record. The public decision or task must contain only a self-contained summary safe to share. Use `accept`, `revise`, `defend` or `needs-user` for each finding. Record reviewer and model/session identity where applicable and any limits on independence. Distinguish static readings, executed checks and reproduced counterexamples.
+
+Use the task record, subject Draft or [Preliminary Review Location](#preliminary-review-location) as appropriate. Keep the verbatim response in the controlled review record whenever it cannot be disclosed. For uncommitted inputs record the base and diff digest plus relevant inputs outside the diff. Detect drift before and after; an unexplained change invalidates the affected evidence. Preserve the records and exact bytes needed to support acceptance or closeout through an authorized commit or recoverable retention; a digest alone cannot restore them. Retain additional raw evidence only for a named recovery, qualification, reuse or delivery consumer, with its end condition. Never present a static inference as an executed test or a passing suite as Owner acceptance.
 
 The Reviewer reports findings; the Driver records accept, revise, defend or needs-user and performs only authorized changes.
 
@@ -106,7 +110,7 @@ At checkpoints, review closeout, handoff and task completion, follow the active 
 
 ## Publication And Adopter Authorization
 
-Obtain explicit Owner authorization for commit, push, PR creation, merge, public release and actual adopter application when those actions are not already authorized for the named target and scope. Review or result acceptance alone authorizes none of these actions. Do not infer execution authority from a candidate, recommendation or old task, and do not ask again for work already covered by an applicable authorization.
+For assigned work and official operations, obtain explicit Owner authorization for commit, push, PR creation, merge, public release and actual adopter application when those actions are not already authorized for the named target and scope. Review or result acceptance alone authorizes none of these actions. Do not infer execution authority from a candidate, recommendation or old task, and do not ask again for work already covered by an applicable authorization.
 
 Commit, push, PR creation, merge, public release and actual adopter application retain the explicit authorization boundaries in this section. This procedure installs no runtime, grants no new command, changes no technical contract and launches no background scheduler or cross-repository synchronization.
 
@@ -116,7 +120,7 @@ At the existing release preparation and archive review points, use the [document
 
 - Compare the direction sections in both READMEs with the release contents and remove goals that have already shipped.
 
-When preparing a Colvia release on GitHub, load `github-release-guide`. Use `first-public` when making the private source repository public and `version-release` for new releases from a public repository. Start with read-only Assess and reuse applicable evidence from the release record. In Guided mode, show the exact target and effect, recheck the preconditions, obtain the Owner's approval for the specific action, and verify the observed result before continuing. Source visibility, repository settings, Git refs and GitHub Release objects have separate approval boundaries.
+Before a GitHub release, inspect the current repository and distribution state without changing it. Distinguish first publication from an update. Reuse evidence for the same candidate, show the exact target and effect, obtain the Owner’s explicit approval for each specific action, recheck preconditions and verify each outcome. Keep visibility, settings, Git refs and release objects separately authorized. No particular local skill is required.
 
 Use Colvia's existing release plan for signing, Pages deployment and installation checks. Approval for a Pages deployment covers the specified installation files at the public URL. A GitHub Release or a change to source visibility requires its own approval.
 
@@ -126,11 +130,11 @@ For each new public version, add the Owner’s daily-use installation to the rel
 
 These requirements apply at least to agent review or execution invocations; they narrow no common review duty and do not prescribe an external contributor's tools or an adopter's runtime roles.
 
-The maintainer assignment on 2026-10-07 is Codex as Driver, Claude as Reviewer and the human Owner as arbiter, unless the Owner explicitly assigns otherwise. This dated assignment does not restrict an external contributor's tools or an adopter's runtime roles. Report the actual participants and any limits on review independence.
+Record the actual Driver, Reviewer, Owner decision and limits on independence for each assigned task. Maintainers may keep individual tool preferences and operator instructions in private settings. Those settings cannot authorize actions, replace review or change the accepted procedure. No named model or paid service is a prerequisite for contributing.
 
-Use a fresh reviewer session where practical and identify the actual model/session, supplied context and limits on independence. The Owner normally relays packets. An explicitly authorized CLI review may transmit and collect a fixed packet; it creates no standing orchestration or permission beyond the authorization's named scope. An explicit authorization may cover bounded follow-up rounds and payload changes; preserve input identity, disclosure checks and authentication checks for every round without asking again solely because those bytes changed. Before invocation verify the expected non-secret authentication/billing path and authorized data disclosure. A mismatch stops invocation. Use no tools for a static review. If execution is authorized, fix commands, arguments, runtime, working directory, timeout and output/write boundary; deny unneeded network and credentials. A worktree alone is not an execution sandbox.
+Use a fresh reviewer session where practical and identify the actual model/session, supplied context and limits on independence. Use the review channel explicitly authorized for the task. An explicitly authorized CLI review may transmit and collect a fixed packet; it creates no standing orchestration or permission beyond the authorization's named scope. An explicit authorization may cover bounded follow-up rounds and payload changes; preserve input identity, disclosure checks and authentication checks for every round without asking again solely because those bytes changed. Before invocation verify the expected non-secret authentication/billing path and authorized data disclosure. A mismatch stops invocation. Use no tools for a static review. If execution is authorized, fix commands, arguments, runtime, working directory, timeout and output/write boundary; deny unneeded network and credentials. A worktree alone is not an execution sandbox.
 
-The common [Review And Evidence](#review-and-evidence) requirements still apply: retain the exact request and input identity, verbatim final response, Driver dispositions and actual Owner decisions, and detect input drift before and after a round. This summary does not create a second evidence owner.
+Keep the single record required by [Review And Evidence](#review-and-evidence).
 
 ## Disclosure
 

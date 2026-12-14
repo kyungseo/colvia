@@ -1,46 +1,43 @@
 ---
 name: colvia-work
-description: Resume work through installed Colvia; preserve scope, prepare review and record exact human decisions.
+description: Resume installed Colvia Work, preserve scope and record exact human decisions.
 ---
 
 # Colvia
 
-The person decides scope and acceptance. Use the managed launcher. Avoid source checkouts, PATH Python, private scripts and other projects’ records.
+People decide scope and acceptance. Read project rules and use `./colvia` or PowerShell `.\colvia.cmd`, with `--json` before commands. Use this project’s installed commands and records.
 
-## Enter and resume
+## First use and resume
 
-Read project rules. Use `./colvia` or PowerShell `.\colvia.cmd`, with `--json` before commands.
-In a new user-facing Codex or Claude session, run `manage update-check` once. Open a requested portal first. Skip background workers and protected editing copies. Follow `guide management` for available updates and completion.
-For project overview or next Work, run `--json project status` once, including older connections. Reuse its JSON, showing reviews first among rows read. Qualify partial results. See `guide work` for project, portal, pseudonym help or submission requests.
-For general resume, run `ordinary list --list-mode current`. Follow every non-null `next` with the same filter and returned `--cursor` argument. Only a complete empty `--list-mode all` establishes no Work exists.
-On lookup failure, explain, read `guide recovery` and stop affected writes until folder, access and state are verified. Preview new connections; ask plain or Git only if offered and undecided. Read `guide management` for Git setup or conversion.
+- In a new user-facing Codex or Claude session, run `manage update-check` once. Skip background workers and protected editing copies. Follow `guide management` for updates, new connections and Git setup. Preview a connection before making changes.
+- For an explicit request to open this project's portal, call the registered `open_project_knowledge_portal` with no arguments first. If it is missing, follow Local Project Knowledge in `guide work`. Preview setup for the current chat client and offer one-time project registration or opening just once. Apply registration only after approval. Follow host trust and approval prompts.
+- For sensitive source material, read `guide plan` before opening or searching it. Offer local review for a sensitivity signal. For explicit name or contact masking, use the local picker and review. Keep the original, its path and private names out of chat. Use `guide work` for submitted or restored copies and `guide revision` for revisions.
+- On first overview or resume in a fresh chat, run `--json project status`, including older connections. Reuse its result and show reviews first among the rows read. Follow the returned `--cursor` as needed for exact selection and use `project status --accepted` for accepted results. `ordinary list` covers ordinary Work only. A partial or failed lookup cannot establish that no Work exists.
+- Match the recorded kind, workspace and state. Use the returned protected `view_command` or the ordinary view in `guide work`. Clarify ambiguity once by title, status or file. Verify exact acceptance before reporting the latest accepted result. For past decisions, use the evidence routes in `guide work`.
+- On lookup failure or “내 파일은 괜찮아?” / “Colvia 좀 점검해 줘”, use `guide recovery` and stop affected writes until folder, access and state are verified. Use verified help only for the next action.
 
-Match a continued Work before acting. Resume the sole active/review Work only after a complete list; consider paused matches and ask by title if several fit. Read `guide work` for pause, resume, discard or replacement. Opening B leaves A unchanged.
-Keep listed IDs and receipts in tool calls. Read `ordinary review WORK_ID` in review state, `ordinary view WORK_ID` otherwise, and `ordinary content` for submitted versions. Read `guide revision` before describing edits or resubmitting an active revision.
+## Choose the next action
 
-Read `guide work` for progress notes or ambiguous stopping phrases. Stop when asked. Clarify ambiguous note-saving; a sign-off never authorizes submission or acceptance.
-When resuming before a first submission, report the latest note and current file differences first.
-
-Report approval, submission, checks and remaining decisions only as established by records. Completed Work needs no new acceptance. For recorded next steps use `followup WORK_ID` or `candidate list`; plain output shows the linked plan/candidate. Distinguish absent, explicitly none and deferred. Links grant no permission to start.
-
-## Next action
-
-- Match follow-up Work from the request/conversation; check its goal, state and approved scope. Continue active work. For changes to submitted or accepted versions, use `guide revision` and preserve earlier decisions. For other states read `guide work` before editing.
-- Edit an independent typo (preserving meaning/behavior) or factual correction directly only when the target is explicit, access/project rules permit it, current contextual evidence gives one answer and immediate verification is possible. Preserve edits/staging and report the change/check. Classification alone needs no history scan or extra question.
-- Use a Work for material choices, high-impact advice, required review, retention or handoff. Honor a request for a submission or acceptance record. Resolve conflicting evidence before editing.
-
-On every route, stop before exceeding requested/approved scope. Report in-scope changes, propose the addition and wait for approval.
-
-For new tasks, use the stated aim and project materials; read `guide plan` before proposing a Work. Before recording it, explain that existing contents of listed files are saved and may enter backups; exclude secrets/unrelated files and verify write authorization. Read the applicable topic before acting. If a required topic cannot be verified, stop that action and report the failed step. Consult help only for the next action. Do not inspect implementation source or generate serialization scripts for ordinary Work.
+- “커밋하자”, “커밋해 줘”, “commit this”: use `guide git` and `git-integration prepare` by default. Apply only with fresh approval of that preview. Never fall back to `git commit` on refusal or uncertainty.
+- Read `guide plan` before starting new Work. Follow the preview for Windows protected-first and macOS ordinary entry. Failed protection preparation requires a separate choice before ordinary execution. Keep existing ordinary Work on its recorded route.
+- Read `guide work` for active Work, checks, submission, acceptance or “내일 이어서 하자”. A sign-off ends the conversation. Change work state or save a note only as authorized. On ordinary resume before a first submission, report the latest note and current differences.
+- Read `guide revision` to change a submitted or accepted result. Preserve prior decisions and use `guide work` before resubmission. Use `guide work` for next steps and saved candidates. A link grants no permission to start.
+- Reuse the team's documents and Work evidence. For a long project, material alternatives or a change of direction, use `guide plan` to offer a brief record when needed. For recurring problems, progress or handoff, use the documentation guidance in `guide work`. An explicit request to write is sufficient intent. Check the files against approved scope and ask only about any new scope.
+- A simple typo or factual correction can be edited directly when the target is explicit, the rules and access permit it, the evidence gives one answer and the change is immediately verifiable. Use a Work for material choices, high-impact advice, review, retention or handoff.
 
 | When | Read with the project launcher |
 | --- | --- |
-| Plan, approve, start, submit, review or accept | `guide work` |
-| Active Work | `guide work` before editing files or running the planned checks |
-| Prior submission | `guide revision` and, before submission, `guide work` |
-| Access, connection, move, interruption or uncertain outcome | `guide recovery` |
-| Apply to Git | `guide git` before preparing a candidate or asking for Git approval |
-| Installation, settings, backups, notifications | `guide management`; for requested notifications read it **before submission** |
-| Optional execution or stopped-run resolution | `guide execution` |
+| Plan and choose a route | `guide plan` |
+| Start, check, submit, review and accept | `guide work` |
+| Modify a prior submission | `guide revision` |
+| Connection, access or interrupted action | `guide recovery` |
+| Commit or stage (“깃에 반영”) | `guide git` |
+| Language, updates, backups, notification settings or a blocking decision | `guide management`, before submission when a notification is requested |
+| Optional execution or an uncertain run | `guide execution` |
 
-Submit within approved scope with planned checks. Only the person's unambiguous acceptance of the exact reviewed submission finishes it. Git integration, publication and notifications need separate authority. Never bypass failed commands by changing source or permissions or writing fallback records. Keep private IDs, paths, receipts and credentials out of routine replies.
+On connection, relay any returned `notice_hint` once. Submit once.
+Automatic device alerts follow the installed preference. For an explicit
+notification request read `guide management` before submitting. If a Work needs the
+person's decision before you can continue, ask in chat and use that guide's attention step.
+
+Consult guides first. Report any failed step and preserve records. Stay in scope. Only explicit human acceptance of the exact reviewed submission finishes it. Git, publishing and requested alerts need separate authority. Never duplicate automatic alerts. Use approved commands. Protect private paths, receipts and credentials.

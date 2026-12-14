@@ -144,6 +144,109 @@ class WindowsProcessTests(unittest.TestCase):
         self.assertTrue(api.job.closed)
         self.assertFalse(api.job.stopped)
 
+
+    def test_provider_progress_crosses_old_cutoff_with_bounded_output(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import threading
+
+        from colvia.platforms import windows_process
+        from colvia.platforms.windows_group_workers import CodexProgress
+
+        class TimedPipes(Pipes):
+            def __init__(self, frames, finish):
+                super().__init__(mode='running', out=b'')
+                self.frames = frames
+                self.finish = finish
+                self.now = 0
+                self.seen = threading.Event()
+
+            def start(self, *args, **kwargs):
+                job = super().start(*args, **kwargs)
+                def exited():
+                    if job.stopped or self.now >= self.finish:
+                        return True
+                    self.now += 30
+                    if self.now in self.frames:
+                        self.seen.clear()
+                        self.queues[self.outputs[0]].put(self.frames[self.now])
+                        if not self.seen.wait(.1):
+                            return False
+                    if self.now >= self.finish:
+                        self.eof()
+                        return True
+                    return False
+                job.exited = exited
+                return job
+
+        class FastEvent(threading.Event):
+            def wait(self, timeout=None):
+                return super().wait(.0001 if timeout == .05 else timeout)
+
+        def event(index):
+            return ('{"type":"item.completed","item":{"type":"file_change","id":"item-%d"}}\n' % index).encode()
+        fresh = {s:event(s) for s in range(30, 601, 30)}
+        terminal = dict(fresh)
+        terminal[270] = b'{"type":"turn.completed"}\n'
+        for frames, finish, cancel, output_limit, failure in (
+            (fresh, 600, False, 16384, None),
+            ({30:event(1), 60:event(1)}, 14_400, False, 16384, None),
+            (fresh, 999, True, 16384, 'process-cancelled'),
+            ({}, 1800, False, 16384, None),
+            (terminal, 999, False, 16384, None),
+            (fresh, 999, False, 1024, 'process-output-limit'),
+        ):
+            with self.subTest(failure=failure, finish=finish):
+                api = TimedPipes(frames, finish)
+                progress = CodexProgress()
+
+                def observe(chunk):
+                    result = progress(chunk)
+                    api.seen.set()
+                    return result
+
+                with (patch.object(windows_process, 'time', SimpleNamespace(monotonic=lambda: api.now)),
+                      patch.object(windows_process.threading, 'Event', FastEvent)):
+                    options = dict(cwd=r'C:\project', env={}, api=api, input_bytes=b'', progress=observe,
+                                   output_limit=output_limit, cancelled=lambda:cancel and api.now>=300)
+                    if failure is None:
+                        self.assertEqual(windows_process.run_provider(['synthetic'],**options).code,0)
+                        self.assertGreaterEqual(api.now,finish)
+                    else:
+                        with self.assertRaisesRegex(RecordError,failure):
+                            windows_process.run_provider(['synthetic'],**options)
+                        self.assertTrue(api.job.stopped)
+                self.assertTrue(api.job.closed)
+
+    def test_provider_confirms_end_before_reaping_children_or_closed_output(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from colvia.platforms import windows_process
+
+        for root_exited, code in ((True,'windows-provider-shutdown-timeout'),
+                                  (False,'windows-provider-output-closed')):
+            api = Pipes(mode='running',out=b'')
+            with self.subTest(code=code):
+                start = api.start
+                ticks = iter(range(1000))
+
+                def start_with_active_peer(*args, **kwargs):
+                    child = start(*args, **kwargs)
+                    child.active = lambda: 0 if child.stopped else 1
+                    child.exited = lambda: root_exited or child.stopped
+                    if not root_exited:
+                        api.eof()
+                    return child
+
+                api.start = start_with_active_peer
+                with (patch.object(windows_process,'time',SimpleNamespace(monotonic=lambda:next(ticks))),
+                      self.assertRaisesRegex(RecordError,code)):
+                    windows_process.run_provider(['synthetic'],cwd='.',env={},api=api,input_bytes=b'',
+                                                 output_limit=1024,progress=lambda _:False,
+                                                 cancelled=lambda:False)
+                self.assertTrue(api.job.stopped and api.job.closed)
+
     def test_stop_failure_is_unknown_not_absent(self):
         api=Pipes(mode='stop-fails',out=b'')
         with self.assertRaisesRegex(RecordError,'closure-unknown'):self.run_with(api,seconds=.01)

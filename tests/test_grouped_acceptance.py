@@ -61,6 +61,29 @@ class WindowsGroupRecordTests(unittest.TestCase):
             self.assertIs(group._port(version=WINDOWS_GROUP_VERSION),port.return_value)
         port.assert_called_once_with(destination.root,group.authority,native_entries=False,grouped=True)
 
+
+    def test_windows_check_supported_duration_matches_owned_runner_budget(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from colvia import group_records as gr
+        from colvia.group_windows_runner import _policy
+        from colvia.platforms.windows_process import (
+            WINDOWS_MXC_SHUTDOWN_SECONDS, PROTECTED_MXC_PROCESS_SECONDS,
+        )
+
+        check = {'name':'synthetic', 'script':'print(1)', 'cwd':'.',
+                 'timeout_seconds':46, 'output_bytes':1024}
+        for seconds in (46, 180, PROTECTED_MXC_PROCESS_SECONDS - WINDOWS_MXC_SHUTDOWN_SECONDS):
+            gr.windows_definitions([check | {'timeout_seconds':seconds}])
+        with patch('colvia.group_windows_runner.local_path'):
+            root = Path.cwd()
+            policy = _policy(root/'runtime/python.exe', root/'harness.py', b'a'*32,
+                             [], root, root, root/'scratch', root/'system', [], 180)
+        self.assertEqual(policy['process']['timeout'], 185000)
+        self.assertIn(' 180', policy['process']['commandLine'])
+        with self.assertRaisesRegex(RecordError, 'group-invalid-check-timeout'):
+            gr.windows_definitions([check | {'timeout_seconds':PROTECTED_MXC_PROCESS_SECONDS}])
+
     def test_native_paths_refuse_escape_and_windows_aliases(self):
         from colvia.group_records import windows_path
         samples=(r'a\..\b','control'+chr(1),'C:drive','/absolute','x/../y','x/a:stream',

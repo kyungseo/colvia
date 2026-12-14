@@ -11,6 +11,7 @@ from .binding import _uuid
 from .tree import logical_path, read_tree, build_tree
 from .maps import read_map, build_map
 from .worker_state import path_namespace, transitions
+from .platforms.windows_process import PROTECTED_MXC_PROCESS_SECONDS, WINDOWS_MXC_SHUTDOWN_SECONDS
 
 
 MAX_MEMBERS = 8
@@ -133,7 +134,7 @@ def windows_definitions(checks):
                 'group-invalid-windows-check-script')
         if check['cwd'] != '.':
             windows_path(check['cwd'])
-        require(type(check['timeout_seconds']) is int and 1 <= check['timeout_seconds'] <= 45,
+        require(type(check['timeout_seconds']) is int and 1 <= check['timeout_seconds'] <= PROTECTED_MXC_PROCESS_SECONDS - WINDOWS_MXC_SHUTDOWN_SECONDS,
                 'group-invalid-check-timeout')
         require(type(check['output_bytes']) is int and 1024 <= check['output_bytes'] <= 1048576,
                 'group-invalid-check-output-limit')

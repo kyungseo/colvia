@@ -11,6 +11,7 @@ from .binding import NativeLocation
 from .storage.sqlite import _token
 from .git_registration import _registration_plan, _REVIEW_SECONDS, register_locked
 from .managed_entry import configured_git
+from .ui_language import ui_text
 from .codec import canonical_bytes, decode_canonical, require
 from .platforms.observation_port import location
 from .platforms.owned_install_files import capture, move, present
@@ -53,7 +54,7 @@ def git_preview(setup, plain, *, executable=None, expires_at=None):
     reason = unavailable_reason(setup.home, basis)
     require(reason is None, reason)
     registration = None
-    question = '등록한 Git으로 빈 main 브랜치를 만들고 이 폴더를 연결할까요?'
+    question = ui_text('등록한 Git으로 빈 main 브랜치를 만들고 이 폴더를 연결할까요?', 'Create an empty main branch with the registered Git and connect this folder?')
     if executable is None:
         git = tool_identity(setup)
     else:
@@ -64,12 +65,12 @@ def git_preview(setup, plain, *, executable=None, expires_at=None):
         registration, _, previous, _ = _registration_plan(setup.home,setup.runtime_lease,executable,expiry)
         require(previous is None, 'git-registration-replacement-required')
         git = dict(path=registration['executable'], sha256=registration['sha256'])
-        question = '선택한 Git을 이 계정에 등록하고, 빈 main 브랜치를 만들어 이 폴더를 연결할까요? 등록이 끝나면 연결을 중단해도 계정에 남습니다.'
+        question = ui_text('선택한 Git을 이 계정에 등록하고, 빈 main 브랜치를 만들어 이 폴더를 연결할까요? 등록이 끝나면 연결을 중단해도 계정에 남습니다.', 'Register the selected Git for this account, create an empty main branch and connect this folder? The registration will remain if the connection stops after registration.')
     plan = dict(action='first-connect-git', branch='main', git=git, registration=registration, basis=basis)
     paths = [c['path'] for c in basis['changes'] if c['role'] != 'locator']
     return dict(plan=plan, receipt=sha(canonical_bytes(plan)),
                 files=['.git/', *paths, '.git/colvia/connection.json'],
-                question=question+' 기존 자료는 스테이징하지 않습니다.')
+                question=question+ui_text(' 기존 자료는 스테이징하지 않습니다.', ' Existing files will be left unstaged.'))
 
 
 def project_plan(setup, basis, operation):

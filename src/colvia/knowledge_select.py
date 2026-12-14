@@ -1,20 +1,20 @@
 """Preview explicitly selected project documents before publishing the local catalog."""
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
-from time import monotonic
 import os
 from pathlib import Path
 
 from .codec import RecordError, canonical_bytes, require
-from .knowledge_folders import folder_document, folder_files, folder_pin
+from .knowledge_folders import folder_document, folder_formats, folder_pin, search_window, selected_formats
 from .knowledge_protection import ProtectedSources
 from .knowledge import (DOCUMENT_COUNT, DOCUMENT_LIMIT, DOCUMENT_SCAN_BYTES, PROFILE_LIMIT, allowed_location, decode_text, document_path,
                         document_bytes, load_json, managed_lookup, profile_path, publish_catalog, validate, visible)
 
 
 from .knowledge_scope import Scope, automatic_candidate, check_automatic_text
+from .knowledge_longtext import lines, text_limit
 
-MAX_SELECTIONS = 100
+FOLDER_PREVIEW_PAGE = 24
 FORMATS = {".md", ".txt", ".json"}
 UNEXTRACTED = {".pdf", ".pptx"}
 
@@ -30,7 +30,7 @@ class Selection:
     def omitted(self, path, reason):
         self.exclude.append({"path": visible(str(path)), "reason": reason})
 
-    def add(self, path, protected, boundary, *, automatic=False):
+    def add(self, path, protected, boundary, *, automatic=False, agent=False, formats=None):
         try:
             boundary.check(path)
             allowed_location(path,protected)
@@ -44,25 +44,30 @@ class Selection:
         if path.suffix.lower() not in FORMATS:
             self.omitted(path, "지원 형식은 Markdown·텍스트·JSON입니다.")
             return
+        if formats is not None and path.suffix.lower() not in formats:
+            self.omitted(path,"knowledge-folder-format-not-selected")
+            return
         if len(self.documents) >= DOCUMENT_COUNT:
             self.omitted(path, f"문서 한도 {DOCUMENT_COUNT}건")
             return
         if self.read_bytes >= DOCUMENT_SCAN_BYTES:
             self.omitted(path,"읽기 한도 · 작은 폴더나 필요한 문서만 지정하세요.")
             return
+        limit = DOCUMENT_LIMIT if agent else text_limit(path,DOCUMENT_LIMIT)
         try:
             pinned = document_path(str(path))
-            raw, identity = document_bytes(pinned,min(DOCUMENT_LIMIT,DOCUMENT_SCAN_BYTES-self.read_bytes))
+            raw, identity = document_bytes(pinned,min(limit,DOCUMENT_SCAN_BYTES-self.read_bytes))
             self.read_bytes += len(raw)
             digest = sha256(raw).hexdigest()
             boundary.check_contents(pinned,raw,digest)
             text = decode_text(raw)
             if automatic:
-                check_automatic_text(text,pinned)
+                line_iter = lines(text) if len(raw)>DOCUMENT_LIMIT else None
+                check_automatic_text(text,pinned,line_iter=line_iter)
         except (RecordError, OSError) as exc:
             message = exc.code if isinstance(exc, RecordError) else "읽을 수 없거나 경로가 달라졌습니다."
             if message == "knowledge-document-too-large":
-                message += f" · 파일당 {DOCUMENT_LIMIT // 1024**2} MiB. 필요한 절을 별도 Markdown 문서로 지정하세요."
+                message += f" · 파일당 {limit // 1024**2} MiB. 필요한 절을 별도 Markdown 문서로 지정하세요."
             self.omitted("[보호 자료]" if message == "knowledge-protected-path" else path,message)
             return
         item = folder_document(pinned)
@@ -79,11 +84,12 @@ def read_previous(entry, project):
 
 
 def select(entry, project_root, folders, files, *, receipt=None, agent=False, agent_work=False, agent_clear=False,
-           mark_suggested=False):
-    require((agent_work or agent_clear or folders or files) and len(folders)+len(files) <= MAX_SELECTIONS,
-            "knowledge-selection-limit")
-    require(not agent or (files and not folders),"knowledge-agent-explicit-files-required")
-    require(not agent_clear or not (agent or agent_work or folders or files),"knowledge-agent-selection-conflict")
+           mark_suggested=False, external_folders=(), folder_choices=(), preview_from=0):
+    require(agent_work or agent_clear or folders or files or external_folders,"knowledge-selection-limit")
+    require(type(preview_from) is int and 0<=preview_from<=2**31-1
+            and (preview_from==0 or folders or external_folders),"knowledge-selection-limit")
+    require(not agent or (files and not folders and not external_folders),"knowledge-agent-explicit-files-required")
+    require(not agent_clear or not (agent or agent_work or folders or files or external_folders),"knowledge-agent-selection-conflict")
     _, workspace, binding = managed_lookup(entry, project_root)
     root = workspace.resolve(strict=True)
     require(project_root.resolve(strict=True) == root, "knowledge-selection-project-root-required")
@@ -96,6 +102,7 @@ def select(entry, project_root, folders, files, *, receipt=None, agent=False, ag
     scope = Scope.read(old.get("scope",{}))
     require(not mark_suggested or not (agent or agent_work or agent_clear),"knowledge-scope-invalid")
     scope.suggested = scope.suggested or mark_suggested
+    blocked = scope.blocker(root)
     selection = Selection(list(catalog["documents"]), dict(old.get("pins", {})))
     paths = {os.path.normcase(item["path"]): item["id"] for item in selection.documents}
 
@@ -108,13 +115,13 @@ def select(entry, project_root, folders, files, *, receipt=None, agent=False, ag
     selected_ids = []
     changed_ids = []
     for path in direct:
-        if scope.blocked(root,path):
+        if blocked(path):
             selection.omitted("[제외된 자료]","knowledge-scope-excluded")
             continue
         old_id = paths.get(os.path.normcase(str(path)))
         before = selection.read_bytes
         refreshed = Selection(read_bytes=before)
-        refreshed.add(path,entry.home.root,boundary,automatic=mark_suggested)
+        refreshed.add(path,entry.home.root,boundary,automatic=mark_suggested,agent=agent)
         selection.read_bytes = refreshed.read_bytes
         selection.exclude.extend(refreshed.exclude)
         if not refreshed.pins:
@@ -132,17 +139,44 @@ def select(entry, project_root, folders, files, *, receipt=None, agent=False, ag
         selection.pins[key] = pin
         selection.include.extend(refreshed.include)
         selected_ids.append(key)
-    new_folders = [folder_pin(root,physical(folder)) for folder in folders]
+    formats = selected_formats(folder_choices)
+    new_folders = [folder_pin(root,physical(folder),formats=formats) for folder in folders]
+    for folder in external_folders:
+        boundary.check(folder)
+        new_folders.append(folder_pin(root,folder,external=True,formats=formats,protected=entry.home.root))
+    # A new default must never narrow a previously approved registration.
+    if not folder_choices:
+        for pin in new_folders:
+            previous_pin = tracked.get(pin["path"])
+            if previous_pin is not None:
+                if "formats" in previous_pin:
+                    pin["formats"] = previous_pin["formats"]
+                else:
+                    pin.pop("formats",None)
     tracked.update({pin["path"]:pin for pin in new_folders})
-    require(len(tracked) <= 32,"knowledge-selection-limit")
-    members, problems = folder_files(root,new_folders,deadline=monotonic()+3,
-        blocked=lambda path:scope.blocked(root,path) or not automatic_candidate(path,root))
-    follow = Selection(list(selection.documents),read_bytes=selection.read_bytes)
-    for path,_ in members:
-        if os.path.normcase(str(path)) not in paths and path not in direct:
-            follow.add(path,entry.home.root,boundary,automatic=True)
-    for problem in sorted(set(problems)):
+    members, problems, more = search_window(root,new_folders,offset=preview_from,limit=FOLDER_PREVIEW_PAGE,
+        blocked=lambda path:blocked(path) or not automatic_candidate(path,root),
+        protected=entry.home.root,preview=True)
+    follow = Selection()
+    direct_paths = set(direct)
+    following = preview_from+len(members) if more else None
+    for offset,(path,pin) in enumerate(members,preview_from):
+        if os.path.normcase(str(path)) in paths or path in direct_paths:
+            continue
+        formats = set(folder_formats(pin))
+        for other in new_folders:
+            if other is not pin and path.is_relative_to(root/other["path"]):
+                formats.update(folder_formats(other))
+        if path.suffix.lower() in formats and (len(follow.documents)>=DOCUMENT_COUNT or
+                follow.read_bytes+text_limit(path,DOCUMENT_LIMIT)>DOCUMENT_SCAN_BYTES):
+            following = offset
+            break
+        follow.add(path,entry.home.root,boundary,automatic=True,formats=formats)
+    for problem in sorted(problems):
         follow.omitted("[폴더]",problem)
+    folder_preview_partial = following is not None or preview_from>0 or "folder-unavailable" in problems
+    excluded = [*selection.exclude, *follow.exclude]
+    # The receipt pins the folder identities, formats and the page the user reviewed.
     selection.include.extend(follow.include)
     selection.exclude.extend(follow.exclude)
     old_grants = set(old.get("agent_docs",[])) - set(changed_ids)
@@ -150,25 +184,29 @@ def select(entry, project_root, folders, files, *, receipt=None, agent=False, ag
     grant_work = not agent_clear and (old.get("agent_work") is True or agent_work)
     manifest = {"binding":list(binding),"prior":sha256(previous).hexdigest() if previous is not None else None,
                 "selection":asdict(selection),"followed_pins":follow.pins,"folders":list(tracked.values()),
-                "agent_docs":grant_docs,"agent_work":grant_work,"scope":scope.as_dict()}
+                "agent_docs":grant_docs,"agent_work":grant_work,"scope":scope.as_dict(),"folder_preview_from":preview_from}
     basis = sha256(canonical_bytes(manifest)).hexdigest()
     state = "preview"
     if receipt is not None:
         require(receipt == basis and (selection.include or new_folders or agent_work or agent_clear), "knowledge-selection-stale")
         require(managed_lookup(entry, project_root)[2] == binding, "knowledge-binding-changed")
         notices = []
-        missed = sum(row["reason"].startswith("미추출") for row in selection.exclude)
+        missed = sum(row["reason"].startswith("미추출") for row in excluded)
         if missed:
             notices.append(f"미추출 {missed}건 · 원본 제목·판·쪽 또는 슬라이드를 기록한 Markdown 발췌를 지정하세요.")
-        other = len(selection.exclude) - missed
+        other = len(excluded) - missed
         if other:
-            notices.append(f"등록 제외 {other}건 · 등록 미리보기에서 이유를 확인하세요.")
+            detail = "등록 미리보기에서 이유를 확인하세요."
+            if any(row["reason"]=="knowledge-document-invalid-text" for row in excluded):
+                detail += " UTF-8 확인 필요"
+            notices.append(f"등록 제외 {other}건 · {detail}")
         publish_catalog(entry.home.root, project, instance, entry.home.files,
                         dict(catalog, documents=selection.documents), selection.pins,
                         expected_previous=previous, notices=notices, folders=tracked.values(),
                         agent_docs=grant_docs,agent_work=grant_work,scope=scope.as_dict())
         state = "registered"
     return {"kind": "knowledge-selection", "state": state, "receipt": basis,
-            "include": selection.include, "exclude": selection.exclude,
-            "registered":len(follow.documents),"followed_folders":list(tracked),
+            "include": selection.include, "exclude": excluded, "folder_preview_partial":folder_preview_partial,
+            "folder_preview_next":following, "folder_preview_from":preview_from,
+            "registered":len(selection.documents)+len(follow.documents),"followed_folders":list(tracked),
             "agent_documents":len(grant_docs),"agent_work":grant_work}

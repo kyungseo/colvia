@@ -13,9 +13,7 @@ from .tree import read_tree,canonical_entries
 from .observation import changed_paths
 
 MAX_PEERS=16
-MAX_CANDIDATES=32
 MAX_PATHS=1000
-MAX_HEADS=1000
 DISPLAY_LIMIT=30
 CONTEXT=('root','kind','common','gitdir','containers','nested','opaque')
 
@@ -185,7 +183,7 @@ def _live_proof(service,plan,adopted,baseline,original,current):
 
 
 def select(service,head,plan,current):
-    """Live discovery, bounded current heads only. No records are written."""
+    """Discover proof candidates under one pinned head map. Do not read unrelated submissions."""
     load=service.store.load;baseline,original=service._baseline(plan)
     previous=service._object(link(head,'result')) if link(head,'result') else None
     carried=attribution(previous,load)
@@ -223,17 +221,26 @@ def select(service,head,plan,current):
     overlap=[i for i in outside if index.overlaps(i['path']) or scope_index.overlaps(i['path'])]
     if overlap:raise SubmissionBlocked('outside-scope-change',overlap,'추가 파일의 경로가 기존 보호 범위와 겹칩니다.')
     snapshot = snapshot or service.store.root()
-    root=snapshot.ref;count=0;candidates_read=0
-    for key,ref in scan_map(snapshot.heads,load):
-        if not key.startswith('work:'):continue
-        count+=1;require(count<=MAX_HEADS,'attribution-discovery-limit')
-        if key=='work:'+plan.payload['work']:continue
-        ph,pp,pr,_=head_summary(ref,load)
-        if ph.payload['workspace']!=plan.payload['workspace'] or ph.payload['phase'] not in ('review','completed') or pr is None or pr.ref.version!=1:continue
-        candidates=wanted.intersection(pp.payload['scope'])
-        if not candidates:continue
-        candidates_read+=1;require(candidates_read<=MAX_CANDIDATES,'attribution-discovery-limit')
-        if any(scope_index.overlaps(p) for p in pp.payload['scope']):continue
+    root = snapshot.ref
+    for key, ref in scan_map(snapshot.heads, load):
+        if not key.startswith('work:') or key == 'work:' + plan.payload['work']:
+            continue
+        peer_head = service._object(ref)
+        require(ref.kind == 'work.head' and key == 'work:' + peer_head.payload['work'],
+                'work-reference-mismatch')
+        peer_result = link(peer_head, 'result')
+        if (peer_head.payload['workspace'] != plan.payload['workspace']
+                or peer_head.payload['phase'] not in ('review', 'completed')
+                or peer_result is None or peer_result.version != 1):
+            continue
+        peer_plan = service._object(link(peer_head, 'plan'))
+        candidates = {path for path in peer_plan.payload['scope'] if path in wanted and len(matches[path]) < 2}
+        if not candidates or any(scope_index.overlaps(p) for p in peer_plan.payload['scope']):
+            continue
+        _, pp, pr, _ = head_summary(ref, load)
+        candidates.intersection_update(pr.payload['changed'])
+        if not candidates:
+            continue
         po=service._object(link(pr,'observation'));pafter={e['path']:e for e in read_tree(link(po,'tree'),load)}
         if any(current_entries.get(p)!=pafter.get(p) for p in pp.payload['scope']):continue
         pb,pentries=service._baseline(pp);pbase={e['path'] for e in pentries}

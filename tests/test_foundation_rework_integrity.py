@@ -83,12 +83,6 @@ class ReworkIntegrityTests(WorkFixture,unittest.TestCase):
         self.assertTrue(index.overlaps('DIRECTORY'));self.assertTrue(index.overlaps('Directory/item-19999.md/child'))
         self.assertFalse(index.overlaps('directory/item-20000.md'));self.assertFalse(index.overlaps('other'))
 
-    def test_candidate_tree_scan_is_bounded_before_validation(self):
-        self.scenario();before=self.store.root().ref
-        with patch('colvia.rework.MAX_CANDIDATES',0):
-            with self.assertRaisesRegex(RecordError,'attribution-discovery-limit'):self.submit(operation='candidate-cap')
-        self.assertEqual(before,self.store.root().ref)
-
     def test_new_work_head_race_refuses_without_publishing_result(self):
         self.scenario();before=self.service._head('report')[0];original=self.service._publish
         def publish(*args,**kwargs):

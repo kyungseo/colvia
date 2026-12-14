@@ -1,46 +1,15 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
 )
 
-type noticePresentation struct {
-	Version         int      `json:"version"`
-	Tone            string   `json:"tone"`
-	Title           string   `json:"title"`
-	Status          string   `json:"status"`
-	Revision        string   `json:"revision"`
-	Result          string   `json:"result"`
-	SourceImpact    string   `json:"source_impact"`
-	Review          string   `json:"review"`
-	Files           []string `json:"files"`
-	AdditionalFiles int      `json:"additional_files"`
-	NextAction      string   `json:"next_action"`
-}
-
-func parseNoticePresentation(raw string) (noticePresentation, error) {
-	var view noticePresentation
-	err := json.Unmarshal([]byte(raw), &view)
-	if err != nil || view.Version != 1 || view.Title == "" || view.Status == "" ||
-		len(view.Files) > 20 || view.AdditionalFiles < 0 ||
-		(view.Tone != "neutral" && view.Tone != "review" && view.Tone != "attention") {
-		return noticePresentation{}, errors.New("notice-view-invalid")
-	}
-	return view, nil
-}
-
 func noticeText(s string) *uint16 {
 	s = strings.ReplaceAll(strings.ReplaceAll(s, "\x00", "�"), "\r\n", "\n")
 	return utf(strings.ReplaceAll(s, "\n", "\r\n"))
-}
-
-func noticeMessage(title, status, text string) noticePresentation {
-	return noticePresentation{Version: 1, Tone: "neutral", Title: title, Status: status, Result: text}
 }
 
 type noticeRect struct{ left, top, right, bottom int32 }
@@ -109,13 +78,13 @@ func (v *noticeView) controls() bool {
 	label := func(value string) uintptr { return field("STATIC", value, 0x4080, 0, 0) }
 	read := func() uintptr { return field("EDIT", "", 0x210844, 0x200, 0) }
 	v.icon = field("STATIC", "", 3, 0, 0) // SS_ICON
-	v.brand = label("Colvia · 맡긴 작업")
+	v.brand = label(noticeLabel("Colvia · 맡긴 작업", "Colvia · Delegated Work"))
 	v.title, v.status, v.revision = label(""), label(""), label("")
-	v.resultLabel, v.result = label("결과와 내 파일"), read()
-	v.fileLabel = label("결과 파일")
+	v.resultLabel, v.result = label(noticeLabel("결과와 내 파일", "Result and project files")), read()
+	v.fileLabel = label(noticeLabel("결과 파일", "Result files"))
 	v.files = field("LISTBOX", "", 0x310101, 0x200, 0) // Scroll and keyboard focus; no sorting or activation.
-	v.nextLabel, v.next = label("다음에 할 일"), read()
-	v.close = field("BUTTON", "닫기", 0x10000, 0, 2)
+	v.nextLabel, v.next = label(noticeLabel("다음에 할 일", "Next action")), read()
+	v.close = field("BUTTON", noticeLabel("닫기", "Close"), 0x10000, 0, 2)
 	for _, item := range []uintptr{v.icon, v.brand, v.title, v.status, v.revision, v.resultLabel, v.result,
 		v.fileLabel, v.files, v.nextLabel, v.next, v.close} {
 		if item == 0 {
@@ -209,13 +178,14 @@ func (v *noticeView) show(data noticePresentation) {
 		}
 	}
 	if len(data.Files) == 0 {
-		add("이 알림에 표시할 결과 파일이 없습니다.")
+		add(noticeLabel("이 알림에 표시할 결과 파일이 없습니다.", "This notification has no result files."))
 	}
 	for _, path := range data.Files {
 		add(path)
 	}
 	if data.AdditionalFiles > 0 {
-		add("그 밖의 파일 " + strconv.Itoa(data.AdditionalFiles) + "개는 프로젝트에서 확인하세요.")
+		count := strconv.Itoa(data.AdditionalFiles)
+		add(noticeLabel("그 밖의 파일 "+count+"개는 프로젝트에서 확인하세요.", "See the project for "+count+" additional files."))
 	}
 	user.NewProc("SendMessageW").Call(v.files, 0x194, uintptr(longest+int32(v.px(12))), 0)
 	if dc != 0 {

@@ -1,7 +1,9 @@
 """Concise human output; machine receipts and source paths require explicit JSON."""
 import json
 
+from .pseudonym_limits import PSEUDONYM_RESULT_LIMIT
 from .guide_topics import TOPIC_NAMES
+from .ui_language import ui_language, ui_text
 
 
 def _diagnostic_item(item):
@@ -40,6 +42,7 @@ def credential_finding_detail(finding):
 
 
 _RELATION_STATES = {
+    'revision':'수정 요청', 'effect':'반영 확인 중', 'abandoned':'실행 중단', 'released':'현재 파일 유지',
     'planned':'계획', 'approved':'범위 승인됨', 'active':'작업 중', 'review':'결과 검토 중',
     'completed':'수락 완료', 'paused':'일시정지', 'discarded':'폐기', 'open':'검토 후보', 'dismissed':'후보에서 제외됨',
     'unavailable':'현재 상태 확인 불가', 'plan-changed':'이전 계획에 대한 연결',
@@ -73,16 +76,30 @@ def notice_revision_line(original, current=None):
     revision = original.get('revision')
     if revision is None:
         return None
-    line = f'알림 당시 {revision}판'
+    line = ui_text(f'알림 당시 {revision}판', f'Notified revision {revision}')
     if current is None:
         return line
     shown = current.get('revision')
     if shown is None:
-        return line + ' · 현재 제출판 확인 필요'
-    return line + f' · 현재 {shown}판'
+        return line + ui_text(' · 현재 제출판 확인 필요', ' · Current revision unconfirmed')
+    return line + ui_text(f' · 현재 {shown}판', f' · Current revision {shown}')
 
 
 _FAILURE_GUIDANCE = {
+    'scoped-git-claude-shutdown-incomplete': ('Claude 종료 뒤 소유한 프로세스와 통신의 정리를 확인하지 못했습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
+    'scoped-git-claude-transport-timeout': ('Claude와의 시작 또는 도구 통신을 정해진 시간 안에 마치지 못했습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
+    'scoped-git-claude-provider-exit': ('Claude가 정상 완료를 확인하기 전에 종료됐습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
+    'scoped-git-claude-transport-eof': ('Claude와의 통신이 종료됐습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
+    'scoped-git-claude-cancelled': ('Claude 보호 Work를 취소했습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
+    'scoped-git-codex-connection-closed': ('Codex와의 통신이 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-codex-approved-operation-timeout': ('승인한 개별 도구 작업이 정해진 시간에 끝나지 않았습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-windows-claude-process-exited': ('Claude Code가 비정상 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-windows-claude-child-exit-timeout': ('Claude Code 본체 종료 뒤 일부 자식 프로세스가 제시간에 끝나지 않았습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-windows-claude-cancelled': ('취소 요청으로 Claude Code 실행을 멈췄습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-windows-claude-login-expired': ('Claude Code 로그인이 만료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-windows-claude-observation-failed': ('Claude Code 실행 상태를 더 이상 확인할 수 없었습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'windows-provider-output-closed': ('작업기와의 통신이 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'windows-provider-shutdown-timeout': ('작업기 종료 뒤 자식 프로세스나 통신이 제시간에 정리되지 않았습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'knowledge-catalog-limit': (
         '검색 포털에 등록할 문서·주제 수 또는 등록 정보의 크기가 한도를 넘었습니다.',
         '기존 등록은 그대로입니다. 등록 목록에서 필요한 문서와 주제만 골라 다시 등록해 주세요.'),
@@ -107,6 +124,9 @@ _FAILURE_GUIDANCE = {
     'scoped-git-revision-request-too-long': (
         '수정 요청이 4,096자 한도를 넘었습니다.',
         '이번 판에 반영할 요구를 줄이거나 후속 요청으로 나눠 다시 승인해 주세요.'),
+    'scoped-git-codex-work-idle-timeout': (
+        'Windows Codex의 작업 진행을 한동안 확인하지 못해 실행을 중단했습니다.',
+        '현재 Work 상태를 확인한 뒤 안내된 작업으로 이어 주세요.'),
     'scoped-git-codex-turn-input-too-large': (
         'Windows Codex에 보낼 작업 요청이 통신 크기 한도를 넘었습니다.',
         '한글과 특수문자는 전송 시 여러 바이트를 쓸 수 있습니다. 요청을 줄인 뒤 Work 상태를 확인해 주세요.'),
@@ -114,7 +134,7 @@ _FAILURE_GUIDANCE = {
         '가명 편집 요청 한 건이 20 KiB를 넘었습니다.',
         '편집을 구간으로 나누고 마지막으로 확인한 검토판이나 작업 상태에서 이어 주세요.'),
     'scoped-git-pseudonym-result-too-large': (
-        '편집한 가명 결과가 문서당 128 KiB를 넘었습니다.',
+        f'편집한 가명 결과가 문서당 {PSEUDONYM_RESULT_LIMIT // 1024} KiB를 넘었습니다.',
         '결과를 줄이거나 별도 문서로 나눠 각각 승인한 Work로 진행해 주세요.'),
     'scoped-git-pseudonym-copy-unproven': (
         '이 Work에 사용할 가명 사본을 확인하지 못했습니다.',
@@ -126,164 +146,186 @@ def interruption_message(stopped):
     if stopped.get('kind') == 'ordinary':
         title = stopped.get('title')
         lines = [_printable(title)] if title else []
-        lines.append('멈춘 단계 · '+{'start':'시작','submit':'제출','accept':'수락'}[stopped['stage']])
+        lines.append(ui_text('멈춘 단계 · ', 'Stopped at · ')+{'start':ui_text('시작', 'Start'),'submit':ui_text('제출', 'Submit'),'accept':ui_text('수락', 'Accept')}[stopped['stage']])
         reason = stopped.get('first_failure')
         guidance = _FAILURE_GUIDANCE.get(reason)
         if reason == 'check-report-mismatch':
             lines.append(failure(reason))
         elif guidance:
-            lines.append(guidance[0])
+            lines.append(guidance[0] if ui_language() == 'ko' else failure(stopped['first_failure']))
         state = stopped['file_status']
         lines.append({
-            'outside-scope-change':'제출 때 실제 작업 폴더에서 범위 밖 변경을 확인했습니다. 변경의 출처와 이후 파일 상태는 확인이 필요합니다.',
-            'changes-observed':'제출 때 실제 작업 폴더를 대조했습니다. 이후 변경 여부는 확인이 필요합니다.',
-            'changed-since-review':'승인 범위에서 검토판 이후 바뀐 파일을 확인했습니다. 범위 밖 파일은 이 대조에 포함하지 않았습니다.',
-            'check-required':'실제 작업 폴더의 편집이 남아 있을 수 있습니다. 현재 파일 상태를 확인해 주세요.',
+            'outside-scope-change':ui_text('제출 때 실제 작업 폴더에서 범위 밖 변경을 확인했습니다. 변경의 출처와 이후 파일 상태는 확인이 필요합니다.', 'Colvia found changes outside the approved scope at submission. Verify their source and the current files.'),
+            'changes-observed':ui_text('제출 때 실제 작업 폴더를 대조했습니다. 이후 변경 여부는 확인이 필요합니다.', 'Colvia compared the work folder at submission. Check whether it changed afterward.'),
+            'changed-since-review':ui_text('승인 범위에서 검토판 이후 바뀐 파일을 확인했습니다. 범위 밖 파일은 이 대조에 포함하지 않았습니다.', 'Colvia found files that changed after review within the approved scope.'),
+            'check-required':ui_text('실제 작업 폴더의 편집이 남아 있을 수 있습니다. 현재 파일 상태를 확인해 주세요.', 'Edits may still exist in the work folder. Check the current files.'),
         }[state])
-        for key, label in (('changes','확인한 범위 내 변경'),('outside_scope','확인한 범위 밖 변경')):
+        for key, label in (('changes',ui_text('확인한 범위 내 변경', 'Changes found within scope')),('outside_scope',ui_text('확인한 범위 밖 변경', 'Changes found outside scope'))):
             if key in stopped:
                 evidence = stopped[key]
-                lines.append(f"{label} · {evidence['total']}개")
+                lines.append(ui_text(f"{label} · {evidence['total']}개", f"{label} · {evidence['total']}"))
                 lines.extend(_printable(_diagnostic_item(i)) for i in evidence['items'])
-        lines.append('이번 실행의 새 검토판 · '+{'none':'없음','unknown':'확인 필요'}[stopped['new_review']])
+        lines.append(ui_text('이번 실행의 새 검토판 · ', 'New review in this run · ')+{'none':ui_text('없음', 'None'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[stopped['new_review']])
         revision = stopped.get('review_revision')
         if revision is not None:
-            lines.append(f"기존 검토판 · {revision}판"+(' · '+stopped['review_command'] if stopped.get('review_command') else ''))
+            lines.append(ui_text(f"기존 검토판 · {revision}판", f"Existing review · revision {revision}")+(' · '+stopped['review_command'] if stopped.get('review_command') else ''))
         lines.append({
-            'compare-and-resubmit':'검토판과 현재 파일의 차이를 확인하세요. 바뀐 내용을 반영하려면 기존 검토판에 수정 요청(ordinary revise)을 기록한 뒤 새 검토판을 제출해 주세요.',
-            'attribute-changes':'범위 밖 파일이 어느 Work에서 바뀌었는지 먼저 확인해 주세요.',
-            'check-work-status':'이 Work의 현재 상태를 먼저 확인해 주세요.',
+            'compare-and-resubmit':ui_text('검토판과 현재 파일의 차이를 확인하세요. 바뀐 내용을 반영하려면 기존 검토판에 수정 요청(ordinary revise)을 기록한 뒤 새 검토판을 제출해 주세요.', 'Compare the review with the current files. To include the changes, record a revision with ordinary revise, then submit a new review.'),
+            'attribute-changes':ui_text('범위 밖 파일이 어느 Work에서 바뀌었는지 먼저 확인해 주세요.', 'Identify the Work that changed the files outside scope before continuing.'),
+            'check-work-status':ui_text('이 Work의 현재 상태를 먼저 확인해 주세요.', 'Check the current Work status first.'),
         }[stopped['next_action']])
         lines.append('Work ID · '+_printable(stopped['work']))
         if stopped.get('command'):
-            lines.append('조회 명령 · '+stopped['command'])
+            lines.append(ui_text('조회 명령 · ', 'Status command · ')+stopped['command'])
         return '\n'.join(lines)
     return protected_interruption_message(stopped)
 
 
-def pseudonym_status_lines(status):
-    return [
-        '가림 확인 · '+{'waiting':'대기 중','closed':'닫힘','confirmed':'완료','not-needed':'필요 없음','unknown':'확인 필요'}[status['masking']],
-        '가명 사본 전달 · '+{'delivered':'완료','not-delivered':'없음','unknown':'확인 필요'}[status['copy']],
-        '로컬 원복본 · '+{'saved':'저장됨','unknown':'저장 여부 확인 필요'}[status['local_restoration']],
-        'V4 검토판 · '+{'available':'있음','none':'생성되지 않음'}[status['v4_review']],
+def pseudonym_status_lines(status, *, selected_review=False):
+    lines = [
+        ui_text('가림 확인 · ', 'Mask review · ')+{'waiting':ui_text('대기 중', 'Waiting'),'closed':ui_text('닫힘', 'Closed'),'confirmed':ui_text('완료', 'Complete'),'not-needed':ui_text('필요 없음', 'Not needed'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[status['masking']],
+        ui_text('가명 사본 전달 · ', 'Pseudonym copy delivery · ')+{'delivered':ui_text('완료', 'Complete'),'not-delivered':ui_text('없음', 'None'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[status['copy']],
     ]
+    if not selected_review:
+        lines.append(ui_text('로컬 원복본 · ', 'Restored copy on this device · ')+{'saved':ui_text('저장됨', 'Saved'),'unknown':ui_text('저장 여부 확인 필요', 'Save unconfirmed')}[status['local_restoration']])
+    lines.append(ui_text('V4 검토판 · ', 'V4 review · ')+{'available':ui_text('있음', 'Available'),'none':ui_text('생성되지 않음', 'None created')}[status['v4_review']])
+    return lines
+
+
+def provider_activity_line(activity):
+    moment = activity['last_verified_utc']
+    elapsed = activity['seconds_since_verified']
+    total = activity['elapsed_seconds']
+    return ui_text(f'마지막 진행 확인 · {moment} · {elapsed}초 전 · 누적 {total}초',
+                   f'Last verified activity · {moment} · {elapsed}s ago · {total}s elapsed')
 
 
 def protected_interruption_message(stopped):
     title = stopped.get('title')
     if (stopped.get('work_state') == 'start' and stopped.get('execution_status') == 'unknown'
             and stopped.get('first_failure') is None):
-        lines = ['시작 예약 확인 중 · '+_printable(stopped['work'])]
+        lines = [ui_text('시작 예약 확인 중 · ', 'Checking the existing start · ')+_printable(stopped['work'])]
         if title:
             lines.append(_printable(title))
         if stopped.get('pseudonym'):
             lines.extend(pseudonym_status_lines(stopped['pseudonym']))
-        lines.append('이 Work의 종료가 확인되기 전에는 같은 요청을 다시 시작하지 마세요.')
+        lines.append(ui_text('이 Work의 종료가 확인되기 전에는 같은 요청을 다시 시작하지 마세요.', 'Wait for confirmation that this Work has ended before starting the request again.'))
+        if stopped.get('active_wait'):
+            lines.append(provider_activity_line(stopped['active_wait']))
         if stopped.get('command'):
-            lines.append('조회 명령 · '+stopped['command'])
+            lines.append(ui_text('조회 명령 · ', 'Status command · ')+stopped['command'])
         return '\n'.join(lines)
     historical = stopped.get('work_state') == 'abandoned' and stopped.get('execution_status') == 'closed'
-    lines = ['종료된 보호 Work 기록 · '+_printable(stopped['work'])] if historical else []
+    lines = [ui_text('종료된 보호 Work 기록 · ', 'Closed protected Work · ')+_printable(stopped['work'])] if historical else []
     if title:
         lines.append(_printable(title))
-    labels = {'start':'시작','edit':'편집','seal':'봉인','submit':'제출','apply':'원본 반영'}
-    lines.append('멈춘 단계 · '+labels[stopped['stage']])
+    labels = {'start':ui_text('시작', 'Start'),'edit':ui_text('편집', 'Edit'),'seal':ui_text('봉인', 'Seal'),'submit':ui_text('제출', 'Submit'),'apply':ui_text('원본 반영', 'Apply to project')}
+    lines.append(ui_text('멈춘 단계 · ', 'Stopped at · ')+labels[stopped['stage']])
     applied = stopped['project_application']
     review = stopped['new_review']
     prior = stopped.get('previous_review')
     action = stopped['next_action']
     guidance = _FAILURE_GUIDANCE.get(stopped.get('first_failure'))
     if guidance:
-        lines.append(guidance[0])
+        lines.append(guidance[0] if ui_language() == 'ko' else failure(stopped['first_failure']))
     if applied=='not-applied' and review=='none' and action=='start-new-work':
-        lines.append('보호 Work가 검토판 생성 전에 중단됐습니다. 이번 실행의 변경은 원래 프로젝트에 반영하지 않았고, 새 검토판도 생성되지 않았습니다. 이 Work는 종료됐습니다.')
+        lines.append(ui_text('보호 Work가 검토판 생성 전에 중단됐습니다. 이번 실행의 변경은 원래 프로젝트에 반영하지 않았고, 새 검토판도 생성되지 않았습니다. 이 Work는 종료됐습니다.', 'This protected Work stopped before review and is closed. The project files were preserved and no new review was created.'))
     else:
-        lines.append('원본 반영 · '+{'not-applied':'미반영','applied':'반영 완료','partial':'일부 반영',
-                                         'check-required':'확인 필요'}[applied])
-        lines.append('이번 실행의 새 검토판 · '+{'none':'없음','available':'있음','unknown':'확인 필요'}[review])
+        lines.append(ui_text('원본 반영 · ', 'Project files · ')+{'not-applied':ui_text('미반영', 'Unchanged'),'applied':ui_text('반영 완료', 'Applied'),'partial':ui_text('일부 반영', 'Partially applied'),
+                                         'check-required':ui_text('확인 필요', 'Unconfirmed')}[applied])
+        lines.append(ui_text('이번 실행의 새 검토판 · ', 'New review in this run · ')+{'none':ui_text('없음', 'None'),'available':ui_text('있음', 'Available'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[review])
         if stopped['execution_status']=='unknown':
-            lines.append('이 Work가 종료됐는지 확인하지 못했습니다.')
-    lines.append('작업 사본 편집 · '+{'edited':'확인됨','not-edited':'없음','unknown':'확인 필요'}[
+            lines.append(ui_text('이 Work가 종료됐는지 확인하지 못했습니다.', 'Colvia could not confirm that this Work ended.'))
+    lines.append(ui_text('작업 사본 편집 · ', 'Work copy edited · ')+{'edited':ui_text('확인됨', 'Confirmed'),'not-edited':ui_text('없음', 'None'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[
         stopped.get('work_copy','unknown')])
     if stopped.get('pseudonym'):
         lines.extend(pseudonym_status_lines(stopped['pseudonym']))
     if prior:
-        lines.append(f"이전 검토판 {prior['revision']}을 열 수 있습니다 · "+prior['command'])
+        lines.append(ui_text(f"이전 검토판 {prior['revision']}을 열 수 있습니다 · ", f"Open earlier review {prior['revision']} · ")+prior['command'])
     lines.append({
-        'start-new-work':('평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.'
-                          if stopped.get('first_failure')=='scoped-git-mac-claude-login-required'
-                          else '오류 원인을 확인한 뒤 새 Work로 다시 시작해 주세요.'),
-        'restore-codex-and-start':'승인할 때 확인한 경로에 같은 공식 Codex 묶음을 복구한 뒤 이 Work를 시작해 주세요.',
-        'restore-codex-and-submit':'실행 때 확인한 경로에 같은 공식 Codex 묶음을 복구한 뒤 이 Work를 다시 제출해 주세요.',
-        'check-work-status':'이 Work의 상태를 먼저 확인해 주세요.',
-        'resolve-start':'실행이 시작되지 않았거나 종료된 근거를 확인했습니다. 기존 시작 예약을 정리해 주세요.',
-        'inspect-application':'복구 조회에서 파일별 반영 상태를 먼저 확인해 주세요.',
-        'open-review':'이 Work의 검토판을 열어 현재 상태를 확인해 주세요.',
-        'check-local-mask':'사용자 전용 로컬 가림 확인 창을 열어 계속할지 결정해 주세요.',
+        'start-new-work':(ui_text('평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check your usual Claude Code sign-in, then start a new Work.')
+                          if stopped.get('first_failure') in ('scoped-git-mac-claude-login-required','scoped-git-windows-claude-login-expired')
+                          else ui_text('오류 원인을 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check the reason for the failure before starting a new Work.')),
+        'restore-codex-and-start':ui_text('승인할 때 확인한 경로에 같은 공식 Codex 묶음을 복구한 뒤 이 Work를 시작해 주세요.', 'Restore the same official Codex package at the approved path, then start this Work.'),
+        'restore-codex-and-submit':ui_text('실행 때 확인한 경로에 같은 공식 Codex 묶음을 복구한 뒤 이 Work를 다시 제출해 주세요.', 'Restore the same official Codex package at the path verified during execution, then resubmit this Work.'),
+        'check-work-status':ui_text('이 Work의 상태를 먼저 확인해 주세요.', 'Check the Work status first.'),
+        'resolve-start':ui_text('실행이 시작되지 않았거나 종료된 근거를 확인했습니다. 기존 시작 예약을 정리해 주세요.', 'Colvia verified that execution either did not start or has ended. Resolve the existing start record.'),
+        'inspect-application':ui_text('복구 조회에서 파일별 반영 상태를 먼저 확인해 주세요.', 'Open the recovery status and check application for each file.'),
+        'open-review':ui_text('이 Work의 검토판을 열어 현재 상태를 확인해 주세요.', 'Open this Work’s review and check its current state.'),
+        'check-local-mask':ui_text('사용자 전용 로컬 가림 확인 창을 열어 계속할지 결정해 주세요.', 'Open the local masking review and decide whether to continue.'),
     }[action])
     lines.append('Work ID · '+_printable(stopped['work']))
     if stopped.get('command'):
-        lines.append('조회 명령 · '+stopped['command'])
+        lines.append(ui_text('조회 명령 · ', 'Status command · ')+stopped['command'])
     if stopped.get('action_command'):
-        lines.append('실행 명령 · '+stopped['action_command'])
+        lines.append(ui_text('실행 명령 · ', 'Action command · ')+stopped['action_command'])
     if stopped.get('first_failure'):
         step = stopped.get('first_failure_step')
-        lines.append('최초 실패 · '+stopped['first_failure']+(' / '+step if step else ''))
+        lines.append(ui_text('최초 실패 · ', 'First failure · ')+stopped['first_failure']+(' / '+step if step else ''))
     from .scoped_git_interruption import claude_diagnostics, claude_frame_failure
 
     diagnostics = claude_diagnostics(stopped)
     passed = diagnostics.get('last_passed_step')
     if passed:
-        lines.append('마지막 확인 단계 · '+{
-            'claude-launch-prepared':'승인한 실행 파일과 실행 설정 준비',
-            'claude-native-policy':'Claude 실행 파일과 보호 정책',
-            'claude-startup-request-sent':'시작 확인 요청 전송',
-            'claude-startup-queued':'시작 확인 대기열 등록',
-            'claude-startup-started':'시작 확인 실행',
-            'claude-provider-initialized':'Claude 초기 응답과 도구 목록',
-            'claude-startup-read-verified':'시작 시 읽기 경계 검사',
-            'claude-goal-sent':'승인 요청 전송',
-            'claude-terminal-verified':'완료 응답',
-            'claude-effects-verified':'편집 결과와 보호 검사',
-            'claude-clean-exit':'정상 종료',
+        lines.append(ui_text('마지막 확인 단계 · ', 'Last verified step · ')+{
+            'claude-launch-prepared':ui_text('승인한 실행 파일과 실행 설정 준비', 'Approved executable and launch settings'),
+            'claude-native-policy':ui_text('Claude 실행 파일과 보호 정책', 'Claude executable and protection policy'),
+            'claude-startup-request-sent':ui_text('시작 확인 요청 전송', 'Startup check sent'),
+            'claude-startup-queued':ui_text('시작 확인 대기열 등록', 'Startup check queued'),
+            'claude-startup-started':ui_text('시작 확인 실행', 'Startup check started'),
+            'claude-provider-initialized':ui_text('Claude 초기 응답과 도구 목록', 'Claude startup response and tool list'),
+            'claude-startup-read-verified':ui_text('시작 시 읽기 경계 검사', 'Startup read boundary check'),
+            'claude-goal-sent':ui_text('승인 요청 전송', 'Approved request sent'),
+            'claude-terminal-verified':ui_text('완료 응답', 'Completion response'),
+            'claude-effects-verified':ui_text('편집 결과와 보호 검사', 'Edits and protection checks'),
+            'claude-clean-exit':ui_text('정상 종료', 'Clean exit'),
         }[passed])
     if diagnostics.get('stderr_categories'):
-        labels = {'auth':'인증','connection':'통신','file-access':'파일 접근','protocol':'프로토콜',
-                  'unknown':'미분류','truncated':'수집 한도'}
-        lines.append('표준 오류 분류 · '+', '.join(labels[item] for item in diagnostics['stderr_categories']))
+        labels = {'auth':ui_text('인증', 'Authentication'),'connection':ui_text('통신', 'Connection'),'file-access':ui_text('파일 접근', 'File access'),'protocol':ui_text('프로토콜', 'Protocol'),
+                  'unknown':ui_text('미분류', 'Unclassified'),'truncated':ui_text('수집 한도', 'Collection limit')}
+        lines.append(ui_text('표준 오류 분류 · ', 'Standard error categories · ')+', '.join(labels[item] for item in diagnostics['stderr_categories']))
     frame = claude_frame_failure(stopped.get('first_failure_diagnostic'))
     if frame:
-        lines.append('최초 프레임·검사 · '+frame['frame_kind']+' / '+frame['check_kind'])
+        lines.append(ui_text('최초 프레임·검사 · ', 'First frame and check · ')+frame['frame_kind']+' / '+frame['check_kind'])
     if stopped.get('cleanup_failure'):
-        lines.append('정리 실패 · '+stopped['cleanup_failure'])
+        lines.append(ui_text('정리 실패 · ', 'Cleanup failed · ')+stopped['cleanup_failure'])
     return '\n'.join(lines)
 
 
 def human_group_workers(value):
     actions = {
-        'open-review': '검토판을 열어 워커의 변경을 확인하세요.',
-        'check-claude-login': '평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 시작하세요.',
-        'inspect-work': '묶음 Work의 상태를 다시 열어 중단 지점을 확인하세요.',
+        'open-review': ui_text('검토판을 열어 워커의 변경을 확인하세요.', 'Open the review and check the worker’s changes.'),
+        'check-claude-login': ui_text('평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 시작하세요.',
+                                    'Check your usual Claude Code sign-in before starting a new Work.'),
+        'inspect-work': ui_text('같은 기록 위치에서 묶음 Work의 상태를 확인하세요.',
+                                'Check the grouped Work using the same journal before retrying.'),
     }
     categories = {
-        'authentication-failed': 'Claude 인증 실패', 'provider-error': '공급자 오류',
-        'response-incomplete': '응답 미완료', 'no-edit-result': '편집 결과 없음',
-        'unconfirmed': '원인 확인 필요',
+        'authentication-failed': ui_text('Claude 인증 실패', 'Claude authentication failed'),
+        'provider-error': ui_text('공급자 오류', 'Provider error'),
+        'response-incomplete': ui_text('응답 미완료', 'Incomplete response'),
+        'no-edit-result': ui_text('편집 결과 없음', 'No edit result'),
+        'unconfirmed': ui_text('원인 확인 필요', 'Cause unconfirmed'),
     }
-    lines = ['병렬 Work · '+_printable(value['group'])]
+    lines = [ui_text('병렬 Work · ', 'Parallel Work · ')+_printable(value['group'])]
     for key, outcome in value['worker_outcomes'].items():
-        lines.append(_printable(key)+' · 원본 미반영 · '+('새 검토판 있음' if outcome['new_review'] else '새 검토판 없음'))
+        label = ui_text('원본 미반영', 'Original files unchanged')
+        review = (ui_text('새 검토판 있음', 'New review available') if outcome['new_review']
+                  else ui_text('새 검토판 없음', 'No new review'))
+        lines.append(f'{_printable(key)} · {label} · {review}')
         lane = value['workers'][key]
+        if lane.get('reason'):
+            lines.append(failure(lane['reason']))
+            lines.append(ui_text('중단 코드 · ', 'Stop code · ')+_printable(lane['reason']))
         if detail := lane.get('claude_diagnostics'):
             lines.append(categories[detail['category']])
             if detail['last_passed'] is not None:
-                lines.append('마지막 통과 · '+detail['last_passed'])
-            lines.append('최초 실패 · '+detail['first_failed'])
+                lines.append(ui_text('마지막 통과 · ', 'Last verified · ')+detail['last_passed'])
+            lines.append(ui_text('최초 실패 · ', 'First failed · ')+detail['first_failed'])
             if detail['execution']=='unknown':
-                lines.append('종료 · 확인 필요')
-        elif lane.get('reason'):
-            lines.append('중단 사유 · '+_printable(lane['reason']))
+                lines.append(ui_text('종료 · 확인 필요', 'Execution closure unconfirmed'))
+        if outcome.get('last_activity'):
+            lines.append(provider_activity_line(outcome['last_activity']))
         lines.append(actions[outcome['next_action']])
     return '\n'.join(lines)
 
@@ -291,61 +333,166 @@ def human_group_workers(value):
 def pseudonym_restore_message(value):
     reason = value.get('reason')
     if reason in ('review-size','restored-size'):
-        target = '검토판' if reason=='review-size' else '원래 이름을 되돌린 내용'
-        size = f"{value['actual_bytes']:,}바이트, " if 'actual_bytes' in value else ''
-        return (f"원복 중 {target}이 크기 한도를 넘었습니다 ({size}한도 {value['limit_bytes']:,}바이트). "
-                "이번 요청에서 원복본을 저장하지 못했습니다. "
-                "가명 결과를 나눠 검토판을 만든 뒤 각각 원복해 주세요.")
+        target = ui_text('검토판', 'review') if reason=='review-size' else ui_text('원래 이름을 되돌린 내용', 'restored copy')
+        actual, limit = value.get('actual_bytes'), value['limit_bytes']
+        size = ui_text(f'{actual:,}바이트, ', f'{actual:,} bytes, ') if actual is not None else ''
+        return ui_text(
+            f"원복 중 {target}이 크기 한도를 넘었습니다 ({size}한도 {limit:,}바이트). "
+            "이번 요청에서 원복본을 저장하지 못했습니다. 가명 결과를 나눠 검토판을 만든 뒤 각각 원복해 주세요.",
+            f"The {target} exceeds the size limit ({size}limit {limit:,} bytes). "
+            "No restored copy was saved. Split the pseudonym result, create separate reviews, and restore each one.")
+    if reason == 'restore-names-unresolved':
+        return ui_text('원래 이름으로 되돌릴지 확인할 표현이 남아 이번 판은 저장하지 않았습니다. 로컬 창이 표시한 위치를 확인한 뒤, 가명이라면 등록한 표기로 맞추고 일반 표현이라면 풀어 써서 새 검토판으로 제출해 주세요.',
+                       'This revision was not saved because some expressions need review. Check the locations in the local window. Use the registered spelling for names or spell out ordinary terms, then submit a new revision.')
+    if reason == 'restore-names-review-required':
+        return ui_text('원복할 이름과 위치를 이 기기에서 확인해야 합니다. 로컬 확인 창을 열 수 있는 환경에서 같은 판을 다시 선택하세요.',
+                       'Confirm the names and their locations on this device. Choose the same revision where you can open the local confirmation window.')
+    if reason == 'restore-file-conflict':
+        return ui_text('저장 위치의 기존 파일 또는 보호 기록이 이번 원복과 일치하지 않습니다. 기존 자료를 보존했습니다. 내용을 기기에서 확인하고, 다시 원복하려면 새 검토판을 만들어 선택하세요.',
+                       'An existing file or protection record does not match this restore. Colvia preserved it. Check the local file and choose a new review revision to restore again.')
+    if reason == 'restore-save-unavailable':
+        return ui_text('이 기기에서 원복본 저장을 완료하지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 같은 검토판의 저장 상태부터 확인하세요.',
+                       'Colvia could not complete the local save. Check disk space and folder access, then check the save status of the same review before retrying.')
     if value['status']=='saved':
-        return '원복본을 사용자 전용 폴더에 저장했습니다. 결과 ID · '+value['result_id']
+        return ui_text('원복본을 사용자 전용 폴더에 저장했습니다. 결과 ID · ', 'Saved the restored copy in your private folder. Result ID · ')+value['result_id']
     if value['status']=='closed':
-        return '로컬 원복 확인을 닫았습니다. 같은 검토판에서 다시 요청할 수 있습니다.'
-    return '원복을 완료했는지 확인하지 못했습니다. 다시 요청하기 전에 지정한 검토판과 로컬 원복 상태를 확인해 주세요.'
+        return ui_text('이번 원복 요청은 저장하지 않았습니다. 이전에 저장한 파일은 그대로입니다. 같은 검토판에서 다시 요청할 수 있습니다.',
+                       'This request saved no copy. Any file saved earlier is still there. You can return to the same review.')
+    return ui_text('원복을 완료했는지 확인하지 못했습니다. 다시 요청하기 전에 지정한 검토판과 로컬 원복 상태를 확인해 주세요.', 'Colvia could not confirm the save. Check the selected review and any restored copy on this device before retrying.')
 
 
-def pseudonym_limit_outcome_lines(action='문서를 구간으로 나눠 새 Work에서 다시 선택하세요.'):
-    return ('사본은 에이전트에 전달되지 않았습니다.', '원본 반영 · 미반영',
-            '이번 실행의 새 검토판 · 없음', action)
+def pseudonym_limit_outcome_lines(action=None):
+    if action is None:
+        action = ui_text('문서를 구간으로 나눠 새 Work에서 다시 선택하세요.',
+                         'Split the original by section and choose a section in a new Work.')
+    return (ui_text('사본은 에이전트에 전달되지 않았습니다.', 'No copy was sent to the agent.'), ui_text('원본 반영 · 미반영', 'Original changes · None'),
+            ui_text('이번 실행의 새 검토판 · 없음', 'New review in this run · None'),
+            ui_text('새 사본이나 이름 정보를 승인하지 않았습니다. 이전 승인 기록은 그대로입니다.',
+                    'No new copy or names were approved. Earlier approvals remain available.'), action)
+
+
+def pseudonym_source_path_message(code):
+    retry = ui_text(
+        '같은 요청에서 프로젝트 밖에 있는 실제 파일을 다시 선택하세요. 필요한 경우 원본을 기기의 동기화되지 않은 로컬 NTFS 폴더에 별도로 저장해 선택하세요. 원문이나 경로를 채팅에 보내지 마세요.',
+        'Choose the actual file outside the project in the same request. If needed, save a separate local copy in an unsynced folder on a local NTFS drive and choose it there. Keep the original and its path out of chat.')
+    return '\n'.join((failure(code), *pseudonym_limit_outcome_lines(retry)))
 
 
 def pseudonym_limit_message(reason, *, detail=None):
-    from .platforms.windows_pseudonym_work import COPY_LIMIT
+    from .pseudonym_limits import COPY_LIMIT, MAX_PDF_PAGES, SOURCE_LIMIT
 
     reasons = {
-        'source-size': '선택한 원본 파일이 8 MiB 한도를 넘었습니다.',
-        'office-package': 'Office 파일 내부 항목 수 또는 압축 해제 용량이 한도를 넘었습니다.',
-        'extracted-text': '문서에서 읽어 낸 텍스트가 1 MiB 한도를 넘었습니다.',
-        'pdf-pages': 'PDF 파일이 200쪽 한도를 넘었습니다.',
-        'pdf-output': 'PDF에서 읽어 낸 텍스트와 위치 정보가 1 MiB 한도를 넘었습니다.',
-        'pdf-time': '안전한 추출 시간 25초 안에 PDF 텍스트를 모두 읽지 못했습니다.',
-        'pdf-unreadable': 'PDF의 본문 또는 원본 위치를 확인하지 못했습니다.',
-        'pdf-no-text': 'PDF에 읽을 수 있는 텍스트층이 없습니다.',
-        'copy': f'가림을 적용한 사본이 전송 한도 {COPY_LIMIT // 1024} KiB를 넘었습니다.',
+        'source-location': ui_text('이 위치에서는 원본을 선택할 수 없습니다.',
+                                   'Colvia cannot use an original from this location.'),
+        'source-unavailable': ui_text('선택한 파일을 이 기기에서 열 수 없습니다.',
+                                      'Colvia could not open the selected file on this device.'),
+        'source-unsupported': ui_text('선택한 파일 형식은 이 설치에서 읽을 수 없습니다.',
+                                      'This installation does not support the selected file format.'),
+        'source-unreadable': ui_text('파일이 비어 있거나 읽을 수 있는 텍스트 형식이 아닙니다.',
+                                     'The file is empty or is in an unreadable text encoding.'),
+        'pdf-password': ui_text('이 PDF는 열 때 암호가 필요합니다.', 'This PDF requires a password to open.'),
+        'source-size': ui_text(f'선택한 원본 파일이 {SOURCE_LIMIT // 1024**2} MiB 한도를 넘었습니다.', f'The original file exceeds {SOURCE_LIMIT // 1024**2} MiB.'),
+        'office-unreadable': ui_text('선택한 Office 문서의 본문을 읽지 못했습니다.',
+                                     'Colvia could not read the selected Office document.'),
+        'spreadsheet-layout': ui_text('이 스프레드시트의 표시 범위 또는 저장 계산값을 확인할 수 없습니다.',
+                                      'Colvia could not verify the visible cells or saved formula results in this spreadsheet.'),
+        'word-tracked': ui_text('Word 파일에 아직 검토할 변경 내용이 남아 있습니다.',
+                                'The Word document still contains tracked changes to review.'),
+        'markdown-structure': ui_text('선택한 Markdown에 현재 읽을 수 없는 구문이 있습니다.',
+                                       'The selected Markdown contains markup outside the supported subset.'),
+        'csv-structure': ui_text('선택한 CSV의 열이나 따옴표를 안전하게 읽을 수 없습니다.',
+                                  'Colvia could not read the CSV columns or quotes safely.'),
+        'office-package': ui_text('Office 파일 내부 항목 수 또는 압축 해제 용량이 한도를 넘었습니다.', 'The Office document exceeds the limit for package entries or expanded size.'),
+        'extracted-text': ui_text('문서에서 읽어 낸 텍스트가 1 MiB 한도를 넘었습니다.', 'Extracted text exceeds 1 MiB.'),
+        'pdf-pages': ui_text(f'PDF 파일이 {MAX_PDF_PAGES}쪽 한도를 넘었습니다.', f'The PDF exceeds {MAX_PDF_PAGES} pages.'),
+        'pdf-output': ui_text('PDF에서 읽어 낸 텍스트 또는 위치 정보의 처리 한도를 넘었습니다.', 'The PDF exceeds the budget for extracted text or layout information.'),
+        'pdf-time': ui_text('PDF를 읽는 중 다음 쪽으로 진행되지 않아 중단했습니다.', 'PDF extraction stopped after it stalled without reaching the next page.'),
+        'pdf-unreadable': ui_text('PDF의 본문 또는 원본 위치를 확인하지 못했습니다.', 'Colvia could not verify PDF text or its source locations.'),
+        'pdf-no-text': ui_text('PDF에 읽을 수 있는 텍스트층이 없습니다.', 'The PDF has no readable text layer.'),
+        'copy': ui_text(f'가림을 적용한 사본이 전송 한도 {COPY_LIMIT // 1024} KiB를 넘었습니다.',
+                        f'The masked copy exceeds the {COPY_LIMIT // 1024} KiB delivery limit.'),
     }
-    lines = [reasons.get(reason, '가명 사본을 준비하는 중 안전한 처리 한도에 도달했습니다.')]
+    lines = [reasons.get(reason, ui_text('가명 사본을 준비하는 중 안전한 처리 한도에 도달했습니다.', 'Colvia reached a processing limit while preparing the pseudonym copy.'))]
     if detail:
         lines.append(detail)
-    if reason in ('pdf-unreadable','pdf-no-text'):
-        action = '텍스트를 선택할 수 있도록 PDF를 다시 내보내거나 Word 원본을 새 Work에서 선택하세요.'
+    actions = {
+        'source-location': ui_text(
+            '같은 요청에서 프로젝트 밖에 있는 실제 원본을 선택하세요. Colvia 관리 폴더에 있는 파일이나 바로가기는 사용할 수 없습니다.',
+            'Continue the same request by choosing the original file outside the project and Colvia’s storage. Choose the file itself instead of a shortcut.'),
+        'source-unavailable': ui_text(
+            '원본이 이동했는지, 이 기기에서 열 권한이 있는지 확인하세요. 동기화 위치에서 원본을 열 수 없다면 기기의 일반 로컬 폴더에 별도로 저장해 같은 요청에서 선택하세요.',
+            'Check whether the file moved or you have permission to open it. If it will not open from its sync location, save a separate copy to a regular local folder and choose it in the same request.'),
+        'source-unsupported': ui_text(
+            '지원 형식으로 내보낸 뒤 이 기기에서 선택하세요. HWP·HWPX는 텍스트를 선택할 수 있는 PDF로 내보낼 수 있습니다.',
+            'Export it in a supported format and choose that file on this device. For HWP or HWPX, use a PDF with selectable text.'),
+        'source-unreadable': ui_text(
+            '문서를 열어 내용을 확인한 뒤 UTF-8 또는 다른 지원 형식으로 저장해 다시 선택하세요.',
+            'Check the contents in your document editor, save as UTF-8 or another supported format, and choose it again.'),
+        'spreadsheet-layout': ui_text(
+            '필요한 시트와 셀을 이 기기에서 확인하고 표시 값과 열 머리글을 UTF-8 CSV로 내보내 다시 선택하세요.',
+            'Review the relevant sheets and cells on this device, then export the displayed values and column headers to UTF-8 CSV.'),
+        'word-tracked': ui_text(
+            '이 기기의 Word 앱에서 변경 내용을 검토하고 사용하려는 판을 별도 DOCX로 저장해 다시 선택하세요.',
+            'Review the tracked changes in your document app and save the version you intend to use as a separate DOCX.'),
+        'markdown-structure': ui_text(
+            '필요한 본문과 출처를 이 기기에서 확인한 뒤 UTF-8 TXT로 저장해 다시 선택하세요.',
+            'Check the text and references on this device, then save the text you intend to use as UTF-8 TXT and choose it again.'),
+        'csv-structure': ui_text(
+            '이 기기에서 파일을 열어 머리글과 열 구분을 확인한 뒤 쉼표로 구분된 UTF-8 CSV로 다시 내보내세요.',
+            'Open the file on this device, check its headers and columns, and export it again as comma-separated UTF-8 CSV.'),
+        'office-unreadable': ui_text(
+            '기기에서 원본을 열고 지원되는 Office 형식으로 다시 저장하세요. 암호를 묻는 경우에만 기기에서 입력하세요.',
+            'Open the original on this device and save a fresh copy in a supported Office format. Enter a password only in the local document app if prompted.'),
+        'pdf-password': ui_text(
+            '이 기기의 PDF 앱에서 열고, 권한이 있으면 암호 없이 텍스트를 선택할 수 있는 PDF로 저장해 다시 선택하세요. 암호나 원문을 채팅에 입력하지 마세요.',
+            'Open the PDF in an app on this device. If permitted, save an unlocked PDF with selectable text and choose it again. Keep the password and original out of chat.'),
+        'pdf-time': ui_text(
+            '진행이 멈춘 쪽부터 이 기기에서 원본을 확인하세요. 필요한 쪽을 새 텍스트 PDF로 내보내 다시 선택할 수 있습니다.',
+            'Check the stalled page in the original on this device. Export the pages you need as a new PDF with selectable text and choose it again.'),
+        'pdf-pages': ui_text(
+            '필요한 장을 나눠 각각 선택하세요. 첫 장만 자동으로 전달하지 않습니다.',
+            'Split the chapters you need and select them separately. Colvia has not delivered a partial copy.'),
+        'pdf-unreadable': ui_text(
+            '파일이 손상됐거나 본문과 쪽 위치를 읽을 수 없습니다. 원래 문서에서 텍스트를 선택할 수 있는 PDF로 다시 내보내세요.',
+            'The file may be damaged or its text and page locations may be unreadable. Export a new PDF with selectable text from the original document.'),
+    }
+    if reason in actions:
+        return '\n'.join((*lines, *pseudonym_limit_outcome_lines(actions[reason])))
+    if reason == 'pdf-no-text':
+        action = ui_text('텍스트를 선택할 수 있도록 PDF를 다시 내보내거나 Word 원본을 새 Work에서 선택하세요.', 'Export a PDF with selectable text or choose the Word original in a new Work.')
         return '\n'.join((*lines, *pseudonym_limit_outcome_lines(action)))
     return '\n'.join((*lines, *pseudonym_limit_outcome_lines()))
 
 
 def human(value):
+    if value.get('kind')=='protected-handoff':
+        if value.get('saved'):
+            return ui_text('인계 메모를 남겼습니다. 파일과 수락 상태는 그대로입니다.',
+                           'Handoff note saved. Files and acceptance are unchanged.')
+        if not value['message']:
+            return ui_text('아직 인계 메모가 없습니다.','No handoff note yet.')
+        label=(ui_text('현재 단계의 인계 메모','Handoff for the current step') if value['current']
+               else ui_text('이전 단계의 인계 메모','Handoff from an earlier step'))
+        return label+' · '+_printable(value['message'])
     if value.get('kind') == 'pseudonym-local-review':
         if value['status'] == 'limit':
             return pseudonym_limit_message(value.get('reason'))
         if value['status'] == 'closed':
-            return '가림 확인이 닫혔습니다. 같은 Work를 다시 시작하면 로컬 확인을 재개합니다.'
+            return ui_text('이번 실행에서는 사본을 보내지 않았습니다. 앞서 승인한 가림과 기존 검토판은 그대로입니다. 같은 Work에서 다시 확인할 수 있습니다.',
+                           'This run sent no copy. Earlier approved masks and reviews are still available. Resume the local review from the same Work.')
         if value['status'] == 'source-changed':
-            return '선택한 원본이 바뀌었습니다. 새 Work에서 원본을 다시 선택하고 승인하세요.'
-        return '가명 사본을 만들 수 없습니다. 자세한 내용은 Colvia 로컬 화면을 확인하세요.'
+            return ui_text('선택한 원본이 바뀌었습니다. 새 Work에서 원본을 다시 선택하고 승인하세요.', 'The selected original changed. Choose and approve the original in a new Work.')
+        return ui_text('가명 사본을 만들 수 없습니다. 자세한 내용은 Colvia 로컬 화면을 확인하세요.', 'Colvia could not create a pseudonym copy. Check the Colvia window on this device for details.')
     if value.get('kind') == 'pseudonym-request':
         if value['status'] == 'limit':
             return pseudonym_limit_message(value.get('reason', 'source-size'))
         if value['status'] == 'closed':
-            return '확인 창을 닫았습니다. 이번 요청의 사본은 전달되지 않았습니다. 같은 요청에서 같은 원본을 고르면 검토를 이어갈 수 있습니다.'
-        return '이 기기에서 전달할 사본을 확인했습니다. 작업 범위와 결과 파일을 승인하면 에이전트에게 전달됩니다.'
+            return ui_text('이번 요청에서는 사본을 보내지 않았습니다. 같은 요청에서 같은 원본이나 이전 사본을 선택하면 남아 있는 이름과 가림을 확인할 수 있습니다.',
+                           'This request sent no copy. Choose the same original or earlier copy in this request to review any saved names and masks.')
+        if value.get('existing'):
+            return ui_text('이미 승인된 사본이 있습니다. 이 작업의 전달 여부와 검토판을 먼저 확인하세요.',
+                           'This request already has an approved copy. Check delivery and review status in the existing Work first.')
+        return ui_text('이 기기에서 전달할 사본을 확인했습니다. 작업 범위와 결과 파일을 승인하면 에이전트에게 전달됩니다.', 'You reviewed the copy on this device. Approve the Work scope and result file to send it to the agent.')
     if 'worker_outcomes' in value and 'workers' in value:
         return human_group_workers(value)
     if value.get('interruption') and 'error' not in value and value['interruption'].get('kind')=='ordinary':
@@ -357,94 +504,104 @@ def human(value):
         if state=='existing-work':
             work = _printable(value['work'])
             commands = [f'{command} {work}' for command in value['existing'].values()]
-            return '\n'.join(['이미 기록한 Work입니다. 아래 명령으로 기존 Work를 확인하세요.', *commands])
+            return '\n'.join([ui_text('이미 기록한 Work입니다. 아래 명령으로 기존 Work를 확인하세요.', 'This Work already exists. Use the commands below to check it.'), *commands])
         if state=='pseudonym-owner-selection-required':
             return value['reason']['message']
         if state=='protected-unavailable':
-            return '보호 Work를 시작할 수 없습니다. '+value['reason']['message']
+            return ui_text('보호 Work를 시작할 수 없습니다. ', 'Protected Work cannot start. ')+value['reason']['message']
         if state=='ordinary-choice-required':
             reason = value['reason']
             detail = (' · '+display_path(reason['path'])+' · '+_printable(reason['attribute'])
                       if 'path' in reason else '')
-            return '보호 Work를 제안할 수 없습니다. '+reason['message']+detail+(
-                '\n일반 Work를 명시적으로 선택한 경우에만 ordinary plan으로 계획을 쓰세요.')
+            return ui_text('보호 Work를 제안할 수 없습니다. ', 'Colvia cannot propose protected Work here. ')+reason['message']+detail+(
+                ui_text('\n일반 Work를 명시적으로 선택한 경우에만 ordinary plan으로 계획을 쓰세요.', '\nUse ordinary plan only if you choose ordinary Work.'))
         if state=='protected-tools-setup-required':
             from .protected_tools import tool_setup_message
 
             return tool_setup_message(value['setup'])
         if state=='protected-inputs-required':
-            return ('보호 Work를 확인할 정보가 필요합니다. '+', '.join(value['missing'])+
-                    '\n일반 Work를 명시적으로 선택할 수도 있습니다.')
+            return (ui_text('보호 Work를 확인할 정보가 필요합니다. ', 'Colvia needs the following information for protected Work. ')+', '.join(value['missing'])+
+                    ui_text('\n일반 Work를 명시적으로 선택할 수도 있습니다.', '\nYou can also choose ordinary Work.'))
         plan = value['proposal']
-        labels = {'modify':'수정','add':'추가','delete':'삭제'}
-        lines = ['기본 제안 · 보호 Work', _printable(plan['title']), '승인할 파일 변경']
+        labels = {'modify':ui_text('수정', 'Modify'),'add':ui_text('추가', 'Add'),'delete':ui_text('삭제', 'Delete')}
+        lines = [ui_text('기본 제안 · 보호 Work', 'Default proposal · Protected Work'), _printable(plan['title']), ui_text('승인할 파일 변경', 'File changes to approve')]
         renamed = set(plan['renames'])|set(plan['renames'].values())
-        lines.extend('이름 변경 · '+display_path(source)+' → '+display_path(destination)
+        lines.extend(ui_text('이름 변경 · ', 'Rename · ')+display_path(source)+' → '+display_path(destination)
                      for source,destination in sorted(plan['renames'].items()))
         lines.extend(labels[change]+' · '+display_path(path) for path,change in sorted(plan['changes'].items())
                      if path not in renamed)
         if plan['new_directories']:
-            lines.append('반영할 때 만들 상위 폴더')
+            lines.append(ui_text('반영할 때 만들 상위 폴더', 'Parent folders to create when applying the result'))
             lines.extend(display_path(path) for path in plan['new_directories'])
-        lines.append('검사 명령 · '+' '.join(display_path(arg) for arg in plan['check_command']))
-        lines.append('검사 입력 · '+', '.join(display_path(path) for path in plan['check_inputs']))
+        lines.append(ui_text('검사 명령 · ', 'Check command · ')+' '.join(display_path(arg) for arg in plan['check_command']))
+        lines.append(ui_text('검사 입력 · ', 'Check inputs · ')+', '.join(display_path(path) for path in plan['check_inputs']))
         if version := plan.get('agent_version_preview'):
-            lines.append('현재 Claude · '+_printable(version)+' · 실제 버전은 시작할 때 확인해 기록합니다.')
+            lines.append(ui_text('현재 Claude · ', 'Current Claude · ')+_printable(version)+ui_text(' · 실제 버전은 시작할 때 확인해 기록합니다.', ' · Colvia verifies and records the version at start.'))
         if plan.get('readonly_node_inputs'):
-            lines.append('읽기 전용 Prettier 입력 · '+display_path(plan['readonly_node_inputs']))
-        lines.extend(['통신 · 작업 도구는 Work 내부 정책을 따릅니다. 봉인 검사에는 네트워크를 허용하지 않습니다.',
-                      '이 프로젝트에서 첫 보호 Work를 기록하면 이전 버전은 이 프로젝트에 기록할 수 없습니다.',
-                      '이 조건을 선택한 뒤 scoped-git plan으로 기록하세요. 파일과 검사를 승인하기 전에는 시작하지 않습니다.',
-                      '일반 Work가 필요하면 명시적으로 선택하세요.'])
+            lines.append(ui_text('읽기 전용 Prettier 입력 · ', 'Read-only Prettier inputs · ')+display_path(plan['readonly_node_inputs']))
+        lines.extend([ui_text('통신 · 작업 도구는 Work 내부 정책을 따릅니다. 봉인 검사에는 네트워크를 허용하지 않습니다.', 'Network · Work tools follow the Work policy. The sealed check runs without network access.'),
+                      ui_text('이 프로젝트에서 첫 보호 Work를 기록하면 이전 버전은 이 프로젝트에 기록할 수 없습니다.', 'Recording this project’s first protected Work prevents earlier Colvia versions from writing its records.'),
+                      ui_text('이 조건을 선택한 뒤 scoped-git plan으로 기록하세요. 파일과 검사를 승인하기 전에는 시작하지 않습니다.', 'If you choose these conditions, record them with scoped-git plan. The Work starts after approval of the files and check.'),
+                      ui_text('일반 Work가 필요하면 명시적으로 선택하세요.', 'Choose ordinary Work explicitly if you need it.')])
         return '\n'.join(lines)
     if value.get('kind')=='scoped-git-recovery':
         stopped=value['state']=='effect-pending'
-        lines=['반영 예약이 남아 있고, 조회할 때 진행 중인 반영은 없었습니다.' if stopped
-               else '현재 파일을 유지하고 수락 없이 마쳤습니다.']
-        labels={'missing':'현재 경로가 비어 있음','original':'기존 원본 유지','published':'검토판 반영됨',
-                'restored':'원본 복원됨','foreign':'다른 파일이 있음','unverifiable':'현재 상태를 확인할 수 없음',
-                'published-permission-pending':'검토판 반영됨, 권한 복원 미완료',
-                'restored-permission-pending':'원본 복원됨, 권한 복원 미완료'}
+        lines=[ui_text('반영 예약이 남아 있고, 조회할 때 진행 중인 반영은 없었습니다.', 'An application reservation remains. No application was running when checked.') if stopped
+               else ui_text('현재 파일을 유지하고 수락 없이 마쳤습니다.', 'Current files were kept and no acceptance was recorded.')]
+        labels={'missing':ui_text('현재 경로가 비어 있음', 'Current path is empty'),'original':ui_text('기존 원본 유지', 'Original preserved'),'published':ui_text('검토판 반영됨', 'Review applied'),
+                'restored':ui_text('원본 복원됨', 'Original restored'),'foreign':ui_text('다른 파일이 있음', 'A different file is present'),'unverifiable':ui_text('현재 상태를 확인할 수 없음', 'Current state unconfirmed'),
+                'published-permission-pending':ui_text('검토판 반영됨, 권한 복원 미완료', 'Review applied, permission restoration incomplete'),
+                'restored-permission-pending':ui_text('원본 복원됨, 권한 복원 미완료', 'Original restored, permission restoration incomplete')}
         for name,path in value['paths'].items():
             lines.append(display_path(name)+' · '+labels[path['state']])
             if path.get('reason'):
-                lines.append('상태 확인 결과 · '+path['reason'])
+                lines.append(ui_text('상태 확인 결과 · ', 'Verification result · ')+path['reason'])
             if path['original_copy']:
-                lines.append('확인한 원본 사본 · '+display_path(path['original_copy']))
-                lines.append('원본 사본 SHA-256 · '+path['original_sha256'])
+                lines.append(ui_text('확인한 원본 사본 · ', 'Verified original copy · ')+display_path(path['original_copy']))
+                lines.append(ui_text('원본 사본 SHA-256 · ', 'Original copy SHA-256 · ')+path['original_sha256'])
             if path['vacant_path_with_verified_original']:
-                lines.append('Colvia는 사본을 복원하지 않습니다. 직접 복원하려면 원래 폴더와 빈 경로를 다시 확인하고 기존 파일을 덮어쓰지 않는 방법을 사용하세요.')
+                lines.append(ui_text('Colvia는 사본을 복원하지 않습니다. 직접 복원하려면 원래 폴더와 빈 경로를 다시 확인하고 기존 파일을 덮어쓰지 않는 방법을 사용하세요.', 'To restore it yourself, verify the original folder and vacant path, then use a method that preserves existing files.'))
         if value.get('writing_blocked_for_project'):
-            subject='이 Work' if value['reservation_for_this_work'] else '다른 Work'
-            lines.append(subject+'의 반영 예약이 남아 있어 이 프로젝트의 Work 기록 쓰기가 멈춥니다.')
+            subject=ui_text('이 Work', 'This Work') if value['reservation_for_this_work'] else ui_text('다른 Work', 'Another Work')
+            lines.append(subject+ui_text('의 반영 예약이 남아 있어 이 프로젝트의 Work 기록 쓰기가 멈춥니다.', ' has an application reservation. Work records in this project are read-only until it is resolved.'))
         if value.get('new_directories_can_remain_empty'):
-            lines.append('반영 중 만들어진 빈 상위 폴더가 남을 수 있습니다.')
+            lines.append(ui_text('반영 중 만들어진 빈 상위 폴더가 남을 수 있습니다.', 'Empty parent folders created during application may remain.'))
         if stopped:
-            lines.extend(['scoped-git resolve-effect로 현재 파일을 그대로 두고 예약을 해제할 수 있습니다.',
-                          '예약 해제는 수락 0건으로 남습니다. 이미 반영된 파일은 현재 모습으로 유지됩니다.',
-                          '예약 해제 영수증 · '+value['receipt']])
+            lines.extend([ui_text('scoped-git resolve-effect로 현재 파일을 그대로 두고 예약을 해제할 수 있습니다.', 'Use scoped-git resolve-effect to clear the reservation and keep the current files.'),
+                          ui_text('예약 해제는 수락 0건으로 남습니다. 이미 반영된 파일은 현재 모습으로 유지됩니다.', 'Clearing the reservation records no acceptance and keeps files already applied.'),
+                          ui_text('예약 해제 영수증 · ', 'Reservation release receipt · ')+value['receipt']])
         return '\n'.join(lines)
     if value.get('kind')=='scoped-git-work':
         info = []
+        if restored := value.get('review_restoration'):
+            label = {
+                'saved': ui_text('저장됨', 'Saved'),
+                'not-saved': ui_text('저장된 원복본 없음', 'No saved copy'),
+                'unknown': ui_text('저장 여부 확인 필요', 'Save unconfirmed'),
+            }[restored['status']]
+            info.append(ui_text('검토판 {0} · 이 기기의 원복본 · ', 'Review {0} · Restored copy on this device · ')
+                        .format(value['revision'])+label)
         if launch := value.get('session', {}).get('claude_launch'):
-            info.append('실행한 Claude · '+_printable(launch['version'])+' · SHA-256 '+launch['sha256'])
+            info.append(ui_text('실행한 Claude · ', 'Claude runtime · ')+_printable(launch['version'])+' · SHA-256 '+launch['sha256'])
         if launch := value.get('session', {}).get('codex_launch'):
-            info.append('실행한 Codex · '+_printable(launch['version'])+' · SHA-256 '+launch['sha256'])
+            info.append(ui_text('실행한 Codex · ', 'Codex runtime · ')+_printable(launch['version'])+' · SHA-256 '+launch['sha256'])
         if value.get('file_plan_validated'):
-            info.append('승인한 삭제·이름 변경 계획을 확인했습니다. 파일 본문 편집 0건.')
+            info.append(ui_text('승인한 삭제·이름 변경 계획을 확인했습니다. 파일 본문 편집 0건.', 'Verified the approved deletion and rename plan. No file contents were edited.'))
         if value.get('submission') and value.get('provider_policy_status') == 'unconfirmed':
-            info.append('Codex 최종 판정 미확인')
+            info.append(ui_text('Codex 최종 판정 미확인', 'Codex final verdict unconfirmed'))
             if value.get('state') == 'submission':
-                info.append('이 검토판의 변경을 확인한 뒤 수락 여부를 결정하세요.')
+                info.append(ui_text('이 검토판의 변경을 확인한 뒤 수락 여부를 결정하세요.', 'Review the changes before deciding whether to accept this revision.'))
         if value.get('interruption'):
             return '\n'.join([protected_interruption_message(value['interruption']), *info])
         if value.get('state') == 'start':
-            lines = ['시작 확인 중인 보호 Work · '+_printable(value['work'])]
+            lines = [ui_text('시작 확인 중인 보호 Work · ', 'Checking protected Work start · ')+_printable(value['work'])]
             if value.get('pseudonym_status'):
                 lines.extend(pseudonym_status_lines(value['pseudonym_status']))
             return '\n'.join([*lines, *info])
         if value.get('pseudonym_status'):
-            lines = ['가명 사본 Work', *pseudonym_status_lines(value['pseudonym_status']), *info]
+            title = _printable(value.get('title') or value['work'])
+            status = pseudonym_status_lines(value['pseudonym_status'],selected_review='review_restoration' in value)
+            lines = [ui_text('가명 사본 Work', 'Pseudonym copy Work')+' · '+title, *status, *info]
             lines.append('Work ID · '+_printable(value['work']))
             return '\n'.join(lines)
         if info:
@@ -636,6 +793,10 @@ def human(value):
             raw = base64.b64decode(value['diff_base64'])
             assets = value.get('unchecked_assets', {})
             notes = [f'내용 검사 안 함: {display_path(path)} ({kind})' for path, kind in assets.items()]
+            for path, row in value.get('line_endings', {}).items():
+                label, count = display_path(path), row['crlf_count']
+                notes.append(ui_text(f'{label} · Git에 저장할 때만 CRLF → LF로 변환합니다({count}곳). 수락한 원본과 작업 파일은 그대로 둡니다.',
+                                     f'{label} · Git will store LF instead of CRLF in {count} places. The accepted copy and working file stay unchanged.'))
             if assets:
                 raw = raw.removeprefix(asset_review_prefix(assets))
             patch=raw.decode('utf-8','backslashreplace')
@@ -863,6 +1024,8 @@ MESSAGES={
  'scoped-git-codex-namespace-plan-unproven':'승인한 삭제·이름 변경을 확인하지 못했습니다. 해당 Work 상태를 조회해 주세요.',
  'scoped-git-unavailable-index':'이 Git 작업 폴더의 인덱스를 안전하게 확인할 수 없습니다. 연결과 진행 중인 Git 작업을 확인해 주세요.',
  'scoped-git-external-network-unavailable':'이 보호 Work 설정으로는 외부 연결을 승인할 수 없습니다.',
+ 'project-reconnect-or-move-review-required':'이 폴더는 이전 프로젝트와 일치합니다. 백업 기록을 복원하고 재연결을 확인하세요. 폴더를 옮겼다면 이동 기록을 확인하세요.',
+ 'instance-rebind-not-pending':'재연결을 기다리는 복원 기록이 없습니다. 대상 폴더와 백업을 확인하고 기록을 복원한 뒤 재연결을 미리 보세요.',
  'scoped-git-release-unqualified':'이 설치 환경에서 확인된 보호 Work 실행 방법이 없습니다. 설치판의 지원 환경을 확인해 주세요.',
  'scoped-git-mac-claude-login-required':'평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.',
  'scoped-git-mac-claude-install-layout-unsupported':'Mac 가명 Work는 Claude Code의 공식 네이티브 설치 경로가 필요합니다. 설치 방식을 확인해 주세요.',
@@ -1018,7 +1181,352 @@ MESSAGES={
 }
 
 
+_ENGLISH_FAILURE = {
+    'scoped-git-claude-shutdown-incomplete': 'Colvia could not verify closure of the Claude process and its communication pipes. Check the Work status and any existing review.',
+    'scoped-git-claude-transport-timeout': 'Claude did not finish a startup or tool communication operation within its own limit. Check the Work status and any existing review.',
+    'scoped-git-claude-provider-exit': 'Claude exited before Colvia verified completion. Check the Work status and any existing review.',
+    'scoped-git-claude-transport-eof': 'The connection to Claude closed. Check the Work status and any existing review.',
+    'scoped-git-claude-cancelled': 'The protected Claude Work was cancelled. Check the Work status and any existing review.',
+    'scoped-git-codex-connection-closed': 'The connection to Codex closed. Check the Work status and any existing review before continuing.',
+    'scoped-git-codex-approved-operation-timeout': 'An approved tool operation did not finish within its own limit. Check the Work status and any existing review before continuing.',
+    'scoped-git-windows-claude-process-exited': 'Claude Code exited unsuccessfully. Check the Work status and any existing review before continuing.',
+    'scoped-git-windows-claude-child-exit-timeout': 'Some child processes did not exit in time after Claude Code closed. Check the Work status and any existing review before continuing.',
+    'scoped-git-windows-claude-cancelled': 'Claude Code was stopped on cancellation. Check the Work status and any existing review before continuing.',
+    'scoped-git-windows-claude-login-expired': 'The Claude Code sign-in expired. Check the Work status and any existing review before continuing.',
+    'scoped-git-windows-claude-observation-failed': 'Colvia could no longer verify the running Claude Code process. Check the Work status and any existing review before continuing.',
+    'windows-provider-output-closed': 'The worker connection closed. Check the Work status and any existing review before continuing.',
+    'windows-provider-shutdown-timeout': 'A child process or pipe did not close in time after the worker ended. Check the Work status and any existing review before continuing.',
+    'project-reconnect-or-move-review-required': 'This folder matches a previous project. Restore its backup and review reconnecting it, or review the recorded move if the folder moved.',
+    'instance-rebind-not-pending': 'There is no restored project waiting to reconnect. Verify the folder and restore the intended backup before previewing reconnection.',
+    'scoped-git-release-unqualified': 'This installation does not have a verified way to run protected Work. Check the supported environments for this release.',
+    'scoped-git-mac-claude-login-required': 'Check your usual Claude Code sign-in, then start a new Work.',
+    'scoped-git-mac-claude-install-layout-unsupported': 'Pseudonym Work on Mac requires the official native Claude Code installation. Check how Claude Code was installed.',
+    'scoped-git-mac-claude-version-unsupported': 'Update Claude Code to 2.1.340 or later, then start a new Work.',
+    'scoped-git-mac-native-port-unavailable': 'Colvia could not find the verified protected Work components in this Mac installation. Start a new plan with a supported Colvia release.',
+    'lifecycle-busy': 'Colvia is finishing another operation. Check its status and retry after it finishes.',
+    'runtime-access-unavailable': 'Colvia could not open this installation. Check the installation and recovery status before retrying.',
+    'manager-access-unavailable': 'Colvia could not complete the management request. Check the installation and the existing operation before retrying.',
+    'installation-unavailable': 'Colvia could not complete installation. Check the installation status before retrying.',
+    'update-trust-verification-failed': 'Colvia could not verify the release metadata. Keep the current installation and check the update source.',
+    'update-download-failed': 'Colvia could not download the update. Check the existing update before retrying.',
+    'update-fetch-deadline': 'The update data did not arrive in time. Check the existing update and retry when the connection is stable.',
+    'initial-install-recovery-required': 'An earlier installation stopped. Check its status, then resume or retry the existing operation.',
+    'notice-native-icon-changed': 'Colvia could not verify its Windows notification icon. Check the installed version or use the existing recovery option.',
+    'notice-registration-required': 'Colvia notifications are not registered for this installation. Use notice-enable, then allow notifications in your operating system.',
+    'notice-registration-update-required': 'Register this installation’s updated notification receiver with notice-enable. Then check the operating system’s notification settings.',
+    'notice-registration-pending': 'A notification registration change is unfinished. Check its status before continuing it.',
+    'ui-language-unavailable': 'The display language could not be changed here. Open the verified Colvia installation and try again.',
+    'ui-language-invalid': 'Choose System default, 한국어, or English.',
+    'check-report-mismatch': 'The check results differ from the plan. When submitting, compare missing, extra and duplicate checks, and keep failed or skipped results. When viewing or accepting, leave the record unchanged and request diagnostics.',
+    'scoped-git-codex-work-idle-timeout': 'Windows Codex stopped after no new Work progress was confirmed. Check the Work status before retrying.',
+    'scoped-git-codex-turn-input-too-large': 'The request exceeds the Windows Codex transport limit. Shorten it and check the Work status before retrying.',
+    'scoped-git-codex-version-unqualified': 'Colvia could not verify the installed Codex for this protected Work. Check the version and executable path in Colvia’s connection status.',
+    'scoped-git-claude-transport-timeout': 'Claude did not respond within the time limit. Check this Work before sending the same request again.',
+    'scoped-git-check-timeout': 'The protected check did not finish in time. Check this Work before sending the same request again.',
+    'scoped-git-input-limit': 'The input files exceed the scope or file count allowed for this protected Work. Select the files you need and review the plan again.',
+    'scoped-git-revision-request-too-long': 'The revision request exceeds 4,096 characters. Shorten it or split the changes into separately approved requests.',
+    'observation-entry-limit': 'The work folder contains more entries than Colvia can inspect at once. Check the project files and review first.',
+    'knowledge-catalog-limit': 'The search catalog exceeds its document, topic, or metadata limit. Select the items you need and review the registration again.',
+    'project-location-changed': 'Colvia could not verify that this folder matches the registered project. Keep the files and records at both locations. Continue in the original folder or review the recorded move.',
+    'workspace-location-changed': 'The registered work folder changed. Keep both locations and check the connection before resuming.',
+    'connect-project-overlap': 'This folder or Git repository overlaps an existing Colvia connection. Use that connection or choose another folder.',
+    'workspace-ancestor-project': 'This folder is under another Colvia project. Colvia kept the existing connection. Use a folder outside the other project.',
+    'workspace-nested-project': 'Another Colvia connection was found inside this folder. Check the nested project before connecting.',
+    'first-git-cancelled': 'The first connection was cancelled. Preview the connection again if you want to continue.',
+    'first-git-connection-pending': 'The first connection is still in progress. Run connect-resume with the existing operation ID.',
+    'first-git-repository-changed': 'The Git repository no longer matches the approved connection plan. Review the current files and staged changes before connecting.',
+    'connect-boundary-unavailable': 'Colvia could not verify the existing connection boundary. Check the folder and connection before retrying.',
+    'store-io-unavailable': 'Colvia could not read or write the Work record. Check the current status and diagnostic code before retrying.',
+}
+
+
+_PSEUDONYM_FAILURE_EN = {
+    'scoped-git-pseudonym-edit-too-large':
+        'This edit exceeds 20 KiB. Split the edit and resume from the last verified review or Work state.',
+    'scoped-git-pseudonym-result-too-large':
+        f'The edited pseudonym result exceeds {PSEUDONYM_RESULT_LIMIT // 1024} KiB. Shorten it or split it into separately approved documents.',
+    'scoped-git-pseudonym-copy-unproven':
+        'Colvia could not verify the copy for this Work. Check its delivery status and open the local mask review.',
+    'scoped-git-pseudonym-target-not-tracked':
+        'Prepare the requested Markdown file through the Work approval, or choose a different result file in a new request.',
+    'scoped-git-pseudonym-review-window-unavailable':
+        'Colvia could not get a response from the local review window. The original and existing reviews are intact. '
+        'Approval or saving in this window is unconfirmed. Check that the Colvia window opens and retry the request.',
+    'scoped-git-pseudonym-owner-selection-required':
+        'Request a copy in the same Work, then choose and approve the original in the local Colvia window.',
+    'scoped-git-pseudonym-owner-selection-unavailable':
+        'Colvia could not open the local source selection. Check that the Colvia window opens and retry the request.',
+    'scoped-git-pseudonym-copy-limit':
+        'Colvia reached a processing limit while preparing the copy. Check the limit shown in the local window.',
+}
+
+
+_MACOS_NOTICE_GUIDANCE = {
+    'notice-macos-launch-denied': (
+        ('Colvia 알림 앱을 시작할 권한이 없습니다.',
+         'Colvia did not have permission to start its notification app.'),
+        ('공식 Colvia 설치나 복구 경로를 확인해 주세요.',
+         'Check the official Colvia installation or recovery instructions.')),
+    'notice-macos-launch-failed': (
+        ('Colvia 알림 앱이 실행을 마치지 못했습니다.',
+         'The Colvia notification app did not finish launching.'),
+        ('공식 Colvia 설치 상태를 확인해 주세요.',
+         'Check the official Colvia installation.')),
+    'notice-macos-receiver-unavailable': (
+        ('현재 설치와 연결된 Colvia 알림 앱을 확인하지 못했습니다.',
+         'Colvia could not verify the notification app for this installation.'),
+        ('공식 Colvia 설치나 복구 경로를 확인해 주세요.',
+         'Check the official Colvia installation or recovery instructions.')),
+    'notice-macos-registration-failed': (
+        ('macOS에 Colvia 알림 앱을 등록하지 못했습니다.',
+         'macOS could not register the Colvia notification app.'),
+        ('공식 Colvia 설치 상태를 확인해 주세요.',
+         'Check the official Colvia installation.')),
+    'notice-macos-permission-denied': (
+        ('macOS에서 Colvia 알림을 허용하지 않았습니다.',
+         'macOS did not grant Colvia permission to send notifications.'),
+        ('알림을 원하면 시스템 설정의 알림에서 Colvia를 허용한 뒤 “Colvia 자동 알림 켜줘”라고 말씀하세요.',
+         'To receive alerts, allow Colvia in System Settings › Notifications, then say “Turn on automatic Colvia notifications.”')),
+    'notice-macos-authorization-timeout': (
+        ('정해진 시간 안에 알림 권한 응답을 확인하지 못했습니다.',
+         'Colvia did not receive a notification permission response in time.'),
+        ('준비되면 “Colvia 자동 알림 켜줘”라고 말씀하세요.',
+         'When ready, say “Turn on automatic Colvia notifications.”')),
+    'notice-macos-authorization-pending': (
+        ('macOS의 알림 권한 응답을 기다리고 있습니다.',
+         'Colvia is waiting for macOS notification permission.'),
+        ('권한 창에서 나중에 허용해도 다음 작업 알림 때 자동으로 확인합니다.',
+         'If you allow notifications later, Colvia will check again when the next Work update is ready.')),
+    'notice-macos-authorization-unconfirmed': (
+        ('Colvia 알림 설정을 확인하지 못했습니다.',
+         'Colvia could not confirm notification setup.'),
+        ('다시 확인하려면 “Colvia 자동 알림 켜줘”라고 말씀하세요.',
+         'To check setup again, say “Turn on automatic Colvia notifications.”')),
+}
+
+
+def macos_notice_failure(code):
+    if code in ('notice-standard-location-required', 'notice-app-update-pending',
+                'notice-app-description-changed', 'notice-app-inventory-changed',
+                'notice-app-bytes-changed', 'notice-app-mode-changed', 'notice-app-symlink',
+                'notice-package-invalid', 'notice-package-identity', 'notice-package-not-executable'):
+        code = 'notice-macos-receiver-unavailable'
+    message = _MACOS_NOTICE_GUIDANCE.get(code)
+    if message is None:
+        return None
+    work = ui_text(
+        '프로젝트 채팅에서 “현재 검토판 보여줘”라고 말한 뒤, 바꿀 점을 요청하거나 확인한 판을 수락하세요.',
+        'In the project chat, say “Show the current review.” Then request changes or accept the revision you reviewed.')
+    reason, recovery = message
+    return ' '.join((ui_text(*reason), work, ui_text(*recovery)))
+
+
+_ENVIRONMENT_FAILURE = {
+    'windows-reparse-or-changing-file': (
+        'Windows에서 파일이나 폴더의 상태를 확인하지 못했습니다. 동기화 자리표시자나 링크이거나 확인 중 바뀐 경로일 수 있습니다. 이 기기에서 파일이 열리는지 확인하세요. 동기화나 링크가 원인이면 원본을 보존하고 동기화되지 않은 로컬 NTFS 폴더를 사용하세요.',
+        'Colvia could not verify the file or folder in Windows. It may be a sync placeholder, a link, or a path that changed during the check. Confirm that you can open it on this device. For a sync or link issue, keep the original and use an unsynced folder on a local NTFS drive.'),
+    'windows-local-ntfs-required': (
+        '이 위치는 Colvia가 사용하는 Windows의 로컬 고정 NTFS 드라이브가 아닙니다. 네트워크·이동식 드라이브나 다른 파일시스템이면 원래 자료를 보존하고 로컬 NTFS 위치를 선택하세요.',
+        'Colvia needs a fixed, local NTFS drive for this Windows operation. If this is a network drive, removable drive, or another filesystem, keep the existing files and choose a local NTFS location.'),
+    'windows-final-path-mismatch': (
+        'Windows가 연 실제 경로와 선택한 경로가 같은지 확인하지 못했습니다. 바로가기나 리디렉션을 거치지 않는 실제 위치를 선택하세요. 이미 연결한 폴더라면 먼저 기존 연결 상태를 확인하세요.',
+        'Colvia could not confirm that Windows opened the selected path. Choose the actual file or folder without a shortcut or redirected path. For a connected folder, check its existing connection first.'),
+    'store-path-too-long': (
+        '현재 Colvia 기록 경로가 이 Mac의 데이터베이스에서 사용할 수 있는 길이를 넘었습니다. 기존 기록을 보존하세요. 새로 연결하는 경우 더 짧은 로컬 관리 위치에서 시작하고, 기존 연결이라면 기록을 옮기기 전에 먼저 복구 방법을 확인하세요.',
+        'The Colvia records path is too long for the database on this Mac. Keep the existing records. Use a shorter local management location for a new connection. For an existing connection, check the recovery procedure before moving any records.'),
+    'audit-path-too-long': (
+        '검증용 데이터베이스에 필요한 경로가 너무 깁니다. 내보내기 파일과 기존 기록을 보존하세요. 더 짧은 로컬 준비 위치에서 다시 시도하세요. 준비 위치가 기존 Colvia 관리 홈에 고정되어 있다면 먼저 복구 방법을 확인하세요.',
+        'The path needed for the verification database is too long. Keep the export file and existing records. Try again with a shorter local staging location. If Colvia uses a fixed management home for staging, check the recovery procedure first.'),
+    'windows-local-path-required': (
+        'Windows에서 이 경로를 직접 사용할 수 없습니다. 네트워크 주소나 상대 경로가 아닌 드라이브 문자로 시작하는 짧은 로컬 경로를 선택하세요.',
+        'Colvia cannot use this Windows path directly. Choose a shorter local path with a drive letter, without a network or relative path.'),
+    'windows-path-alias': (
+        'Windows에서 직접 열 수 없는 이름이나 경로 별칭이 있습니다. 실제 파일·폴더 이름을 확인하고 일반 로컬 위치에서 다시 미리보세요.',
+        'The path contains a name or alias that Windows cannot open directly. Verify the actual file or folder name and preview it from a regular local location.'),
+    'windows-path-noncanonical': (
+        'Windows 경로가 실제 이름으로 표기됐는지 확인할 수 없습니다. 탐색기에서 실제 파일이나 폴더를 다시 선택하세요.',
+        'Colvia could not verify the spelling of this Windows path. Select the actual file or folder again in File Explorer.'),
+    'windows-parent-not-directory': (
+        '경로 중 폴더여야 할 항목을 열지 못했습니다. 탐색기에서 폴더와 그 상위 위치를 확인하세요.',
+        'A location in the path could not be opened as a folder. Check that folder and its parent location in File Explorer.'),
+    'file-observation-changed': (
+        'Colvia가 확인하는 동안 파일이 달라졌습니다. 현재 내용을 확인하고 다른 앱에서 수정이 끝난 뒤 같은 요청의 상태를 확인하세요.',
+        'The file changed while Colvia was checking it. Check its current contents, wait for other apps to finish editing, and check the same request before proceeding.'),
+    'backup-directory-changed': (
+        '백업 도중 저장 폴더가 바뀌었습니다. 이전 백업은 보존하세요. 원래 폴더와 이동한 폴더에서 이번 백업의 완료 여부를 확인하고, 완료되지 않았다면 새 이름으로 저장하세요.',
+        'The backup folder changed. Keep earlier backups. Check the original and moved folders for a completed export before saving under a new name.'),
+    'backup-file-changed': (
+        '백업 도중 파일이 바뀌었습니다. 기존 파일을 보존하고, 내보내기 상태를 확인한 뒤 다른 이름으로 저장하세요.',
+        'The file changed during backup. Keep existing files and check export status before saving under another name.'),
+    'backup-outside-project': (
+        '백업에 파일 본문이 포함될 수 있습니다. 백업 파일과 임시 작업 폴더 모두 프로젝트, Git 저장소, Colvia 관리 폴더 밖의 개인 위치를 선택하세요.',
+        'Backups may include file contents. Choose private locations outside projects, Git repositories and Colvia storage for both the export and its working folder.'),
+    'backup-archive-limit': (
+        '백업 파일이 복원 가능한 크기인 64GiB를 넘습니다. 기존 백업과 기기 기록을 보존하고 지원을 요청하세요.',
+        'The backup exceeds the 64 GiB restore limit. Keep existing backups and local records. Contact support.'),
+    'audit-resource-limit': (
+        '기록 개수나 크기가 검증 범위를 넘었습니다. 기존 백업과 기기 기록을 보존하고 지원을 요청하세요.',
+        'The records exceed the verification count or size limit. Keep backups and local records. Contact support.'),
+    'audit-edge-limit': (
+        '기록 간 연결이 검증 가능한 개수를 넘었습니다. 기존 백업과 기기 기록을 보존하고 지원을 요청하세요.',
+        'There are too many record links to verify. Keep backups and local records. Contact support.'),
+    'purge-restore-unverified': (
+        '이전 복원 기록의 소유 여부를 확인할 수 없습니다. 기록을 보존하고 복원이 끝났는지 확인한 뒤 완전 제거를 다시 미리 보세요.',
+        'Colvia could not verify a previous restore. Keep the records, confirm that restoration finished and preview complete removal again.'),
+    'purge-unclaimed-account-item': (
+        '관리 폴더에 Colvia가 소유한 것으로 확인할 수 없는 항목이 있습니다. 폴더를 보존하고 매뉴얼의 완전 제거 절차를 확인하세요.',
+        'Colvia could not verify ownership of an item. Keep the management folder and see complete removal in the manual.'),
+    'backup-insufficient-space': (
+        '백업을 저장할 위치에 공간이 부족합니다. 기존 백업을 보존하고 대상 볼륨의 공간을 확보하거나 충분한 저장 위치를 선택해 다시 백업하세요.',
+        'The backup destination does not have enough space. Keep existing backups. Free space on that volume or choose a destination with enough room, then try the backup again.'),
+    'git-object-durability-space': (
+        'Git 저장소가 있는 볼륨에 통합 자료를 준비할 공간이 부족합니다. 기존 수락판을 보존하고 공간을 확보한 뒤 Git 반영 상태를 먼저 확인하세요.',
+        'The Git repository volume has too little space to prepare the integration data. Keep the accepted review, free space on that volume, and check the Git integration status before retrying.'),
+    'uninstall-standard-account-required': (
+        '설치한 일반 사용자 계정에서 제거를 실행하세요. 관리자 PowerShell이나 sudo로 열었다면 닫고 해당 계정의 일반 터미널에서 같은 공식 설치기의 제거 안내를 확인하세요.',
+        'Run removal from the standard user account that installed Colvia. Close any elevated PowerShell or sudo session and follow the removal instructions in the same official installer from that account.'),
+    'uninstall-default-home-required': (
+        '제거 도구가 이 계정의 기본 Colvia 설치 위치와 현재 위치의 일치를 확인하지 못했습니다. 자료를 보존하고 설치한 계정에서 공식 제거 절차를 다시 확인하세요.',
+        'Colvia could not match the current location to this account’s default installation. Keep the files and check the official removal steps in the account that installed Colvia.'),
+    'uninstall-other-operation-pending': (
+        '설치 또는 복구 작업이 남아 있어 이번 제거를 시작할 수 없습니다. 현재 작업의 상태를 확인하고 해당 설치기의 재개 안내를 따르세요.',
+        'An installation or recovery operation is pending, so this removal cannot start. Check the existing operation and follow its installer’s resume instructions.'),
+    'uninstall-resume-required': (
+        '이어갈 제거 작업이 있습니다. 같은 공식 설치기에서 원래 작업 번호와 확인값으로 제거를 재개하세요.',
+        'A removal is already recorded. Resume it with the original operation ID and receipt through the same official installer.'),
+    'uninstall-active-work': (
+        '제거 전에 확인할 Work나 파일 반영 작업이 있습니다. 기존 Work의 진행·검토·복구 상태를 먼저 확인하세요.',
+        'Colvia found Work or a file operation to check before removal. Check the existing Work for progress, review, or recovery first.'),
+    'uninstall-review-changed': (
+        '제거 미리보기나 확인값이 현재 작업과 일치하지 않습니다. 실행 중이던 제거가 있으면 그 작업 상태를 먼저 확인하고, 시작하지 않았다면 새 미리보기를 검토하세요.',
+        'The removal preview or receipt does not match the current operation. If removal was in progress, check that operation first. Otherwise, review a fresh removal preview.'),
+    'git-version-unavailable': (
+        '선택한 실행 파일에서 Git 버전을 확인하지 못했습니다. 공식 Git 설치에서 실행 파일을 확인하고 등록 미리보기에서 다시 선택하세요.',
+        'Colvia could not read the Git version from the selected executable. Verify the executable in your official Git installation, then select it again in the registration preview.'),
+    'workspace-already-registered': (
+        '이 작업 폴더에는 이미 Colvia 연결 기록이 있습니다. 이 폴더에서 기존 실행기와 프로젝트 현황을 먼저 확인하세요.',
+        'This workspace already has a Colvia connection record. Check the existing launcher and project overview in this folder.'),
+    'windows-project-launcher-unicode-path-unavailable': (
+        '현재 Colvia 설치 위치로 연결하는 Windows 실행기를 만들 수 없습니다. 사용자 이름을 바꾸거나 기록 폴더를 옮기기 전에 공식 기본 설치 경로와 기존 기록의 복구 방법을 확인하세요.',
+        'Colvia could not create a Windows launcher for this installation location. Check the official default installation location and record recovery instructions before moving anything.'),
+    'sqlite-version-unsupported': (
+        '현재 실행기의 SQLite 버전을 사용할 수 없습니다. Colvia 공식 설치판의 전용 실행기를 사용하세요. 계속되면 기존 기록을 보존하고 설치 복구를 확인하세요.',
+        'The current launcher is using an unsupported SQLite version. Use the official Colvia launcher. If it persists, keep the existing records and check installation recovery.'),
+    'bootstrap-bundle-unavailable': (
+        '설치에 필요한 준비 파일을 읽을 수 없습니다. 기존 설치와 준비 파일을 보존하고 같은 공식 설치기의 상태 조회나 복구 안내를 확인하세요.',
+        'Colvia could not read the prepared installation files. Keep the existing installation and preparation files. Use the same official installer to check status or recovery.'),
+    'bootstrap-platform-unavailable': (
+        '이 Colvia 설치기는 현재 운영체제 또는 아키텍처에 맞지 않습니다. 공식 설치 페이지에서 기기에 맞는 설치 명령을 확인하세요.',
+        'This Colvia installer does not match the operating system or architecture. Choose the command for this device on the official installation page.'),
+    'installation-channel-changed': (
+        '설치에 사용한 배포 채널이 현재 준비 자료와 일치하지 않습니다. 설치 폴더를 보존하고 이 계정에서 시작한 공식 설치기의 상태를 먼저 확인하세요.',
+        'The release channel does not match this installation preparation. Keep the installation folder and first check status with the official installer used in this account.'),
+    'installation-origin-invalid': (
+        '설치 파일의 공식 배포 주소를 확인하지 못했습니다. 주소나 신뢰 설정을 직접 바꾸지 말고 이 계정에서 사용한 공식 설치 페이지를 확인하세요.',
+        'Colvia could not verify the installation source. Check the official installation page used for this account and leave the source and trust settings in place.'),
+    'update-target-unavailable': (
+        '현재 배포 채널에서 이 설치에 맞는 서명된 갱신 대상을 찾지 못했습니다. 기존 설치판과 복구 자료를 보존하고 공식 배포 상태를 확인하세요.',
+        'The current release channel did not provide a verified update target for this installation. Keep the installed version and recovery files, then check the official release.'),
+    'update-clock-rollback': (
+        '기기의 현재 시간이 마지막 갱신 확인 기록보다 앞섭니다. 시스템 날짜와 시간을 확인한 뒤 기존 갱신 작업의 상태를 먼저 확인하세요.',
+        'The device clock is earlier than the last recorded update verification. Check the system date and time, then check the existing update operation.'),
+    'release-update-approval-changed': (
+        '확인한 뒤 갱신 대상이나 현재 설치가 바뀌었습니다. 기존 실행을 반복하기 전에 설치·갱신 상태에서 맞는 대상을 다시 검토하세요.',
+        'The update target or installed version changed after review. Check the installation and update status and review the current target before retrying.'),
+}
+
+
 def failure(code):
+    if code=='git-line-ending-conversion-required':
+        return ui_text('줄바꿈이 바뀔 수 있어 커밋하지 않았습니다. 대상 파일의 줄바꿈과 Git 규칙을 확인하세요. 파일을 바꿨다면 다시 제출·수락한 뒤 새 미리보기를 만드세요.',
+                       'No commit was made. Check line endings and Git rules. Resubmit and accept any changed files before creating a fresh preview.')
+    if code=='handoff-changed':
+        return ui_text('작업이나 메모가 바뀌었습니다. 최신 내용을 확인하고 다시 저장하세요.',
+                       'The Work or note changed. Review the latest record before saving again.')
+    if code in ('protected-work-required','handoff-private-work'):
+        return ui_text('이 작업에서는 보호 작업용 인계 메모를 쓸 수 없습니다. 작업 종류를 확인하세요.',
+                       'This Work cannot use protected handoff notes. Check the Work type.')
+    if code in _ENVIRONMENT_FAILURE:
+        return ui_text(*_ENVIRONMENT_FAILURE[code])
+    if code == 'scoped-git-codex-runtime-changed':
+        return ui_text(
+            '기록한 Codex 경로의 실행 묶음이 승인 당시와 달라졌습니다. 기존 Work와 검토판을 먼저 확인하세요. 기존 실행을 이어야 한다면 승인한 공식 실행 묶음을 같은 경로에 복구하세요. 현재 설치로 새로 실행하려면 새 계획을 검토하고 승인하세요.',
+            'The Codex package at the recorded path differs from the approved package. Check the existing Work and review first. To continue an existing execution, restore the approved official package at the same path. Review and approve a new plan to run with the current installation.')
+    if code in ('git-operation-in-progress','unmerged-index'):
+        return ui_text(
+            '저장소에 진행 중인 Git 작업이나 해결하지 않은 충돌이 있습니다. Git에서 상태를 확인해 작업을 마친 뒤 새 반영 미리보기를 열어 주세요.',
+            'The repository has a Git operation in progress or unresolved conflicts. Check the Git state, finish that work, then open a new integration preview.')
+    if code == 'git-index-split-extension':
+        return ui_text(
+            '이 저장소는 스테이징 정보를 두 파일에 나누어 보관하는 Git split index를 사용합니다. 현재 스테이징을 보존하고 Git에서 수락한 파일만 직접 확인해 커밋하세요.',
+            'This repository uses Git split index, which stores staged changes across two files. Keep the staged changes and use Git to review and commit only the accepted files.')
+    if code == 'git-index-sparse-extension':
+        return ui_text(
+            '이 저장소에 일부 경로만 다루는 Git sparse 설정 또는 인덱스가 있습니다. 현재 작업 폴더와 스테이징을 보존하고 Git에서 수락한 파일만 직접 확인해 커밋하세요.',
+            'This repository has a Git sparse setting or index. Keep the working tree and staged changes and use Git to review and commit only the accepted files.')
+    if code in ('index-checksum-missing','git-index-checksum-disabled'):
+        return ui_text(
+            'Git 인덱스의 체크섬을 확인할 수 없습니다. index.skipHash 또는 feature.manyFiles 설정을 확인하세요. 기존 스테이징을 보존하고 Git에서 수락한 파일만 직접 확인해 커밋하세요.',
+            'Colvia cannot verify the Git index checksum. Check the index.skipHash and feature.manyFiles settings. Keep the staged changes and use Git to review and commit only the accepted files.')
+    if code in ('index-checksum-mismatch','invalid-index-resolve-undo','invalid-index-path-compression',
+                'truncated-index','truncated-index-extension','invalid-index-extension','invalid-index-size'):
+        return ui_text(
+            'Git 인덱스의 무결성을 확인하지 못했습니다. 인덱스와 현재 파일을 보존하고 Git에서 스테이징과 충돌 복구 기록을 점검한 뒤 새 반영 미리보기를 여세요.',
+            'Colvia could not verify the Git index. Preserve the index and current files. Check staged changes and conflict recovery records in Git before opening a new integration preview.')
+    if code in ('unsupported-index-format','unsupported-index-extension','unsupported-index-flags',
+                'invalid-index-extension-flags'):
+        return ui_text(
+            '이 Git 인덱스 형식 또는 옵션은 자동 반영에서 지원하지 않습니다. 현재 스테이징을 보존하고 Git에서 수락한 파일만 직접 확인해 커밋하세요.',
+            'Automatic integration does not support this Git index format or option. Keep the staged changes and use Git to review and commit only the accepted files.')
+    if code in ('index-expanded-size-limit','index-size-limit'):
+        return ui_text(
+            'Git 인덱스가 자동 반영에서 처리할 수 있는 크기를 넘었습니다. 현재 스테이징을 보존하고 Git에서 수락한 파일만 직접 확인해 커밋하세요.',
+            'The Git index is too large for automatic integration. Keep the staged changes and use Git to review and commit only the accepted files.')
+    if code == 'selected-partial-staging-conflict':
+        return ui_text(
+            '선택한 파일에 현재 커밋이나 수락판과 다른 내용이 스테이징되어 있습니다. 스테이징한 내용과 수락판을 확인하고 커밋할 내용을 정한 뒤 새 미리보기를 여세요.',
+            'A selected file has staged changes that differ from both the current commit and the accepted review. Check the staged changes and the review, decide what to commit, then open a new preview.')
+    if code == 'group-invalid-check-timeout':
+        return ui_text(
+            '병렬 검사 시간 설정을 확인하지 못해 이번 검사와 통합을 시작하지 않았습니다. 원본은 그대로입니다. 검사 시간을 조정하거나 승인할 검사를 나눠 다시 확인해 주세요.',
+            'The check duration is outside the supported range. This check and integration did not start, and the original files are unchanged. Adjust the duration or split the checks and review the plan again.')
+    if code in ('scoped-git-input-limit', 'scoped-git-reference-metadata-limit'):
+        return ui_text(
+            '참고 파일 목록을 준비할 수 없어 이번 보호 Work의 실행을 시작하지 않았습니다. 원본과 기존 검토판은 그대로입니다. 필요한 파일을 골라 계획을 다시 확인하거나 여러 Work로 나눠 승인해 주세요.',
+            'Colvia could not prepare the reference list, so this protected execution did not start. Original files and existing reviews are unchanged. Select the files you need and review the plan again, or split them into separately approved Work.')
+    if code in ('process-idle-timeout', 'process-timeout', 'process-cancelled'):
+        return {
+            'process-idle-timeout': ui_text('새 응답이 없어 실행을 멈췄습니다. 다시 요청하기 전에 Work 상태를 확인해 주세요.',
+                                            'Execution stopped after no new response. Check the Work status before retrying.'),
+            'process-timeout': ui_text('실행 시간이 끝났습니다. 다시 요청하기 전에 Work 상태를 확인해 주세요.',
+                                       'The execution window ended. Check the Work status before retrying.'),
+            'process-cancelled': ui_text('취소를 받아 실행을 멈췄습니다. Work 상태에서 남은 결과를 확인해 주세요.',
+                                         'Execution stopped on cancellation. Check the Work status for any retained results.'),
+        }[code]
+    if code == 'winget-uninstaller-replacement-required':
+        return ui_text('이 설치판에는 호환되는 제거 도우미가 필요합니다. 해당 버전의 공식 Windows 설치 경로와 복구 안내를 확인하세요.',
+                       'This release needs a compatible uninstall helper. See the official Windows installation and recovery instructions for this version.')
+    if code == 'winget-uninstaller-changed':
+        return ui_text('제거 도우미가 기록된 지문과 다릅니다. 파일을 보존하고 공식 Windows 복구 안내를 확인하세요.',
+                       'The cached uninstall helper differs from its recorded hash. Keep it and follow the official Windows recovery instructions.')
+    if code in _MACOS_NOTICE_GUIDANCE:
+        return macos_notice_failure(code)
+    if ui_language() == 'en' and code in _PSEUDONYM_FAILURE_EN:
+        return _PSEUDONYM_FAILURE_EN[code]
+    if ui_language() == 'en':
+        return _ENGLISH_FAILURE.get(
+            code,
+            'Colvia could not confirm the result. Check the current status and operation record before retrying.')
+    if code == 'notice-native-icon-changed':
+        return 'Colvia Windows 알림 아이콘을 확인하지 못했습니다. 설치판을 점검하거나 기존 복구 기능을 이용하세요.'
+    if code == 'notice-registration-required':
+        return '이 설치에 Colvia 알림이 등록되지 않았습니다. notice-enable로 수신기를 연결한 뒤 운영체제에서 알림을 허용하세요.'
+    if code == 'notice-registration-update-required':
+        return '갱신된 알림 수신기를 notice-enable로 다시 연결한 뒤 운영체제 알림 설정을 확인하세요.'
+    if code == 'ui-language-invalid':
+        return '자동, 한국어 또는 English를 선택하세요.'
+    if code == 'ui-language-unavailable':
+        return '이 설치에서 표시 언어를 바꾸지 못했습니다. 검증된 Colvia 설치를 열어 다시 시도해 주세요.'
     if code in _FAILURE_GUIDANCE:
         return ' '.join(_FAILURE_GUIDANCE[code])
     if code == 'scoped-git-pseudonym-target-not-tracked':
@@ -1029,6 +1537,12 @@ def failure(code):
         return ('이 기기에서 가명 사본 검토 창의 응답을 받지 못했습니다. '
                 '원본과 기존 검토판은 그대로이며 이 창의 승인이나 저장은 확인되지 않았습니다. '
                 'Colvia 창이 열리는 상태를 확인한 뒤 같은 요청을 다시 시도해 주세요.')
+    if code == 'scoped-git-pseudonym-source-changed':
+        return ui_text('검토한 원본이 이동했거나 내용이 바뀌어 이번에는 사본을 보내지 않았습니다. 앞서 승인한 사본과 검토판은 그대로입니다. 현재 원본을 선택해 새로 검토하세요.',
+                       'The reviewed source moved or changed. This request sent no copy. Earlier approvals and reviews are still available. Choose the current original and review it again.')
+    if code == 'scoped-git-pseudonym-picker-directory-unavailable':
+        return ui_text('시작 폴더를 열 수 없습니다. 이 기기에 있는 폴더를 선택하거나 시작 폴더 없이 다시 시도하세요.',
+                       'The starting folder could not be opened. Choose a folder on this device or retry without a starting folder.')
     if code == 'scoped-git-pseudonym-owner-selection-required':
         return '같은 Work에서 request-copy를 실행하고 Colvia 로컬 화면에서 원본을 선택해 승인하세요.'
     managed_sources = {'file': '관리 파일', 'mdm': '기기 관리(MDM)', 'server': '서버 관리'}

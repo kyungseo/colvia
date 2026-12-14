@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from .codec import RecordError, decode_canonical, require
 from .platforms.windows_architecture import native_x64
-from .platforms.windows_process import run
+from .platforms.windows_process import DEFAULT_WINDOWS_PROCESS_SECONDS, WINDOWS_MXC_SHUTDOWN_SECONDS, run
 from .storage.windows import local_path
 
 
@@ -52,9 +52,9 @@ def _policy(python, harness, nonce, canaries, cwd, root, scratch, windows, prote
     return dict(version='1.0.0', containment='processcontainer',
                 lifecycle={'destroyOnExit': True, 'preservePolicy': False},
                 process={'commandLine': subprocess.list2cmdline([str(python), '-I', '-B', '-S', '-X', 'utf8',
-                         str(harness), 'supervise', nonce.decode('ascii'), *map(str, canaries)]),
+                         str(harness), 'supervise', nonce.decode('ascii'), str(seconds), *map(str, canaries)]),
                          'cwd': str(cwd), 'env': [name+'='+value for name,value in env.items()],
-                         'inheritDefaultEnv': False, 'timeout': seconds * 1000},
+                         'inheritDefaultEnv': False, 'timeout': (seconds + WINDOWS_MXC_SHUTDOWN_SECONDS) * 1000},
                 filesystem={'readwritePaths': [str(root), str(scratch)],
                             'readonlyPaths': [str(python.parent), str(harness), *[str(windows/'System32'/dll) for dll in DLLS]],
                             'deniedPaths': [str(path) for path in protected]},
@@ -191,8 +191,10 @@ class ManagedFileCheck:
                 port.files.create(request_file, raw)
                 with port.api.ancestors(request_file), port.api.opened(request_file, share=1):
                     env = {'SystemRoot': str(windows), 'TEMP': str(scratch), 'TMP': str(scratch)}
+                    transport_seconds = seconds + WINDOWS_MXC_SHUTDOWN_SECONDS
                     result = run([str(runner),str(request_file)], cwd=runner.parent, env=env,
-                                 seconds=seconds+5, output_limit=limit+DIAGNOSTIC_LIMIT,
+                                 seconds=transport_seconds, output_limit=limit+DIAGNOSTIC_LIMIT,
+                                 protected_mxc=transport_seconds > DEFAULT_WINDOWS_PROCESS_SECONDS,
                                  input_bytes=result_nonce+b'\n'+script,
                                  admit_input=lambda child, data: _input_ready(child, data, nonce, python))
                 require(all(port.files.read(canary) == payload for canary in canaries)
@@ -200,15 +202,20 @@ class ManagedFileCheck:
                         'group-check-protection-control-changed')
             stdout, stderr = result.stdout, result.stderr
             marker = (b'COLVIA-FILE-CHECK-RESULT '+result_nonce+b' '+hashlib.sha256(script).hexdigest().encode('ascii')
-                      +b' '+str(result.code).encode('ascii'))
-            lines = stdout.splitlines()
-            if lines.count(marker) == 1:
+                      +b' ')
+            results = [line[len(marker):] for line in stdout.splitlines() if line.startswith(marker)]
+            if results == [str(result.code).encode('ascii')]:
                 state, code = 'exited', result.code
+            elif results == [b'timeout'] and result.code == 124:
+                state = 'timeout'
             else:
                 stderr += b'\nIsolated file-check result missing.'
+        except KeyboardInterrupt:
+            state, code, stderr = 'interrupted', None, b'process-cancelled'
         except (OSError, RecordError) as error:
             reason = error.code if isinstance(error, RecordError) else 'group-check-runtime-unavailable'
-            state = {'process-timeout': 'timeout', 'process-output-limit': 'output-limit'}.get(reason, 'unavailable')
+            state = {'process-timeout': 'timeout', 'process-cancelled': 'interrupted',
+                     'process-output-limit': 'output-limit'}.get(reason, 'unavailable')
             code = None
             stderr = reason.encode('ascii')
         if len(stdout)+len(stderr)>limit:

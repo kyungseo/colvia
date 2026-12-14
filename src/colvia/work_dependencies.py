@@ -12,7 +12,6 @@ from .storage.sqlite import _token
 
 KIND = 'planning.dependency'
 KEY = 'project:work-dependencies'
-MAX_EDGES = 256
 ROLES = ('dependent', 'removed', 'added')
 LABELS = {'accepted': '수락됨', 'waiting': '수락 대기', 'reassign': '선행 조건 재지정 필요',
           'recheck': '하위 결과 재확인 필요', 'unknown': '확인 불가'}
@@ -31,7 +30,7 @@ def _names(dependent, removed, added):
 
 
 def _edges(rows):
-    require(type(rows) is list and len(rows) <= MAX_EDGES, 'dependency-limit')
+    require(type(rows) is list, 'invalid-dependency-graph')
     for row in rows:
         require(type(row) is list and len(row) == 2, 'invalid-dependency-graph')
         _names(row[0], None, row[1])
@@ -112,25 +111,24 @@ def check_graph(rows, children=None):
     for dependent, prerequisite in rows:
         neighbors.setdefault(dependent,set()).add(prerequisite)
     visiting, visited = set(), set()
-    visits = 0
-    def visit(name):
-        nonlocal visits
-        require(spellings.setdefault(name.casefold(), name) == name, 'invalid-dependency-selection')
-        require(name not in visiting,'dependency-cycle')
-        if name in visited:
-            return
-        visiting.add(name)
-        explicit = neighbors.get(name,set())
-        implicit = set(children(name)) if children else set()
-        require(not explicit.intersection(implicit),'dependency-composition-duplicate')
-        visits += len(explicit) + len(implicit)
-        require(visits <= MAX_EDGES, 'dependency-limit')
-        for other in explicit | implicit:
-            visit(other)
-        visiting.remove(name)
-        visited.add(name)
-    for name in neighbors:
-        visit(name)
+    for start in neighbors:
+        pending = [(start, False)]
+        while pending:
+            name, leaving = pending.pop()
+            if leaving:
+                visiting.remove(name)
+                visited.add(name)
+                continue
+            require(spellings.setdefault(name.casefold(), name) == name, 'invalid-dependency-selection')
+            require(name not in visiting, 'dependency-cycle')
+            if name in visited:
+                continue
+            visiting.add(name)
+            explicit = neighbors.get(name, set())
+            implicit = set(children(name)) if children else set()
+            require(not explicit.intersection(implicit), 'dependency-composition-duplicate')
+            pending.append((name, True))
+            pending.extend((other, False) for other in explicit | implicit)
 
 
 def _snapshot(project, heads, load):
@@ -179,7 +177,6 @@ def check_composition_change(parent, before, after, project):
     require(not new.intersection(neighbors.get(parent, ())), 'composition-dependency-duplicate')
     pending = list(new)
     seen = set()
-    visits = 0
     while pending:
         child = pending.pop()
         require(child != parent, 'dependency-cycle')
@@ -187,8 +184,6 @@ def check_composition_change(parent, before, after, project):
             continue
         seen.add(child)
         successors = neighbors.get(child, set()).union(composition_children(child, after.head, load))
-        visits += len(successors)
-        require(visits <= MAX_EDGES, 'dependency-limit')
         pending.extend(successors - seen)
 
 

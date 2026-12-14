@@ -282,6 +282,19 @@ class IntegrationTests(GateFixture, IntegrationFixture, unittest.TestCase):
         self.secret = b'synthetic private contents'
         self.cleanup_change(self.secret, None, 'project.p12')
 
+    def test_normalized_copy_is_blocked_before_writes(self):
+        self.command('config','core.autocrlf','true')
+        (self.root/'.env').write_bytes(b'private\r\n')
+        self.command('add','.env')
+        self.command('commit','-m','Synthetic protected file')
+        self.record({'.env': None, 'report.md': b'private\r\n'})
+        before = self.state()
+        with self.assertRaisesRegex(GitContentRefusal,'git-protected-copy'):
+            self.candidate()
+        self.assertEqual(before[:3], self.state()[:3])
+        self.assertFalse((self.scratch/'candidate').exists())
+        self.assertIsNone(self.store.head(PENDING))
+
     def test_deleted_env_exact_copy_as_image_stops_before_writes(self):
         image = b'\x89PNG\r\n\x1a\n' + b'synthetic private data'
         (self.root/'.env').write_bytes(image)
@@ -533,6 +546,22 @@ class IntegrationTests(GateFixture, IntegrationFixture, unittest.TestCase):
 
 
 class WindowsGateTests(GateFixture, WindowsFixture, unittest.TestCase):
+    def test_windows_crlf_preview(self):
+        self.command('config','core.autocrlf','true')
+        self.record({'report.md':b'first\r\nsecond\r\n','details.md':b'LF text\n'})
+        old = self.state()[:2]
+        view = self.candidate()
+        self.assertEqual(old,self.state()[:2])
+        self.assertEqual(list(view['line_endings']),['report.md'])
+        self.assertEqual(view['line_endings']['report.md']['crlf_count'],2)
+        for language, label in [('ko','수락한 원본'), ('en','working file')]:
+            with patch('colvia.ui_language.ui_language',return_value=language):
+                self.assertIn(label,human(view))
+        self.integration.apply('candidate',receipt=view['receipt'],statement='Approve LF storage')
+        self.assertEqual(self.command('show','HEAD:report.md'),b'first\nsecond\n')
+        self.assertEqual((self.root/'report.md').read_bytes(),b'first\r\nsecond\r\n')
+        self.assertEqual(self.command('show','HEAD:details.md'),b'LF text\n')
+
     def test_font_with_text_shows_unchecked_asset(self):
         font = b'wOF2' + b'synthetic font payload'
         self.record({'label.woff2': font, 'report.md': b'plain summary'})

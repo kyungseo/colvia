@@ -5,6 +5,7 @@ from hashlib import sha256
 from .codec import RecordError, canonical_bytes, decode_canonical, require
 from .platforms.windows_pseudonym_work import ERROR, PSEUDONYM_RESULT_LIMIT, inspect_grant
 from .pseudonym_intake import NAMES_LIMIT, _mapping
+from .pseudonym_result_names import UnresolvedReferences, restore_names
 from .scoped_git_records import LIMIT, PSEUDONYM_PLANS, digest, pseudonym_target
 _MASKS = ('〔가림〕', '〔Masked〕')
 
@@ -34,7 +35,6 @@ def _selection(service, work, revision, submission):
 
 
 def _restored(files, root, grant, text):
-    from ._copydesk.answer_names import LABEL
     from ._copydesk.engine.copy_names import validate_text
 
     input_bytes = len(text.encode('utf-8'))
@@ -46,37 +46,108 @@ def _restored(files, root, grant, text):
     require(sha256(names).hexdigest() == grant['names_sha256'], ERROR)
     mapping = decode_canonical(names)
     require(_mapping(mapping) == names, ERROR)
-    require(all(match.group() in mapping for match in LABEL.finditer(text)), ERROR)
-    result = LABEL.sub(lambda match:mapping[match.group()],text).encode('utf-8')
-    if len(result) > LIMIT:
-        raise _RestoreSizeLimit('restored-size',len(result),LIMIT)
-    require(bool(result), ERROR)
-    return result
+    result, result_bytes, notes = restore_names(text,mapping,input_size=input_bytes,max_bytes=LIMIT)
+    if result is None:
+        raise _RestoreSizeLimit('restored-size',result_bytes,LIMIT)
+    require(len(result) == result_bytes and bool(result), ERROR)
+    return result, notes
 
 
-def restore_review(service, work, revision, submission, *, confirm):
+def _restore_key(grant, revision, submission):
+    return sha256(canonical_bytes([grant['result_id'],revision,submission])).hexdigest()[:32]
+
+
+def review_restoration_status(service, plan, review):
+    """Confirm a view's selected V4 result using local bytes only."""
+    status = {'status':'unknown','result_id':None}
+    try:
+        target, = pseudonym_target(plan['preimages'])
+        root, grant = inspect_grant(service,plan['pseudonym_grant'],plan['work'],target)
+        key = _restore_key(grant,review['revision'],review['submission'])
+        files = service.authority.files
+        destination = root/('v4-'+key+'.md')
+        try:
+            saved = files.read(destination,LIMIT)
+        except FileNotFoundError:
+            return {'status':'not-saved','result_id':None}
+        if saved != _restored(files,root,grant,review['reviewed'][target])[0]:
+            return status
+        try:
+            proof = files.read(destination.with_suffix('.sha'),64)
+        except FileNotFoundError:
+            # Legacy restores can be identified from the approved bytes.
+            # Confirmation is still needed to publish a missing proof.
+            pass
+        else:
+            if proof != sha256(saved).hexdigest().encode('ascii'):
+                return status
+        return {'status':'saved','result_id':'result-v4-'+key}
+    except (OSError,ValueError):
+        pass
+    return status
+
+
+def restore_review(service, work, revision, submission, *, confirm, review_names=None):
     """Return a status and opaque result ID. Keep destination and contents local."""
     try:
         root, grant, target, text = _selection(service,work,revision,submission)
         files = service.authority.files
         # The grant is already scoped to the connected project and one Work.
-        key = sha256(canonical_bytes([grant['result_id'],revision,submission])).hexdigest()[:32]
+        key = _restore_key(grant,revision,submission)
         destination = root/('v4-'+key+'.md')
         result_id = 'result-v4-'+key
         with files.empty_lock(root/('v4-'+key+'.lock')):
-            result = _restored(files,root,grant,text)
+            try:
+                result, notes = _restored(files,root,grant,text)
+            except UnresolvedReferences as unresolved:
+                if review_names is not None:
+                    try:
+                        review_names(target,revision,text,unresolved.matches,blocked=True)
+                    except (OSError,RecordError):
+                        pass
+                return {'status':'denied','result_id':None,'reason':'restore-names-unresolved'}
+            if notes:
+                if review_names is None:
+                    return {'status':'denied','result_id':None,'reason':'restore-names-review-required'}
+                try:
+                    approved = review_names(target,revision,text,notes,blocked=False)
+                except (OSError,RecordError):
+                    return {'status':'denied','result_id':None,'reason':'restore-names-review-required'}
+                if approved is not True:
+                    return {'status':'closed','result_id':None}
             if confirm(work,revision,submission,target,destination,any(mask in text for mask in _MASKS)) is not True:
                 return {'status':'closed','result_id':None}
             require(_selection(service,work,revision,submission)==(root,grant,target,text)
-                    and _restored(files,root,grant,text)==result, ERROR)
+                    and _restored(files,root,grant,text)==(result,notes), ERROR)
+            # Keep the content deny proof in the local grant even if the
+            # user later moves the restored Markdown out of its saved folder.
+            create = getattr(files,'create_private_output',files.create)
+            proof = destination.with_suffix('.sha')
+            fingerprint = sha256(result).hexdigest().encode('ascii')
             try:
-                existing = files.read(destination,LIMIT)
-            except FileNotFoundError:
-                create = getattr(files,'create_private_output',files.create)
-                create(destination,result)
-            else:
-                require(existing==result, ERROR)
-            require(files.read(destination,LIMIT)==result, ERROR)
+                try:
+                    existing = files.read(destination,LIMIT)
+                except FileNotFoundError:
+                    existing = None
+                else:
+                    if existing != result:
+                        return {'status':'denied','result_id':None,'reason':'restore-file-conflict'}
+                try:
+                    previous = files.read(proof,64)
+                except FileNotFoundError:
+                    create(proof,fingerprint)
+                else:
+                    if previous != fingerprint:
+                        return {'status':'denied','result_id':None,'reason':'restore-file-conflict'}
+                require(files.read(proof,64) == fingerprint,ERROR)
+                if existing is None:
+                    try:
+                        create(destination,result)
+                    except FileExistsError:
+                        return {'status':'denied','result_id':None,'reason':'restore-file-conflict'}
+                require(files.read(destination,LIMIT)==result, ERROR)
+            except OSError:
+                return {'status':'denied','result_id':None,'reason':'restore-save-unavailable'}
         return {'status':'saved','result_id':result_id}
     except _RestoreSizeLimit as limit:
         outcome = {'status':'denied','result_id':None,'reason':limit.code,'limit_bytes':limit.limit_bytes}

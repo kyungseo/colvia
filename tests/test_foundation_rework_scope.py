@@ -116,11 +116,16 @@ class ReworkScopeTests(ScopeCommands, WorkFixture, TestCase):
 
     def test_refuses_partial_peer_history_and_keeps_head(self):
         self.request_revision()
-        self.extend('extra.md')
         self.plan('other', ('other.md',))
+        self.extend('extra.md')
+        (self.root/'extra.md').write_text('ours')
         before = self.store.root().ref
-        with patch('colvia.scope_addition.MAX_HEADS', 0):
-            with self.assertRaisesRegex(RecordError, 'scope-peer-read-limit'):
+        from colvia.scope_addition import peer_heads
+        def incomplete(head_map, work, load):
+            values = peer_heads(head_map, work, load)
+            return values if head_map != self.store.root().heads else {}
+        with patch('colvia.scope_addition.peer_heads', side_effect=incomplete):
+            with self.assertRaisesRegex(RecordError, 'scope-peer-history-uncertain'):
                 self.submit(operation='uncertain')
         self.assertEqual(before, self.store.root().ref)
 

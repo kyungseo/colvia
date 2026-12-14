@@ -1,6 +1,16 @@
 """Colvia-owned view and a bounded, per-invocation IPv4 loopback listener."""
+from contextlib import nullcontext
 from hashlib import sha256
 from html import escape
+
+from .knowledge_ui import described_state, document_kind, document_work_status, encoding_help, record_label, source_title, text
+from . import knowledge_continue, knowledge_continue_view, knowledge_decisions, knowledge_reader
+from .knowledge_match import QUERY_BYTES, checked_query
+from .knowledge_preview import PreviewTickets
+from .knowledge_relations import display_work_references
+from .knowledge_protection import PROTECTION_UNAVAILABLE, protection_message
+from . import knowledge_journey_view
+from .knowledge_folders import FolderIndex
 from pathlib import Path
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,13 +20,22 @@ import os
 import secrets
 import signal
 import socket
+from socketserver import TCPServer
 import subprocess
 import sys
 import threading
 from time import monotonic
+from select import select
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .codec import RecordError, require
+
+_REQUEST_INPUT_SECONDS = 12
+_IDLE_SECONDS = 2 * 60 * 60
+_SCOPE_FORM_BYTES = 256 * 1024
+_QUERY_HISTORY_BYTES = 4 * 1024 * 1024
+_QUERY_REF = re.compile(r"@q-[A-Za-z0-9_-]{24}")
+_QUERY_RESPONSE_SECONDS = 60
 
 # The existing public brand icon, inlined so the installed view has no asset fetch.
 ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" aria-hidden="true"
@@ -107,12 +126,12 @@ header > div { flex: 1 1 14rem; min-width: 0; }
 .brand svg { flex: none; width: 1.5rem; height: 1.5rem; }
 .lead { margin-top: .45rem; color: var(--dim); }
 label { display: block; margin: .75rem 0 .3rem; font-weight: 650; }
-input[type="search"], input:not([type]), select {
+input[type="search"], input:not([type]), select, textarea {
     min-width: 0; max-width: 100%; min-height: 2.5rem; font: inherit; color: inherit;
     background: var(--surface); padding: .45rem .7rem; border: 1px solid var(--control); border-radius: .5rem;
 }
-input[type="search"] { flex: 1 1 12rem; }
-input::placeholder { color: var(--dim); opacity: 1; }
+textarea#query { flex: 1 1 12rem; resize: vertical; }
+input::placeholder, textarea::placeholder { color: var(--dim); opacity: 1; }
 input[type="checkbox"] { width: 1.2rem; height: 1.2rem; flex: none; accent-color: var(--accent); margin: 0; }
 a { color: var(--accent); text-underline-offset: .17em; }
 button, .button, .scope-items a {
@@ -164,6 +183,9 @@ pre {
 .scope-list > li { padding: .55rem 0; border-bottom: 1px solid var(--line); }
 .scope-actions { margin-top: .5rem; }
 .scope-actions form { margin: 0; }
+.view-language { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; margin: 0 0 .7rem; }
+.view-language button { min-height: 2rem; padding: .3rem .58rem; font-size: .82rem; }
+.view-language button[aria-pressed="true"] { background: var(--soft); border-color: var(--accent); }
 #passage, article, #scope-exclusions { scroll-margin-top: 1.25rem; }
 @media (max-width: 32rem) {
     main { width: calc(100% - 1rem); padding: 1.25rem; margin: .5rem auto; }
@@ -181,15 +203,33 @@ def link_to(path, parameters):
     return escape(path + "?" + urlencode(parameters), quote=True)
 
 
-def shell(body):
-    return ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+def shell(body, *, ticket="", query="", reader=False, continuation=""):
+    from .knowledge_ui import language, language_controls, text
+    title = text("Colvia 프로젝트 지식", "Colvia project knowledge")
+    skip = text("본문으로 이동", "Skip to content")
+    controls = language_controls(ticket=ticket, query=query)
+    reader_script = '<script src="/reader.js" defer></script>' if reader else ""
+    continue_script = '<script src="/continue.js" defer></script>' if continuation else ""
+    copy_controls = knowledge_continue_view.controls(continuation) if continuation else ""
+    return (f'<!doctype html><html lang="{language()}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            '<title>Colvia 프로젝트 지식</title><link rel="stylesheet" href="/style.css"></head>'
-            '<body><a class="skip button" href="#content">본문으로 이동</a>'
-            f'<main id="content" tabindex="-1">{body}</main></body></html>')
+            f'<title>{title}</title><link rel="stylesheet" href="/style.css">{reader_script}{continue_script}</head>'
+            f'<body><a class="skip button" href="#content">{skip}</a>'
+            f'<main id="content" tabindex="-1">{controls}{body}</main>{copy_controls}</body></html>')
 
 
-def brand(label="프로젝트 지식"):
+def closed_page():
+    from .knowledge_ui import language, text
+
+    message = text("포털을 종료했습니다.", "The portal has closed.")
+    return (f'<!doctype html><html lang="{language()}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>Colvia · {message}</title></head><body><main>'
+            f'<h1>{message}</h1></main></body></html>')
+
+
+def brand(label=None):
+    label = text("프로젝트 지식", "Project knowledge") if label is None else label
     return '<p class="brand">' + ICON + '<span>Colvia · ' + label + '</span></p>'
 
 
@@ -204,37 +244,50 @@ def scope_url(query="", *, exclusions=False):
     return url + ("#scope-exclusions" if exclusions else "")
 
 
-def search_guidance(result, *, scope_manager, selected_scope):
+def search_guidance(result, *, scope_manager, selected_scope, has_work=False, route_query=None):
+    route_query = result["query"] if route_query is None else route_query
     reasons = set(result.get("incomplete", ()))
     if result.get("accepted_partial"):
         reasons.add("work-history-partial")
-    manage = f'<a href="{scope_url(result["query"])}">검색 범위 관리</a>' if scope_manager else "등록 범위"
+    manage = text(f'<a href="{scope_url(route_query)}">검색 범위 관리</a>', f'<a href="{scope_url(route_query)}">Manage search scope</a>') if scope_manager else text("등록 범위", "registered scope")
+    browse = text(' <a href="/?scope=work">수락판 목록 보기</a>', ' <a href="/?scope=work">Browse accepted revisions</a>') if has_work and result["query"] and not result["results"] else ""
     if reasons:
         notes = []
         if "document-list-limit" in reasons:
-            next_step = (f'<a href="{scope_url(result["query"],exclusions=True)}">하위 폴더 제외</a>에서 필요 없는 폴더를 빼고 다시 검색해 보세요.'
-                         if scope_manager else "등록 범위에서 필요한 폴더만 선택해 다시 검색하세요.")
-            notes.append("문서 목록을 모두 확인하지 못했습니다. " + next_step)
+            next_step = (text(f'<a href="{scope_url(route_query,exclusions=True)}">하위 폴더 제외</a>에서 필요 없는 폴더를 빼고 다시 검색해 보세요.', f'<a href="{scope_url(route_query,exclusions=True)}">Subfolder exclusions</a> lets you omit folders you do not need and search again.')
+                         if scope_manager else text("등록 범위에서 필요한 폴더만 선택해 다시 검색하세요.", "Choose the folders you need in the registered scope and search again."))
+            if result.get("scan_next") is not None:
+                notes.append(text("큰 검색 범위를 나누어 확인하고 있습니다. 남은 문서를 계속 검색할 수 있습니다.",
+                                  "This scope is being searched in sections. You can continue through the remaining documents."))
+            else:
+                notes.append(text("문서 목록을 모두 확인하지 못했습니다. ", "Could not check the complete document list. ") + next_step)
         if "document-scan-limit" in reasons:
-            notes.append("본문을 한 번에 읽는 한도에 도달했습니다. 검색창 위에서 관련 출처를 하나 골라 다시 검색하세요."
+            notes.append(text("본문을 한 번에 읽는 한도에 도달했습니다. 검색창 위에서 관련 출처를 하나 골라 다시 검색하세요.", "The search reached its reading limit. Choose one relevant source above the search box and search again.")
                          if scope_manager else
-                         "본문을 한 번에 읽는 한도에 도달했습니다. 검색할 문서 범위를 좁혀 다시 검색하세요.")
+                         text("본문을 한 번에 읽는 한도에 도달했습니다. 검색할 문서 범위를 좁혀 다시 검색하세요.", "The search reached its reading limit. Narrow the document scope and search again."))
+        if "document-invalid-text" in reasons:
+            notes.append(encoding_help())
         if reasons & {"document-folder-unavailable", "document-unavailable"}:
-            notes.append(f"일부 문서나 폴더를 열 수 없습니다. {manage}에서 파일 위치와 접근 권한을 확인하세요.")
+            notes.append(text(f"일부 문서나 폴더를 열 수 없습니다. {manage}에서 파일 위치와 접근 권한을 확인하세요.", f"Some documents or folders could not be opened. In {manage}, check the file location and permissions."))
+        if any(reason.startswith("candidate-") for reason in reasons):
+            notes.append(text("일부 미착수 후보를 확인하지 못했습니다. 후보 목록에서 제목과 이유를 확인하세요.",
+                              "Some unstarted candidates could not be checked. Open the candidate list for their titles and reasons."))
         if any(reason.startswith(("work-", "accepted-")) for reason in reasons):
-            notes.append("일부 Work 기록이나 수락판을 확인하지 못했습니다. 해당 Work의 상세와 수락 이력을 확인하세요.")
+            notes.append(text("일부 Work 기록이나 수락판을 확인하지 못했습니다. 기억나는 문구로 다시 검색하거나 해당 Work의 상세와 수락 이력을 확인하세요.", "Some Work records or accepted revisions could not be checked. Try a phrase you remember or open the Work’s acceptance history.") + browse)
         if not notes:
-            notes.append(f"{manage}에서 출처를 확인한 뒤 다시 검색하세요.")
-        return ('<section class="status-panel" role="status"><h2>일부 자료만 검색했습니다</h2><ul>' +
+            notes.append(text(f"{manage}에서 출처를 확인한 뒤 다시 검색하세요.", f"{manage} lists the sources. Check them and search again."))
+        return (text('<section class="status-panel" role="status"><h2>일부 자료만 검색했습니다</h2><ul>', "<section class=\"status-panel\" role=\"status\"><h2>Only some sources were searched</h2><ul>") +
                 "".join("<li>" + note + "</li>" for note in notes) + "</ul></section>")
     if result["query"] and not result["results"]:
-        heading = "이 검색 범위에 일치하는 결과가 없습니다" if selected_scope else "일치하는 결과가 없습니다"
+        heading = text("이 검색 범위에 일치하는 결과가 없습니다", "No matches in this search scope") if selected_scope else text("일치하는 결과가 없습니다", "No results match")
         retry = ""
         if selected_scope:
-            url = link_to("/", {"q":result["query"]})
-            retry = f' <a href="{url}">이 검색어로 전체에서 다시 검색</a>할 수 있습니다.'
-        return (f'<section class="scope-panel"><h2>{heading}</h2><p>문서에 적힌 짧은 구절이나 결정의 핵심어로 '
-                f'다시 검색해 보세요.{retry} {manage}에서 포함한 출처를 확인할 수 있습니다.</p></section>')
+            url = link_to("/", {"q":route_query})
+            retry = text(f' <a href="{url}">이 검색어로 전체에서 다시 검색</a>할 수 있습니다.', f' <a href="{url}">Search all sources for this query</a>.')
+        return text(f'<section class="scope-panel"><h2>{heading}</h2><p>기억나는 목적, 수정 이유, 확인 기준이나 ‘계획’, ‘인계’처럼 문서에 적힌 말로 '
+                    f'다시 검색해 보세요.{retry} {manage}에서 포함한 출처를 확인할 수 있습니다.</p>{browse}</section>',
+                    f'<section class="scope-panel"><h2>{heading}</h2><p>Try a phrase from a goal, revision reason, check, or a label such as “plan” or “handoff”. '
+                    f'{retry} {manage} shows the included sources.</p>{browse}</section>')
     return ""
 
 
@@ -243,173 +296,255 @@ def result_anchor(hit):
     return "result-" + sha256(identity).hexdigest()[:24]
 
 
-def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_scope="", back_anchor=None):
-    from .knowledge_scope_view import scope_strip
+def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_scope="", back_anchor=None,
+         continuation="", route_query=None, access=""):
+    from .knowledge_scope_view import notice_text, scope_strip
 
     query = escape(result["query"], quote=True)
-    selection = {"q": result["query"]}
+    route_query = result["query"] if route_query is None else route_query
+    selection = {"q": route_query}
     if selected_scope:
         selection["scope"] = selected_scope
     if result.get("page", 1) > 1:
         selection["page"] = result["page"]
+    if result.get("scan_from"):
+        selection["from"] = result["scan_from"]
     if result.get("accepted_cursor"):
         selection["accepted_after"] = result["accepted_cursor"]
     content = [
-        '<header><div>' + brand() + '<h1>Colvia 프로젝트 지식</h1>'
-        '<p class="lead">연결된 프로젝트 · ' + escape(project_name) + '</p></div>',
-        '<form method="post" action="/stop"><button>포털 종료</button></form></header>',
-        scope_strip(scope_rows,selected_scope,result["query"],manage=scope_manager),
-        '<p class="lead">선택한 문서의 본문과 프로젝트 Work·수락판에서 근거를 찾을 수 있습니다.</p>',
-        '<form action="/">' + (f'<input type="hidden" name="scope" value="{escape(selected_scope,quote=True)}">' if selected_scope else '')
-        + '<label for="query">검색</label><div class="search">',
-        f'<input id="query" type="search" name="q" value="{query}" maxlength="160" required '
-        + ('autofocus ' if not query and not back_anchor else '') + 'placeholder="문서 내용이나 결정 이유를 검색하세요">',
-        '<button class="primary">검색</button></div></form>',
+        '<header><div>' + brand() + text('<h1>Colvia 프로젝트 지식</h1>'
+        '<p class="lead">연결된 프로젝트 · ', "<h1>Colvia project knowledge</h1><p class=\"lead\">Connected project · ") + escape(project_name) + '</p></div>',
+        text('<form method="post" action="/stop"><button>포털 종료</button></form></header>', "<form method=\"post\" action=\"/stop\"><button>Close portal</button></form></header>"),
+        scope_strip(scope_rows,selected_scope,route_query,manage=scope_manager),
+        text('<p class="lead">선택한 문서의 본문과 프로젝트 Work·수락판에서 근거를 찾을 수 있습니다. '
+             '직접 검색하고 읽을 때는 AI 토큰이 들지 않습니다.</p>',
+             '<p class="lead">Find evidence in your selected documents, Work records, and accepted revisions. '
+             'Searching and reading here uses no AI tokens.</p>'),
+        '<form method="post" action="/search">' + (f'<input type="hidden" name="scope" value="{escape(selected_scope,quote=True)}">' if selected_scope else '')
+        + text('<label for="query">검색</label><div class="search">', "<label for=\"query\">Search</label><div class=\"search\">"),
+        '<textarea id="query" name="q" rows="2" required '
+        + ('autofocus ' if not query and not back_anchor else '')
+        + text('placeholder="질문이나 문서에 나온 문장을 붙여넣으세요">', 'placeholder="Paste a question or a sentence from a document">')
+        + "\n" + query + '</textarea>',
+        text('<button class="primary">검색</button></div></form>', "<button class=\"primary\">Search</button></div></form>"),
     ]
+    content.append('<div class="search-progress" aria-live="polite">')
     if query:
-        count_label = "현재 확인한 결과" if result.get("incomplete") or result.get("accepted_partial") else "검색 결과"
-        content.append(f'<p class="count">{count_label} {len(result["results"])}건</p>')
-    content.append(search_guidance(result,scope_manager=scope_manager,selected_scope=selected_scope))
+        count_label = text("현재 확인한 결과", "Results checked") if result.get("incomplete") or result.get("accepted_partial") else text("검색 결과", "Search results")
+        content.append(f'<p class="count">{count_label} {len(result["results"])}{text("건", "")}</p>')
+    content.append(search_guidance(result,scope_manager=scope_manager,selected_scope=selected_scope,has_work=any(row["id"]=="work" for row in scope_rows),route_query=route_query))
+    if result["results"] and result.get("scan_next") is not None:
+        remaining = {key:value for key,value in selection.items() if key != "page"}
+        remaining["from"] = result["scan_next"]
+        href = link_to("/",remaining)
+        content.append(text(f'<p><a class="button" href="{href}">남은 문서 계속 검색</a></p>',
+                            f'<p><a class="button" href="{href}">Continue through the remaining documents</a></p>'))
+    content.append("</div>")
     if scope_manager and not result["registered"] and not selected_scope and not result.get("incomplete"):
-        content.append('<section><h2>검색할 문서를 고르세요</h2>'
-                       f'<p><a href="{scope_url(result["query"])}">검색 범위 관리에서 폴더와 문서 선택</a></p></section>')
-    elif not result["registered"] and not result.get("incomplete") and not selected_scope:
+        if not query:
+            content.append(text('<section><h2>Work 기록부터 찾으세요</h2><p>문서를 등록하기 전에도 Work 제목, 계획, 수락판과 미착수 후보를 검색할 수 있습니다.</p>'
+                           f'<p><a href="{scope_url(route_query)}">문서도 검색 범위에 추가</a></p></section>',
+                           '<section><h2>Start with Work records</h2><p>Search Work titles, plans, accepted revisions, and unstarted candidates before adding documents.</p>'
+                           f'<p><a href="{scope_url(route_query)}">Add documents to search scope</a></p></section>'))
+    elif not query and not result["registered"] and not result.get("incomplete") and not selected_scope:
         launcher = ".\\colvia.cmd" if sys.platform == "win32" else "./colvia"
-        content.append('<section><h2>검색할 문서를 고르세요</h2>'
-                       '<p>이 프로젝트에 등록된 문서가 없습니다. 프로젝트 폴더에서 터미널을 열고 '
+        content.append(text('<section><h2>Work 기록부터 찾으세요</h2>'
+                       '<p>문서는 선택 사항입니다. 문서도 검색하려면 프로젝트 폴더에서 터미널을 열고 '
                        '검색할 폴더를 지정해 포함·제외 범위를 확인하세요.</p>'
                        f'<pre><code>{launcher} knowledge select --folder docs</code></pre>'
                        '<p><code>docs</code>는 예시 폴더입니다. 표시된 확인값으로 등록한 뒤 여기서 검색하세요. '
-                       '로컬 검색 등록에 채팅 발췌 허용은 필요 없습니다.</p></section>')
+                       '로컬 검색 등록에 채팅 발췌 허용은 필요 없습니다.</p></section>', '<section><h2>Choose documents to search</h2>'
+                       '<p>This project has no registered documents. Open a terminal in the project folder, '
+                       'then select and preview the folders you want to search.</p>'
+                       f'<pre><code>{launcher} knowledge select --folder docs</code></pre>'
+                       '<p><code>docs</code> is an example folder. Confirm with the displayed receipt, then search here. '
+                       'You can register a folder for local search with chat excerpts off.</p></section>'))
     for note in result.get("notices", []):
-        content.append('<p class="secondary">' + escape(note) + "</p>")
+        content.append('<p class="secondary">' + escape(notice_text(note)) + "</p>")
     if back_anchor and not any(result_anchor(hit)==back_anchor for hit in result["results"]):
-        content.append('<p class="state-note" role="status">이전에 보던 결과가 현재 페이지에 없습니다. 남아 있는 결과를 보거나 다시 검색하세요.</p>')
+        content.append(text('<p class="state-note" role="status">이전에 보던 결과가 현재 페이지에 없습니다. 남아 있는 결과를 보거나 다시 검색하세요.</p>', "<p class=\"state-note\" role=\"status\">The result you were reading is no longer on this page. Check the other results or search again.</p>"))
+    content.append(f'<div class="knowledge-split"><div class="search-results" data-access="{access}">')
+    if continuation and query and result["results"]:
+        content.append(knowledge_continue_view.selection_hint())
+    def evidence_link(identifier,*,line=False):
+        href = link_to("/source",dict(selection,id=identifier))
+        return href + ("#passage" if line else "")
+    content.append(knowledge_decisions.decision_panel(
+        result.get("decision_view"),evidence_link,
+        work_link=lambda work:link_to("/",{"q":work,"scope":"work"})))
     for hit in result["results"]:
         anchor = result_anchor(hit)
         selected = dict(selection, back=anchor)
         content.append(f'<article id="{anchor}" tabindex="-1">')
-        if hit.get("work",{}).get("state") == "verified":
-            content.append('<span class="tag">수락판 확인됨</span>')
+        if hit["match"] == "candidate":
+            content.append(text('<span class="tag">미착수 후보</span>','<span class="tag">Unstarted candidate</span>'))
+        elif hit.get("work",{}).get("state") == "verified":
+            content.append(text('<span class="tag">수락판 확인됨</span>', "<span class=\"tag\">Accepted revision verified</span>"))
         elif hit.get("document_links") or hit.get("work_links"):
-            content.append('<span class="tag">문서에 기록된 연결</span>')
+            content.append(text('<span class="tag">문서에 기록된 연결</span>', "<span class=\"tag\">Link recorded in the document</span>"))
+        if kind := document_kind(hit.get("metadata",{})):
+            content.append('<span class="tag">'+escape(kind)+'</span>')
+        elif hit["match"] in ("keyword","document-context"):
+            content.append(text('<span class="tag">문서</span>', '<span class="tag">Document</span>'))
+        elif hit["match"] == "work-evidence" and hit.get("work",{}).get("state") != "verified":
+            content.append(text('<span class="tag">프로젝트 기록</span>', '<span class="tag">Project record</span>'))
         content.append("<h2>" + escape(hit["title"]) + "</h2>")
+        if hit.get("journey"):
+            content.append(knowledge_journey_view.render(
+                hit,lambda identifier:link_to("/source",dict(selected,id=identifier)),
+                lambda work:link_to("/",{"q":work,"scope":"work"})))
+        if hit["match"] == "document-context":
+            content.append(text('<p class="secondary">문서 종류로 찾은 참고 자료입니다. 답은 원문을 읽고 확인하세요.</p>',
+                                '<p class="secondary">Suggested by document type. Read the source to check the answer.</p>'))
         if hit["match"] == "keyword":
-            label = "검색어 일치 · 문서에 연결 기록 있음" if hit.get("document_links") else "검색어 일치 · 주제 연결 미확인"
+            label = text("검색어 일치 · 문서에 연결 기록 있음", "Search match · a link is recorded in the document") if hit.get("document_links") else text("검색어 일치 · 주제 연결 미확인", "Search match · relationship unverified")
             content.append('<p class="secondary">' + label + '</p>')
         content.append("<ol>")
         for row in hit["rows"]:
-            content.append(f'<li data-role="{row["role"]}"><h3>' + escape(row["label"]) +
-                           "</h3><p>" + escape(row["text"]) + '</p><div class="sources">')
+            label = record_label(row["label"]) if hit["match"] in ("keyword","work-evidence","accepted-work","document-context") else row["label"]
+            body = record_label(row["text"]) if hit["match"]=="accepted-work" else row["text"]
+            content.append(f'<li data-role="{row["role"]}"><h3>' + escape(label) +
+                           "</h3><p>" + escape(display_work_references(body)) + '</p><div class="sources">')
             for index, source in enumerate(row["sources"]):
                 if index == 1 and row.get("match_count"):
-                    content.append(f'<details><summary>같은 문서의 다른 위치 · {row["match_count"]-1}건</summary>')
+                    content.append(text(f'<details><summary>같은 문서의 다른 위치 · {row["match_count"]-1}건</summary>', f'<details><summary>Other matches in this document · {row["match_count"]-1}</summary>'))
                 href = link_to("/source", dict(selected, id=source["id"]))
                 if "line" in source:
                     href += "#passage"
-                    where = f'{source["line"]}행'
+                    where = text(f'{source["line"]}행', f'line {source["line"]}')
                     if source.get("heading"):
-                        where += " · " + escape(source["heading"])
+                        where += text(" · 문서 절 ‘", " · section “") + escape(source["heading"]) + text("’","”")
                     match = source.get("context",{})
-                    content.append(f'<p><a href="{href}">원문 {where} 열기</a></p>')
+                    content.append(text(f'<p><a href="{href}">원문 {where} 열기</a></p>', f'<p><a href="{href}">Open source at {where}</a></p>'))
                     if match:
-                        content.append('<details><summary>앞뒤 문맥</summary><pre>' + escape(match["before"]) +
-                                       '\n<mark>' + escape(source["excerpt"]) + '</mark>\n' +
-                                       escape(match["after"]) + '</pre></details>')
+                        content.append(text('<details><summary>앞뒤 문맥</summary><pre>', "<details><summary>Surrounding text</summary><pre>") + escape(display_work_references(match["before"])) +
+                                       '\n<mark>' + escape(display_work_references(source["excerpt"])) + '</mark>\n' +
+                                       escape(display_work_references(match["after"])) + '</pre></details>')
                 else:
-                    content.append(f'<a href="{href}">' + escape(source["title"]) + "</a>")
+                    content.append(f'<a href="{href}">' + escape(record_label(source["title"]) if hit["match"] in ("keyword","work-evidence","accepted-work","document-context") else source["title"]) + "</a>")
             if row.get("match_count") and len(row["sources"]) > 1:
                 if row["match_count"] > len(row["sources"]):
-                    content.append('<p class="secondary">표시 상한에 도달했습니다. 검색어 범위를 좁혀 주세요.</p>')
+                    content.append(text('<p class="secondary">표시 상한에 도달했습니다. 검색어 범위를 좁혀 주세요.</p>', "<p class=\"secondary\">The display limit was reached. Try a more specific query.</p>"))
                 content.append("</details>")
             content.append("</div></li>")
         content.append("</ol>")
         related = hit.get("related", [])
         if related:
-            content.append('<details><summary>관련 기록 · 명시적 연결 '
-                           + str(len(related)) + '건</summary><div class="sources">')
+            content.append(text('<details><summary>관련 기록 · 명시적 연결 ', "<details><summary>Related records · explicit links ")
+                           + str(len(related)) + text('건', '') + '</summary><div class="sources">')
             for source in related:
                 href = link_to("/source", dict(selected, id=source["id"]))
-                content.append(f'<a href="{href}">' + escape(source["title"]) + "</a>")
+                content.append(f'<a href="{href}">' + escape(record_label(source["title"]) if hit["match"] in ("keyword","work-evidence","accepted-work","document-context") else source["title"]) + "</a>")
             content.append("</div></details>")
         metadata = hit.get("metadata",{})
         if metadata:
             details = [metadata[key] for key in ("date","version") if key in metadata]
             if "written_state" in metadata:
-                details.append("문서 표기 · " + metadata["written_state"])
+                details.append(text("문서 표기 · ", "As written in the document · ") + described_state(metadata["written_state"]))
             content.append('<p class="secondary">' + escape(" · ".join(details)) + "</p>")
-        for collection, title in (("document_links","문서에 적힌 연결"),("mentions","문서 이름 언급 · 적용 확인 필요")):
+        for collection, title in (("document_links",text("문서에 적힌 연결", "Document references")),("mentions",text("문서 이름 언급 · 적용 확인 필요", "Mentions · check whether the document applies"))):
             if links := hit.get(collection):
                 content.append("<details><summary>" + title + "</summary><ul>")
                 for link in links:
                     href = link_to("/source",dict(selected,id=link["id"]))
-                    label = {"supersedes":"대체 대상 · ","superseded-by":"대체한 문서 · ",
-                             "replacement-conflict":"대체 기록 충돌 · 확인 필요 · ",
-                             "reference":"참조 · "}.get(link["kind"],"")
+                    label = {"supersedes":text("대체 대상 · ", "Replaces · "),"superseded-by":text("대체한 문서 · ", "Replaced by · "),
+                             "replacement-conflict":text("대체 기록 충돌 · 확인 필요 · ", "Conflicting replacement records · check both · "),
+                             "reference":text("참조 · ", "References · ")}.get(link["kind"],"")
                     content.append(f'<li><a href="{href}">' + escape(label + link["label"]) + "</a></li>")
                 content.append("</ul></details>")
         if declared := hit.get("work_links"):
-            label = "문서에 적힌 Work와 수락 이력"
+            label = text("문서에 적힌 Work와 수락 이력", "Work and acceptance cited in the document")
             if any(item["state"] != "verified" for item in declared):
-                label += " · 수락판 확인 필요"
+                label += text(" · 수락판 확인 필요", " · check the accepted revision")
             content.append("<details><summary>" + label + "</summary><ul>")
             for item in declared:
-                title = escape(item["title"]) + f' · 문서 {item["line"]}행'
+                title = escape(record_label(item["title"]) if "accepted" not in item else item["title"]) + text(f' · 문서 {item["line"]}행', f' · document line {item["line"]}')
                 if item["state"] == "verified":
                     href = link_to("/source",dict(selected,id=item["source"]))
-                    title += f' · <a href="{href}">수락 {item["accepted"]["revision"]}판 열기</a>'
-                elif item["state"] == "conflict":
-                    title += f' · 문서 {item["revision"]}판 · 수락 기록 {item["accepted"]["revision"]}판 · 적용 확인 필요'
+                    title += text(f' · <a href="{href}">수락 {item["accepted"]["revision"]}판 열기</a>', f' · <a href="{href}">Open accepted revision {item["accepted"]["revision"]}</a>')
                 else:
-                    title += " · " + escape(item.get("reason","적용 확인 필요")) + " · Work 상세에서 수락 이력을 확인하세요."
+                    title += " · " + escape(document_work_status(item))
                 content.append("<li>" + title + "</li>")
             content.append("</ul></details>")
         work = hit["work"]
-        if work["state"] == "verified" and hit["match"] != "accepted-work":
+        if work["state"] == "verified" and hit["match"] != "accepted-work" and not hit.get("journey"):
             if source := work["source"]:
                 href = link_to("/source", dict(selected, id=source["id"]))
-                content.append(f'<a href="{href}">' + escape(source["title"]) + "</a>")
+                content.append(f'<a href="{href}">' + escape(record_label(source["title"]) if hit["match"] in ("keyword","work-evidence","accepted-work","document-context") else source["title"]) + "</a>")
         elif work["state"] == "unlinked" and not declared:
-            content.append('<p class="state-note">Work 적용 미확인 · 문서에 연결된 수락판 없음. 적용 여부는 관련 Work의 수락 이력에서 확인하세요.</p>')
+            content.append(text('<p class="state-note">Work 적용 미확인 · 문서에 연결된 수락판 없음. 적용 여부는 관련 Work의 수락 이력에서 확인하세요.</p>', "<p class=\"state-note\">Work application unverified. No accepted revision is linked. Check the acceptance history of the relevant Work.</p>"))
         elif work["state"] in ("unverified", "conflict"):
-            detail = f'{work["id"]} · {work["reason"]}'
-            if work["state"] == "conflict":
-                detail += (f' · 문서 연결 기록 {work["linked_revision"]}판'
-                           f' · Work 수락 이력 {work["revision"]}판 · 결정 {work["decision"]}')
-            content.append('<p class="secondary">' + escape(detail) + "</p>")
-        if hit.get("work_state"):
-            state = {"completed":"수락","acceptance":"수락","approved":"승인","approval":"승인",
-                     "plan":"계획","planned":"계획","review":"검토","submission":"제출","active":"진행",
-                     "revision":"수정 요청"}.get(hit["work_state"],"확인 필요")
-            content.append('<p class="secondary">현재 Work 상태 · ' + state + "</p>")
-        if next_work := hit.get("next_work"):
-            content.append("<details class=\"next-work\" open><summary>기록으로 연결된 다음 Work</summary><ul>")
+            content.append('<p class="secondary">'+escape(document_work_status(work))+'</p>')
+        if hit.get("work_state") and not hit.get("journey"):
+            state = {"completed":text("수락","Accepted"),"acceptance":text("수락","Accepted"),
+                     "approved":text("승인","Approved"),"approval":text("승인","Approved"),
+                     "plan":text("계획","Planned"),"planned":text("계획","Planned"),
+                     "review":text("검토","In review"),"submission":text("제출","Submitted"),
+                     "active":text("진행","In progress"),
+                     "revision":text("수정 요청", "Changes requested")}.get(hit["work_state"],text("확인 필요", "Needs confirmation"))
+            content.append(text('<p class="secondary">현재 Work 상태 · ', "<p class=\"secondary\">Current Work status · ") + state + "</p>")
+        if (action := hit.get("work_next_action")) and not hit.get("journey"):
+            content.append('<p class="state-note">'+text("현재 다음 행동 · ","Current next action · ")
+                           +escape(record_label(action))+'</p>')
+        if (next_work := hit.get("next_work")) and not hit.get("journey"):
+            content.append(text("<details class=\"next-work\" open><summary>기록으로 연결된 다음 Work</summary><ul>", "<details class=\"next-work\" open><summary>Next Work linked in the record</summary><ul>"))
             for item in next_work:
-                status = {"accepted":"선행 수락 확인","waiting":"선행 수락 대기",
-                          "recorded":"기록된 후속 선택"}.get(item["status"],"관계 확인 필요")
-                content.append("<li>" + escape(item["title"]) + " · " + status + " · " +
-                               escape(item["next_action"]) + "</li>")
+                status = {"accepted":text("선행 수락 확인", "Prerequisite accepted"),"waiting":text("선행 수락 대기", "Waiting for prerequisite acceptance"),
+                          "recorded":text("기록된 후속 선택", "Follow-up recorded")}.get(item["status"],text("관계 확인 필요", "Check the relationship"))
+                target = link_to("/",{"q":item["work"],"scope":"work"})
+                content.append('<li><a href="'+target+'">' + escape(item["title"]) + "</a> · " + status + " · " +
+                               escape(record_label(item["next_action"])) + "</li>")
             content.append("</ul></details>")
-        elif hit.get("work_state"):
-            note = "다음 Work의 기록 범위를 확인해 주세요." if hit.get("next_partial") else "검색에서 확인된 다음 Work 연결 없음"
+        elif hit.get("work_state") and not hit.get("journey"):
+            note = text("다음 Work의 기록 범위를 확인해 주세요.", "Check the next Work and its prerequisites.") if hit.get("next_partial") else text("검색에서 확인된 다음 Work 연결 없음", "No linked next Work was found in this search")
             content.append('<p class="secondary">' + note + '</p>')
         if work["state"] == "verified" and not work["source"]:
-            content.append('<p class="secondary">수락 본문은 Work 조회에서 확인해 주세요.</p>')
+            content.append(text('<p class="secondary">수락 본문은 Work 조회에서 확인해 주세요.</p>', "<p class=\"secondary\">Open the Work to read the accepted text.</p>"))
         content.append("</article>")
+    if not selected_scope and result.get("scan_from") and result.get("work_scan_next") is None:
+        href = link_to("/",{"q":route_query,"scope":"work"})
+        content.append(text(f'<p>이 구간은 문서 검색입니다. <a href="{href}">같은 검색어로 Work 찾기</a></p>',
+                            f'<p>This section covers documents. <a href="{href}">Search Work for the same query</a></p>'))
+    if result.get("work_scan_next") is not None:
+        href = link_to("/",{"q":route_query,"scope":"work","from":result["work_scan_next"]})
+        auto = ' data-continue' if not result["results"] and (
+            selected_scope == "work" or selected_scope == "" and result.get("scan_next") is None) else ""
+        content.append(text(f'<p><a class="button"{auto} href="{href}">남은 Work 계속 검색</a></p>',
+                            f'<p><a class="button"{auto} href="{href}">Continue through remaining Work</a></p>'))
+    if result.get("scan_next") is not None:
+        continuation = {key:value for key,value in selection.items() if key != "page"}
+        continuation["from"] = result["scan_next"]
+        href = link_to("/",continuation)
+        auto = ' data-continue' if not result["results"] and result.get("page",1)==1 else ""
+        content.append(text(f'<p><a class="button"{auto} href="{href}">남은 문서 계속 검색</a></p>',
+                            f'<p><a class="button"{auto} href="{href}">Continue through the remaining documents</a></p>'))
     if result.get("next_page"):
         href = link_to("/", dict(selection, page=result["next_page"]))
-        content.append(f'<p><a href="{href}">다음 문서 결과</a></p>')
+        content.append(text(f'<p><a href="{href}">다음 문서 결과</a></p>', f'<p><a href="{href}">Next page of document results</a></p>'))
     if result.get("page", 1) > 1:
         href = link_to("/", dict(selection, page=result["page"] - 1))
-        content.append(f'<p><a href="{href}">이전 문서 결과</a></p>')
+        content.append(text(f'<p><a href="{href}">이전 문서 결과</a></p>', f'<p><a href="{href}">Previous page of document results</a></p>'))
     if result.get("accepted_next"):
         href = link_to("/", dict(selection, accepted_after=result["accepted_next"]))
-        content.append(f'<p><a href="{href}">다음 수락 이력</a></p>')
-    return shell("".join(content))
+        content.append(text(f'<p><a href="{href}">다음 수락 이력</a></p>', f'<p><a href="{href}">More accepted revisions</a></p>'))
+    content.append('</div><aside class="reader-pane" hidden data-related="'
+                   + text("관련 결정문과 수락판","Related decisions and accepted revisions")
+                   + '"></aside></div><p role="status" class="reader-status" data-loading="'
+                   + text("원문 확인 중","Checking the source") + '" data-unavailable="'
+                   + text("원문을 열 수 없습니다. 원문 링크를 다시 열 수 있습니다.",
+                          "The source could not be opened. You can try the source link again.") + '" data-refresh="'
+                   + text("검색 결과를 새로 확인해 주세요.", "Refresh search results to check the current access.")
+                   + '" data-search-again="' + text("다시 검색", "Search again")
+                   + '" data-reopen="' + text("연결된 채팅이나 런처에서 포털을 다시 여세요.",
+                                              "Reopen the portal from the connected chat or launcher.") + '"></p>')
+    return shell("".join(content),reader=True,continuation=continuation)
 
 
-def source_page(source, query, document_page=1, accepted_cursor=None, anchor=None, selected_scope=""):
-    selection = {"q": query, "page": document_page}
+def source_page(source, query, document_page=1, accepted_cursor=None, anchor=None, selected_scope="", scan_from=0, *,
+                continuation="", route_query=None, access=""):
+    selection = {"q": query if route_query is None else route_query, "page": document_page}
+    if scan_from:
+        selection["from"] = scan_from
     if selected_scope:
         selection["scope"] = selected_scope
     if accepted_cursor is not None:
@@ -417,46 +552,85 @@ def source_page(source, query, document_page=1, accepted_cursor=None, anchor=Non
     if anchor:
         selection["back"] = anchor
     back = link_to("/", selection) + ("#" + anchor if anchor else "")
-    label = "검증된 수락판" if source.get("accepted_body") and "excerpt" in source else "원문"
-    lines = [f'<header><div>{brand(label)}<h1>{escape(source["title"])}</h1></div>'
-             f'<a class="button" href="{back}">검색 결과로 돌아가기</a></header>']
+    label = text("검증된 수락판", "Verified accepted revision") if source.get("accepted_body") and "excerpt" in source else text("원문","Source")
+    back_controls = (f'<a class="button split-back" data-reader-back hidden href="{back}">'
+                     + text("이전 열람으로 돌아가기", "Back to previous view") + '</a>'
+                     + f'<a class="button" data-search-back href="{back}">'
+                     + text("검색 결과로 돌아가기", "Back to search results") + '</a>')
+    unavailable = ' data-source-unavailable' if "excerpt" not in source else ""
+    reopen = text("포털을 다시 열어 현재 원문을 확인하세요.", "Reopen the portal to check the current source.")
+    lines = [f'<section id="source-reader"{unavailable} data-access="{access}" data-reopen="{reopen}" '
+             f'data-window-line="{source.get("window_line",1)}"><header class="reader-header"><div>{brand(label)}'
+             f'<h1 tabindex="-1">{escape(source_title(source))}</h1></div>'
+             f'<nav class="reader-actions">{back_controls}</nav>']
+    moves = ""
     if "excerpt" not in source:
         messages = {
-            "knowledge-passage-changed": "검색 뒤 문서 내용이 바뀌었습니다. 돌아가서 새 문장을 다시 검색하세요.",
-            "knowledge-work-selection-changed": "이 수락판을 확인할 수 없습니다. Work 상세에서 판 번호와 수락 기록을 다시 대조하세요.",
-            "knowledge-protected-path": "이 자료는 포털에서 열 수 없습니다. 검색 결과로 돌아가 확인할 수 있는 근거를 선택하세요.",
-            "knowledge-document-unavailable": "이 문서에 접근할 수 없습니다. 파일 위치와 권한을 확인한 뒤 다시 검색하세요.",
-            "knowledge-document-replaced": "같은 위치에서 파일이 교체됐습니다. 검색 범위 관리에서 새 파일을 확인하세요.",
+            PROTECTION_UNAVAILABLE: protection_message(text),
+            "knowledge-passage-changed": text("검색 뒤 문서 내용이 바뀌었습니다. 돌아가서 새 문장을 다시 검색하세요.", "The document changed after you searched. Go back and search for the updated text."),
+            "knowledge-work-selection-changed": text("이 수락판을 확인할 수 없습니다. Work 상세에서 판 번호와 수락 기록을 다시 대조하세요.", "This accepted revision could not be verified. Check the revision and acceptance record in the Work details."),
+            "knowledge-protected-path": text("이 자료는 포털에서 열 수 없습니다. 검색 결과로 돌아가 확인할 수 있는 근거를 선택하세요.", "This material cannot be opened here. Go back and choose evidence you can verify."),
+            "knowledge-document-invalid-text": encoding_help(),
+            "knowledge-document-unavailable": text("이 문서에 접근할 수 없습니다. 파일 위치와 권한을 확인한 뒤 다시 검색하세요.", "This document is inaccessible. Check its location and permissions, then search again."),
+            "knowledge-document-replaced": text("같은 위치에서 파일이 교체됐습니다. 검색 범위 관리에서 새 파일을 확인하세요.", "The file was replaced at the same location. Check the new file under Manage search scope."),
         }
         message = messages.get(source.get("status"),
-                               "원문을 열 수 없습니다. 돌아가서 문서 연결 또는 Work의 수락 이력을 확인하세요.")
+                               text("원문을 열 수 없습니다. 돌아가서 문서 연결 또는 Work의 수락 이력을 확인하세요.", "The source cannot be opened. Go back and check the document link or the Work acceptance history."))
         lines.append('<p class="state-note" role="status">' + message + "</p>")
     else:
-        lines.append('<p class="secondary">' + escape(Path(source["path"]).name) + f' · {source["start"]}행부터</p>')
+        if not source.get("record"):
+            lines.append('<p class="secondary">' + escape(Path(source["path"]).name) + text(f' · {source["start"]}행부터</p>', f' · from line {source["start"]}</p>'))
         if source.get("heading"):
-            lines.append('<p class="secondary">절 · ' + escape(source["heading"]) + "</p>")
+            lines.append(text('<p class="secondary">절 · ', "<p class=\"secondary\">Section · ") + escape(source["heading"]) + "</p>")
         if source["status"] == "edited":
-            lines.append("<p>연결한 뒤 같은 파일이 갱신됐습니다.</p>")
+            lines.append(text("<p>연결한 뒤 같은 파일이 갱신됐습니다.</p>", "<p>The file changed after it was linked.</p>"))
         if source.get("current_file") == "different":
-            lines.append('<p class="state-note">현재 작업 파일의 본문은 이 수락판과 다릅니다. 수락 당시의 판단은 아래 본문에서 확인하세요.</p>')
+            lines.append(text('<p class="state-note">현재 작업 파일의 본문은 이 수락판과 다릅니다. 수락 당시의 판단은 아래 본문에서 확인하세요.</p>', "<p class=\"state-note\">The current working file differs from this accepted revision. Read the accepted text below to see what was approved.</p>"))
         if "decision" in source:
             lines.append("<p>" + escape(source["decision"]) + "</p>")
+        lines.append(knowledge_decisions.comparison_panel(source.get("comparison")))
         work = source.get("work")
         details = [escape(source["path"]),"SHA-256 " + escape(source["sha256"])]
         if work:
             details.extend(" · ".join((escape(work["id"]), escape(work["submission"]), escape(work["decision"]))).splitlines())
-        lines.append("<details><summary>출처·판 상세</summary><p>" + "<br>".join(details) + "</p></details>")
+        lines.append(text("<details><summary>출처·판 상세</summary><p>", "<details><summary>Source and revision details</summary><p>") + "<br>".join(details) + "</p></details>")
         context = source.get("context")
-        if context and (context["before"] or context["after"]):
-            lines.append(f'<p class="secondary">앞뒤 문맥 포함 · {context["start"]}행부터</p>')
-            before = (escape(context["before"]) + "\n") if context["before"] else ""
-            after = ("\n" + escape(context["after"])) if context["after"] else ""
+        body = source.get("document")
+        if "record_fields" in source:
+            lines.append('<div class="work-journey">'+knowledge_journey_view.render_fields(source["record_fields"])+'</div>')
+        elif body is not None:
+            from .knowledge_match import Search
+            marks = {}
+            if query:
+                Search(query).passages(body, matching_lines=marks)
+            current = source["start"]-source.get("window_line",1)+1 if source.get("location") else None
+            if current:
+                marks[current] = source["excerpt"]
+            moves = knowledge_reader.navigation(marks,windowed="window" in source)
+            if "window" in source:
+                navigation = []
+                for direction, label in (("previous",text("이전 구간","Previous section")),
+                                         ("next",text("다음 구간","Next section"))):
+                    if identifier := source["window"].get(direction):
+                        href = link_to("/source",dict(selection,id=identifier))
+                        navigation.append(f'<a class="button" data-document-window href="{href}">{label}</a>')
+                if navigation:
+                    first = source["window_line"]
+                    hint = text(f"긴 문서를 {first}행 부근부터 표시합니다.",f"Long document shown from around line {first}.")
+                    moves += '<nav class="match-nav document-windows">'+''.join(navigation)+'<span>'+hint+'</span></nav>'
+            lines.append('<div class="document-body">' + knowledge_reader.document_view(body, marks, current) + '</div>')
+        elif context and (context["before"] or context["after"]):
+            lines.append(text(f'<p class="secondary">앞뒤 문맥 포함 · {context["start"]}행부터</p>', f'<p class="secondary">Surrounding text included · from line {context["start"]}</p>'))
+            before = (escape(display_work_references(context["before"])) + "\n") if context["before"] else ""
+            after = ("\n" + escape(display_work_references(context["after"]))) if context["after"] else ""
             lines.append('<pre><span class="context">' + before + '</span>' + ('<mark id="passage">' if source.get("location") else '<mark>') +
-                         escape(source["excerpt"]) + '</mark><span class="context">' + after + "</span></pre>")
+                         escape(display_work_references(source["excerpt"])) + '</mark><span class="context">' + after + "</span></pre>")
         else:
-            marked = '<mark id="passage">' + escape(source["excerpt"]) + '</mark>' if source.get("location") else escape(source["excerpt"])
+            excerpt = escape(display_work_references(source["excerpt"]))
+            marked = '<mark id="passage">' + excerpt + '</mark>' if source.get("location") else excerpt
             lines.append("<pre>" + marked + "</pre>")
-    return shell("".join(lines))
+    lines[0] += moves + "</header>"
+    return shell("".join(lines) + "</section>",reader=True,continuation=continuation)
 
 
 class Portal(ThreadingHTTPServer):
@@ -465,11 +639,17 @@ class Portal(ThreadingHTTPServer):
     allow_reuse_address = False
     request_queue_size = 8
 
-    def __init__(self, get_snapshot, name, *, idle=600, lifetime=3600, scope_manager=None, scope_hints=None):
+    def __init__(self, get_snapshot, name, *, idle=_IDLE_SECONDS, lifetime=None, scope_manager=None, scope_hints=None, ui_home=None):
         self.get_snapshot = get_snapshot
+        self.folder_index = FolderIndex()
+        self.ui_home = ui_home
         self.scope_manager = scope_manager
         self.scope_hints = scope_hints
-        self.scope_preview = None
+        self.scope_previews = PreviewTickets(16 * 1024 * 1024)
+        self.search_queries = {}  # Long form text lives only in this listener.
+        self.search_query_bytes = 0
+        self.continuation = knowledge_continue.Confirmation()
+        self.continuation_namespace = secrets.token_hex(12) if scope_manager is not None else ""
         self.scope_prompted = scope_hints is not None
         self.name = name
         self.idle = idle
@@ -489,10 +669,39 @@ class Portal(ThreadingHTTPServer):
         self.origin = "http://" + self.host
         self.timeout = .2
 
+    def route_query(self, query):
+        checked_query(query)
+        if len(urlencode({"q":query})) <= 640 and not _QUERY_REF.fullmatch(query):
+            return query
+        with self.state:
+            for key, (previous,_) in self.search_queries.items():
+                if previous == query:
+                    return key
+            size = len(query.encode("utf-8"))
+            while self.search_query_bytes+size > _QUERY_HISTORY_BYTES:
+                _,removed_bytes = self.search_queries.pop(next(iter(self.search_queries)))
+                self.search_query_bytes -= removed_bytes
+            key = "@q-" + secrets.token_urlsafe(18)
+            self.search_queries[key] = (query,size)
+            self.search_query_bytes += size
+            return key
+
+    def search_query(self, route):
+        if not _QUERY_REF.fullmatch(route):
+            return checked_query(route)
+        with self.state:
+            entry = self.search_queries.pop(route, None)
+            require(entry is not None, "knowledge-query-expired")
+            self.search_queries[route] = entry
+            return entry[0]
+
     def server_bind(self):
         if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # This IPv4-only listener advertises its literal address. Avoid
+        # HTTPServer's reverse lookup before handing off to the browser.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, address):
         if not self.limit.acquire(blocking=False):
@@ -505,18 +714,9 @@ class Portal(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, address):
-        def end_request():
-            try:
-                request.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-        deadline = threading.Timer(12, end_request)
-        deadline.daemon = True
-        deadline.start()
         try:
             super().process_request_thread(request, address)
         finally:
-            deadline.cancel()
             self.limit.release()
 
     def handle_error(self, request, address):
@@ -542,7 +742,7 @@ class Portal(ThreadingHTTPServer):
     def run(self):
         while not self.done.is_set():
             now = monotonic()
-            if now - self.started >= self.lifetime:
+            if self.lifetime is not None and now - self.started >= self.lifetime:
                 self.finish("lifetime")
                 break
             if now - self.last >= self.idle:
@@ -552,16 +752,112 @@ class Portal(ThreadingHTTPServer):
         return self.reason
 
 
+class BrowserDisconnected(Exception):
+    """The browser abandoned a read before the portal had to send its result."""
+
+
 class Handler(BaseHTTPRequestHandler):
+    def display_language(self):
+        from .knowledge_ui import _view
+        from .ui_language import ui_language, ui_scope
+
+        try:
+            cookies = SimpleCookie(self.headers.get("Cookie", ""))
+            chosen = cookies[self.server.cookie_name + "_language"].value
+        except (CookieError, KeyError):
+            chosen = ""
+        chosen = chosen if chosen in ("en","ko") else ""
+        with ui_scope(self.server.ui_home) if self.server.ui_home is not None else nullcontext():
+            return _view.set((chosen, None, chosen or ui_language()))
+
+    def display_route(self, route):
+        from .knowledge_ui import _view
+
+        selected, _, effective = _view.get()
+        _view.set((selected, route, effective))
+
+    def language_post(self):
+        from .knowledge_ui import _view
+
+        try:
+            lengths = self.headers.get_all("Content-Length") or []
+            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0])<=8192
+                    and not self.headers.get_all("Transfer-Encoding") and len(str(self.headers))<=8192
+                    and self.headers.get_content_type()=="application/x-www-form-urlencoded",
+                    "knowledge-view-language-invalid")
+            fields = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),
+                              max_num_fields=4, errors="strict", keep_blank_values=True)
+            require(set(fields) in ({"return","language"},{"return","language","ticket","q"})
+                    and all(len(values)==1 for values in fields.values()),"knowledge-view-language-invalid")
+            chosen, target = fields["language"][0], fields["return"][0]
+            url = urlsplit(target)
+            require(chosen in ("auto","ko","en") and len(target)<=4096 and not target.startswith("//")
+                    and not url.scheme and not url.netloc and url.path in ("/","/source","/scope")
+                    and not any(ord(char)<32 or ord(char)==127 or char=="\\" for char in target),
+                    "knowledge-view-language-invalid")
+            value = "" if chosen=="auto" else chosen
+            cookie = f"{self.server.cookie_name}_language={chosen}; Path=/; HttpOnly; SameSite=Strict"
+            if "ticket" not in fields:
+                return self.respond(303, **{"Location":target,"Set-Cookie":cookie})
+            ticket, query = fields["ticket"][0], fields["q"][0]
+            self.server.search_query(query)
+            require(url.path=="/scope" and self.server.scope_manager is not None,
+                    "knowledge-view-language-invalid")
+            with self.server.lookup_lock:
+                item = self.server.scope_previews.get(ticket)
+                require(item is not None,"knowledge-view-language-invalid")
+            from .ui_language import ui_language, ui_scope
+
+            with ui_scope(self.server.ui_home):
+                _view.set((value,target,value or ui_language()))
+            self.language_cookie = cookie
+            return self.scope_page(preview=item,ticket=ticket,query=query)
+        except (ValueError,RecordError,UnicodeError):
+            return self.respond(400, text("표시 언어를 변경할 수 없습니다.", "The display language could not be changed."))
     def setup(self):
         self.request.settimeout(3)
         super().setup()
+        self.socket_deadline = self.start_deadline(_REQUEST_INPUT_SECONDS)
+
+    def finish(self):
+        self.socket_deadline.cancel()
+        super().finish()
+
+    def start_deadline(self, seconds):
+        deadline = threading.Timer(seconds, self.end_request)
+        deadline.daemon = True
+        deadline.start()
+        return deadline
+
+    def end_request(self):
+        try:
+            self.request.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def browser_checkpoint(self):
+        now = monotonic()
+        if now < self.next_browser_check:
+            return
+        self.next_browser_check = now + .025
+        try:
+            if not select([self.connection], [], [], 0)[0] or self.connection.recv(1, socket.MSG_PEEK):
+                return
+        except (OSError, ValueError):
+            pass
+        raise BrowserDisconnected
+
+    def allow_query_response(self):
+        # Continue to bound every socket read and write. Only authenticated
+        # lookups with parsed input get time to verify the installed runtime.
+        self.socket_deadline.cancel()
+        self.socket_deadline = self.start_deadline(_QUERY_RESPONSE_SECONDS)
 
     def log_message(self, *args):
         pass
 
     def send_error(self, code, message=None, explain=None):
-        self.respond(code, "요청을 처리할 수 없습니다.")
+        self.respond(code, text("요청을 처리할 수 없습니다.", "The request could not be processed."))
 
     def respond(self, code, content="", media="text/plain", **headers):
         data = content.encode("utf-8")
@@ -570,11 +866,12 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Type": media + "; charset=utf-8",
             "Content-Length": str(len(data)),
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Connection": "close",
+            **({"Set-Cookie":self.language_cookie} if hasattr(self,"language_cookie") else {}),
             **headers,
         }.items():
             self.send_header(name, value)
@@ -593,6 +890,15 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def do_GET(self):
+        from .knowledge_ui import _view
+
+        previous = self.display_language()
+        try:
+            return self.get_view()
+        finally:
+            _view.reset(previous)
+
+    def get_view(self):
         server = self.server
         if not self.authorized_host() or len(self.path) > 4096 or self.path.startswith("//"):
             return self.respond(403)
@@ -611,16 +917,23 @@ class Handler(BaseHTTPRequestHandler):
                 })
         if not self.authorized_session():
             return self.respond(403)
+        if url.path == "/search/access" and not url.query and server.scope_manager is not None:
+            self.allow_query_response()
+            return self.search_access()
         if url.path == "/style.css":
-            return self.respond(200, STYLE, "text/css")
+            return self.respond(200, STYLE + knowledge_reader.STYLE + knowledge_decisions.STYLE
+                                + knowledge_journey_view.STYLE + knowledge_continue_view.STYLE, "text/css")
+        if url.path == "/reader.js" and not url.query:
+            return self.respond(200, knowledge_reader.SCRIPT, "text/javascript")
+        if url.path == "/continue.js" and not url.query and server.continuation_namespace:
+            return self.respond(200, knowledge_continue_view.SCRIPT, "text/javascript")
         if url.path == "/scope" and server.scope_manager is not None:
             try:
                 query = parse_qs(url.query,max_num_fields=1,errors="strict").get("q",[""])[0]
-                require(len(query)<=160,"knowledge-query-invalid")
+                server.search_query(query)
             except (ValueError,RecordError):
-                return self.respond(400,shell(brand() + '<h1>검색어를 다시 확인해 주세요</h1>'
-                                            '<p class="state-note">검색어는 160자까지 입력할 수 있습니다.</p>'
-                                            '<p class="lead"><a class="button" href="/">검색으로 돌아가기</a></p>'),"text/html")
+                return self.query_error("knowledge-query-expired")
+            self.allow_query_response()
             return self.scope_page(query=query)
         if url.path == "/stop":
             return self.respond(405)
@@ -628,53 +941,146 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(404)
         query = ""
         try:
-            parameters = parse_qs(url.query, max_num_fields=6, keep_blank_values=True, errors="strict")
-            query = parameters.get("q", [""])[0]
+            parameters = parse_qs(url.query, max_num_fields=7, keep_blank_values=True, errors="strict")
+            route_query = parameters.get("q", [""])[0]
+            query = server.search_query(route_query)
             selected_scope = parameters.get("scope", [""])[0]
             document_page = int(parameters.get("page", ["1"])[0])
+            scan_from = int(parameters.get("from", ["0"])[0])
             cursor = parameters.get("accepted_after", [None])[0]
             anchor = parameters.get("back", [None])[0]
             require(anchor is None or re.fullmatch(r"result-(?:[0-9a-f]{24}|[0-9]{1,2}-[0-9]{1,3})",anchor),"knowledge-source-not-found")
-            require(len(query) <= 160, "knowledge-query-invalid")
+            self.allow_query_response()
             with server.state:
                 server.last = monotonic()
+            from .knowledge import access_stamp, portal_read, read_checkpoint
+            deadline = monotonic() + _QUERY_RESPONSE_SECONDS - 2
+            browser = (url.path in ("/","/source") and
+                       (self.headers.get("Sec-Fetch-Mode")=="navigate" or self.headers.get("X-Colvia-Read")=="1"))
+            self.next_browser_check = 0
             with server.lookup_lock:
-                snapshot = server.get_snapshot()
-                scope_rows = []
-                if server.scope_manager and url.path == "/":
-                    scope_rows = snapshot.scope_rows()
-                    if not server.scope_prompted and not selected_scope and not query and server.scope_manager.suggest():
-                        server.scope_prompted = True
-                        return self.respond(303, **{"Location":"/scope"})
-                if url.path.endswith("/source"):
-                    value = snapshot.open(parameters.get("id", [""])[0])
-                else:
-                    if selected_scope:
-                        snapshot.filter_scope(selected_scope)
-                    value = snapshot.lookup(query, accepted_cursor=cursor, page=document_page)
+                opening_source = url.path.endswith("/source")
+                identifier = parameters.get("id", [""])[0] if opening_source else None
+                search_window = bool(query) and not opening_source
+                with portal_read(deadline, scope=selected_scope if search_window else "",
+                                 search_window=search_window, scan_from=scan_from if search_window else 0,
+                                 folder_index=server.folder_index, source=identifier,
+                                 checkpoint=self.browser_checkpoint if browser else None):
+                    read_checkpoint()
+                    snapshot = server.get_snapshot()
+                    scope_rows = []
+                    first_acceptance_page = None
+                    show_scope = server.scope_manager and url.path == "/"
+                    redirect = (show_scope and not server.scope_prompted and not selected_scope
+                                and not query and server.scope_manager.suggest(lookup=snapshot.service))
+                    if show_scope and not redirect:
+                        if not query and cursor is None and selected_scope in ("", "work"):
+                            scope_rows, first_acceptance_page = snapshot.scope_rows_and_acceptance()
+                        else:
+                            scope_rows = snapshot.scope_rows()
+                    if opening_source:
+                        value = snapshot.open(identifier, document=True) if url.path == "/source" else snapshot.open(identifier)
+                    elif not redirect:
+                        if selected_scope and snapshot.selected_scope != selected_scope:
+                            snapshot.filter_scope(selected_scope)
+                        value = snapshot.lookup(query, accepted_cursor=cursor, page=document_page,
+                                                _first_acceptance_page=first_acceptance_page,decision_view=url.path=="/")
+                    read_checkpoint()
+                if redirect:
+                    server.scope_prompted = True
+            if redirect:
+                return self.respond(303, **{"Location":"/scope"})
             if url.path.startswith("/api/"):
                 return self.respond(200, json.dumps(value, ensure_ascii=True), "application/json")
-            content = (source_page(value, query, document_page, cursor, anchor, selected_scope) if url.path == "/source"
+            fragment = ("#passage" if url.path=="/source" and value.get("location") else
+                        "#" + anchor if url.path=="/" and anchor else "")
+            self.display_route(self.path+fragment)
+            access = access_stamp(snapshot.profile_bytes,snapshot.boundary) if server.scope_manager is not None else ""
+            content = (source_page(value, query, document_page, cursor, anchor, selected_scope, scan_from,
+                                   continuation=server.continuation_namespace, route_query=route_query, access=access) if url.path == "/source"
                        else page(value, server.name, scope_rows=scope_rows, scope_manager=server.scope_manager is not None,
-                                 selected_scope=selected_scope,back_anchor=anchor))
+                                 selected_scope=selected_scope,back_anchor=anchor,
+                                 continuation=server.continuation_namespace, route_query=route_query,
+                                 access=access))
             # Keep the browser's form Origin on same-origin POSTs. Bootstrap and
             # every non-HTML response still use no-referrer.
             return self.respond(200, content, "text/html", **{"Referrer-Policy": "same-origin"})
+        except BrowserDisconnected:
+            return
         except (OSError, RecordError) as exc:
             code = exc.code if isinstance(exc, RecordError) else "knowledge-unavailable"
             if url.path.startswith("/api/"):
-                return self.respond(409, json.dumps({"error": code}), "application/json")
-            back = search_url(query if len(query)<=160 else "")
-            message = ("검색어가 너무 깁니다. 160자 이하의 구절로 다시 검색하세요."
-                       if code=="knowledge-query-invalid" else
-                       "문서나 연결이 변경됐을 수 있습니다. 다시 검색해 현재 출처를 확인하세요.")
-            return self.respond(409,shell(brand() + '<h1>조회 확인이 필요합니다</h1>'
+                body = {"error": code}
+                if code == PROTECTION_UNAVAILABLE:
+                    body["message"] = protection_message(text)
+                return self.respond(409, json.dumps(body), "application/json")
+            if code in ("knowledge-query-invalid", "knowledge-query-expired"):
+                return self.query_error(code)
+            if url.path=="/source":
+                unavailable = {"status":code, "title":text("원문 확인 필요","Check the source")}
+                return self.respond(409,source_page(unavailable, query, document_page, cursor,
+                                                    anchor, selected_scope,scan_from,route_query=route_query),
+                                    "text/html", **{"Referrer-Policy":"same-origin"})
+            back = search_url(route_query)
+            message = text("문서나 연결이 변경됐을 수 있습니다. 다시 검색해 현재 출처를 확인하세요.",
+                           "A document or link may have changed. Search again to check the current source.")
+            if code == PROTECTION_UNAVAILABLE:
+                message = protection_message(text)
+            return self.respond(409,shell(brand() + text('<h1>조회 확인이 필요합니다</h1>'
                                 f'<p class="state-note">{message}</p>'
-                                f'<p class="lead"><a class="button" href="{back}">검색으로 돌아가기</a></p>'),"text/html")
+                                f'<p class="lead"><a class="button" href="{back}">검색으로 돌아가기</a></p>', '<h1>The search needs your attention</h1>'
+                                f'<p class="state-note">{message}</p>'
+                                f'<p class="lead"><a class="button" href="{back}">Back to search</a></p>')),"text/html")
         except (UnicodeError, ValueError):
             return self.respond(400)
         except Exception:
-            return self.respond(500, "포털 조회를 완료하지 못했습니다.")
+            return self.respond(500, text("포털 조회를 완료하지 못했습니다.", "The portal could not complete the search."))
+
+    def search_access(self):
+        from .knowledge import access_stamp
+        from .knowledge_protection import ProtectedSources
+
+        manager = self.server.scope_manager
+        try:
+            with self.server.lookup_lock:
+                _,_,profile,_ = manager.context()
+                boundary = ProtectedSources(manager.entry.home.root, manager.entry.home.files)
+            return self.respond(200,json.dumps({"access":access_stamp(profile,boundary)}),"application/json")
+        except (OSError,RecordError) as error:
+            if isinstance(error,RecordError) and error.code == PROTECTION_UNAVAILABLE:
+                body = {"error":error.code,"message":protection_message(text)}
+                return self.respond(409,json.dumps(body),"application/json")
+            return self.respond(409)
+
+    def query_error(self, code):
+        message = (text("보관된 검색어를 다시 열 수 없습니다. 검색창에 질문이나 문장을 다시 붙여넣으세요.",
+                        "This saved search could not be reopened. Paste the question or passage into search again.")
+                   if code=="knowledge-query-expired" else
+                   text("이 요청은 한 번에 보낼 수 있는 분량을 넘었습니다. 찾을 질문이나 문단을 나눠 검색하세요.",
+                        "This input is larger than one search request. Search one question or passage at a time."))
+        return self.respond(400,shell(brand() + f'<p class="state-note" role="alert">{message}</p>'
+                                         + text('<a class="button" href="/">검색으로 돌아가기</a>',
+                                                '<a class="button" href="/">Back to search</a>')),"text/html")
+
+    def query_post(self):
+        try:
+            lengths = self.headers.get_all("Content-Length") or []
+            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0])<=3*QUERY_BYTES+512
+                    and not self.headers.get_all("Transfer-Encoding") and len(str(self.headers))<=8192
+                    and self.headers.get_content_type()=="application/x-www-form-urlencoded",
+                    "knowledge-query-invalid")
+            form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),max_num_fields=2,errors="strict")
+            require("q" in form and set(form)<={"q","scope"} and all(len(values)==1 for values in form.values()),
+                    "knowledge-query-invalid")
+            scope = form.get("scope", [""])[0]
+            require(len(scope)<=128,"knowledge-query-invalid")
+            query = self.server.route_query(form["q"][0].replace("\\r\\n","\\n").replace("\\r","\\n"))
+            state = {"q":query}
+            if scope:
+                state["scope"] = scope
+            return self.respond(303, **{"Location":"/?"+urlencode(state)})
+        except (ValueError,RecordError,UnicodeError):
+            return self.query_error("knowledge-query-invalid")
 
     def scope_page(self, **state):
         from .knowledge_scope_view import manage_page
@@ -682,14 +1088,25 @@ class Handler(BaseHTTPRequestHandler):
         with server.state:
             server.last = monotonic()
             preferred = server.scope_hints or ()
+        self.display_route("/scope?" + urlencode({"q":state["query"]}) if state.get("query") else "/scope")
         try:
             content = manage_page(server.scope_manager.view(preferred),**state)
             return self.respond(200,content,"text/html",**{"Referrer-Policy":"same-origin"})
-        except (OSError,RecordError):
+        except (OSError,RecordError) as error:
             back = search_url(state.get("query",""))
-            return self.respond(409,shell(brand() + '<h1>검색 범위를 열 수 없습니다</h1>'
-                                '<p class="state-note">프로젝트 연결과 파일 위치를 확인한 뒤 다시 열어 주세요.</p>'
-                                f'<p class="lead"><a class="button" href="{back}">검색으로 돌아가기</a></p>'),"text/html")
+            message = (protection_message(text) if isinstance(error,RecordError) and error.code == PROTECTION_UNAVAILABLE
+                       else text("프로젝트 연결과 파일 위치를 확인한 뒤 다시 열어 주세요.",
+                                 "Check the project connection and file location, then try again."))
+            return self.respond(409,shell(brand() + text('<h1>검색 범위를 열 수 없습니다</h1>'
+                                f'<p class="state-note">{message}</p>'
+                                f'<p class="lead"><a class="button" href="{back}">검색으로 돌아가기</a></p>', '<h1>The search scope could not be opened</h1>'
+                                f'<p class="state-note">{message}</p>'
+                                f'<p class="lead"><a class="button" href="{back}">Back to search</a></p>')),"text/html")
+
+    def store_scope_preview(self, preview, *, replaces=None):
+        size = len(preview["before"] or b"") + len(json.dumps({key:value for key,value in preview.items()
+                                                             if key!="before"}))
+        return self.server.scope_previews.put(preview,size,replaces=replaces)
 
     def scope_post(self):
         server = self.server
@@ -698,34 +1115,106 @@ class Handler(BaseHTTPRequestHandler):
         query = ""
         try:
             lengths = self.headers.get_all("Content-Length") or []
-            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0])<=8192,"knowledge-scope-invalid")
+            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0]),"knowledge-scope-invalid")
+            require(int(lengths[0])<=_SCOPE_FORM_BYTES,"knowledge-scope-form-size")
             require(self.headers.get_content_type()=="application/x-www-form-urlencoded","knowledge-scope-invalid")
-            form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),max_num_fields=40,errors="strict")
+            form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),
+                            max_num_fields=_SCOPE_FORM_BYTES//4,errors="strict")
+            self.allow_query_response()
             queries = form.pop("q",[""])
-            require(len(queries)==1 and len(queries[0])<=160,"knowledge-query-invalid")
+            require(len(queries)==1,"knowledge-query-invalid")
+            server.search_query(queries[0])
             query = queries[0]
             if self.path == "/scope/preview":
-                require(set(form)=={"operation","choice"} and len(form["operation"])==1,"knowledge-scope-invalid")
+                formats = form.pop("format",[])
+                require(set(form)=={"operation","choice"} and len(form["operation"])==1
+                        and len(formats)<=2,"knowledge-scope-invalid")
                 with server.lookup_lock:
-                    require(form["operation"][0] == "add" or len(form["choice"]) == 1,"knowledge-scope-invalid")
-                    preview = server.scope_manager.preview(form["operation"][0],form["choice"])
+                    operation = form["operation"][0]
+                    require(operation=="add" or len(form["choice"])==1,"knowledge-scope-invalid")
+                    preview = server.scope_manager.preview(operation,form["choice"],formats)
                     if preview["operation"]=="later":
                         server.scope_manager.apply(preview)
-                        server.scope_preview = None
                         return self.respond(303, **{"Location":"/?" + urlencode({"q":query}) if query else "/"})
-                    ticket = secrets.token_urlsafe(24)
-                    server.scope_preview = (ticket,monotonic()+180,preview)
+                    preview["previous_pages"] = ()
+                    ticket = self.store_scope_preview(preview)
                 return self.scope_page(preview=preview,ticket=ticket,query=query)
-            require(set(form)=={"ticket"} and len(form["ticket"])==1,"knowledge-scope-invalid")
+            fields = {"ticket","direction"} if self.path=="/scope/preview-page" else {"ticket"}
+            require(set(form)==fields and all(len(values)==1 for values in form.values()),"knowledge-scope-invalid")
             with server.lookup_lock:
-                item = server.scope_preview
-                require(item and secrets.compare_digest(item[0],form["ticket"][0]) and monotonic()<item[1],
-                        "knowledge-selection-stale")
-                server.scope_preview = None
-                server.scope_manager.apply(item[2])
-            return self.scope_page(applied=True,query=query)
-        except (OSError,RecordError,ValueError,UnicodeError):
-            return self.scope_page(error="scope-stale",query=query)
+                ticket = form["ticket"][0]
+                if self.path=="/scope/cancel":
+                    server.scope_previews.take(ticket)
+                    return self.respond(303, **{"Location":"/scope?" + urlencode({"q":query}) if query else "/scope"})
+                if self.path=="/scope/commit":
+                    selected = server.scope_previews.take(ticket)
+                    require(selected is not None,"knowledge-selection-stale")
+                    server.scope_manager.apply(selected)
+                else:
+                    current = server.scope_previews.get(ticket)
+                    require(current is not None,"knowledge-selection-stale")
+                    previous = current["previous_pages"]
+                    direction = form["direction"][0]
+                    if direction=="previous":
+                        require(bool(previous),"knowledge-scope-invalid")
+                        start,previous = previous[-1],previous[:-1]
+                    else:
+                        start = current["folder_preview_next"]
+                        require(direction=="next" and start is not None,"knowledge-scope-invalid")
+                        previous = (*previous,current["folder_preview_from"])
+                    preview = server.scope_manager.preview(current["operation"],current["choices"],
+                                                           current["data"]["formats"],preview_from=start)
+                    require(preview["before"]==current["before"],"knowledge-selection-stale")
+                    preview["previous_pages"] = previous
+                    ticket = self.store_scope_preview(preview,replaces=ticket)
+            if self.path=="/scope/commit":
+                return self.scope_page(applied=True,query=query)
+            return self.scope_page(preview=preview,ticket=ticket,query=query)
+        except (OSError,RecordError,ValueError,UnicodeError) as error:
+            code = error.code if isinstance(error,RecordError) else ""
+            return self.scope_page(error=code if code in ("knowledge-scope-form-size","knowledge-catalog-limit","knowledge-preview-capacity",
+                                                               PROTECTION_UNAVAILABLE)
+                                   else "scope-stale",query=query)
+
+    def continue_post(self, action):
+        server = self.server
+        if self.headers.get("Sec-Fetch-Site") not in (None,"same-origin") or not server.continuation_namespace:
+            return self.respond(403)
+        try:
+            lengths = self.headers.get_all("Content-Length") or []
+            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0])<=98304
+                    and not self.headers.get_all("Transfer-Encoding") and len(str(self.headers))<=8192
+                    and self.headers.get_content_type()=="application/json","knowledge-continue-invalid")
+            data = json.loads(self.rfile.read(int(lengths[0])).decode("utf-8"))
+            key = "ids" if action=="preview" else "ticket"
+            optional = {"surroundings","replaces"} if action=="preview" else set()
+            require(type(data) is dict and key in data and set(data)-{key}<=optional,"knowledge-continue-invalid")
+            self.allow_query_response()
+            with server.lookup_lock:
+                require(not server.done.is_set(),"knowledge-continue-stale")
+                now = monotonic()
+                with server.state:
+                    require(now-server.last<server.idle,"knowledge-continue-stale")
+                    server.last = now
+                if action=="preview":
+                    ids = data[key]
+                    require(type(ids) is list, "knowledge-continue-invalid")
+                    ids = [dict(item,query=server.search_query(item["query"]))
+                           if type(item) is dict and isinstance(item.get("query"),str) else item for item in ids]
+                    reply = server.continuation.preview(server.scope_manager,ids,data.get("surroundings",False),
+                                                        replaces=data.get("replaces"))
+                elif action=="confirm":
+                    reply = server.continuation.confirm(server.scope_manager,data[key])
+                else:
+                    reply = server.continuation.cancel(data[key])
+            return self.respond(200,json.dumps(reply,ensure_ascii=True),"application/json")
+        except (OSError,RecordError,ValueError,UnicodeError,RecursionError) as error:
+            status = {"knowledge-continue-read-limited":"read-limited",
+                      "knowledge-preview-capacity":"preview-capacity"}.get(str(error),"selection-unavailable")
+            body = {"status":status}
+            if isinstance(error,RecordError) and error.code == PROTECTION_UNAVAILABLE:
+                body["message"] = protection_message(text)
+            return self.respond(409,json.dumps(body),"application/json")
 
     def unsupported(self):
         return self.respond(405)
@@ -733,9 +1222,38 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_TRACE = unsupported
 
     def do_POST(self):
+        from .knowledge_ui import _view
+
+        previous = self.display_language()
+        try:
+            return self.post_view()
+        finally:
+            _view.reset(previous)
+
+    def post_view(self):
         if not self.authorized_host() or not self.authorized_session() or self.headers.get_all("Origin") != [self.server.origin]:
             return self.respond(403)
-        if self.path in ("/scope/preview","/scope/commit") and self.server.scope_manager is not None:
+        if self.path == "/view-language":
+            if self.headers.get("Sec-Fetch-Site") not in (None,"same-origin"):
+                return self.respond(403)
+            return self.language_post()
+        if self.path == "/search":
+            if self.headers.get("Sec-Fetch-Site") not in (None,"same-origin"):
+                return self.respond(403)
+            return self.query_post()
+        if self.path == "/activity":
+            if (self.headers.get("Sec-Fetch-Site") not in (None,"same-origin") or
+                    self.headers.get_all("Content-Length") not in (None,["0"]) or
+                    self.headers.get_all("Transfer-Encoding") or len(str(self.headers))>8192):
+                return self.respond(403)
+            with self.server.state:
+                if self.server.done.is_set():
+                    return self.respond(410)
+                self.server.last = monotonic()
+            return self.respond(204)
+        if self.path in ("/continue/preview","/continue/confirm","/continue/cancel"):
+            return self.continue_post(self.path.rsplit("/",1)[-1])
+        if self.path in ("/scope/preview","/scope/preview-page","/scope/commit","/scope/cancel") and self.server.scope_manager is not None:
             if self.headers.get("Sec-Fetch-Site") not in (None,"same-origin"):
                 return self.respond(403)
             return self.scope_post()
@@ -744,7 +1262,7 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get_all("Content-Length") not in (None, ["0"]) or
                 self.headers.get_all("Transfer-Encoding") or len(str(self.headers)) > 8192):
             return self.respond(400)
-        self.respond(200, shell("<h1>포털을 종료했습니다.</h1>"), "text/html",
+        self.respond(200, closed_page(), "text/html",
                      **{"Set-Cookie": f"{self.server.cookie_name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"})
         self.server.finish("requested")
 
@@ -759,9 +1277,9 @@ def open_browser(url):
         raise RecordError("knowledge-default-browser-unavailable")
 
 
-def serve(get_snapshot, name, *, launch=open_browser, notify=lambda _: None, idle=600, lifetime=3600,
-          scope_manager=None):
-    with Portal(get_snapshot, name, idle=idle, lifetime=lifetime,scope_manager=scope_manager) as portal:
+def serve(get_snapshot, name, *, launch=open_browser, notify=lambda _: None, idle=_IDLE_SECONDS, lifetime=None,
+          scope_manager=None, ui_home=None):
+    with Portal(get_snapshot, name, idle=idle, lifetime=lifetime,scope_manager=scope_manager,ui_home=ui_home) as portal:
         previous = {}
         if threading.current_thread() is threading.main_thread():
             signals = [signal.SIGINT, signal.SIGTERM]

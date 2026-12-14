@@ -131,17 +131,20 @@ class PosixFiles:
             return raw
 
     @contextmanager
-    def read_stream(self,path,limit):
+    def read_stream(self,path,limit,*,with_stamp=False):
         path=Path(path)
         for parent in path.parents:require(not parent.is_symlink(),'symlink-lifecycle-path')
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,'rb') as stream:
             before=os.fstat(stream.fileno())
             require(stat.S_ISREG(before.st_mode) and before.st_nlink==1 and before.st_size<=limit,'invalid-lifecycle-file')
             signature=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode,s.st_nlink)
             def verify():
                 require(signature(before)==signature(os.fstat(stream.fileno()))==signature(path.lstat()),'lifecycle-file-changed')
-            verify();yield stream;verify()
+            stamp = signature(before) if before.st_ino and before.st_ctime_ns > 0 else None
+            verify()
+            yield (stream,stamp) if with_stamp else stream
+            verify()
 
     @contextmanager
     def create_stream(self,path,*,executable=False):
@@ -209,6 +212,52 @@ class PosixFiles:
     def remove(self,path:Path,expected:bytes):
         require(self.read(path)==expected,'lifecycle-pointer-conflict')
         path.unlink(); self.sync_directory(path.parent)
+
+    def remove_failed_check_input(self, path, expected, identity, parent_identity):
+        from ..platforms.exclusive import rename
+        from ..platforms.posix import open_directory
+
+        path = Path(path)
+        self.private_directory(path.parent)
+        parent = open_directory(path.parent)
+        try:
+            directory = os.fstat(parent)
+            require([directory.st_dev, directory.st_ino] == parent_identity and
+                    directory.st_uid == os.getuid() and directory.st_mode & 0o077 == 0,
+                    'lifecycle-parent-changed')
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, 'rb') as stream:
+                def stamp(info):
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                            info.st_nlink == 1 and info.st_mode & 0o077 == 0, 'invalid-lifecycle-file')
+                    birth = getattr(info, 'st_birthtime_ns', round(getattr(info, 'st_birthtime', 0) * 10**9))
+                    return [info.st_dev, info.st_ino, birth]
+
+                require(stamp(os.fstat(stream.fileno())) == identity and
+                        stream.read(len(expected)+1) == expected and
+                        stamp(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) == identity,
+                        'lifecycle-file-changed')
+                temporary = '.colvia-check-cleanup-' + uuid.uuid4().hex
+                rename(parent, path.name, parent, temporary)
+                try:
+                    moved = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+                    stream.seek(0)
+                    require(stamp(moved) == identity and os.fstat(stream.fileno()) == moved and
+                            stream.read(len(expected)+1) == expected and
+                            stamp(os.stat(temporary, dir_fd=parent, follow_symlinks=False)) == identity,
+                            'lifecycle-file-changed')
+                except (OSError, RecordError):
+                    # Recover a raced replacement only if its original name is still free.
+                    # If restoration is uncertain, preserve it under the temporary name.
+                    try:
+                        rename(parent, temporary, parent, path.name)
+                    except (OSError, RecordError):
+                        pass
+                    raise
+                os.unlink(temporary, dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            os.close(parent)
 
     def empty_lock(self, path):
         try:

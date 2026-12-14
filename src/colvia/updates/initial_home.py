@@ -19,6 +19,9 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
     marker=None
     try:
         home=ManagerHome.create(stage,os_name=os_name,architecture=architecture,files=files)
+        # Only the fresh installer publishes this intent. Never infer it on update.
+        from ..notice_defaults import MODE_FILE, PENDING
+        files.create(stage / MODE_FILE, PENDING)
         checkpoint('home-created')
         saved={k:config[k] for k in ('version','channel','metadata_url','target_url','target')}
         files.create(stage/'updates.json',canonical_bytes(saved));checkpoint('configuration-saved')
@@ -45,6 +48,23 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
             else:exc.publication='unknown'
         except (OSError,ValueError,RecordError):exc.publication='unknown'
         raise
+
+
+def require_initial_completion(home, target):
+    # A first install can publish the runtime selector before it writes the
+    # completion receipt. Only the explicit bootstrap resume may close it.
+    area = home.root/'operations'/target['slot']
+    files = home.files
+    if not files.exists(area/'install-intent.json'):
+        return
+    done = area/'completed.json'
+    if not files.exists(done):
+        error = RecordError('initial-install-recovery-required')
+        error.operation = target['slot']
+        raise error
+    completed = decode_canonical(files.read(done))
+    require(completed['version'] == 1 and completed['selection']['selected'] == target,
+            'installation-completion-changed')
 
 
 def initial_head(home,trust,config,anchor):

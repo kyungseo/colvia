@@ -6,7 +6,7 @@ release trust are separate steps. The output is not a publicly qualified asset.
 """
 from pathlib import Path
 import hashlib,os,stat,zipfile
-from colvia.guide_topics import GUIDE_FILES
+from colvia.guide_topics import GUIDE_FILES, LOCAL_REMOVAL_SCRIPTS
 from colvia.codec import canonical_bytes,require
 from colvia.tree import canonical_entries
 from colvia.worker_state import path_namespace
@@ -100,7 +100,8 @@ def guide_sources(source):
             **{f'manual/{language}/{page}.md':source/'manual'/language/f'{page}.md'
                for language in ('en','ko') for page in GUIDE_PAGES},
             **{f'manual/assets/gallery/{name}':source/'manual/assets/gallery'/name
-               for name in ('portal-source-scope-preview.jpg','portal-source-scope-exclusion.jpg')}}
+               for name in ('portal-source-scope-preview.jpg','portal-source-scope-exclusion.jpg',
+                            'portal-source-scope-preview-en.jpg','portal-source-scope-exclusion-en.jpg')}}
 
 
 def wrapper(module):
@@ -134,6 +135,25 @@ def _windows_pe_subsystem(stream, architecture, *, invalid, wrong_architecture):
     return subsystem
 
 
+def check_windows_launcher(stream, architecture):
+    subsystem = _windows_pe_subsystem(stream, architecture,
+        invalid='bundle-launcher-executable-invalid', wrong_architecture='bundle-launcher-architecture')
+    require(subsystem == 3, 'bundle-launcher-console-required')
+    stream.seek(60)
+    pe = int.from_bytes(stream.read(4), 'little')
+    stream.seek(pe + 6)
+    count = int.from_bytes(stream.read(2), 'little')
+    stream.seek(pe + 20)
+    offset = int.from_bytes(stream.read(2), 'little')
+    require(0 < count <= 96, 'bundle-launcher-executable-invalid')
+    stream.seek(pe + 24 + offset)
+    sections = [stream.read(40) for _ in range(count)]
+    require(any(section[:8].rstrip(bytes(1)) == b'.rsrc' and len(section) == 40
+                and int.from_bytes(section[16:20], 'little') > 0 for section in sections),
+            'bundle-launcher-icons-required')
+    stream.seek(0)
+
+
 def check_windows_receiver(stream, architecture):
     """Read the PE header before hashing this same input for the inventory."""
     subsystem = _windows_pe_subsystem(stream, architecture,
@@ -145,6 +165,25 @@ def _identity(path):
     info=path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink==1,'bundle-input-not-regular')
     return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_mode
+
+
+def windows_removal_guide(architecture):
+    from colvia.updates.bootstrap import _windows_parent_check
+    from colvia.updates.windows_local_removal import render_windows_local_removal
+
+    machine = {'arm64': '0xAA64', 'x64': '0x8664'}[architecture]
+    options = r"""param(
+    [Parameter(Mandatory=$true)][ValidateSet('uninstall','purge','uninstall-resume','purge-resume')][string]$Action,
+    [Parameter(Mandatory=$true)][string]$Operation,
+    [Parameter(Mandatory=$true)][string]$Receipt,
+    [Alias('Proof')][string]$LocalRemovalProof = '',
+    [Alias('ProofSha256')][string]$LocalRemovalProofSha256 = '',
+    [switch]$ExcludeUnavailable
+)
+$OnlineRemovalRecovery = $false
+$managerArgs = @('bootstrap-' + $Action, '--operation', $Operation)
+"""
+    return (options + _windows_parent_check(machine) + render_windows_local_removal(architecture)).encode('utf-8')
 
 
 def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,licenses,output,
@@ -235,8 +274,27 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
     tree(runtime,'runtime');tree(verifier,'lib')
     for filename in GUIDE_FILES.values():
         add('adapters/colvia-work/'+filename, source/'adapters/foundation-work'/filename)
+    if (source/'src/colvia/updates/local_removal.py').is_file():
+        filename = LOCAL_REMOVAL_SCRIPTS[os_name]
+        member = 'adapters/colvia-work/'+filename
+        if os_name == 'macos':
+            add(member, source/'distribution/macos-local-removal.pl')
+        else:
+            generated[member] = windows_removal_guide(architecture)
     executable='native/colvia.exe' if os_name=='windows' else 'native/colvia'
     add(executable,native_entry);add('trust/root.json',anchor)
+    branded_windows = os_name == 'windows' and (source/'src/colvia/platforms/windows_brand.py').is_file()
+    if branded_windows:
+        from colvia.platforms.windows_brand import (NOTICE_ICON_MEMBER, NOTICE_ICON_SHA256,
+                                                    WINDOW_ICON_MEMBER, WINDOW_ICON_SHA256)
+
+        for member, name, digest in (
+            (NOTICE_ICON_MEMBER, 'png/icon-256.png', NOTICE_ICON_SHA256),
+            (WINDOW_ICON_MEMBER, 'colvia.ico', WINDOW_ICON_SHA256),
+        ):
+            asset = source/'assets/brand'/name
+            add(member, asset)
+            require(hashlib.sha256(asset.read_bytes()).hexdigest() == digest, 'bundle-brand-asset-changed')
     if windows_notice_entry is not None:
         require(os_name=='windows','bundle-notice-platform')
         add('native/colvia-notice.exe',windows_notice_entry)
@@ -326,6 +384,13 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
         generated[name]=notice.rstrip(b'\n')+b'\n'+b''.join(attributions)
     require(not set(generated)&set(inputs),'bundle-path-collision')
     names=sorted(set(inputs)|set(generated));path_namespace(names)
+    if os_name == 'windows':
+        from colvia.updates.windows_payload import PINNED_INVENTORY_LIMIT, pinned_inventory_size
+
+        # The full-hash fallback remains available to already installed slots.
+        # Release bundles must fit the pinned inventory used for Windows notices.
+        require(pinned_inventory_size([*names, 'manifest.json']) <= PINNED_INVENTORY_LIMIT,
+                'bundle-windows-pinned-inventory-limit')
     require(len(names)<=100000 and 'runtime/'+_portable(python_entry) in inputs,'bundle-python-entry-missing')
     inventory=[];total=0
     for name in names:
@@ -336,6 +401,8 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
             with path.open('rb') as stream:
                 if name=='native/colvia-notice.exe':
                     check_windows_receiver(stream,architecture)
+                if branded_windows and name == executable:
+                    check_windows_launcher(stream, architecture)
                 if name == bundled_node_path:
                     subsystem = _windows_pe_subsystem(stream, architecture,
                         invalid='bundle-protected-node-executable-invalid',
@@ -372,7 +439,7 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
     for name,(path,digest) in captured.items():require(_identity(path)==identities[name] and hashlib.sha256(path.read_bytes()).hexdigest()==digest,'bundle-input-changed')
     caps=sorted(runtime_capabilities());manifest=canonical_bytes(dict(version=1,release=release,sequence=sequence,os=os_name,architecture=architecture,
         python='runtime/'+python_entry,python_version=python_version,sqlite_version=sqlite_version,
-        manager='manager.py',product='product.py',read_capabilities=caps,write_capabilities=caps,features=sorted(['official-execution','managed-uninstall']+(['native-notices'] if notice_app is not None or os_name=='windows' else [])),inventory=canonical_entries(inventory)))
+        manager='manager.py',product='product.py',read_capabilities=caps,write_capabilities=caps,features=sorted(['official-execution','managed-uninstall']+(['native-notices'] if notice_app is not None or os_name=='windows' else [])+(['winget-uninstall-v1'] if os_name=='windows' else [])),inventory=canonical_entries(inventory)))
     require(len(manifest)<=4*1024**2,'bundle-manifest-limit')
     generated['manifest.json']=manifest;indexed={e['path']:e for e in inventory}
     # Preserve incomplete output on any failure for diagnosis; never publish an

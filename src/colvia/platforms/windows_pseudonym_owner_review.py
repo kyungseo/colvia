@@ -5,6 +5,7 @@ from ctypes import wintypes
 from threading import Event, Thread
 from time import monotonic
 
+from ..ui_language import ui_text as _t
 from ..codec import RecordError, require
 
 ERROR = 'scoped-git-pseudonym-owner-review-unproven'
@@ -36,9 +37,10 @@ class OwnerReview:
 
     def open(self, passages):
         require(self._thread is None and 0 < len(passages) <= 12, ERROR)
-        message = ('아래 항목을 가린 뒤 가명 사본을 전달할까요?\n\n'
+        title = _t('Colvia · 가림 확인', 'Colvia · Review masks')
+        message = (_t('아래 항목을 가린 뒤 가명 사본을 전달할까요?\n\n', 'Mask these items and send the pseudonym copy?\n\n')
                    + '\n\n'.join(passages)
-                   + '\n\n확인을 누르면 가린 사본으로 계속합니다.')
+                   + _t('\n\n확인을 누르면 가린 사본으로 계속합니다.', '\n\nChoose OK to continue with the masked copy.'))
         require(len(message.encode('utf-16-le')) // 2 <= 4096 and '\0' not in message, ERROR)
 
         def show():
@@ -48,7 +50,7 @@ class OwnerReview:
                     self._action = 2
                     return
                 # OK/Cancel, question icon, and Cancel as the default.
-                self._action = self._show(None, message, 'Colvia · 가림 확인', 0x121)
+                self._action = self._show(None, message, title, 0x121)
             finally:
                 self._done.set()
 

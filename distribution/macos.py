@@ -175,13 +175,13 @@ def bootstrap(manifest: dict, manifest_sha: str, *, origin: str,
     if fixture_assets is None:
         retrieve = f'''url={shlex.quote(origin)}/$name
  for redirects in 0 1 2 3; do
-  case "$url" in https://github.com/*|https://release-assets.githubusercontent.com/*) ;; *) fail '다운로드 제공처가 다릅니다.' ;; esac
-  code=$(/usr/bin/curl -q --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --max-time 120 --max-filesize "$size" --dump-header "$stage/headers" --output "$target" --write-out '%{{http_code}}' "$url") || fail '다운로드를 완료하지 못했습니다. 준비 자료를 보존했습니다.'
+  case "$url" in https://github.com/*|https://release-assets.githubusercontent.com/*) ;; *) fail '다운로드 제공처가 다릅니다.' 'The download source does not match the approved source.' ;; esac
+  code=$(/usr/bin/curl -q --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --max-time 120 --max-filesize "$size" --dump-header "$stage/headers" --output "$target" --write-out '%{{http_code}}' "$url") || fail '다운로드를 완료하지 못했습니다. 준비 자료를 보존했습니다.' 'The download did not complete. Prepared files were preserved.'
   if [ "$code" = 200 ]; then break; fi
-  case "$code" in 301|302|303|307|308) ;; *) fail '배포 파일을 가져오지 못했습니다.' ;; esac
+  case "$code" in 301|302|303|307|308) ;; *) fail '배포 파일을 가져오지 못했습니다.' 'Could not download the release file.' ;; esac
   url=$(/usr/bin/awk 'tolower($1)=="location:" {{sub(/\\r$/, "", $2); print $2}}' "$stage/headers")
  done
- [ "$code" = 200 ] || fail '다운로드 이동 횟수를 초과했습니다.'
+ [ "$code" = 200 ] || fail '다운로드 이동 횟수를 초과했습니다.' 'Too many download redirects.'
 '''
     else:
         retrieve = f'/bin/cp {shlex.quote(str(fixture_assets))}/"$name" "$target"\n'
@@ -192,36 +192,48 @@ def bootstrap(manifest: dict, manifest_sha: str, *, origin: str,
     body = f'''set -Eeuo pipefail
 store={root}
 bootstrap_path=$1; shift
-fail() {{ printf '%s\\n' "Colvia: $1" >&2; exit 65; }}
-trap 'fail "준비를 완료하지 못했습니다. 현재 자료를 보존하고 오류를 확인해 주세요."' ERR
-case "$store" in /*) ;; *) fail '저장 위치는 절대 경로여야 합니다.' ;; esac
-[ "$(/usr/bin/uname -s)" = Darwin ] && [ "$(/usr/bin/uname -m)" = arm64 ] || fail 'macOS arm64 배포본이 필요합니다.'
+display_language=en
+os_language=$(/usr/bin/defaults export NSGlobalDomain - 2>/dev/null | /usr/bin/plutil -extract AppleLanguages.0 raw -o - - 2>/dev/null) || os_language=
+case "$os_language" in ko|ko-*|ko_*) display_language=ko ;; esac
+choice_file="$store/ui-language.json"
+if [ -f "$choice_file" ] && [ ! -L "$choice_file" ] && [ "$(/usr/bin/stat -f %u "$choice_file")" = "$(/usr/bin/id -u)" ] && [ "$(/usr/bin/stat -f %z "$choice_file")" -le 256 ]; then
+ if /usr/bin/cmp -s "$choice_file" <(printf '%s\\n' '{{' '  "language": "ko",' '  "version": 1' '}}'); then
+  display_language=ko
+ elif /usr/bin/cmp -s "$choice_file" <(printf '%s\\n' '{{' '  "language": "en",' '  "version": 1' '}}'); then
+  display_language=en
+ fi
+fi
+text() {{ if [ "$display_language" = ko ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }}
+fail() {{ printf '%s\\n' "Colvia: $(text "$1" "$2")" >&2; exit 65; }}
+trap 'fail "준비를 완료하지 못했습니다. 현재 자료를 보존하고 오류를 확인해 주세요." "Setup did not finish. Keep the current files and check the error."' ERR
+case "$store" in /*) ;; *) fail '저장 위치는 절대 경로여야 합니다.' 'The storage location must be an absolute path.' ;; esac
+[ "$(/usr/bin/uname -s)" = Darwin ] && [ "$(/usr/bin/uname -m)" = arm64 ] || fail 'macOS arm64 배포본이 필요합니다.' 'Use the release for macOS on Apple silicon.'
 if [ "$#" = 0 ]; then
- printf '%s\\n' 'Colvia와 전용 Python을 준비합니다. 프로젝트 연결은 그 뒤에 별도로 확인합니다.' "저장 위치: $store" '보존: 프로젝트, Work, 승인·복구 기록, shell 설정' '공급: 고정된 CPython 3.14.10 arm64 및 확인한 배포본'
- printf '적용: /bin/sh %q --apply --confirm %s\\n' "$bootstrap_path" {manifest_sha}
+ printf '%s\\n' "$(text 'Colvia와 전용 Python을 준비합니다. 프로젝트 연결은 그 뒤에 별도로 확인합니다.' 'Prepare Colvia and its dedicated Python. Review project connection separately afterward.')" "$(text "저장 위치 $store" "Storage location $store")" "$(text '프로젝트, Work, 승인·복구 기록과 shell 설정은 보존됩니다.' 'Projects, Works, approvals, recovery records and shell settings will be preserved.')" "$(text '고정된 CPython 3.14.10 arm64 및 확인한 배포본을 사용합니다.' 'Uses the pinned CPython 3.14.10 arm64 and verified release files.')"
+ printf '%s /bin/sh %q --apply --confirm %s\\n' "$(text '적용' 'Apply')" "$bootstrap_path" {manifest_sha}
  exit 0
 fi
-[ "$#" = 3 ] && [ "$1" = --apply ] && [ "$2" = --confirm ] && [ "$3" = {manifest_sha} ] || fail '표시된 배포 확인값이 필요합니다.'
+[ "$#" = 3 ] && [ "$1" = --apply ] && [ "$2" = --confirm ] && [ "$3" = {manifest_sha} ] || fail '표시된 배포 확인값이 필요합니다.' 'Use the confirmation value shown for this release.'
 parent=$store
 while [ "$parent" != / ]; do
- [ ! -L "$parent" ] || fail '저장 위치에 링크가 있습니다.'
- if [ -e "$parent" ]; then [ -d "$parent" ] || fail '저장 위치를 확인해 주세요.'; fi
+ [ ! -L "$parent" ] || fail '저장 위치에 링크가 있습니다.' 'The storage path contains a symbolic link.'
+ if [ -e "$parent" ]; then [ -d "$parent" ] || fail '저장 위치를 확인해 주세요.' 'Check the storage location.'; fi
  parent=${{parent%/*}}; [ -n "$parent" ] || parent=/
 done
 umask 077
 /bin/mkdir -p "$store/staging" "$store/checks"
-/bin/mkdir "$store/activation.lock" || fail '다른 설치 또는 중단된 설치의 잠금을 확인해 주세요.'
+/bin/mkdir "$store/activation.lock" || fail '다른 설치 또는 중단된 설치의 잠금을 확인해 주세요.' 'Check the lock for an existing or interrupted installation.'
 trap '/bin/rmdir "$store/activation.lock"' EXIT
 stage=$(/usr/bin/mktemp -d "$store/staging/prepare.XXXXXXXX")
 # Unique stage survives a failure. Never infer success from its presence.
 fetch() {{
  name=$1; expected=$2; size=$3; target="$stage/$name"
  {retrieve}
- [ -f "$target" ] && [ ! -L "$target" ] || fail '일반 배포 파일이 필요합니다.'
- [ "$(/usr/bin/stat -f %l "$target")" = 1 ] || fail '공유된 배포 파일을 거절했습니다.'
- [ "$(/usr/bin/stat -f %z "$target")" = "$size" ] || fail '배포 파일 크기가 다릅니다.'
+ [ -f "$target" ] && [ ! -L "$target" ] || fail '일반 배포 파일이 필요합니다.' 'A regular release file is required.'
+ [ "$(/usr/bin/stat -f %l "$target")" = 1 ] || fail '공유된 배포 파일을 거절했습니다.' 'The release file is hard-linked.'
+ [ "$(/usr/bin/stat -f %z "$target")" = "$size" ] || fail '배포 파일 크기가 다릅니다.' 'The release file size does not match.'
  actual=$(/usr/bin/shasum -a 256 < "$target")
- [ "${{actual%% *}}" = "$expected" ] || fail '배포 파일 해시가 다릅니다.'
+ [ "${{actual%% *}}" = "$expected" ] || fail '배포 파일 해시가 다릅니다.' 'The release file hash does not match.'
 }}
 {chr(10).join(fetches)}
 /bin/mkdir "$stage/runtime"
@@ -232,7 +244,7 @@ fetch() {{
 /usr/bin/find -P "$stage/runtime/python" -type f ! -perm +111 -exec /bin/chmod 400 {{}} +
 /usr/bin/find -P "$stage/runtime/python" -type d -exec /bin/chmod 500 {{}} +
 /bin/chmod 400 "$stage/runtime/objects.txt" "$stage/runtime/files.sha256" "$stage/runtime/verify-tree.sh"
-/bin/bash "$stage/runtime/verify-tree.sh" "$stage/runtime/python" "$stage/runtime/objects.txt" "$stage/runtime/files.sha256" "$store/checks" < /dev/null || fail 'Python 실행 전 검증을 완료하지 못했습니다.'
+/bin/bash "$stage/runtime/verify-tree.sh" "$stage/runtime/python" "$stage/runtime/objects.txt" "$stage/runtime/files.sha256" "$store/checks" < /dev/null || fail 'Python 실행 전 검증을 완료하지 못했습니다.' 'Python could not be verified before launch.'
 export TMPDIR="$store/checks" XDG_CONFIG_HOME="$store/checks/config"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 "$stage/runtime/python/bin/python3.14" -I -B "$stage/colvia-manage" --bootstrap-activate "$stage" < /dev/null
@@ -265,14 +277,17 @@ def build_notice_app(source, output, *, fixture_root, build_version):
     info = {"CFBundleIdentifier":"org.colvia.work.notice"+suffix,"CFBundleName":"Colvia Work",
             "CFBundleDisplayName":"Colvia","CFBundleExecutable":binary.name,"CFBundlePackageType":"APPL",
             "CFBundleVersion":build_version,"CFBundleShortVersionString":"1.0","NSPrincipalClass":"NSApplication",
-            "LSMinimumSystemVersion":"13.0", "CFBundleIconFile":"Colvia"}
+            "LSMinimumSystemVersion":"13.0", "CFBundleIconFile":"Colvia", "LSUIElement":True}
     resources = contents / "Resources"
     resources.mkdir()
     (resources / "Colvia.icns").write_bytes(regular(source / "assets/brand/colvia.icns"))
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     fixture_flag = (["-DCOLVIA_FIXTURE_APP=" + json.dumps(str(fixture_root / "bin/ColviaWork.app"), ensure_ascii=False),
                      "-DCOLVIA_FIXTURE_ID=" + json.dumps(info["CFBundleIdentifier"])] if fixture_root else [])
-    subprocess.run(["/usr/bin/xcrun","clang",*fixture_flag,"-arch","arm64","-mmacosx-version-min=13.0","-fobjc-arc",
+    # Qualified on separate stored test chats through the actual macOS adapters.
+    return_flags = ["-DCOLVIA_NOTICE_RETURN_CODEX_APP_VERIFIED", "-DCOLVIA_NOTICE_RETURN_CLAUDE_DESKTOP_VERIFIED",
+                    "-DCOLVIA_NOTICE_RETURN_CODEX_CLI_VERIFIED", "-DCOLVIA_NOTICE_RETURN_CLAUDE_CLI_VERIFIED"]
+    subprocess.run(["/usr/bin/xcrun","clang",*fixture_flag,*return_flags,"-arch","arm64","-mmacosx-version-min=13.0","-fobjc-arc",
                     "-framework","AppKit","-framework","UserNotifications","-framework","CoreServices",
                     str(source / "distribution/notification/WorkWindow.m"),"-o",str(binary)],check=True)
     subprocess.run(["/usr/bin/codesign","--force","--sign","-",str(app)],check=True)

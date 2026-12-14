@@ -28,6 +28,12 @@ The product integrates local preparation with a reviewed Work so the author can 
 
 See the [user flow](../../manual/en/pseudonym-copy.md), [review session](../../src/colvia/pseudonym_review_session.py), [restoration](../../src/colvia/pseudonym_review_restore.py) and [later review improvements](pseudonym-review-followup.md). Opening a saved restored result from chat is a [separate candidate](README.md#new-source-candidates).
 
+## Korean and English screens
+
+Before release, verify the [display language rules](interface-guidelines.md#display-language) on macOS ARM64 and both Windows architectures. Cover automatic selection, an explicit choice different from the system language, reopening after an update, and returning to automatic. Compare each guide with the controls in the packaged build.
+
+Use a Korean project title and query in English and the same inputs in Korean. Verify the same search result and return position, the same masking choices and the same approval state. For an interrupted Work, check that each language distinguishes an unknown effect on the original from a confirmed unchanged file and explains whether a review exists. Include placeholders, cancellation, recovery and long button labels. Record which checks exercised a renderer and which exercised an installed window.
+
 ## Knowledge, updates and recovery
 
 [Local knowledge search](FEAT-20261207-001-local-knowledge-portal.md) connects source passages to decisions and reviewed Work. A browser lookup needs no model call. Asking an agent to open the portal or analyze evidence can consume tokens. A grant to share excerpts is separate from selecting local sources.

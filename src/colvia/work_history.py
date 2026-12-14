@@ -47,7 +47,7 @@ class PageReader:
     def selection(self, root, key, work):
         heads = link(root, 'heads')
         current = map_get(heads, key, self.load)
-        note = None if key.startswith(PREFIX) else map_get(heads, 'progress:' + work, self.load)
+        note = map_get(heads, ('handoff:' if key.startswith(PREFIX) else 'progress:') + work, self.load)
         return current, note
 
 
@@ -137,6 +137,14 @@ def _head_event(reader, work, current, previous):
 
 
 def _note_event(reader, work, head, prior_head, note, prior_note):
+    if head.kind.startswith('scoped-git.'):
+        from .planning import validate_handoff
+        require(note.kind=='planning.handoff','progress-work-mismatch')
+        saved,plan=validate_handoff(note,reader.load)
+        require(saved.payload['work']==work and head==prior_head==link(saved,'active')
+                and link(saved,'previous')==prior_note,'progress-work-mismatch')
+        return dict(kind='progress',source=note.sha256,head=head.sha256,plan=plan.sha256,
+                    text='work handoff '+work)
     saved = reader.object(note, 'work.progress')
     active = progress.validate_content(note, reader.load)
     require(saved.payload['work'] == work and link(saved, 'previous') == prior_note

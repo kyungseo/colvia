@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 from .adapters.git import Git, inspect_executable
+from .ui_language import ui_text
 from .codec import RecordError, canonical_bytes, decode_canonical, require
 from .git_source import GIT_PROVIDERS, observe_git_source
 from .managed_entry import configured_git, read_git_registration
@@ -126,13 +127,13 @@ def registration_readiness(home, git, *, code=None, connection_plan=None):
     """Explain existing identity and replacement without launching a changed executable."""
     if git is not None:
         return dict(state='ready', continuity='exact-executable', version=git.version,
-                    message=git.version + ' 등록 확인됨')
+                    message=git.version + ui_text(' 등록 확인됨', ' registration verified'))
     if connection_plan is not None and connection_plan.get('registration') is not None:
         return dict(state='registration-required', continuity='first-registration',
-                    message='이 연결 계획을 승인하면 선택한 Git을 함께 등록합니다.')
+                    message=ui_text('이 연결 계획을 승인하면 선택한 Git을 함께 등록합니다.', 'Approving this connection plan also registers the selected Git.'))
     if code is None or code in ('git-prerequisite-required', 'qualified-git-required'):
         return dict(state='registration-required', continuity='first-registration',
-                    message='Git 등록이 필요합니다. 일반 폴더 연결은 그대로 진행할 수 있습니다.',
+                    message=ui_text('Git 등록이 필요합니다. 일반 폴더 연결은 그대로 진행할 수 있습니다.', 'Git registration is required. You can still connect this as a regular folder.'),
                     next_command='manage git-register-preview ABSOLUTE_GIT_PATH')
     try:
         _, previous = read_git_registration(home)
@@ -140,7 +141,7 @@ def registration_readiness(home, git, *, code=None, connection_plan=None):
         previous = None
     result = dict(state='replacement-required' if previous else 'verification-required',
                   continuity='source-unverified', code=code,
-                  message='Git 실행 파일의 동일성을 확인할 수 없습니다. 설치를 확인하고 기존 교체 등록 절차를 사용하세요.',
+                  message=ui_text('Git 실행 파일의 동일성을 확인할 수 없습니다. 설치를 확인하고 기존 교체 등록 절차를 사용하세요.', 'Colvia could not verify the Git executable’s identity. Check the installation, then use the existing replacement registration process.'),
                   next_command='manage git-register-preview ABSOLUTE_GIT_PATH')
     if previous is not None:
         result['previous'] = previous

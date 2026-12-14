@@ -9,6 +9,26 @@ from .scoped_git_records import PREFIX
 from .work import work_key
 
 
+def _windows_git_preview_reason(workspace, code):
+    if code != 'git-observation-unavailable':
+        return code
+    try:
+        status = workspace.git._run(workspace.root,
+            ('status','--porcelain=v2','--branch','--untracked-files=no','--no-ahead-behind','-z'),
+            limit=65536)
+    except (RecordError, OSError):
+        return code
+    header = status.stdout.split(b'\x00', 2)
+    if len(header) < 2:
+        return code
+    oid, branch = header[:2]
+    prefix = b'# branch.head '
+    if (oid == b'# branch.oid (initial)' and branch.startswith(prefix)
+            and branch[len(prefix):] not in (b'', b'(unknown)', b'(detached)')):
+        return 'scoped-git-first-commit-required'
+    return code
+
+
 def preview_work_start(entry, authority, store, workspace, args):
     require(entry is not None and store.readonly and authority is not None,
             'scoped-git-start-preview-unavailable')
@@ -27,6 +47,7 @@ def preview_work_start(entry, authority, store, workspace, args):
     qualifiable_codex = None
     request_copy = bool(getattr(args,'pseudonym',False))
     pseudonym = request_copy or bool(getattr(args,'pseudonym_grant',None))
+    key = None
     try:
         key = profile_key(args.agent_kind)
         if key[0] == 'windows':
@@ -74,7 +95,11 @@ def preview_work_start(entry, authority, store, workspace, args):
     except (RecordError,OSError) as error:
         code = (error.code if isinstance(error,RecordError) else
                 'access-denied' if isinstance(error,PermissionError) else 'workspace-access-unavailable')
+        if key is not None and key[0] == 'windows' and workspace.git is not None:
+            code = _windows_git_preview_reason(workspace, code)
         reason = readiness_reason(code)
+        if code in ('scoped-git-first-commit-required','git-observation-unavailable'):
+            return dict(result,state='protected-unavailable',reason=reason)
         if code == 'scoped-git-pseudonym-owner-selection-required' and getattr(args, 'pseudonym', False):
             from .presentation import failure
 

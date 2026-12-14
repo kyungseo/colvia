@@ -33,7 +33,8 @@ def start_after_owner_review(service, operation, work, *, resume=nullcontext,
                 require(sha256(preview.encode('utf-8')).hexdigest() == grant['preview_sha256'],ERROR)
                 approved=(driver.review_positions,preview)
             elif current_review is not None and confirm is None:
-                approved=current_review(driver,target=grant['target'],encoded_positions=positions)
+                approved=current_review(driver,target=grant['target'],encoded_positions=positions,
+                                        agent=plan.payload.get('admission',{}).get('agent'))
             else:
                 callback = confirm_masks if confirm is None else confirm
                 approved=callback(driver)
@@ -42,7 +43,7 @@ def start_after_owner_review(service, operation, work, *, resume=nullcontext,
         # This checkpoint belongs to the owner operation, before any protected
         # process or start reservation. The launch installs its normal guard.
         driver = PptxDriver(source,mapping,lambda: None,source_type=grant.get('source_type','.pptx'),
-                            owner_confirm=apply_review,
+                            owner_confirm=apply_review,csv_headings=grant.get('csv_headings',False),
                             manual_review=current_review is not None or grant.get('manual_review',False))
         if driver.prepare() is None:
             return _status('closed')

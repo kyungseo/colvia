@@ -10,15 +10,16 @@ from contextlib import ExitStack,nullcontext
 from .codec import canonical_bytes,decode_canonical,ObjectRef,require
 from .backup import ImportedSnapshot,ExportBudget,supported_requirements
 from .backup_service import export_backup
-from .graph import AuditBudget
+from .graph import BACKUP_GRAPH as GRAPH
 from .records import application_registry
 from .maps import map_get
 from .effects import PENDING
 from .storage.authority import Authority
 from .storage.sqlite import _token
+from .storage.sqlite_path import require_macos_sqlite_path
+from .ui_language import ui_text
 
-LIMIT=64*1024**3
-GRAPH=AuditBudget(2_000_000,8_000_000,LIMIT)
+LIMIT=GRAPH.total_bytes
 
 class RestoreManager:
     def __init__(self,home,*,lease=None):self.home=home;self.lease=lease
@@ -28,12 +29,14 @@ class RestoreManager:
         require(archive.is_absolute(),'restore-archive-required')
         for path in (archive,*archive.parents):require(not path.is_symlink(),'restore-archive-symlink')
         with home.files.exclusion(home.root/'management.lock'),self._runtime():
-            area=home.root/'operations'/operation;home.files.create_directory(area)
+            area=home.root/'operations'/operation;incoming=area/'import.sqlite3'
+            require_macos_sqlite_path(incoming,code='audit-path-too-long')
+            home.files.create_directory(area)
             home.files.create(area/'restore-intent.json',canonical_bytes(dict(version=1,operation=operation)))
             registry=application_registry();caps=supported_requirements(registry)
             with ExitStack() as cleanup:
                 with home.files.read_stream(archive,LIMIT) as stream:
-                    snapshot=ImportedSnapshot(area/'import.sqlite3',stream,budget=ExportBudget(2_000_000,LIMIT),graph_budget=GRAPH,
+                    snapshot=ImportedSnapshot(incoming,stream,budget=ExportBudget(GRAPH.objects,LIMIT),graph_budget=GRAPH,
                         registry=registry,capabilities=caps,writable_capabilities=caps)
                     cleanup.callback(snapshot.close)
                 # The file adapter checks identity again on stream exit.
@@ -53,7 +56,8 @@ class RestoreManager:
                     runtime=home.slots.selection()[1])
                 home.files.create(area/'restore.json',canonical_bytes(plan))
                 return dict(state='prepared',operation=operation,project=project,receipt=hashlib.sha256(canonical_bytes(plan)).hexdigest(),
-                    question='현재 기록을 별도 보존하고 이 내보내기 기록으로 복원할까요? 복원 뒤 프로젝트 연결을 다시 확인합니다.')
+                    question=ui_text('현재 기록을 별도 보존하고 이 내보내기 기록으로 복원할까요? 복원 뒤 프로젝트 연결을 다시 확인합니다.',
+                                     'Restore this export and keep a separate copy of the current records? Verify the project connection after restoring.'))
     def _read(self,operation):
         _token(operation);plan=decode_canonical(self.home.files.read(self.home.root/'operations'/operation/'restore.json',4*1024*1024))
         require(plan['version']==1 and plan['operation']==operation,'restore-operation-mismatch')
@@ -83,6 +87,23 @@ class RestoreManager:
                 home.files.create(area/'restore-completed.json',canonical_bytes(dict(version=1,pointer=authority.pointer_value(),root=plan['target_root'])))
                 return dict(state='restored-needs-rebind',project=plan['project'],records_preserved=True,workspace_files_changed=False)
             finally:source.close()
+    def _finish_resume(self, operation, plan, authority):
+        status = self.inspect(operation)
+        require(status['state'] in ('restored-needs-rebind','restored-and-rebound'),'restore-recovery-not-pending')
+        # After reconnection the live root can advance. Check the committed
+        # switch instead of treating the current root as the imported root.
+        switch = authority._plan(operation+'-switch')
+        require(switch['kind']=='instance-restore' and switch['new']==authority.pointer_value() and
+                switch['old']==plan['old_pointer'] and switch['old_root']==plan['old_root'] and
+                switch['new_root']==plan['target_root'], 'restore-operation-mismatch')
+        done = self.home.root/'operations'/operation/'restore-completed.json'
+        proof = canonical_bytes(dict(version=1,pointer=authority.pointer_value(),root=plan['target_root']))
+        if self.home.files.exists(done):
+            require(self.home.files.read(done) == proof,'restore-operation-mismatch')
+        else:
+            self.home.files.create(done,proof)
+        return status
+
     def resume(self,*,operation,receipt):
         home=self.home;plan,expected=self._read(operation);require(receipt==expected,'restore-review-changed')
         with home.files.exclusion(home.root/'management.lock'),self._runtime():
@@ -90,16 +111,14 @@ class RestoreManager:
             authority=home.authority(plan['project'])
             pending=authority.root/'pending.json'
             if not authority.files.exists(pending):
-                status=self.inspect(operation)
-                require(status['state'] in ('restored-needs-rebind','restored-and-rebound'),'restore-recovery-not-pending')
-                return status
+                return self._finish_resume(operation, plan, authority)
             require(decode_canonical(authority.files.read(pending))==dict(version=1,operation=operation+'-switch'),'restore-operation-mismatch')
             def effects(root):
                 source=authority.store(readonly=True)
                 try:require(map_get(root.heads,PENDING,source.load) is None,'manager-project-effect-pending')
                 finally:source.close()
             authority.recover(operation+'-switch',complete=True,validate_effects=effects,validate_target=lambda store:self._target(plan,store))
-            return self.inspect(operation)
+            return self._finish_resume(operation, plan, authority)
 
     def inspect(self,operation):
         plan,_=self._read(operation);authority=self.home.authority(plan['project']);pointer=authority.pointer_value()

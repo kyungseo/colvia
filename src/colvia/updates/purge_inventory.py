@@ -3,16 +3,16 @@
 No account-wide recursive deletion. Unknown files and unclaimed directories block
 the transition before the account is retired.
 """
-from contextlib import closing
+from contextlib import ExitStack, closing
 import hashlib
 import os
 import re
 import stat
 import sqlite3
 from pathlib import Path
-from ..codec import decode_canonical, require
+from ..codec import ObjectRef, RecordError, canonical_bytes, decode_canonical, require
 from ..connect_plan import LIMIT as CONNECT_PLAN_LIMIT, check_saved_plan, saved_plan_directory
-from ..maps import scan_map
+from ..maps import map_get, scan_map
 from ..platforms.owned_install_files import _info, present
 from ..records import application_registry, link
 from ..tree import logical_path
@@ -73,6 +73,273 @@ def fingerprint(files, path, expected=None):
     return dict(node, sha256=digest)
 
 
+def _verify_recorded_backup(files, destination, backup, windows_audit, *, previous=None):
+    from ..backup import ExportBudget, ExportReader
+
+    stamp = fingerprint(files, windows_audit) if windows_audit is not None else None
+    with ExitStack() as stack:
+        rows = None
+        try:
+            if windows_audit is not None:
+                db = stack.enter_context(closing(sqlite3.connect(
+                    windows_audit.as_uri()+'?mode=ro&immutable=1', uri=True)))
+                db.execute('PRAGMA trusted_schema=OFF')
+                schema = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+                require(schema in ({'nodes','edges','ready'}, {'nodes','edges','ready','map_checks'}),
+                        'purge-backup-audit-changed')
+                rows = db.execute('SELECT digest, kind, version, size FROM nodes ORDER BY kind, version, digest')
+            if backup is None:
+                from ..graph import BACKUP_GRAPH
+                budget = ExportBudget(BACKUP_GRAPH.objects, BACKUP_GRAPH.total_bytes)
+            else:
+                budget = ExportBudget(backup['manifest']['objects'], backup['bytes'])
+            stream = stack.enter_context(files.read_stream(destination, budget.total_bytes))
+            reader = ExportReader(stream, budget)
+            if backup is None:
+                require(previous == (reader.header['project'], reader.root.as_dict()), 'purge-restore-unverified')
+            for ref, _ in reader.objects():
+                if rows is not None:
+                    require(rows.fetchone() == (ref.sha256, ref.kind, ref.version, ref.byte_length),
+                            'purge-backup-audit-changed')
+            require(backup is None or reader.manifest == backup['manifest'], 'purge-backup-changed')
+            if rows is not None:
+                require(rows.fetchone() is None, 'purge-backup-audit-changed')
+        except sqlite3.Error as error:
+            raise RecordError('purge-backup-audit-changed') from error
+    return stamp
+
+
+def _private_project_data(home, authority, project, claim):
+    """Only claim managed names with product-shaped records. Never follow a source locator."""
+    from ..knowledge import PROFILE_LIMIT, fields, profile_path, validate
+    files = home.files
+    error = 'purge-unclaimed-account-item'
+
+    def checked(path, limit):
+        raw = files.read(path, limit)
+        claim(path, hashlib.sha256(raw).hexdigest())
+        return raw
+
+    def regular(path, expected):
+        require(claim(path, expected)['kind'] == 'file', error)
+
+    profile = profile_path(home.root, project)
+    if present(profile):
+        data = decode_canonical(checked(profile, PROFILE_LIMIT))
+        fields(data, ('project','instance','catalog','pins'), ('notices','folders','agent_docs','agent_work','scope'))
+        require(data['project'] == project and type(data['instance']) is str and type(data['pins']) is dict
+                and type(data.get('agent_work', False)) is bool and type(data.get('scope', {})) is dict
+                and all(type(data.get(k, [])) is list for k in ('notices','folders','agent_docs')), error)
+        validate(data['catalog'])
+
+    owner = authority.root / 'pseudonym-work'
+    if not present(owner):
+        return
+    require(claim(owner)['kind'] == 'directory', error)
+    from ..platforms.windows_pseudonym_work import _MILESTONES, validate_grant_record
+    from ..pseudonym_intake import NAMES_LIMIT, REVIEW_POSITIONS, _REVIEW_LIMIT, _mapping
+    from ..scoped_git_records import digest, pseudonym_target
+    from ..storage.sqlite import _token
+
+    empty = hashlib.sha256(b'').hexdigest()
+    indexes = {}
+    grants = {}
+    for item in owner.iterdir():
+        if re.fullmatch(r'i-[0-9a-f]{32}\.lock', item.name):
+            regular(item, empty)
+        elif re.fullmatch(r'i-[0-9a-f]{32}\.draft', item.name):
+            raw = checked(item, 68 + NAMES_LIMIT + _REVIEW_LIMIT)
+            n = int.from_bytes(raw[64:68], 'big')
+            require(re.fullmatch(rb'[0-9a-f]{64}', raw[:64]) and 0 < n <= NAMES_LIMIT
+                    and 32 <= len(raw)-68-n <= _REVIEW_LIMIT and (len(raw)-68-n-32)%8 == 0, error)
+            names = raw[68:68+n]
+            require(_mapping(decode_canonical(names)) == names, error)
+        elif re.fullmatch(r'i-[0-9a-f]{32}\.json', item.name):
+            index = decode_canonical(checked(item, 1024))
+            require(type(index) is dict and set(index) == {'key','grant'}, error)
+            digest(index['key'])
+            digest(index['grant'])
+            require(item.stem == 'i-' + index['key'][:32], error)
+            indexes[index['key']] = index['grant']
+        elif re.fullmatch('[0-9a-f]{64}', item.name):
+            require(claim(item)['kind'] == 'directory', error)
+            raw = checked(item/'grant.json', 16384)
+            require(hashlib.sha256(raw).hexdigest() == item.name, error)
+            grant = validate_grant_record(raw)
+            _token(grant['work'])
+            pseudonym_target([grant['target']])
+            key = hashlib.sha256(canonical_bytes([grant['registration_sha256'],grant['work'],grant['target']])).hexdigest()
+            require(key not in grants, error)
+            grants[key] = item.name
+            regular(item/'source.pptx', grant['source_sha256'])
+            regular(item/'names.json', grant['names_sha256'])
+            if 'source_locator_sha256' in grant:
+                regular(item/'source-locator.json', grant['source_locator_sha256'])
+            if present(item/REVIEW_POSITIONS):
+                positions = checked(item/REVIEW_POSITIONS, _REVIEW_LIMIT)
+                require(len(positions) >= 32 and (len(positions)-32)%8 == 0, error)
+            for event in _MILESTONES:
+                path = item/('state-'+event+'.json')
+                if present(path):
+                    require(checked(path, 512) == canonical_bytes({'grant':item.name,'event':event}), error)
+            if present(item/'restored.md') and present(item/'state-restored.json'):
+                require(claim(item/'restored.md')['kind'] == 'file', error)
+            for path in item.iterdir():
+                if re.fullmatch(r'v4-[0-9a-f]{32}\.lock', path.name):
+                    regular(path, empty)
+                elif re.fullmatch(r'v4-[0-9a-f]{32}\.sha', path.name):
+                    proof = checked(path, 64)
+                    require(re.fullmatch(rb'[0-9a-f]{64}', proof), error)
+                    body = path.with_suffix('.md')
+                    if present(body):
+                        regular(body, proof.decode('ascii'))
+    # Missing evidence, incomplete intake, unverified legacy bodies and all
+    # other unexpected entries must remain intact. check_tree rejects extras.
+    require(indexes == grants, error)
+
+
+def _verified_bindings(store, pending):
+    if not pending:
+        return
+    registry = application_registry()
+    for op, info in pending:
+        ref = store.head('connect:' + op)
+        require(ref is not None, 'purge-restore-unverified')
+        state = registry.inspect(ref, store.load(ref), required=True)
+        require(ref.kind == 'lifecycle.connect-state' and state.payload['phase'] == 'completed'
+                and state.payload['operation'] == op, 'purge-restore-unverified')
+        plan_ref = link(state, 'plan')
+        plan = registry.inspect(plan_ref, store.load(plan_ref), required=True)
+        binding_ref = link(plan, 'binding')
+        binding = registry.inspect(binding_ref, store.load(binding_ref), required=True)
+        saved = info['plan']
+        require(plan_ref.kind == 'lifecycle.connect-plan' and plan.payload['operation'] == op and
+                plan.payload['statement'] == info['statement'] and binding_ref.kind == 'project.binding' and
+                binding.payload['locator'] == saved['locator'] and
+                [(item['role'],item['root'],item['path']) for item in plan.payload['manifest']['steps']] ==
+                [(item['role'],item['root'],item['path']) for item in saved['changes']], 'purge-restore-unverified')
+
+
+def _restore_history(home, authority, pointer, claim, record, bindings, moves):
+    """Walk authenticated generation transitions backwards. Never consume a pending restore."""
+    from ..backup_service import backup_audit_paths
+    from ..storage.sqlite import _token
+
+    files = home.files
+    error = 'purge-restore-unverified'
+    instances = {}
+    historical = []
+    while pointer['generation'].startswith('restore-'):
+        op = pointer['generation'][len('restore-'):]
+        _token(op)
+        area = home.root/'operations'/op
+        if not present(area/'restore-intent.json'):
+            break
+        require(pointer['instance'] not in instances, error)
+        require(record(area/'restore-intent.json') == dict(version=1,operation=op), error)
+        plan = record(area/'restore.json')
+        transition = authority._plan(op+'-switch')
+        require(transition['kind'] == 'instance-restore' and transition['new'] == pointer and
+                plan['operation'] == op and plan['project'] == authority.project and plan['version'] == 1 and
+                plan['generation'] == pointer['generation'] and plan['instance'] == pointer['instance'] and
+                plan['old_pointer'] == transition['old'] and plan['old_root'] == transition['old_root'] and
+                plan['target_root'] == transition['new_root'], error)
+        instances[pointer['instance']] = ObjectRef.parse(plan['target_root'])
+        switch = authority.root/'lifecycle'/(op+'-switch.json')
+        claim(switch, hashlib.sha256(canonical_bytes(transition)).hexdigest())
+        done = area/'restore-completed.json'
+        require(present(done) and record(done) == dict(version=1,pointer=pointer,root=plan['target_root']), error)
+        old = transition['old']
+        source = authority.root/'stores'/old['generation']/'state.sqlite3'
+        historical.append((op, old, source, fingerprint(files, source)))
+
+        # Both indexes are private, pinned files. Only read their known tables.
+        incoming = area/'import.sqlite3'
+        stamp = fingerprint(files, incoming)
+        try:
+            with closing(sqlite3.connect(incoming.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                db.execute('PRAGMA trusted_schema=OFF')
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+                require(tables - {'map_checks'} == {'nodes','edges','ready','incoming'} and
+                        db.execute('SELECT count(*) FROM incoming').fetchone()[0] == plan['export_manifest']['objects']
+                        and db.execute("SELECT 1 FROM incoming WHERE digest=? AND kind='state.root'",
+                                       (plan['target_root']['sha256'],)).fetchone(), error)
+        except sqlite3.Error as exc:
+            raise RecordError(error) from exc
+        require(claim(incoming) == stamp, error)
+        backup = home.root/'backups'/(op+'.colvia-export')
+        scratch = area/'backup-scratch'
+        claim(scratch)
+        if hasattr(files, 'api'):
+            audits = [p for p in scratch.iterdir() if re.fullmatch(r'a-[a-f0-9]{16}\.db', p.name)]
+        else:
+            audits = [p for p in backup_audit_paths(scratch, op+'-before') if present(p)]
+        require(len(audits) == 1, error)
+        audit, = audits
+        original = fingerprint(files, backup)
+        proof = _verify_recorded_backup(files, backup, None, audit,
+                                        previous=(authority.project, transition['old_root']))
+        require(claim(backup) == original and claim(audit) == proof, error)
+        pointer = old
+    for op, old, source, before in historical:
+        with closing(authority.historical_store(op+'-switch')) as retired:
+            _verified_bindings(retired, bindings.pop((authority.project,old['instance']), ()))
+            _verified_effects(files, authority.root, retired, instances.get(old['instance']), claim)
+            _verified_moves(home, retired, old, moves)
+        require(claim(source) == before, error)
+    return instances
+
+
+def _effect_identity(files, directory):
+    if hasattr(files, 'api'):
+        return files.directory_identity(directory)
+    from ..platforms.darwin_effects import identity
+    return identity(directory.lstat())
+
+
+def _verified_effects(files, base, store, imported, claim):
+    registry = application_registry()
+    imported_heads = None
+    local_owner = _effect_identity(files, base)
+    for key, ref in scan_map(store.root().heads, store.load):
+        if not key.startswith(('connect:', 'detach:')):
+            continue
+        state = registry.inspect(ref, store.load(ref), required=True)
+        plan_ref = link(state, 'plan')
+        plan = registry.inspect(plan_ref, store.load(plan_ref), required=True)
+        for step in plan.payload['manifest']['steps']:
+            native = step['native']
+            stage = base / 'effects' / native['application']
+            if native['authority'] != local_owner:
+                # A restored ledger can refer to the previous device.
+                # Its absent directory is not a local deletion target.
+                require(imported is not None and not present(stage), 'purge-managed-effect-changed')
+                if imported_heads is None:
+                    origin = registry.inspect(imported, store.load(imported), required=True)
+                    imported_heads = link(origin, 'heads')
+                require(map_get(imported_heads, key, store.load) == ref, 'purge-managed-effect-missing')
+                continue
+            require(present(stage) and _effect_identity(files, stage) == native['stage'],
+                    'purge-managed-effect-missing')
+            claim(stage)
+            for item in native['items']:
+                for name, content in (('evacuated_name','pre'), ('post_name','post')):
+                    path = stage / item[name]
+                    if present(path):
+                        require(item[content] is not None, 'purge-unclaimed-effect')
+                        claim(path, item[content]['sha256'])
+
+def _verified_moves(home, store, pointer, moves):
+    from ..move_setup import MoveSetup
+
+    pending = moves.pop((store.project, store.instance), ())
+    mover = MoveSetup(home)
+    for value in pending:
+        require(value['plan']['authority'] == pointer
+                and mover._status(store, value)['state'] in ('moved','subsequently-changed'),
+                'purge-move-unverified')
+
+
 def inventory(home):
     files, root = home.files, home.root
     allowed = {}
@@ -98,21 +365,24 @@ def inventory(home):
         return node
 
     def record(path):
-        value = decode_canonical(files.read(path, LIMIT))
+        raw = files.read(path, LIMIT)
+        value = decode_canonical(raw)
         require(isinstance(value, dict), 'purge-invalid-account-record')
-        claim(path)
+        claim(path, hashlib.sha256(raw).hexdigest())
         return value
 
     def known_regular(path, content):
         claim(path, hashlib.sha256(content).hexdigest())
 
+    from .windows_package import cache_inventory
+    cache_inventory(home, claim)
     for name in ('authorities', 'operations', 'backups', 'runtime/slots'):
         claim(root / name)
     for name in ('home.json','updates.json','trust/state.json','runtime/runtime.json'):
         record(root / name)
     for name in ('management.lock', 'runtime/runtime.lock'):
         known_regular(root / name, b'')
-    for name in ('tools.json', 'notice-registration.json'):
+    for name in ('tools.json', 'notice-registration.json', 'ui-language.json'):
         if present(root / name):
             record(root / name)
     if present(root/'git-source.json'):
@@ -124,10 +394,16 @@ def inventory(home):
         initial = record(root/'initial-install.json')
         require(initial['final_root'] == str(root) and
                 initial['identity'] == files.directory_identity(root), 'purge-initial-home-changed')
+    from ..auto_notice import MODE_FILE, preference
+    if present(root / MODE_FILE):
+        preference(home)
+        claim(root / MODE_FILE)
     if present(root/'notice-choice.json'):
         from ..platforms.darwin_notices import DarwinNotices
         DarwinNotices(home).choice()
         claim(root/'notice-choice.json')
+    from ..notice_origin import inventory_origins
+    inventory_origins(home, claim)
     if present(root/'notice-events'):
         from ..notice_routes import NoticeRoutes
         routes = NoticeRoutes(home)
@@ -136,6 +412,14 @@ def inventory(home):
             require(path.suffix == '.json', 'purge-notice-route-changed')
             routes.read(path.stem)
             claim(path)
+    from ..notice_dispatch import DIRECTORY as dispatch_directory, read as read_dispatch
+
+    if present(root / dispatch_directory):
+        directory = root / dispatch_directory
+        claim(directory)
+        for path in directory.iterdir():
+            raw, _ = read_dispatch(home, path)
+            claim(path, hashlib.sha256(raw).hexdigest())
     metadata = root/'trust/metadata'
     if present(metadata):
         from .trust import Trust
@@ -166,42 +450,88 @@ def inventory(home):
     selection = home.slots.selection()[1]
     pointers = {p['slot']:p for p in (selection['selected'], selection['recovery']) if p}
     projects = home.projects()
+    restored = {}
+    bindings = {}
+    moves = {}
+    from ..move_setup import MoveSetup
+
+    mover = MoveSetup(home)
+    for area in (root/'operations').iterdir():
+        files.private_directory(area)
+        if present(area/'rebind.json'):
+            info = record(area/'rebind.json')
+            plan = info.get('plan')
+            require(info.get('operation') == area.name and info.get('version') == 1 and type(plan) is dict and
+                    type(plan.get('instance')) is str and type(plan.get('project')) is str and
+                    info.get('receipt') == hashlib.sha256(canonical_bytes(plan)).hexdigest(), 'purge-restore-unverified')
+            bindings.setdefault((plan['project'],plan['instance']), []).append((area.name,info))
+        if present(area/'move.json'):
+            info = mover._journal(area.name)
+            require(record(area/'move.json') == info, 'purge-move-unverified')
+            plan = info['plan']
+            require(type(plan) is dict, 'purge-move-unverified')
+            owner = plan.get('authority')
+            require(type(owner) is dict and type(owner.get('project')) is str
+                    and type(owner.get('instance')) is str, 'purge-move-unverified')
+            moves.setdefault((owner['project'],owner['instance']), []).append(info)
     for project in projects:
         authority = home.authority(project)
         base = authority.root
         pointer = authority.pointer_value()
         record(base / 'active.json')
+        _private_project_data(home, authority, project, claim)
         claim(base / 'stores' / pointer['generation'] / 'state.sqlite3')
         for name in ('lifecycle.lock','effect.lock','detach.lock'):
             if present(base / name):
                 known_regular(base / name, b'')
         claim(base / 'lifecycle')
+        restored[project] = _restore_history(home, authority, pointer, claim, record, bindings, moves)
         if present(base / 'last-export.json'):
             record(base / 'last-export.json')
         with closing(authority.store(readonly=True)) as store:
-            registry = application_registry()
-            for key, ref in scan_map(store.root().heads, store.load):
-                if not key.startswith(('connect:', 'detach:')):
-                    continue
-                state = registry.inspect(ref, store.load(ref), required=True)
-                plan_ref = link(state, 'plan')
-                plan = registry.inspect(plan_ref, store.load(plan_ref), required=True)
-                for step in plan.payload['manifest']['steps']:
-                    native = step['native']
-                    stage = base / 'effects' / native['application']
-                    claim(stage)
-                    for item in native['items']:
-                        for name, content in (('evacuated_name','pre'), ('post_name','post')):
-                            path = stage / item[name]
-                            if present(path):
-                                require(item[content] is not None, 'purge-unclaimed-effect')
-                                claim(path, item[content]['sha256'])
+            imported = restored[project].get(store.instance)
+            if imported is not None:
+                _verified_bindings(store, bindings.pop((project,store.instance), ()))
+            _verified_effects(files, base, store, imported, claim)
+            _verified_moves(home, store, pointer, moves)
+    require(not bindings, 'purge-restore-unverified')
+    require(not moves, 'purge-move-unverified')
     from .release_cleanup import retirement_evidence
 
     retired_archives, retired_slots, receiver_hashes, retirement_records = retirement_evidence(home)
     for path in retirement_records:
         record(path)
     retirement_areas = {path.parent for path in retirement_records}
+    from .removal_history import closed_removals
+    from .slots import verify_payload
+    parked = set()
+    for history in closed_removals(home, (root/'operations').iterdir()):
+        area = root/'operations'/history.operation
+        for path in history.records:
+            record(path)
+        claim(area/'retired')
+        if history.reinstall is None:
+            continue
+        for index, item in enumerate(history.plan['nodes']):
+            path = area/'retired'/str(index)
+            pointer = item.get('slot')
+            if pointer is not None:
+                parked.add(pointer['slot'])
+                if pointer['slot'] in retired_slots:
+                    require(not present(path), 'purge-retired-slot-changed')
+                    continue
+            snapshot = dict(item['snapshot'])
+            snapshot.pop('size', None)
+            require(claim(path, snapshot.get('sha256')) == snapshot, 'purge-retired-file-changed')
+            if pointer is not None:
+                verify_payload(path, pointer['slot'], pointer['manifest_sha256'], files=files,
+                               os_name=home.os_name, architecture=home.architecture)
+                manifest = record(path/'manifest.json')
+                for member in manifest['inventory']:
+                    if member['path'] in ('native/colvia-notice.exe', 'native/colvia.exe'):
+                        receiver_hashes.add(member['sha256'])
+                    claim(path/member['path'], member['sha256'])
+    completed_repairs = set()
     for area in sorted((root / 'operations').iterdir()):
         if area in retirement_areas:
             continue
@@ -212,13 +542,18 @@ def inventory(home):
             check_saved_plan(area.name, raw)
             claim(path, hashlib.sha256(raw).hexdigest())
             continue
+        from .staging import StagingAttempt
+
         first = area / 'prepared.json'
         release = area / 'release.json'
-        if present(release) or present(first):
+        if not present(release) and not present(first):
+            StagingAttempt(home, area).claim_empty_update_intent(claim)
+        else:
             rec = record(release if present(release) else first)
             if 'download' in rec:
+                StagingAttempt(home, area).claim_prepared_markers(claim)
                 pointer = rec['target']
-                if pointer['slot'] not in retired_slots:
+                if pointer['slot'] not in retired_slots and pointer['slot'] not in parked:
                     pointers[pointer['slot']] = pointer
                 if rec['download'].get('staged') is not None and area.name not in retired_archives:
                     claim(area / 'release.zip', rec['download']['sha256'])
@@ -247,25 +582,41 @@ def inventory(home):
                     require(destination.parent == root/'backups'/area.name and
                             destination.name in {p+'.colvia-export' for p in projects},
                             'purge-backup-path-changed')
-                    with files.read_stream(destination, backup['bytes']) as stream:
-                        from ..backup import ExportBudget, ExportReader
-                        reader = ExportReader(stream, ExportBudget(backup['manifest']['objects'], backup['bytes']))
-                        for _ in reader.objects():
-                            pass
-                        require(reader.manifest == backup['manifest'], 'purge-backup-changed')
-                    claim(destination)
                     project = destination.stem
-                    audit = area/project/(area.name+'-'+project+'-audit.sqlite3')
-                    if present(audit):
+                    scratch = area/project
+                    from .backup_retention import claim_retirement
+                    if claim_retirement(files, area, project, prepared, backup, destination, claim):
+                        continue
+                    windows_audit = None
+                    if home.os_name == 'windows' and present(scratch):
+                        files.private_directory(scratch)
+                        matches = [node for node in scratch.iterdir() if re.fullmatch(r'a-[a-f0-9]{16}\.db', node.name)]
+                        require(len(matches) <= 1, 'purge-backup-audit-changed')
+                        if matches:
+                            windows_audit = matches[0]
+                    stamp = _verify_recorded_backup(files, destination, backup, windows_audit)
+                    claim(destination)
+                    if stamp is not None:
+                        claim(windows_audit, stamp['sha256'])
+                    from ..backup_service import backup_audit_paths
+                    compact, legacy = backup_audit_paths(scratch, area.name+'-'+project)
+                    paths = (compact, legacy) if home.os_name == 'macos' else (legacy,)
+                    audits = [path for path in paths if present(path)]
+                    require(len(audits) <= 1, 'purge-backup-audit-changed')
+                    if audits:
+                        audit, = audits
                         before = fingerprint(files, audit)
-                        with closing(sqlite3.connect(audit.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
-                            db.execute('PRAGMA trusted_schema=OFF')
-                            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-                            require(tables in ({'nodes','edges','ready'}, {'nodes','edges','ready','map_checks'}) and
-                                    db.execute('SELECT count(*) FROM nodes').fetchone()[0] == backup['manifest']['objects']
-                                    and db.execute('SELECT 1 FROM nodes WHERE digest=? AND kind=?',
-                                                   (backup['root']['sha256'], 'state.root')).fetchone(),
-                                    'purge-backup-audit-changed')
+                        try:
+                            with closing(sqlite3.connect(audit.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                                db.execute('PRAGMA trusted_schema=OFF')
+                                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+                                require(tables in ({'nodes','edges','ready'}, {'nodes','edges','ready','map_checks'}) and
+                                        db.execute('SELECT count(*) FROM nodes').fetchone()[0] == backup['manifest']['objects']
+                                        and db.execute('SELECT 1 FROM nodes WHERE digest=? AND kind=?',
+                                                       (backup['root']['sha256'], 'state.root')).fetchone(),
+                                        'purge-backup-audit-changed')
+                        except sqlite3.Error as error:
+                            raise RecordError('purge-backup-audit-changed') from error
                         claim(audit, before['sha256'])
                 if present(root/'backups'/area.name) and 'backups' in prepared:
                     claim(root/'backups'/area.name)
@@ -281,6 +632,15 @@ def inventory(home):
                         require(stage.parent == area and files.directory_identity(stage) == info['stage_identity'],
                                 'purge-publication-changed')
                         claim(stage)
+        if present(area/'intent.json') and present(area/'completed.json'):
+            intent = decode_canonical(files.read(area/'intent.json', LIMIT))
+            if intent.get('replacement') is True or intent.get('recovery') is True:
+                done = decode_canonical(files.read(area/'completed.json', LIMIT))
+                target = intent['target']
+                require(intent['operation'] == area.name and intent['version'] == done['version'] == 1 and
+                        done['selection']['selected'] == target, 'purge-repair-record-changed')
+                completed_repairs.add((intent['selection_sha256'], target['slot'],
+                                       target['manifest_sha256'], intent['replacement'] is True))
         for name in ('connect.json', 'detach.json'):
             path = area/name
             if present(path):
@@ -290,6 +650,20 @@ def inventory(home):
             receipt = record(area/'intent.json')
             require(receipt['operation'] == area.name, 'purge-notice-changed')
             record(area/'completed.json')
+    from .release_cleanup import _pointer
+    for path in (root/'runtime').glob('repair-*.json'):
+        body = files.read(path, LIMIT)
+        value = decode_canonical(body)
+        require(path.name == 'repair-'+hashlib.sha256(body).hexdigest()+'.json' and
+                type(value) is dict and set(value) in ({'version', 'before', 'target'},
+                    {'version', 'before', 'target', 'kind'}) and value['version'] == 1 and
+                value.get('kind') in (None, 'authenticated-replacement'), 'purge-repair-record-changed')
+        target = _pointer(value['target'])
+        prior = hashlib.sha256(canonical_bytes(value['before'])).hexdigest()
+        require((prior, target['slot'], target['manifest_sha256'],
+                 value.get('kind') == 'authenticated-replacement') in completed_repairs,
+                'purge-repair-record-changed')
+        claim(path, hashlib.sha256(body).hexdigest())
     for pointer in pointers.values():
         slot = home.slots.verify(pointer)
         folder = home.slots.root/'slots'/slot.slot
@@ -325,9 +699,14 @@ def inventory(home):
     tools = root/'notification-tools'
     if present(tools):
         claim(tools)
+        from ..platforms.windows_brand import NOTICE_ICON, NOTICE_ICON_SHA256
+
         for path in tools.iterdir():
-            require(path.suffix == '.exe' and path.stem in receiver_hashes, 'purge-unclaimed-notice-tool')
-            claim(path, path.stem)
+            if home.os_name == 'windows' and path.name == NOTICE_ICON:
+                claim(path, NOTICE_ICON_SHA256)
+            else:
+                require(path.suffix == '.exe' and path.stem in receiver_hashes, 'purge-unclaimed-notice-tool')
+                claim(path, path.stem)
     return allowed
 
 

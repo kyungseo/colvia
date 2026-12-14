@@ -1,11 +1,16 @@
 # Development Index
 
+Proposing a change from your fork? Start with [Contributing](../../CONTRIBUTING.md) or [기여 안내](../../CONTRIBUTING.ko.md). The [maintainer workflow](WORKFLOW.md) covers assigned development and upstream integration.
+
 Use the [document language guide](document-ownership.md#document-language) when adding a plan, follow-up or result. This index uses English throughout. Linked decisions and review records may open in their original Korean. For the subdirectories, start with the [record foundation guide](record-foundation/README.md) or the [verification controls guide](verification/README.md).
+
+- [First contribution and source map](first-contribution.md) · [Contributor onboarding and follow-up decisions](CHORE-20261212-001-contributor-onboarding.md)
 
 - [Interface guidelines](interface-guidelines.md) — Design and verify notifications, Work details, pseudonymous copy review and local knowledge search.
 
 - [0.7 design and verification](preview-070-design-and-verification.md) — Current Work, protection, knowledge, installation and maintenance boundaries.
 - [Build and verify Preview packages](preview-build-and-release.md) — Inputs, assembly, comparison and publication handoff.
+- [Regression selection and cross-feature scenarios](regression-testing.md) · [Release maintenance work](CHORE-20261214-002-release-maintenance.md) · [Complete removal and portable backups](PATCH-20261214-003-removal-and-export.md)
 - [Post-release maintenance](CHORE-20261204-001-post-release-maintenance.md) — Reviewed procedure and current tool-replacement policy.
 
 - [Local project knowledge portal](FEAT-20261207-001-local-knowledge-portal.md) — Connected-project browser and command-line lookup, with separate local search and chat sharing.
@@ -326,6 +331,8 @@ The private three-arm research obligation does not grant comparative claims: abs
 For the designated FEAT-20261018-003 candidate only, [Windows Verification Amendment 02](../decisions/DR-0007-windows-native-runtime-contract.md#windows-verification-amendment-02--accepted-2026-10-28), accepted on 2026-10-28, replaces parent-optimized full repetition with its fixed selection and mode-boundary checks while retaining complete source-aware normal coverage and all other safety obligations. [Maintaining](../MAINTAINING.md#windows-verification-amendment-02--accepted-2026-10-28) defines its limits and invalidation conditions. The preceding general and historical criteria retain their meaning outside that exact scope; this is not result acceptance or Windows admission.
 
 ## New Source Candidates
+
+- [Community participation and public development example](CHORE-20261212-001-contributor-onboarding.md#after-release) — Revisit after the first public 0.7 check, before external contributions and as repeat reviewers become available. See the [dated scope](CHORE-20261212-001-contributor-onboarding.md#scope-and-baseline).
 
 - [Resuming interrupted Work](product-evidence-and-followups.md#follow-up-candidate-automatic-resumption-of-interrupted-work-loop-runner) — Check whether the host can resume safely before considering a separate runner.
 - [Bilingual README first screen](readme-first-screen-followup.md#registration) — Check the first example and installation links before announcing a release.

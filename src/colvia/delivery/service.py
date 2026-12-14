@@ -133,7 +133,7 @@ class DeliveryService:
         registration,_,_=self.service.workspace.verify()
         require(registration==link(request,'registration') and effects.root==self.service.workspace.root,'delivery-native-workspace')
         # Concrete port rechecks root and private lock-area identities.
-        with effects._root(),effects._authority():pass
+        effects.verify_roots()
     def claim(self,*,operation,delivery,effects):
         state,request=self.read(delivery);require(state.payload['phase']=='queued' and request.payload['action']!='inspect','delivery-not-claimable')
         self._held(effects,request)

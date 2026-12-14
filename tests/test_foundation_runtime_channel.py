@@ -1,5 +1,6 @@
 """Real local pipes, synthetic process only: no model or OS sandbox qualification."""
 import json,subprocess,sys,time,unittest
+from unittest.mock import Mock, patch
 from colvia.codec import RecordError
 from colvia.platforms.darwin_claude_installed import _refusal_code
 from colvia.platforms.darwin_claude_startup import (
@@ -43,6 +44,23 @@ class RuntimeChannelTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError,'deadline'):c.read(time.monotonic()+.03)
         self.assertIsNone(c.process.poll());self.assertEqual(original,c.deadline);self.assertTrue(c.failed)
 
+
+    def test_idle_deadline_moves_only_after_validated_progress_and_cannot_restart(self):
+        channel = self.channel("import time; time.sleep(3)")
+        clock = Mock(return_value=time.monotonic())
+        observe = Mock()
+        with patch('colvia.platforms.runtime_channel.time.monotonic', clock):
+            channel.begin_idle_phase(180, observe=observe)
+            armed = channel.deadline
+            clock.return_value += 120
+            channel.check()
+            observe.assert_called_once_with()
+            self.assertEqual(channel.deadline, armed)
+            channel.record_progress()
+            self.assertEqual(channel.deadline, armed + 120)
+            clock.return_value = channel.deadline
+            with self.assertRaisesRegex(RecordError, 'deadline'):
+                channel.record_progress()
 
 class ClaudeUsageNoticeTests(unittest.TestCase):
     session = '00000000-0000-0000-0000-000000000001'

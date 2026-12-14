@@ -5,7 +5,6 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 from subprocess import list2cmdline
-from time import monotonic
 
 from ..codec import canonical_bytes, require
 from ..execution import schema
@@ -116,7 +115,6 @@ def prepare_native_owned_check(files, launch, manifest, tools, checkpoint):
     def execute(channel, dispatch):
         checkpoint()
         channel._guard()
-        require(channel.deadline - monotonic() > _SECONDS + 2, _ERROR)
         require(not permitted.exists() and files.read(target,LIMIT) == original, _ERROR)
         paths = checker.inspect_tools(tools)
         files.create(request, raw)
@@ -139,10 +137,11 @@ def prepare_native_owned_check(files, launch, manifest, tools, checkpoint):
             with _observe_node(files,request,raw,shell,work_job=channel.job_monitor.handles,
                                before_file_input=confirm_execution_image) as (log,audit):
                 owned = OwnedMxcCheckObservation(channel,audit,system,dispatch,scope,command_sha256,policy_sha256)
-                result = run([str(paths['mxc']),'--log-file',str(log),str(request)],
-                             cwd=edit,env=_host_env(),seconds=_SECONDS+1,output_limit=65536,
-                             observation=audit,parent_job=channel.child.job,input_bytes=_ADMISSION,
-                             admit_input=lambda _child,_output: owned.admit_input())
+                with channel.quiet_work(_SECONDS + 2):
+                    result = run([str(paths['mxc']),'--log-file',str(log),str(request)],
+                                 cwd=edit,env=_host_env(),seconds=_SECONDS+1,output_limit=65536,
+                                 observation=audit,parent_job=channel.child.job,input_bytes=_ADMISSION,
+                                 admit_input=lambda _child,_output: owned.admit_input(),health=channel._guard)
                 audit.finish(result.code)
             require(result.code == 0 and result.stdout.strip() == MARKER and not result.stderr and
                     files.read(permitted, 32) == b'positive' and files.read(outside,32) == _OUTSIDE and

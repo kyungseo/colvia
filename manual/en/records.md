@@ -25,18 +25,24 @@ Records live in the operating system’s user-data directory, not in the project
 
 The space and processing time needed for records and backups depend on the number of files and how much changes. Records accumulate over time, so check available space in projects with large files.
 
+Colvia normally [keeps the two latest automatic pre-update backups](maintenance.md#update-space). To retain a specific point in time, export a separate file outside the management folder. Rotating backups leaves current Work records intact.
+
 <a id="pseudonym-retention" name="pseudonym-retention"></a>
 
 ## What happens to pseudonym-copy files?
 
 | Action | Files and records |
 | --- | --- |
-| Export and restore project records | The export contains Work records and submitted review contents. Keep the external original, the owner-area copy of the original, the mapping, and local restorations separately. |
+| Export and restore project records | The export contains Work records and submitted review contents. It excludes external originals, private source copies, mappings and local restorations. Before switching devices or removing everything, restore the revisions you need and save them in a private location outside Colvia storage. A records backup alone cannot reverse the old pseudonyms on another device. |
 | Move or disconnect a project | The original stays at the location you selected outside the project. The owner-area copy, mapping, and local restorations stay on the same device. |
 | Discard a Work | The Work ends and its records and owner-area files are retained. Version 0.7 has no dedicated mapping list or individual deletion control. |
 | Remove and reinstall Colvia | Removing and reinstalling under the same account preserves Work records and pseudonym-copy files. [Complete removal](maintenance.md#remove-all) is a separate operation and stops before deletion if the files to remove cannot be verified. |
 
 Open restored files on your device. In agent chat, use only the Work or review ID needed to find the record.
+
+When you confirm a restore, Colvia keeps a local protection record before publishing the saved file. This lets it recognize copies with the same content after a move or copy. Keep edited copies that contain private information on your device, and register only a separately prepared shareable copy in the knowledge portal.
+
+If a save stops, first check the save status of that exact review. A file may have been moved even if its original save location is empty. Before moving an older V4 restore saved without a protection record, confirm the same restore again while the file is in its original save location.
 
 <a id="backup" name="backup"></a>
 
@@ -44,18 +50,24 @@ Open restored files on your device. In agent chat, use only the Work or review I
 
 Backups include contents kept when a plan is recorded, whether or not you approved it, as well as submissions. Store the backup as you would your project data. The Preview provides no way to delete selected retained contents, so review what you want to keep before recording the plan.
 
-A Git commit or clone does not back up Colvia records. Use Colvia export and restore to move records, retained contents, settings and acceptance history. Keep project files separately as well. A recovery copy on the same device does not protect against device failure.
+A Git commit or clone does not back up Colvia records. Use Colvia export and restore to move Work records, retained contents and acceptance history. Keep project files separately as well. A recovery copy on the same device does not protect against device failure.
 
 To make a backup, you can ask your agent:
 
-> Export this project’s Colvia records to a new backup file. Tell me where it was saved and whether the backup completed. I’ll back up the project files separately.
+> Back up this project’s records.
+
+Ask your agent to confirm completion and show you where it saved the file. Exports include retained contents and are unencrypted. Use private locations outside projects, Git repositories and Colvia storage for both the export and the working folder. Back up project files separately.
+
+An interrupted export may leave a hidden file (`.colvia-export-…`) in the destination folder or verification data in the working folder. These files may contain original content. Keep them private and preserve earlier backups. Check the export status before using any file for recovery. Never delete a file based on its name alone.
+
+On a new device, restore and reconnect the project, then check the knowledge portal’s search scope. You can find accepted Work in the restored records. The backup excludes manually registered documents, folders and their sharing settings. Transfer the originals separately and register only what you need.
 
 Before restoring, check what will be restored.
 
 > Before restoring this backup, check the target project and the Works it retains, and explain the decisions needed to restore and reconnect.
 
 1. Export the records to a new file.
-2. Store the backup file as you would your project data, on another device or storage where you can.
+2. Store the backup file as you would your project data, preferably on another device or a private external drive.
 3. When restoring, check the Works and their retained contents.
 4. Check that you have the intended folder and review the proposed changes, then connect the restored records to it.
 

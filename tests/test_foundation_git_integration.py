@@ -1,8 +1,9 @@
-import unittest,base64
+import unittest,base64,subprocess
 from unittest.mock import patch
 from colvia.codec import RecordError
 from colvia.effects import PENDING
 from colvia.git_integration import GitIntegration
+from colvia.git_index import parse
 from colvia.platforms.darwin_git import DarwinGit
 from test_foundation_work_git import GitWorkFixture
 from test_foundation_git_candidate import AUTHOR
@@ -19,6 +20,177 @@ class IntegrationFixture(GitWorkFixture):
         self.accepted();return self.integration.prepare(operation='integrate',works=['report'],message='Synthetic accepted result',identity=AUTHOR)
 
 class IntegrationTests(IntegrationFixture,unittest.TestCase):
+    def test_crlf_preview_and_recovery(self):
+        from colvia.presentation import human
+        from colvia.codec import encode_envelope
+        from colvia.records import application_registry
+        self.command('config','core.autocrlf','true')
+        (self.root/'other').write_bytes(b'keep staged')
+        self.command('add','other')
+        self.start()
+        path = self.root/'report.md'
+        original = b'one\r\ntwo  \r\nlast'
+        path.write_bytes(original)
+        review = self.submit()
+        self.service.accept(operation='accept',work='report',receipt=review['receipt'],statement='Accept')
+        index = (self.root/'.git/index').read_bytes()
+        old = self.command('rev-parse','HEAD')
+        preview = self.integration.prepare(operation='integrate', works=['report'],message='Report',identity=AUTHOR)
+        self.assertEqual(preview['line_endings']['report.md']['crlf_count'],2)
+        self.assertIn('CRLF',human(preview))
+        self.assertIn(b'+two  \n',base64.b64decode(preview['diff_base64']))
+        _, _, plan = self.integration._state('integrate')
+        self.assertEqual(plan.ref.version,3)
+        for version in (1,2):
+            legacy = plan.payload.copy()
+            del legacy['acceptance_kinds']
+            with self.assertRaisesRegex(RecordError,'git-manifest-invalid'):
+                application_registry().inspect(*encode_envelope(plan.ref.kind,version,legacy,plan.edges),required=True)
+        self.assertEqual(self.integration.preview('integrate')['receipt'],preview['receipt'])
+        self.command('config','core.autocrlf','input')
+        with self.assertRaisesRegex(RecordError,'context-changed'):
+            self.integration.apply('integrate',receipt=preview['receipt'],statement='Approve')
+        self.assertEqual(self.command('rev-parse','HEAD'), old)
+        self.assertIsNone(self.store.head(PENDING))
+        self.command('config','core.autocrlf','true')
+        def stop(phase):
+            if phase=='ref-observed':
+                raise RuntimeError('interruption')
+        with self.assertRaisesRegex(RuntimeError,'interruption'):
+            self.integration.apply('integrate',receipt=preview['receipt'],statement='Approve',event=stop)
+        self.assertEqual(index,(self.root/'.git/index').read_bytes())
+        self.assertEqual(path.read_bytes(),original)
+        self.assertEqual('completed',self.integration.recover('integrate',statement='Complete')['state'])
+        self.assertEqual(self.command('show','HEAD:report.md'),original.replace(b'\r\n',b'\n'))
+        self.assertEqual(self.command('diff','--cached','--name-only'),b'other\n')
+        self.assertEqual(path.read_bytes(),original)
+
+    def conflicting_merge(self):
+        branch=self.command('branch','--show-current').strip().decode()
+        file=self.root/'conflict.txt'
+        file.write_bytes(b'base\n')
+        self.command('add','conflict.txt')
+        self.command('commit','-qm','Add merge fixture')
+        self.command('switch','-qc','incoming')
+        file.write_bytes(b'incoming\n')
+        self.command('commit','-qam','Incoming edit')
+        self.command('switch','-q',branch)
+        file.write_bytes(b'current\n')
+        self.command('commit','-qam','Current edit')
+        with self.assertRaises(subprocess.CalledProcessError) as conflict:
+            self.command('merge','--no-edit','incoming')
+        self.assertEqual(conflict.exception.returncode,1)
+        return file
+
+    def test_committed_merge_with_v4_preserves_undo_staging_and_recovers(self):
+        file=self.conflicting_merge()
+        file.write_bytes(b'resolution\n')
+        self.command('add','conflict.txt')
+        self.command('commit','-qm','Resolved merge')
+        self.command('config','feature.manyFiles','true')
+        self.command('config','index.skipHash','false')
+        self.command('update-index','--index-version=4')
+        unrelated=self.root/'unrelated.txt'
+        unrelated.write_bytes(b'keep staged')
+        self.command('add','unrelated.txt')
+        unrelated.write_bytes(b'keep unstaged too')
+        index=self.root/'.git/index'
+        config=(self.root/'.git/config').read_bytes()
+        original=index.read_bytes()
+        undo=self.command('ls-files','--resolve-undo','-z')
+        self.assertEqual(len([row for row in undo.split(b'\0') if row]),3)
+        self.assertEqual(parse(original).version,4)
+        old=self.command('rev-parse','HEAD')
+        preview=self.prepare()
+        self.assertEqual(index.read_bytes(),original)
+        self.assertEqual(self.command('rev-parse','HEAD'),old)
+
+        def before_ref(phase):
+            if phase=='locked':
+                raise RuntimeError('synthetic pre-ref interruption')
+
+        with self.assertRaisesRegex(RuntimeError,'pre-ref'):
+            self.integration.apply('integrate',receipt=preview['receipt'],statement='Approved',event=before_ref)
+        recovered=self.integration.recover('integrate',statement='Inspect interrupted attempt')
+        self.assertEqual(recovered['state'],'not-applied')
+        self.assertEqual(index.read_bytes(),original)
+        self.assertEqual(self.command('ls-files','--resolve-undo','-z'),undo)
+        self.assertEqual(self.command('rev-parse','HEAD'),old)
+
+        next_preview=self.integration.prepare(operation='retry',works=['report'],message='Approved report',identity=AUTHOR)
+        def after_ref(phase):
+            if phase=='ref-observed':
+                raise RuntimeError('synthetic post-ref interruption')
+
+        with self.assertRaisesRegex(RuntimeError,'post-ref'):
+            self.integration.apply('retry',receipt=next_preview['receipt'],statement='Approved',event=after_ref)
+        self.assertEqual(index.read_bytes(),original)
+        self.assertEqual(self.integration.recover('retry',statement='Complete approved commit')['state'],'completed')
+        latest=parse(index.read_bytes())
+        self.assertEqual(latest.resolve_undo,parse(original).resolve_undo)
+        self.assertEqual(latest.version,4)
+        self.assertEqual(self.command('ls-files','--resolve-undo','-z'),undo)
+        self.assertEqual(self.command('diff-tree','-r','--no-commit-id','--name-only','HEAD'),b'report.md\n')
+        self.assertEqual(self.command('diff','--cached','--name-only'),b'unrelated.txt\n')
+        self.assertEqual(self.command('show',':unrelated.txt'),b'keep staged')
+        self.assertEqual(unrelated.read_bytes(),b'keep unstaged too')
+        self.assertEqual((self.root/'.git/config').read_bytes(),config)
+
+    def test_active_merge_refuses_preparation_and_preserves_index(self):
+        self.accepted()
+        self.conflicting_merge()
+        index=self.root/'.git/index'
+        original=index.read_bytes()
+        with self.assertRaisesRegex(RecordError,'unmerged-index'):
+            parse(original)
+        with self.assertRaisesRegex(RecordError,'git-operation-in-progress'):
+            self.integration.prepare(operation='integrate',works=['report'],message='No commit',identity=AUTHOR)
+        self.assertEqual(index.read_bytes(),original)
+        self.assertIsNone(self.store.head(PENDING))
+
+    def test_missing_checksum_many_files_and_unsupported_index_refuse_read_only(self):
+        self.accepted()
+        index=self.root/'.git/index'
+        original=index.read_bytes()
+        cases=(('feature.manyFiles','true','index-checksum-missing'),
+               ('index.skipHash','true','git-index-checksum-disabled'),
+               ('core.splitIndex','true','git-index-split-extension'),
+               ('index.sparse','true','git-index-sparse-extension'))
+        for number,(key,value,code) in enumerate(cases):
+            with self.subTest(key=key):
+                self.command('config',key,value)
+                if key=='feature.manyFiles':
+                    self.command('update-index','--index-version=4','--force-write-index')
+                    self.assertEqual(index.read_bytes()[-20:],b'\0'*20)
+                before=index.read_bytes()
+                config=(self.root/'.git/config').read_bytes()
+                with self.assertRaisesRegex(RecordError,code):
+                    self.integration.prepare(operation=f'refuse-{number}',works=['report'],message='No commit',identity=AUTHOR)
+                self.assertEqual(before,index.read_bytes())
+                self.assertEqual(config,(self.root/'.git/config').read_bytes())
+                self.assertIsNone(self.store.head(PENDING))
+                self.command('config','--unset',key)
+        index.write_bytes(original[:-1]+bytes([original[-1]^1]))
+        with self.assertRaisesRegex(RecordError,'index-checksum-mismatch'):
+            self.integration.prepare(operation='refuse-corrupt',works=['report'],message='No commit',identity=AUTHOR)
+
+    def test_dirty_filtered_file_outside_commit_never_runs_driver(self):
+        data=self.root/'media.bin'
+        data.write_bytes(b'staged')
+        self.command('add','media.bin')
+        data.write_bytes(b'changed after staging')
+        (self.root/'.gitattributes').write_bytes(b'*.bin filter=custom.media\n')
+        self.command('config','filter.custom.media.clean','touch invoked')
+        self.command('config','filter.custom.media.required','true')
+        preview=self.prepare()
+        self.assertEqual(self.integration.preview('integrate')['receipt'],preview['receipt'])
+        done=self.integration.apply('integrate',receipt=preview['receipt'],statement='Record this change')
+        self.assertEqual('completed',done['state'])
+        self.assertEqual(done,self.integration.recover('integrate',statement='Confirm'))
+        self.assertEqual(b'staged',self.command('show',':media.bin'))
+        self.assertEqual(b'changed after staging',data.read_bytes())
+        self.assertFalse((self.root/'invoked').exists())
+
     def test_acceptance_is_separate_one_git_approval(self):
         old=self.command('rev-parse','HEAD');preview=self.prepare()
         self.assertEqual(old,self.command('rev-parse','HEAD'));self.assertIsNone(self.store.head(PENDING))

@@ -6,8 +6,9 @@ from .codec import RecordError, require
 from .maps import map_get, scan_map
 from . import progress, work_lifecycle, work_dependencies
 from .records import application_registry, head_summary, link, text
-from .scoped_git_records import PREFIX, read_work_chain, select_work_head
+from .scoped_git_records import PREFIX, read_work_chain, revision_predecessor, select_work_head
 from .storage.sqlite import _token
+from .ui_language import ui_text
 
 WINDOW = 200
 ROW_BYTES = 4 * 1024**2
@@ -20,6 +21,20 @@ GROUPS = {
     'plan': '계획',
     'unavailable': '확인 필요',
 }
+
+
+_GROUPS_EN = {
+    'review': 'My reviews',
+    'revision': 'Revision requested',
+    'continue': 'Continue',
+    'paused': 'Paused',
+    'plan': 'Plan',
+    'unavailable': 'Check status',
+}
+
+
+def _group_label(group):
+    return ui_text(GROUPS[group], _GROUPS_EN[group])
 
 
 class ReadBudget:
@@ -65,11 +80,9 @@ def _scoped_fields(work, chain, load):
     return fields
 
 
-def _scoped_paths(chain):
-    plan = chain['plan']
+def _scoped_paths(plan, result):
     if plan.payload.get('pseudonym_grant'):
         return []
-    result = chain['submission']
     if result.ref.version == 1:
         return [plan.payload['target']]
     return sorted(result.payload.get('paths', result.payload.get('changes', ())))
@@ -102,7 +115,7 @@ def _scoped_accepted(service, store, root, key, ref, *, path, revision, submissi
     chain = read_scoped_work(key, ref, store.load)
     require('acceptance' in chain and next(iter(chain)) == 'acceptance', 'work-not-currently-accepted')
     value = dict(kind='accepted-work', **_scoped_fields(work, chain, store.load),
-                 decision=ref.sha256, files=_scoped_paths(chain))
+                 decision=ref.sha256, files=_scoped_paths(chain['plan'], chain['submission']))
     plan = chain['plan']
     if knowledge and plan.payload.get('pseudonym_grant'):
         value['files'] = list(chain['submission'].payload['paths'])
@@ -128,21 +141,32 @@ def _scoped_row(key, ref, load, workspace, *, accepted):
     if accepted != (state == 'acceptance') or state == 'released':
         return None
     value = dict(_scoped_fields(work, chain, load), state=state)
-    if 'submission' in chain:
-        paths = _scoped_paths(chain)
-        count = len(chain['submission'].payload['paths']) if chain['plan'].payload.get('pseudonym_grant') else len(paths)
+    submission = chain.get('submission')
+    if state == 'revision':
+        registry = application_registry()
+        submission, earlier = revision_predecessor(
+            chain['revision'], chain['approval'],
+            lambda item: registry.inspect(item, load(item), required=True))
+        value.update(revision=earlier.payload['number'] if earlier else 1,
+                     submission=submission.ref.sha256)
+    if submission is not None:
+        plan = chain['plan']
+        paths = _scoped_paths(plan, submission)
+        count = len(submission.payload['paths']) if plan.payload.get('pseudonym_grant') else len(paths)
         value.update(submitted_paths=paths[:5], submitted_file_count=count)
     if accepted:
         return dict(value, group='accepted', decision=ref.sha256)
     group, action = {
-        'plan': ('plan', '보호 계획과 범위 살펴보기'),
-        'approval': ('continue', '승인한 범위에서 시작하기'),
-        'revision': ('revision', '승인된 수정 요청 확인하기'),
-        'start': ('unavailable', '같은 Work의 실행 상태 먼저 확인하기'),
-        'abandoned': ('unavailable', '원본과 검토판 상태 확인하기'),
-        'session': ('continue', '보호 실행 결과를 봉인하고 제출하기'),
-        'submission': ('review', '제출본 검토하기'),
-        'effect': ('unavailable', '같은 Work의 반영 복구 상태 확인하기'),
+        'plan': ('plan', ui_text('보호 계획과 범위 살펴보기', 'Review the protected plan and scope')),
+        'approval': ('continue', ui_text('승인한 범위에서 시작하기', 'Start within the approved scope')),
+        'revision': ('revision', ui_text(
+            f"수정 요청한 제출본 {value.get('revision')}판과 요청 내용 확인하기",
+            f"Review returned revision {value.get('revision')} and its change request")),
+        'start': ('unavailable', ui_text('같은 Work의 실행 상태 먼저 확인하기', 'Check this Work’s execution first')),
+        'abandoned': ('unavailable', ui_text('원본과 검토판 상태 확인하기', 'Check the project files and review')),
+        'session': ('continue', ui_text('보호 실행 결과를 봉인하고 제출하기', 'Seal and submit the protected result')),
+        'submission': ('review', ui_text('제출본 검토하기', 'Review the submission')),
+        'effect': ('unavailable', ui_text('같은 Work의 반영 복구 상태 확인하기', 'Check application recovery for this Work')),
     }[state]
     return dict(value, group=group, here=workspace==value['workspace'],
                 head=ref.sha256, plan=chain['plan'].ref.sha256, next_action=action)
@@ -231,20 +255,20 @@ def _row(key, ref, heads, load, workspace, *, accepted=False):
         item['submitted_paths'] = paths[:5]
         item['submitted_file_count'] = len(paths)
     if state == 'review':
-        group, action = 'review', f"제출본 {item['revision']}판 검토하기"
+        group, action = 'review', ui_text(f"제출본 {item['revision']}판 검토하기", f"Review revision {item['revision']}")
     elif state == 'paused':
-        group, action = 'paused', p['next_action'] or '재개할 때 중단 사유 확인하기'
+        group, action = 'paused', p['next_action'] or ui_text('재개할 때 중단 사유 확인하기', 'Review the pause reason before resuming')
         item['reason'] = p['reason']
     elif state == 'active' and decision:
         group, action = 'revision', decision.payload['statement']
         item.update(reason=action, decision=decision.ref.sha256)
     elif state == 'planned':
-        group, action = 'plan', '계획과 범위 살펴보기'
+        group, action = 'plan', ui_text('계획과 범위 살펴보기', 'Review the plan and scope')
     elif state == 'approved':
-        group, action = 'continue', '승인한 범위에서 시작하기'
+        group, action = 'continue', ui_text('승인한 범위에서 시작하기', 'Start within the approved scope')
     else:
         require(state == 'active', 'invalid-work-state')
-        group, action = 'continue', p.get('next_action') or '승인 범위에서 이어가기'
+        group, action = 'continue', p.get('next_action') or ui_text('승인 범위에서 이어가기', 'Continue within the approved scope')
         note = map_get(heads, 'progress:' + p['work'], load) if progress.eligible(head) else None
         if note:
             require(note.kind == 'work.progress', 'wrong-progress-head')
@@ -327,13 +351,13 @@ def project_status(store, workspace, *, limit=20, cursor=None, accepted=False):
                     pending = {item['result']['status'] for item in required} - {'accepted'}
                     incomplete = related['more'] and sum(a == row['work'] for a, _ in dependencies) > len(required)
                     if relation_error or incomplete or pending - {'waiting'}:
-                        row['next_action'] = '시작 전에 필요한 선행 결과 확인하기'
+                        row['next_action'] = ui_text('시작 전에 필요한 선행 결과 확인하기', 'Check the required earlier results before starting')
                     elif pending:
-                        row['next_action'] = '선행 Work 결과 수락을 기다리기'
+                        row['next_action'] = ui_text('선행 Work 결과 수락을 기다리기', 'Wait for acceptance of the earlier Work')
         except RecordError as exc:
             work = key.removeprefix(PREFIX) if key.startswith(PREFIX) else key.split(':',1)[1]
             row = dict(work=work, group='unavailable', error=exc.code,
-                       next_action='기록을 확인한 뒤 다시 조회하기')
+                       next_action=ui_text('기록을 확인한 뒤 다시 조회하기', 'Check the record, then look up the Work again'))
         if row is not None:
             rows.append(row)
     groups = ('accepted', 'unavailable') if accepted else tuple(GROUPS)
@@ -366,18 +390,21 @@ def render(value, printable):
         lines = []
         for row in value['items']:
             if row['group'] == 'unavailable':
-                lines.append(f"확인 필요 · {printable(row['work'])}")
+                lines.append(_group_label('unavailable') + ' · ' + printable(row['work']))
                 continue
             work = printable(row['work'])
-            label = ' · 보관됨' if row['archived'] else ''
-            lines.append(f"수락 · {printable(row['title'])} ({work}) · 제출본 {row['revision']}판{label}")
+            label = ui_text(' · 보관됨', ' · Archived') if row['archived'] else ''
+            title = printable(row['title'])
+            revision = row['revision']
+            lines.append(ui_text(f"수락 · {title} ({work}) · 제출본 {revision}판{label}",
+                                 f"Accepted · {title} ({work}) · revision {revision}{label}"))
             command = ('scoped-git view ' + work if row.get('view_command') else 'ordinary accepted ' + work)
             lines.append(f"  {command} --revision {row['revision']}")
         if value['partial']:
-            lines.append('일부 수락 기록만 표시합니다.')
+            lines.append(ui_text('일부 수락 기록만 표시합니다.', 'Showing some accepted results.'))
         if value['next']:
-            lines.append('더 보기 · project status --accepted --cursor ' + value['next'])
-        return '\n'.join(lines) or '현재 수락 상태인 Work가 없습니다.'
+            lines.append(ui_text('더 보기 · project status --accepted --cursor ', 'More · project status --accepted --cursor ') + value['next'])
+        return '\n'.join(lines) or ui_text('현재 수락 상태인 Work가 없습니다.', 'There are no currently accepted Works.')
 
     def short(text):
         safe = printable(text)
@@ -387,22 +414,23 @@ def render(value, printable):
     items = value['items']
     if len(items) > 1:
         counts = value['counts']
-        lines.append(' · '.join(f'{label} {counts[group]}건' for group, label in GROUPS.items() if counts[group]))
+        lines.append(' · '.join(ui_text(f'{_group_label(group)} {counts[group]}건', f'{_group_label(group)} {counts[group]}')
+                                for group in GROUPS if counts[group]))
     if value.get('work_partial', value['partial']):
-        lines.append('일부 기록만 표시합니다. 다른 검토 요청이 있을 수 있습니다.')
+        lines.append(ui_text('일부 기록만 표시합니다. 다른 검토 요청이 있을 수 있습니다.', 'Showing some records. Other reviews may be waiting.'))
     if value.get('dependency_error'):
-        lines.append('의존 관계 기록을 확인할 수 없습니다.')
+        lines.append(ui_text('의존 관계 기록을 확인할 수 없습니다.', 'Could not verify Work dependencies.'))
     titles = [short(item.get('title', item['work'])) for item in items]
     repeated = Counter(titles)
     for item, title in zip(items, titles):
         if repeated[title] > 1:
             title += f" ({printable(item['work'])})"
         if item.get('resumed'):
-            title += ' (재개)'
-        place = ' (다른 작업 폴더)' if item.get('here') is False else ''
+            title += ui_text(' (재개)', ' (Resumed)')
+        place = ui_text(' (다른 작업 폴더)', ' (Different work folder)') if item.get('here') is False else ''
         reason = item.get('reason')
         reason = short(reason) + ' · ' if reason and reason != item['next_action'] else ''
-        lines.append(f"{GROUPS[item['group']]} · {title}{place} — {reason}{short(item['next_action'])}")
+        lines.append(f"{_group_label(item['group'])} · {title}{place} — {reason}{short(item['next_action'])}")
         if item.get('view_command'):
             lines.append('  ' + printable(item['view_command']))
         if item.get('parent_submission'):
@@ -410,7 +438,7 @@ def render(value, printable):
         if item.get('dependencies'):
             lines.extend('  '+line for line in work_dependencies.lines(item['dependencies'],short))
     if not items and not value['partial']:
-        lines.append('현재 검토하거나 이어갈 Work가 없습니다. 저장한 후보를 보거나 새 작업을 시작할 수 있습니다.')
+        lines.append(ui_text('현재 검토하거나 이어갈 Work가 없습니다. 저장한 후보를 보거나 새 작업을 시작할 수 있습니다.', 'There are no Works to review or continue. You can open saved candidates or start a Work.'))
     if value['next']:
-        lines.append('더 보기 · project status --cursor ' + value['next'])
+        lines.append(ui_text('더 보기 · project status --cursor ', 'More · project status --cursor ') + value['next'])
     return '\n'.join(lines)

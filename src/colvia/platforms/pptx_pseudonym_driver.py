@@ -1,22 +1,32 @@
 """Owner-side PPTX conversion for an approved Colvia Work."""
 
+import re
 from zipfile import BadZipFile
 
+from ..ui_language import ui_text as _t
 from .._copydesk.answer_names import LABEL
 from .._copydesk.engine.copy_names import Name, PreviewError, key, validate_text
 from .._copydesk.engine.copy_office import (
-    EXTRACTED_TEXT_LIMIT, VISIBLE_OMISSIONS, ExtractedTextLimit, extract_bytes,
+    EXTRACTED_TEXT_LIMIT, READING_NOTES, VISIBLE_OMISSIONS, ExtractedTextLimit, extract_bytes,
 )
 from .._copydesk.engine.copy_ooxml import OfficeResourceLimit
+from .._copydesk.engine.copy_xlsx import SpreadsheetLayoutError
+from .._copydesk.engine.copy_docx import TrackedReadingRequired
 from .._copydesk.review_masks import MaskedCopy, selected_phrase
-from .._copydesk.text_render import render
+from .._copydesk.text_render import CsvStructureError, MarkdownStructureError, render
 from ..codec import RecordError, require
-from .windows_pseudonym_work import COPY_LIMIT, PSEUDONYM_RESULT_LIMIT
+from ..pseudonym_result_names import UnresolvedReferences, references, restore_names
+from ..scoped_git_records import LIMIT
+from ..pseudonym_limits import COPY_LIMIT, NAMES_COUNT, NAME_CHARACTERS, PSEUDONYM_RESULT_LIMIT
 
 ERROR = 'scoped-git-pseudonym-copy-unproven'
 _MAX_TEXT = 8192
 _REVIEW_PAGE_CHOICES = 12
 _REVIEW_PAGE_UNITS = 3600
+_LOCAL_OFFICE_NOTICES = (
+    'hidden_slide','notes','hidden_text','comments','unread_comments','hidden_sheet',
+    'hidden_row','hidden_col','hidden_format','merged_covered','formula',
+)
 _RESTRICTED_TERMS = ('source.pptx', 'names.json', 'grant.json', 'source-locator.json', 'restored.md', 'pseudonym-work')
 
 
@@ -39,7 +49,7 @@ class PagedReview:
 
     def _open_page(self):
         self.current = self.make_review()
-        title = f'가림 항목 {self.index + 1}/{len(self.pages)}'
+        title = _t('가림 항목 {0}/{1}', 'Mask review {0} of {1}').format(self.index + 1, len(self.pages))
         page = self.pages[self.index]
         self.current.open((title + '\n' + page[0], *page[1:]))
 
@@ -84,7 +94,7 @@ class PagedReview:
 
 class PptxDriver:
     def __init__(self, source, mapping, checkpoint, review=None, *, source_type='.pptx',
-                 owner_confirm=None, manual_review=False):
+                 owner_confirm=None, manual_review=False, csv_headings=False):
         self.source, self.mapping, self.source_type = source, mapping, source_type
         self.checkpoint, self.review = checkpoint, review
         self.document = self.candidate = self.masked = None
@@ -92,38 +102,68 @@ class PptxDriver:
         self.owner_confirm = owner_confirm
         self.owner_decision = None
         self.manual_review = manual_review
+        self.csv_headings = csv_headings
+        self.office_notices = ()
         self.replacements = ()
         self.replacement_origins = ()
         self.forbidden = tuple(key(value) for value in (*mapping.values(), *_RESTRICTED_TERMS))
         self.names_in_copy = {}
+        self._forbidden_pattern = None
+        self._extracted = None
+
+    def _extract_source(self):
+        slide_notes, omissions, notices = None, False, ()
+        if self.source_type in ('.pptx','.docx','.xlsx'):
+            # Decline transformations requiring interpretation or additional source reads.
+            try:
+                text, counts = extract_bytes(self.source, self.source_type, 'ko', lambda _: 'n')
+            except (OfficeResourceLimit, ExtractedTextLimit):
+                raise
+            except SpreadsheetLayoutError:
+                raise ReviewLimit(reason='spreadsheet-layout') from None
+            except TrackedReadingRequired:
+                raise ReviewLimit(reason='word-tracked') from None
+            except (BadZipFile, PreviewError):
+                raise ReviewLimit(reason='office-unreadable') from None
+            omissions = any(counts[name] for name in VISIBLE_OMISSIONS)
+            slide_notes = counts.slide_notes
+            categories = dict.fromkeys((*_LOCAL_OFFICE_NOTICES, *sorted(VISIBLE_OMISSIONS), *sorted(READING_NOTES)))
+            notices = tuple((key,counts[key],tuple(counts.locations.get(key,()))) for key in categories if counts[key])
+            kind = 'txt'
+        elif self.source_type == '.pdf':
+            from .pdf_owner_text import PdfResourceLimit, extract
+
+            try:
+                text, slide_notes = extract(self.source,self.checkpoint)
+            except PdfResourceLimit as limit:
+                raise ReviewLimit(reason=limit.code,pages=limit.pages) from None
+            kind = 'txt'
+        else:
+            require(self.source_type in ('.md','.txt','.csv'), ERROR)
+            text, kind = self.source.decode('utf-8-sig'), self.source_type[1:]
+        if len(text.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
+            raise ReviewLimit()
+        return text, kind, slide_notes, omissions, notices
+
+    def reconfigure(self, mapping):
+        candidate = PptxDriver(self.source,mapping,self.checkpoint,
+                               source_type=self.source_type,manual_review=self.manual_review,
+                               csv_headings=self.csv_headings)
+        candidate._extracted = self._extracted
+        candidate._render()
+        return candidate
 
     def _render(self):
         try:
-            slide_notes, omissions = None, False
-            if self.source_type in ('.pptx','.docx','.xlsx'):
-                # Decline transformations requiring interpretation or additional source reads.
-                text, counts = extract_bytes(self.source, self.source_type, 'ko', lambda _: 'n')
-                omissions = any(counts[name] for name in VISIBLE_OMISSIONS)
-                slide_notes = counts.slide_notes
-                kind = 'txt'
-            elif self.source_type == '.pdf':
-                from .pdf_owner_text import PdfResourceLimit, extract
-
-                try:
-                    text, slide_notes = extract(self.source,self.checkpoint)
-                except PdfResourceLimit as limit:
-                    raise ReviewLimit(reason=limit.code,pages=limit.pages) from None
-                kind = 'txt'
-            else:
-                require(self.source_type in ('.md','.txt','.csv'), ERROR)
-                text, kind = self.source.decode('utf-8-sig'), self.source_type[1:]
-            if len(text.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
-                raise ReviewLimit()
+            if self._extracted is None:
+                self._extracted = self._extract_source()
+            text, kind, slide_notes, omissions, self.office_notices = self._extracted
             replacements = [Name(value, label) for label, value in self.mapping.items()]
             selection = ('*','*') if kind == 'csv' else set()
             spans = []
             _, body, _, omitted = render(text, '', replacements, selection, kind=kind, lang='ko',
-                                         slide_notes=slide_notes, question_required=False,replacements=spans)
+                                         slide_notes=slide_notes, question_required=False,replacements=spans,
+                                         name_limit=NAMES_COUNT, spelling_limit=NAME_CHARACTERS)
             require(not (any(omitted) if kind == 'csv' else omitted), ERROR)
             require(all(body[first:last] == label for first,last,label,_ in spans), ERROR)
             used = {label:self.mapping[label] for _,_,label,_ in spans}
@@ -132,7 +172,7 @@ class PptxDriver:
             if omissions:
                 note = '〔원본 확인 필요 · 사본에서 제외된 표, 그림 또는 다른 읽지 못한 요소가 있습니다〕'
                 body = body + ('\n' + note + '\n' if kind != 'csv' else '\n"' + note + '"\n')
-            document = MaskedCopy(body, 'csv' if kind == 'csv' else 'md', 'ko')
+            document = MaskedCopy(body,'csv' if kind == 'csv' else 'md','ko',csv_headings=self.csv_headings)
             if len(body.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
                 raise ReviewLimit()
             hits = list(document.matches(protected=protected))
@@ -152,6 +192,10 @@ class PptxDriver:
             raise ReviewLimit(reason='office-package') from None
         except ExtractedTextLimit:
             raise ReviewLimit() from None
+        except CsvStructureError:
+            raise ReviewLimit(reason='csv-structure') from None
+        except MarkdownStructureError:
+            raise ReviewLimit(reason='markdown-structure') from None
         except ReviewLimit:
             raise
         except (BadZipFile, PreviewError, OSError, ValueError, LookupError, RecursionError):
@@ -250,16 +294,27 @@ class PptxDriver:
                 return False
             validate_text(text)
             normalized = key(text)
-            known = tuple(match.span() for match in LABEL.finditer(text) if match.group() in self.names_in_copy)
-            return (not any(value in normalized for value in self.forbidden)
-                    and not any(MaskedCopy(text,kind,'ko').matches(protected=known)))
+            known = tuple(ref.span for ref in references(text,self.names_in_copy) if ref.resolved)
+            forbidden = self._forbidden_pattern
+            if forbidden is None or forbidden[0] != self.forbidden:
+                pattern = (re.compile('|'.join(map(re.escape,self.forbidden)))
+                           if sum(map(len,self.forbidden)) <= COPY_LIMIT else None)
+                forbidden = self.forbidden,pattern
+                self._forbidden_pattern = forbidden
+            found = (forbidden[1].search(normalized) is not None if forbidden[1] is not None
+                     else any(value in normalized for value in self.forbidden))
+            return (not found
+                    and not any(MaskedCopy(text,kind,'ko',csv_headings=self.csv_headings).matches(protected=known)))
         except (PreviewError, ValueError):
             return False
 
     def restore(self, text):
         self.checkpoint()
         require(self.ready() and self.safe_for_result(text), ERROR)
-        require(all(match.group() in self.names_in_copy for match in LABEL.finditer(text)), ERROR)
-        restored = LABEL.sub(lambda match: self.names_in_copy[match.group()], text)
-        return restored.encode('utf-8')
-
+        try:
+            result, _, _ = restore_names(text,self.names_in_copy,
+                                         input_size=len(text.encode('utf-8')),max_bytes=LIMIT)
+        except UnresolvedReferences:
+            raise RecordError(ERROR) from None
+        require(result is not None,ERROR)
+        return result

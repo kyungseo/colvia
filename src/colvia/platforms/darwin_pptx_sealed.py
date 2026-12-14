@@ -16,6 +16,7 @@ from .darwin_scoped_goal import _write_bytes
 from .darwin_scoped_native import BoundChild, NativePolicy, directory_pin
 from .darwin_scoped_process import AppliedPolicy
 from .runtime_channel import RuntimeChannel
+from ..pseudonym_limits import NAMES_LIMIT
 from .windows_pseudonym_work import SOURCE_LIMIT
 
 ERROR = 'scoped-git-check-entry-unproven'
@@ -98,7 +99,7 @@ class SealedPptxChecker:
         root=self.owner_root
         require(root is not None and self.target is not None and self.files.directory_identity(root)
                 and not any(overlaps(root,value) for value in (sealed,scratch,Path(checker))), ERROR)
-        for name,limit in (('source.pptx',SOURCE_LIMIT),('names.json',8192)):
+        for name,limit in (('source.pptx',SOURCE_LIMIT),('names.json',NAMES_LIMIT)):
             require(bool(self.files.read(root/name,limit)),ERROR)
         require(directory_pin(sealed)==request.sealed and directory_pin(scratch)==request.scratch
                 and inspect_darwin_tool(checker,role='checker')==tools['checker'], ERROR)

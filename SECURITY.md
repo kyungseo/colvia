@@ -1,3 +1,5 @@
+<a id="ko" name="ko"></a>
+
 # 보안 문제 제보 · Reporting security issues
 
 한국어 · [English](#english)

@@ -7,6 +7,15 @@ from colvia.knowledge_portal import page, result_anchor, source_page
 import test_knowledge_portal_setup_catalog as cases
 
 
+def setUpModule():
+    from unittest import addModuleCleanup
+    from unittest.mock import patch
+
+    korean = patch("colvia.ui_language.ui_language", return_value="ko")
+    korean.start()
+    addModuleCleanup(korean.stop)
+
+
 class FirstUseTests(unittest.TestCase):
     def setUp(self):
         self.fixture = cases.SetupCatalogTests()
@@ -21,7 +30,8 @@ class FirstUseTests(unittest.TestCase):
     def test_search_guidance_distinguishes_empty_results_and_partial_reasons(self):
         entry = {"query":"가명 + 사본","results":[],"registered":1,"page":2}
         empty = page(entry,"연습",scope_manager=True,selected_scope="source")
-        self.assertIn('placeholder="문서 내용이나 결정 이유를 검색하세요"',empty)
+        self.assertIn('<textarea id="query" name="q"', empty)
+        self.assertIn('placeholder="질문이나 문서에 나온 문장을 붙여넣으세요"', empty)
         self.assertIn('<label for="query">검색</label>',empty)
         self.assertIn('href="/?q=%EA%B0%80%EB%AA%85+%2B+%EC%82%AC%EB%B3%B8"',empty)
         self.assertNotIn("이 검색어로 전체에서 다시 검색",page(entry,"연습",scope_manager=True))
@@ -53,9 +63,10 @@ class FirstUseTests(unittest.TestCase):
     def test_empty_local_search_and_unconnected_result(self):
         result = self.cli("search","재시도")
         self.assertEqual(0,result["registered"])
-        self.assertIn("검색할 문서를 고르세요",page(result,"연습"))
+        self.assertNotIn("문서는 선택 사항입니다.",page(result,"연습"))
+        self.assertIn("Work 기록부터 찾으세요",page({**result,"query":""},"연습",scope_manager=True))
         with patch("colvia.knowledge_portal.sys.platform","win32"):
-            self.assertIn(r".\colvia.cmd knowledge select --folder docs",page(result,"연습"))
+            self.assertIn(r".\colvia.cmd knowledge select --folder docs",page({**result,"query":""},"연습"))
         path = self.fixture.docs/"Plan.md"
         path.write_text("# 재시도 초안\n최대 세 번 다시 시도한다.\n")
         self.approve("--folder","docs")

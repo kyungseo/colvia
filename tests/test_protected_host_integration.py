@@ -167,11 +167,11 @@ class HostTransportTests(TestCase):
                     self.assertEqual(events, ['suspended','observer-attached','host-attached','resumed',
                         'turn-body','stop-listener','stop-job','close-job','verify-host-closure'])
 
-    def test_fixed_turn_budget_starts_only_after_timely_startup(self):
+    def test_silent_turn_after_timely_startup_does_not_expire(self):
         broker = object.__new__(host.ProtectedHost)
         broker.deadline, broker.host = 60, object()
         broker.work_turn_started = False
-        broker.stopped, broker.failed = Event(), Event()
+        broker.stopped, broker.failed, broker.disconnected = Event(), Event(), Event()
         channel = startup.StartupChannel(None,None,None,None,None,60)
         channel.protected_host = broker
         channel.thread_id = 'approved-thread'
@@ -180,16 +180,20 @@ class HostTransportTests(TestCase):
                 patch.object(host, 'monotonic', return_value=59):
             self.assertEqual(channel.deadline, 60)
             channel.begin_work_turn()
-            self.assertEqual(channel.deadline, 299)
-            self.assertEqual(broker.deadline, 299)
+            self.assertEqual(channel.deadline, float('inf'))
             with self.assertRaises(RecordError):
                 channel.begin_work_turn()
-        with patch.object(startup.time, 'monotonic', return_value=298):
-            channel._guard()
-        with patch.object(startup.time, 'monotonic', return_value=299):
-            with self.assertRaises(RecordError):
-                channel._guard()
-        self.assertEqual(channel.work_progress['first_refusal']['code'], 'deadline-expired')
+        for passed in (300, 1800, 14_400):
+            with self.subTest(passed=passed), patch.object(startup.time, 'monotonic', return_value=passed):
+                channel.check_turn_wait()
+                self.assertFalse(broker.expired())
+        broker.disconnected.set()
+        with self.assertRaisesRegex(RecordError, startup._CONNECTION_CLOSED):
+            channel.check_turn_wait()
+        broker.disconnected.clear()
+        channel.stdout_eof.set()
+        with self.assertRaisesRegex(RecordError, startup._CONNECTION_CLOSED):
+            channel.check_turn_wait()
         expired = startup.StartupChannel(None,None,None,None,None,60)
         expired.thread_id = 'approved-thread'
         with patch.object(startup.time, 'monotonic', return_value=61), self.assertRaises(RecordError):
@@ -226,15 +230,15 @@ class HostTransportTests(TestCase):
             result = work._first_work_turn(channel, channel.thread_id, launch, 'Synthetic Work',
                                           None, read_projection=None, requirements=None)
         self.assertEqual(result, (startup_members, 'completed-turn'))
-        self.assertEqual((channel.deadline, broker.deadline), (299, 299))
+        self.assertEqual((channel.deadline, broker.deadline), (float('inf'), 60))
         self.assertEqual(channel._send.call_args.args[0]['method'], 'turn/start')
 
-    def test_idle_protected_connection_preserves_the_work_deadline(self):
+    def test_socket_timeout_is_not_disconnect_during_an_admitted_turn(self):
         from threading import Lock
 
         broker = object.__new__(host.ProtectedHost)
         broker.host, broker.connection, broker.deadline = Mock(), None, 299
-        broker.stopped, broker.failed = Event(), Event()
+        broker.stopped, broker.failed, broker.disconnected = Event(), Event(), Event()
         broker.lock = Lock()
         broker.worker = Mock()
         broker.report = {}
@@ -252,7 +256,50 @@ class HostTransportTests(TestCase):
         self.assertEqual(broker.deadline, 299)
         self.assertFalse(broker.failed.is_set())
         with patch.object(host, 'monotonic', return_value=299):
-            self.assertTrue(broker.expired())
+            self.assertFalse(broker.expired())
+        with self.assertRaisesRegex(RecordError, startup._CONNECTION_CLOSED):
+            broker.check_connected()
+
+    def test_only_bound_progress_updates_wait_status(self):
+        channel = startup.StartupChannel(None,None,None,None,None,60)
+        channel.thread_id = 'approved-thread'
+        with patch.object(startup.time, 'monotonic', return_value=1):
+            channel.begin_work_turn()
+        channel._wait = Mock()
+        progress = work.TurnProgress(channel)
+        item = {'id':'reasoning-1','type':'reasoning'}
+        delta = {'itemId':'reasoning-1','delta':'synthetic'}
+        progress.item('item/started',item)
+        progress.item('item/started',item)
+        progress.delta('item/reasoning/textDelta',delta)
+        progress.delta('item/reasoning/textDelta',delta)
+        progress.delta('item/commandExecution/outputDelta',delta)
+        self.assertEqual(channel._wait.note.call_count,2)
+
+    def test_approved_quiet_operation_keeps_guard_and_its_own_deadline(self):
+        channel = startup.StartupChannel(None, None, None, None, None, 60)
+        channel.thread_id = 'approved-thread'
+        clock = [0]
+        with patch.object(startup.time, 'monotonic', side_effect=lambda: clock[0]):
+            channel.begin_work_turn()
+            clock[0] = 239
+            with channel.quiet_work(17):
+                self.assertEqual(256, channel.deadline)
+                clock[0] = 241
+                channel._guard()
+                channel.note_work_progress()
+            self.assertEqual(float('inf'), channel.deadline)
+            clock[0] = 480
+            with self.assertRaises(KeyboardInterrupt):
+                with channel.quiet_work(17):
+                    raise KeyboardInterrupt()
+            self.assertEqual(float('inf'), channel.deadline)
+            clock[0] = 495
+            with self.assertRaisesRegex(RecordError, startup._OPERATION_TIMEOUT):
+                with channel.quiet_work(17):
+                    clock[0] = 513
+                    channel._guard()
+            self.assertEqual(float('inf'), channel.deadline)
 
     def test_worker_failure_reports_only_first_fixed_check(self):
         from threading import Lock
@@ -299,6 +346,7 @@ class HostTransportTests(TestCase):
 
     def test_wrong_peer_is_closed_before_recv(self):
         broker = object.__new__(host.ProtectedHost)
+        broker.work_turn_started = False
         broker.stopped = Event()
         broker.failed = Event()
         broker.deadline = float('inf')
@@ -341,7 +389,7 @@ class HostTransportTests(TestCase):
         from colvia.platforms.windows_codex_edit_calls import _READ_TOOL
         from colvia.platforms.windows_codex_file_editor import EDIT_TOOL
 
-        references = {f'approved-reference-{n}':f'자료 {n:02d}.md' for n in range(1,21)}
+        references = {f'approved-reference-{n}':f'자료 {n:02d}.md' for n in range(1,73)}
         for arch in ('x64','arm64'):
             launch = replace(configured_scope(),code_mode_host=True,file_worker=True,
                              expanded_file_worker=True,architecture=arch)

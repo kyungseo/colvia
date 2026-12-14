@@ -18,6 +18,7 @@ from .graph import validate_closure
 from .lifecycle import ConnectFiles
 from .effects import guard,PENDING
 from .storage.sqlite import _token
+from .ui_language import ui_text
 
 class RestoredSetup(ProjectSetup):
     def _restored_plan(self,project,root,workspace,nonce):
@@ -82,7 +83,8 @@ class RestoredSetup(ProjectSetup):
         with self.management():
             plan=self._restored_plan(project,root,str(uuid.uuid4()),os.urandom(32).hex())
             return dict(plan=plan,receipt=sha(canonical_bytes(plan)),files=[c['path'] for c in plan['changes']],
-                question='복원한 기록을 이 프로젝트 폴더에 연결할까요? 과거 결과의 수락 기록은 그대로 보존합니다.')
+                question=ui_text('복원한 기록을 이 프로젝트 폴더에 연결할까요? 과거 결과의 수락 기록은 그대로 보존합니다.',
+                                 'Connect the restored records to this project folder? Prior acceptance records will be preserved.'))
     def start(self,*,operation,plan,receipt,statement):
         _token(operation);require(receipt==sha(canonical_bytes(plan)),'restore-rebind-review-changed')
         require(type(statement) is str and 0<len(statement)<=16384,'connect-statement-required')

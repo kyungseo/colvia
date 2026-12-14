@@ -138,6 +138,9 @@ def check_results(grouped, name, expected_checks, console, *, build):
         grouped.candidate(operation='op-'+uuid4().hex, group=name)
     view = grouped.check(operation='op-'+uuid4().hex, group=name)
     require(view['required_checks'] == expected_checks, 'group-view-changed')
+    if getattr(grouped, 'notice_entry', None) is not None:
+        from .auto_notice import group_result
+        group_result(grouped.notice_entry, grouped.store, grouped.destination, view)
     if view['state'] != 'review':
         console.show(rendered(view['checks']))
         return dict(state=view['state'], accepted=0)

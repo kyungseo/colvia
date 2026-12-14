@@ -577,4 +577,4 @@ class DarwinScopedRunner:
                     and closure['boundary_sha256'] == policy.boundary_sha256
                     and closure['returncode'] == result['exit'],
                     'scoped-git-session-closure-unproven')
-            return {k:result[k] for k in ('exit','stdout','stderr')}
+            return dict(closure_verified=True, **{k:result[k] for k in ('exit','stdout','stderr')})

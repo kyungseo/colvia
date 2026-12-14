@@ -1,4 +1,5 @@
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+import io, json
 import tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -38,6 +39,7 @@ class RestoredSetupTests(unittest.TestCase):
         finally:store.close()
         scratch=self.base/'scratch';scratch.mkdir();backup=self.base/'saved.export'
         export_backup(self.authority,destination=backup,scratch=scratch,operation='save',graph_budget=AuditBudget(10000,20000,32*1024**2),registry=application_registry())
+        self.backup = backup
         restore=RestoreManager(self.home);p=restore.prepare(operation='restore',archive=backup);restore.apply(operation='restore',receipt=p['receipt'])
         self.rebind=RestoredSetup(self.home)
     def tearDown(self):self.tmp.cleanup()
@@ -61,6 +63,76 @@ class RestoredSetupTests(unittest.TestCase):
         authority,store,service,changes=ProjectSetup(self.home).detach_context(self.project,self.root)
         try:self.assertEqual(4,len(changes))
         finally:store.close()
+    def manager_command(self, *arguments):
+        from colvia.manager_entry import main
+
+        command = ['--management-root', str(self.home.root), '--runtime-slot', 'one',
+                   '--runtime-manifest-sha256', self.one['manifest_sha256']]
+        runtime = (str(self.home.slots.root / 'slots/one/python'), '3.14.7', '3.54.0')
+        with patch('colvia.managed_entry.process_runtime', return_value=runtime), redirect_stdout(io.StringIO()) as output:
+            code = main(command + list(arguments))
+        return code, output.getvalue()
+
+    def test_manager_can_resume_the_exact_accepted_work_after_disconnect_and_restore(self):
+        from hashlib import sha256
+        from colvia.codec import canonical_bytes, decode_canonical
+        from colvia.ui_language import set_ui_preference, ui_scope
+
+        initial = self.rebind.preview(self.project, self.root)
+        self.rebind.start(operation='initial-rebind', plan=initial['plan'], receipt=initial['receipt'], statement='Reconnect')
+        self.assertEqual('connected', self.rebind.resume('initial-rebind')['state'])
+        code, output = self.manager_command('--json', 'detach-preview', self.project, str(self.root))
+        self.assertEqual(0, code, output)
+        detached, output = self.manager_command('--json', 'detach', self.project, str(self.root),
+                                         '--receipt', json.loads(output)['receipt'],
+                                         '--statement', 'Disconnect', '--operation', 'detach')
+        self.assertEqual(0, detached, output)
+        self.assertEqual('detached', json.loads(output)['state'])
+        self.assertFalse((self.root / '.colvia-link.json').exists())
+        self.assertEqual(b'User rules\n', (self.root / 'AGENTS.md').read_bytes())
+        with self.assertRaisesRegex(RecordError, 'project-reconnect-or-move-review-required'):
+            self.setup.preview(self.root)
+
+        with ui_scope(self.home):
+            set_ui_preference('en')
+        code, output = self.manager_command('status')
+        self.assertEqual(0, code)
+        self.assertIn('Projects with records 1', output)
+        code, output = self.manager_command('--json', 'status')
+        self.assertEqual(0, code)
+        self.assertEqual(1, json.loads(output)['projects'])
+
+        restore = RestoreManager(self.home)
+        prepared = restore.prepare(operation='restore-detached', archive=self.backup)
+        self.assertEqual('restored-needs-rebind', restore.apply(operation='restore-detached',
+                         receipt=prepared['receipt'])['state'])
+        code, output = self.manager_command('--json', 'rebind-preview', self.project, str(self.root), '--save-plan')
+        self.assertEqual(0, code, output)
+        shown = json.loads(output)
+        saved = Path(shown['plan_path'])
+        self.assertTrue(saved.is_relative_to(self.home.root / 'operations'))
+        plan = decode_canonical(saved.read_bytes())
+        self.assertEqual(shown['plan'], plan['plan'])
+        self.assertEqual(shown['receipt'], sha256(canonical_bytes(plan['plan'])).hexdigest())
+        self.assertFalse((self.root / '.colvia-link.json').exists())
+        self.assertEqual(b'Accepted report\n', (self.root / 'report.md').read_bytes())
+        request = ['--json', 'rebind', '--plan', str(saved), '--statement', 'Reconnect the restored project']
+        code, output = self.manager_command(*request, '--receipt', '0' * 64, '--operation', 'rebind-refused')
+        self.assertEqual(2, code, output)
+        self.assertEqual('restore-rebind-review-changed', json.loads(output)['error'])
+        self.assertFalse((self.root / '.colvia-link.json').exists())
+        code, output = self.manager_command(*request, '--receipt', shown['receipt'], '--operation', 'rebind')
+        self.assertEqual(0, code, output)
+        self.assertEqual('connected', json.loads(output)['state'])
+        code, output = self.manager_command('--json', 'rebind-resume', 'rebind')
+        self.assertEqual(0, code, output)
+        self.assertEqual('connected', json.loads(output)['state'])
+        locator = read_locator(self.root, None)
+        with closing(self.authority.store(readonly=True)) as store:
+            workspace = LocalWorkspace(store, self.root, locator.workspace, locator_reader=lambda: read_locator(self.root, None))
+            self.assertEqual('completed', WorkService(store, workspace).view('report')['state'])
+            self.assertEqual('Accepted report\n', WorkService(store, workspace).result_content('report', 'report.md')['after']['text'])
+
     def test_new_folder_gains_owned_integration_but_not_restored_report_bytes(self):
         root=self.base/'new';root.mkdir();p=self.rebind.preview(self.project,root);self.finish(p,root)
         self.assertFalse((root/'report.md').exists());self.assertEqual(BLOCK,(root/'AGENTS.md').read_bytes())

@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from colvia.adapters.git import discover
 from colvia.backup import ExportBudget, ImportedSnapshot, supported_requirements
@@ -497,7 +497,8 @@ class ManagedMoveDiagnosisTests(unittest.TestCase):
         store = SimpleNamespace(close=lambda: None)
         authority = SimpleNamespace(pointer_value=lambda: {'instance': I}, store=lambda **_: store)
         entry = SimpleNamespace(lease=SimpleNamespace(check=lambda: None), git=lambda: None,
-                                home=SimpleNamespace(root=Path('/manager'), files=None, slots=None), pointer=None)
+                                home=SimpleNamespace(root=Path('/manager'), files=None, slots=None), pointer=None,
+                                _close_inventory=Mock())
         connections = SimpleNamespace(binding=lambda: (None, ProjectBinding(locator, 'plain', root)),
                                       registrations=lambda _: (WorkspaceRegistration(W, root, None),))
         alias = Topology('plain', NativeLocation(r'c:\users\probe\PROJECT', root.volume, root.file_id))
@@ -511,6 +512,7 @@ class ManagedMoveDiagnosisTests(unittest.TestCase):
             self.assertIs(store, observed[1])
             with self.assertRaisesRegex(RecordError, 'connection-move-review-required'):
                 ManagedEntry.workspace(entry, Path(moved.root.path), readonly=True)
+            self.assertEqual(2, entry._close_inventory.call_count)
 
 
 class ManagementArgumentsTests(unittest.TestCase):

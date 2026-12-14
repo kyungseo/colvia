@@ -2,7 +2,7 @@
 import hashlib,plistlib,unittest
 from types import SimpleNamespace
 from colvia.codec import RecordError
-from colvia.updates.notice_app import PREFIX,PARTS
+from colvia.updates.notice_app import LEGACY_PREFIX, PREFIX, PARTS
 from colvia.updates.release import ReleaseUpdate
 from colvia.platforms.darwin_notices import DarwinNotices
 import test_foundation_installation as fixture
@@ -47,13 +47,51 @@ class NoticeAppTests(unittest.TestCase):
         self.assertEqual(b'new inert icon',(self.home.root/'bin/ColviaWork.app/Contents/Resources/Colvia.icns').read_bytes())
         self.assertIn(old,[p.read_bytes() for p in (self.home.root/'operations/update-notice-app').rglob('*.original')])
         self.assertFalse((self.home.root/'notice-choice.json').exists())
+    def test_update_accepts_legacy_slot_and_publishes_packed_payload(self):
+        from colvia.updates.notice_app import MacNoticeFiles
+
+        for part in PARTS:
+            self.content[LEGACY_PREFIX + part] = self.content.pop(PREFIX + part)
+        self.repack(1)
+        self.install()
+        old_target = self.manager.selection()[1]['selected']
+        old = MacNoticeFiles(self.home, old_target, 'check-legacy')
+        old_rows, _ = old.candidate()
+        old.check_files(old_rows)
+        old_record = (self.home.root/'receiver.json').read_bytes()
+        for part in PARTS:
+            self.content[PREFIX + part] = self.content.pop(LEGACY_PREFIX + part)
+        self.repack(2)
+        service = ReleaseUpdate(self.home, self.trust, channel='preview')
+        preview = service.prepare(operation='update', target='release.zip')
+        service.apply(operation='update', receipt=preview['receipt'])
+        selected = self.manager.selection()[1]['selected']
+        self.assertNotEqual(old_target, selected)
+        slot = self.manager.root/'slots'/self.manager.verify(selected).slot
+        self.assertTrue((slot/(PREFIX + PARTS[0])).is_file())
+        self.assertFalse((slot/LEGACY_PREFIX).exists())
+        self.assertEqual(old_record, (self.home.root/'receiver.json').read_bytes())
+        self.assertEqual(old_rows, old.candidate()[0])
+        self.assertTrue((self.home.root/'bin/ColviaWork.app'/PARTS[0]).is_file())
+
+    def test_mixed_package_paths_are_refused_before_installation(self):
+        self.content[LEGACY_PREFIX + PARTS[0]] = self.content.pop(PREFIX + PARTS[0])
+        self.repack(1)
+        with self.assertRaisesRegex(RecordError, 'notice-package-invalid'):
+            self.install()
+        self.assertFalse((self.home.root/'bin/ColviaWork.app').exists())
+
     def test_receiver_uses_packaged_app_and_only_opaque_event_argument(self):
-        self.install();calls=[]
-        def runner(args,**kwargs):calls.append(args);return SimpleNamespace(code=0)
+        self.install();calls=[];environments=[]
+        def runner(args,**kwargs):
+            calls.append(args)
+            environments.append(kwargs['env'])
+            return SimpleNamespace(code=0)
         port=DarwinNotices(self.home,runner=runner,root_provider=lambda:self.home.root)
         with self.assertRaisesRegex(RecordError,'registration-required'):port.check(port.receiver_identity)
         port.change(enable=True);port.check(port.receiver_identity);self.assertEqual('emitted',port.emit('a'*32))
         self.assertEqual([['--authorize'],['--check-receiver'],['--post','a'*32]],[row[1:] for row in calls])
+        self.assertEqual([None,'1',None],[env.get('COLVIA_RECEIVER_STATUS_ONLY') for env in environments])
         self.assertTrue(all(row[0].endswith('/ColviaWork.app/Contents/MacOS/ColviaWork') for row in calls))
         port.change(enable=False)
         with self.assertRaisesRegex(RecordError,'registration-required'):port.emit('b'*32)

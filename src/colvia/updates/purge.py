@@ -7,6 +7,7 @@ import re
 
 from ..codec import METADATA_LIMIT, canonical_bytes, decode_canonical, require
 from ..management import ManagerHome
+from ..ui_language import ui_text
 from ..managed_entry import configured_git
 from ..platforms.owned_install_files import present
 from ..project_setup import ProjectSetup
@@ -15,6 +16,9 @@ from .purge_inventory import DEDICATED_PROVIDER_HOMES, PROTECTED_TOOL_CACHE, che
 from .purge_progress import pending_path, publish, read_record
 from .purge_projects import detach_approved, project_list
 from .uninstall import MARKER, OTHER_PENDING, Uninstall, _recorder
+from .windows_package import PACKAGE_LOCK, registration_snapshot, remove_registration
+
+_WINDOWS_LOCKS = (PACKAGE_LOCK, "management.lock", "runtime/runtime.lock", "trust/update.lock")
 
 # Reserve space for the file identity attached when publishing the record.
 MAX_PLAN = METADATA_LIMIT - 512
@@ -53,6 +57,8 @@ class CompleteRemoval:
 
     def _locks(self, home, stack):
         paths = [home.root/'management.lock', home.slots.root/'runtime.lock']
+        if self.os_name == 'windows' and present(home.root/PACKAGE_LOCK):
+            paths.insert(0, home.root/PACKAGE_LOCK)
         if present(home.root/'trust/update.lock'):
             paths.append(home.root/'trust/update.lock')
         for path in paths:
@@ -68,7 +74,7 @@ class CompleteRemoval:
         # position by the previewed file identity.
         from ..storage.windows import local_path
         f = self.files
-        for name in ('management.lock','runtime/runtime.lock','trust/update.lock'):
+        for name in _WINDOWS_LOCKS:
             if name not in nodes:
                 continue
             source, parked = self.root/name, self._claim_path(name)
@@ -90,9 +96,13 @@ class CompleteRemoval:
         nodes = inventory(home)
         check_tree(self.root, self.files, nodes | startup)
         recorder = _recorder(home)
-        return dict(version=1, operation=self.operation, installation=fingerprint(self.files, self.root),
+        plan = dict(version=1, operation=self.operation, installation=fingerprint(self.files, self.root),
                     projects=projects, nodes=nodes, exclude_unavailable=exclude,
                     notice=recorder.current() if recorder else None)
+        if (registration := registration_snapshot(self.root)) is not None:
+            require('winget/colvia-uninstall.exe' in nodes, 'winget-uninstaller-unverified')
+            plan['winget_registration'] = registration
+        return plan
 
     def preview(self, exclude=False, *, current_preparation=None):
         require(not present(self.journal) and not present(self.held), 'purge-operation-already-used')
@@ -105,11 +115,13 @@ class CompleteRemoval:
                     return dict(state='purge-resume-required', receipt=None)
                 _, _, prior = Uninstall(home).check_reinstall()
                 return dict(state='records-retained-after-uninstall', receipt=None,
-                            operation=prior['operation'], next_action='manual-cleanup-or-restore')
+                            operation=prior['operation'], next_action='manual-cleanup-or-restore', recommended_action='reinstall-and-preview',
+                            message=ui_text('기록은 보존되어 있습니다. 같은 계정에 다시 설치한 뒤 완전 제거를 미리 보거나 매뉴얼의 수동 정리 절차를 확인하세요.',
+                                            'Records are retained. Reinstall under the same account to preview complete removal, or see the manual cleanup steps.'))
             plan = self._plan(home, exclude)
         # These paths are informational: enumeration alone grants no ownership.
         previous_preparations = sorted(str(p) for p in self.root.parent.iterdir()
-                                       if p.name.startswith('Colvia-bootstrap-') and p != current_preparation)
+                                       if p.name.startswith(('Colvia-bootstrap-', 'Colvia-preparation-', 'Colvia-local-')) and p != current_preparation)
         require(len(canonical_bytes(plan)) <= MAX_PLAN, 'purge-inventory-limit')
         blocked = any(p.get('pending_work') for p in plan['projects'])
         ready = not blocked and all(p['state'] != 'unavailable' for p in plan['projects'])
@@ -119,6 +131,13 @@ class CompleteRemoval:
         public_items = []
         for path, item in plan['nodes'].items():
             top = path.split('/',1)[0]
+            if top == 'authorities' and '/pseudonym-work/' in path + '/':
+                if item['kind'] != 'directory' and not path.endswith('.lock'):
+                    groups['pseudonym_files'] = groups.get('pseudonym_files', 0) + 1
+                continue
+            if path.startswith('knowledge-') and path.endswith('.json'):
+                groups['knowledge_profiles'] = groups.get('knowledge_profiles', 0) + 1
+                continue
             if top not in DEDICATED_PROVIDER_HOMES or path == top:
                 public_items.append(path)
             if item['kind'] == 'directory':
@@ -139,6 +158,12 @@ class CompleteRemoval:
         result = dict(state=state, operation=self.operation, projects=plan['projects'], account_file_counts=groups,
                       retained_preparation_paths=previous_preparations, permanent_account_items=sorted(public_items),
                       receipt=digest(plan) if ready else None)
+        if groups.get('pseudonym_files') or groups.get('knowledge_profiles'):
+            copies = groups.get('pseudonym_files', 0)
+            profiles = groups.get('knowledge_profiles', 0)
+            result['removal_warning'] = ui_text(
+                f'가명 관련 파일 {copies}개와 지식 검색 설정 {profiles}개가 삭제됩니다. 대응표와 기기 내 원복본은 기록 백업으로 복원할 수 없습니다. 필요한 원복본을 먼저 다른 곳에 저장하세요.',
+                f'This removes {copies} pseudonym files and {profiles} knowledge profiles. Record backups cannot restore mappings or local restored copies. Save needed copies elsewhere first.')
         if blocked:
             from ..presentation import failure
 
@@ -231,6 +256,9 @@ class CompleteRemoval:
                 self._locks(home, locks)
                 fence = self.root/MARKER
                 require(read_record(f, fence, receipt) == marker, 'purge-other-operation')
+                if self.os_name == 'windows' or 'winget_registration' in plan:
+                    require(registration_snapshot(self.root) == plan.get('winget_registration'),
+                            'winget-registration-review-changed')
                 setup = ProjectSetup(home, configured_git(home))
                 additions = set()
                 for n, row in enumerate(plan['projects']):
@@ -285,7 +313,7 @@ class CompleteRemoval:
             fence_node = retirement['fence']
         nodes = dict(saved['nodes'], **{MARKER:fence_node})
         if not present(self.held) and not present(retired):
-            parked = {self._claim_path(n).name for n in ('management.lock','runtime/runtime.lock','trust/update.lock')
+            parked = {self._claim_path(n).name for n in _WINDOWS_LOCKS
                       if self.os_name == 'windows' and n in nodes}
             require({p.name for p in self.journal.iterdir()} - parked == {'approved.json','final.json'},
                     'purge-journal-changed')
@@ -298,10 +326,13 @@ class CompleteRemoval:
                         'purge-installation-replaced')
                 visible = dict(nodes)
                 if self.os_name == 'windows':
-                    for name in ('management.lock','runtime/runtime.lock','trust/update.lock'):
+                    for name in _WINDOWS_LOCKS:
                         visible.pop(name, None)
                 check_tree(self.root, f, visible)
                 identity = plan['installation']['identity']
+                if 'winget_registration' in plan:
+                    remove_registration(self.root, plan.get('winget_registration'))
+                    checkpoint('winget-registration-removed')
                 f.publish_directory(self.root, self.held, identity if self.os_name=='windows' else identity[:2])
                 f.sync_directory(self.root.parent)
             checkpoint('retired')
@@ -310,7 +341,7 @@ class CompleteRemoval:
             require(fingerprint(f, self.held) == plan['installation'], 'purge-installation-replaced')
             visible = dict(nodes)
             if self.os_name == 'windows':
-                for name in ('management.lock','runtime/runtime.lock','trust/update.lock'):
+                for name in _WINDOWS_LOCKS:
                     if name in visible:
                         require(fingerprint(f,self._claim_path(name)) == visible.pop(name), 'purge-lock-replaced')
             check_tree(self.held, f, visible)

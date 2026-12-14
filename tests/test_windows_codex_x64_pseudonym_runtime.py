@@ -199,8 +199,19 @@ class X64PseudonymRuntime(TestCase):
         channel.frames = SimpleNamespace(get=lambda timeout:next(frames))
         with patch.object(work,'verify_selected_source'):
             if first_action == 'check':
-                result = _turn_result(channel,1,fixture.THREAD,None,launch=launch,read_projection=editor.read,
-                                      edit_calls=calls,owned_check=True)
+                clock = [0]
+
+                def delayed_frame(timeout):
+                    clock[0] += 14_400 if clock[0] == 82 else 41
+                    return next(frames)
+
+                channel.frames.get = delayed_frame
+                with patch('colvia.platforms.windows_codex_startup_channel.time.monotonic',
+                           side_effect=lambda: clock[0]):
+                    channel.begin_work_turn()
+                    result = _turn_result(channel,1,fixture.THREAD,None,launch=launch,read_projection=editor.read,
+                                          edit_calls=calls,owned_check=True)
+                self.assertGreater(clock[0],14_400)
                 self.assertEqual(result,(fixture.TURN,calls.claims(),{},{TARGET:fixture.digest(fixture.CHANGED)}))
                 self.assertEqual(editor.binding.grant_sha256,commitment)
                 self.assertEqual(work.finish(fixture.digest(fixture.CHANGED))['copy_sha256'],fixture.digest(COPY.encode()))

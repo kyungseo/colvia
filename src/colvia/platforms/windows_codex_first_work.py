@@ -31,6 +31,47 @@ _TURN_NOTICES = {
 }
 _ITEMS = {'userMessage', 'agentMessage', 'plan', 'reasoning', 'commandExecution', 'fileChange'}
 
+_DELTA_ITEMS = {
+    'item/agentMessage/delta': 'agentMessage',
+    'item/plan/delta': 'plan',
+    'item/reasoning/summaryTextDelta': 'reasoning',
+    'item/reasoning/textDelta': 'reasoning',
+}
+
+
+class TurnProgress:
+    """Count new events after the turn's thread, item and tool checks."""
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.opened = {}
+        self.closed = set()
+        self.deltas = set()
+
+    def item(self, method, item):
+        ident = item.get('id')
+        kind = item['type']
+        if type(ident) is not str or not 0 < len(ident) <= 512:
+            return
+        if method == 'item/started' and ident not in self.opened:
+            self.opened[ident] = kind
+        elif (method == 'item/completed' and ident not in self.closed
+                and self.opened.get(ident) == kind):
+            self.closed.add(ident)
+        else:
+            return
+        self.channel.note_work_progress()
+
+    def delta(self, method, params):
+        ident, delta = params.get('itemId'), params.get('delta')
+        if (method not in _DELTA_ITEMS or type(ident) is not str or ident in self.closed
+                or self.opened.get(ident) != _DELTA_ITEMS[method] or type(delta) is not str or not delta.strip()):
+            return
+        token = ident, method, sha256(delta.encode('utf-8', errors='surrogatepass')).digest()
+        if token not in self.deltas:
+            self.deltas.add(token)
+            self.channel.note_work_progress()
+
 
 @dataclass(frozen=True)
 class WorkAuthorization:
@@ -166,7 +207,7 @@ def _next_frame(channel):
         try:
             return channel.frames.get(timeout=min(.05, max(0, channel.deadline - time.monotonic())))
         except Empty:
-            continue
+            channel.check_turn_wait()
 
 
 def _correlate(current, candidate):
@@ -265,6 +306,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
     policy_required = owned_check or arm64_file_worker
     thread_failed = False
     moderation_target = last_notice = final_item = permission = None
+    progress = TurnProgress(channel)
     for _ in range(2048):
         watch_work(channel, 'turn-receive')
         frame = _next_frame(channel)
@@ -275,6 +317,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             watch_work(channel, 'tool-request')
             require(edit_calls is not None and acknowledged and started and not completed and opened == closed,_ERROR)
             edit_calls.request(frame,turn_id)
+            channel.note_work_progress()
             continue
         if method is None:
             watch_work(channel, 'turn-acknowledgement')
@@ -287,6 +330,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             if arm64_file_worker or expanded or launch.pseudonym:
                 channel.work_turn_id = turn_id
             mark_work(channel, stage="turn-acknowledged", turn_request="acknowledged")
+            channel.note_work_progress()
         else:
             watch_work(channel, 'notification-envelope')
             require('id' not in frame and type(frame.get('params')) is dict, _ERROR)
@@ -314,6 +358,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                             permission = _confirm_final_summary(
                                 channel, turn, final_item, moderation_target, last_notice)
                         completed = True
+                    channel.note_work_progress()
 
                 elif method == _POLICY_NOTICE and policy_required:
                     watch_work(channel, 'turn-moderation-notice')
@@ -367,6 +412,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                             watch_work(channel, 'dynamic-tool-notification')
                             require(edit_calls is not None and started and not completed and opened == closed,_ERROR)
                             edit_calls.notification(method,item)
+                            progress.item(method, item)
                             continue
                         watch_work(channel, 'turn-item-type')
                         require(kind in _ITEMS and (edit_calls is None or kind != 'fileChange'), _ERROR)
@@ -446,6 +492,10 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                                 matched = [member for member in live if member.identity == observed]
                                 require(len(matched) == 1, _ERROR)
                                 matched[0].observe_command_sha256(system_root)
+                        if acknowledged and started:
+                            progress.item(method, item)
+                    elif acknowledged and started:
+                        progress.delta(method, params)
         if acknowledged and completed:
             watch_work(channel, 'completed-turn-edit-proof')
             channel._guard()
@@ -482,8 +532,7 @@ def _first_work_turn(channel, thread, launch, text, observe_tool_item, *, read_p
             require(any((member.pid, member.creation_filetime) == broker.host.original_identity
                         for member in startup_members if member.pid == host_pid), _ERROR)
         watch_work(channel, 'turn-send')
-        if launch.file_worker:
-            channel.begin_work_turn()
+        channel.begin_work_turn()
         channel._work_turn_sent = True
         channel._send({'jsonrpc': '2.0', 'id': channel.request_id, 'method': 'turn/start', 'params': params})
         mark_work(channel, stage="turn-request-written")

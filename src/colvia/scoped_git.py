@@ -20,6 +20,7 @@ from .connection import PROJECT_KEY, workspace_key
 from .effects import PENDING, ExternalEffectPending, guard
 from .managed_inputs import metadata, read_input
 from .records import application_registry, link, record, text
+from .scoped_copy_retention import EDITING_COPY_PIN, EditingCopies
 from .scoped_git_interruption import Interruption, claude_failure_step, claude_frame_failure, first_failure, observation
 from .scoped_git_attributes import attribute_evidence, explicit_line_endings, require_line_endings
 from .scoped_git_records import (LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, TARGET_LIMIT, TOTAL_LIMIT,
@@ -28,7 +29,7 @@ from .scoped_git_records import (LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, 
                                  change_intent, check_input_count, check_plan, namespace_only, new_parents, validate_ancestors,
                                  editable_names, file_record, filename, linked_files, namespace_key, scoped_paths,
                                  installed_claude_tool, pseudonym_receipt, pseudonym_target, revision_goal, validate_claude_launch,
-                                 digest as require_digest)
+                                 revision_predecessor, digest as require_digest)
 from .storage.sqlite import _token
 from .work import WorkService
 
@@ -392,6 +393,11 @@ class ScopedGitWork:
         return b''.join(body_bytes(ref,self.store.load))
 
     def get(self, work):
+        head, chain, _ = self.get_with_review(work)
+        return head, chain
+
+    def get_with_review(self, work):
+        """Return the validated submitted body references with the same Work read."""
         ref = self.store.head(self.key(work))
         require(ref is not None,'scoped-git-work-not-found')
         from .scoped_git_records import read_work_chain
@@ -407,12 +413,11 @@ class ScopedGitWork:
             require(chain['session'].payload['session'].get('profile')==admission['profile'],
                     'scoped-git-release-approval-changed')
             self.require_claude_launch(plan, chain['session'].payload['session'])
-        if 'submission' in chain:
-            self.reviewed_refs(plan,chain['submission'])
+        reviewed = self.reviewed_refs(plan,chain['submission']) if 'submission' in chain else {}
         if 'revision' in chain:
             prior,_ = self.revision_predecessor(chain['revision'],chain['approval'])
             self.reviewed_refs(plan,prior)
-        return next(iter(chain.values())),chain
+        return next(iter(chain.values())),chain,reviewed
 
     def require_managed_admission(self, plan):
         approved = plan.payload.get('admission')
@@ -434,17 +439,7 @@ class ScopedGitWork:
                     'scoped-git-agent-launch-unproven')
 
     def revision_predecessor(self, revision, approval):
-        submitted = self.obj(link(revision,'previous'))
-        session = self.obj(link(submitted,'previous'))
-        started = self.obj(link(session,'previous'))
-        previous = link(started,'previous')
-        if started.ref.version==1:
-            require(previous==approval.ref and revision.payload['number']==2,'scoped-git-invalid-chain')
-            return submitted,None
-        parent = self.obj(previous)
-        require(link(parent,'approval')==approval.ref and
-                parent.payload['number']+1==revision.payload['number'],'scoped-git-invalid-chain')
-        return submitted,parent
+        return revision_predecessor(revision, approval, self.obj)
 
     def begin_action(self, action, work, head):
         states = {'start': ('approval','revision'), 'submit': ('session',),
@@ -750,7 +745,7 @@ class ScopedGitWork:
         return collect_windows(self.ws.root,selected,files=self.authority.files)
 
     @staticmethod
-    def materialize(files, root, mapping):
+    def materialize(files, root, mapping, *, created=None):
         made = {root}
         total = 0
         for name,raw in mapping.items():
@@ -770,6 +765,8 @@ class ScopedGitWork:
                     stream.write(raw)
             else:
                 files.create(destination,raw)
+            if created is not None:
+                created(destination, raw)
 
     def projection_bytes(self, plan):
         payload = plan.payload
@@ -859,14 +856,17 @@ class ScopedGitWork:
                       {'previous':('decision',head.ref)},version=1 if revision is None else 2)
         self.publish(operation+'-reserve',work,head.ref,pair,verify=lambda _:self.verify_preimage(plan,port))
         started = self.obj(pair[0])
+        ownership_pin = None
 
         try:
             directory = self.edit_root(started)
             edit = directory/'editing'
             files.create_directory(edit)
             files.create_directory(directory/'scratch')
-            self.materialize(files,edit,dict(inputs,**originals))
+            copies = EditingCopies(files, directory, started.ref.sha256)
+            self.materialize(files,edit,dict(inputs,**originals),created=copies.remember)
             self.edit_root(started)
+            ownership_pin = copies.save()
         except (OSError,RecordError,ValueError):
             ended = {'closed':True,'protected':False,'child':'not-launched','reason':'preparation-failed'}
         else:
@@ -877,10 +877,13 @@ class ScopedGitWork:
                 request = revision.payload['statement']
                 execution_plan = dict(p,title=revision_goal(p['title'],request))
             try:
-                if start_approved is None:
-                    ended = self.runner.start(directory,execution_plan)
-                else:
-                    ended = start_approved(directory, reservation=started.ref)
+                from .platforms.provider_wait import record_provider_activity
+
+                with record_provider_activity(files, directory, started.ref.sha256):
+                    if start_approved is None:
+                        ended = self.runner.start(directory,execution_plan)
+                    else:
+                        ended = start_approved(directory, reservation=started.ref)
             except Exception as error:
                 self.attempt.first = first_failure(error)
                 raise
@@ -942,6 +945,9 @@ class ScopedGitWork:
                                        or issue in MANAGED_POLICY_ISSUES or issue in CODEX_MANAGED_POLICY_ISSUES):
                 raise RecordError(issue)
             raise RecordError('scoped-git-session-abandoned')
+        ended = {name: value for name, value in ended.items() if name != EDITING_COPY_PIN}
+        if ownership_pin is not None:
+            ended[EDITING_COPY_PIN] = ownership_pin
         terminal = record('scoped-git.session',{'session':ended},{'previous':('decision',pair[0])})
         self.publish(operation+'-session',work,pair[0],terminal)
         return self.view(work)
@@ -1019,11 +1025,36 @@ class ScopedGitWork:
         for path in (sealed,scratch):
             files.create_directory(path)
         sealed_identity = files.directory_identity(sealed) if os.name=='posix' else None
-        self.materialize(files,sealed,inputs)
+        from .platforms.owned_install_files import _info
+
+        owned = []
+        parent_identities = {}
+
+        def remember(path, body):
+            try:
+                if path.parent not in parent_identities:
+                    parent_identities[path.parent] = files.directory_identity(path.parent)
+                identity = _info(files, path)['identity']
+            except (OSError, RecordError):
+                return
+            owned.append((path, body, identity, parent_identities[path.parent]))
+
+        self.materialize(files,sealed,inputs,created=remember)
         if installed_claude_tool(p['tools']['agent']):
             outputs = self.runner.check_started(sealed,scratch,p,inputs,directory,head.payload['session'])
         else:
             outputs = self.runner.check(sealed,scratch,p,inputs)
+        def retire_check_inputs():
+            for path, body, identity, parent_identity in owned:
+                try:
+                    files.remove_failed_check_input(path, body, identity, parent_identity)
+                except (OSError, RecordError):
+                    # Retain any uncertain file without changing the Work result.
+                    continue
+
+        can_retire = outputs.get('closure_verified') is True and type(outputs['exit']) is int
+        if can_retire and outputs['exit'] != 0:
+            retire_check_inputs()
         require(outputs['exit']==0,'scoped-git-check-failed')
         require(all(read_input_file(sealed,name,sealed_identity)==body for name,body in inputs.items()),
                 'scoped-git-check-input-changed')
@@ -1065,9 +1096,25 @@ class ScopedGitWork:
                 self.verify_preimage(plan,port)
             self.publish(operation,work,head.ref,pair,objects=dict([*bodies.values(),output]).items(),
                          imported=True,verify=verify)
+        if can_retire:
+            # A committed review stores the result and check attestation. Its
+            # owned input copies are no longer needed by review or recovery.
+            retire_check_inputs()
+            if (pin := head.payload['session'].get(EDITING_COPY_PIN)) is not None:
+                start = c['start']
+                try:
+                    root = self.edit_root(start)
+                except (OSError, RecordError):
+                    pass
+                else:
+                    # Only pinned Git blobs and reviewed work can be recreated.
+                    # Do not reclaim mutable Node dependencies or tool output.
+                    reproducible = {name: fixed_inputs[name] for name in p['inputs']}
+                    reproducible.update(editing)
+                    EditingCopies(files, root, start.ref.sha256).retire(pin, reproducible)
         return self.view(work)
 
-    def submission_view(self, plan, submitted):
+    def submission_view(self, plan, submitted, revision=None):
         reviewed = {}
         for name,body in self.reviewed_refs(plan,submitted).items():
             raw = self.raw(body)
@@ -1086,6 +1133,10 @@ class ScopedGitWork:
             result['file_plan_validated'] = True
             result['copy_edited'] = False
         result['submission_version'] = submitted.ref.version
+        if revision is not None and submitted.ref.version == 4 and 'pseudonym_grant' in plan.payload:
+            from .pseudonym_review_restore import review_restoration_status
+
+            result['review_restoration'] = review_restoration_status(self,plan.payload,dict(result,revision=revision))
         if submitted.ref.version==3:
             result['removed'] = sorted(name for name,action in submitted.payload['changes'].items() if action=='delete')
         return result
@@ -1126,7 +1177,7 @@ class ScopedGitWork:
                 submitted,revision = self.revision_predecessor(revision,c['approval'])
                 number -= 1
             require(submitted is not None,'scoped-git-revision-not-found')
-            result.update(state='submission',revision=number,**self.submission_view(planned,submitted))
+            result.update(state='submission',revision=number,**self.submission_view(planned,submitted,number))
             if revision is not None:
                 result['revision_request']=revision.payload['statement']
             return result
@@ -1138,13 +1189,14 @@ class ScopedGitWork:
         if 'abandoned' in c:
             result['reason']=c['abandoned'].payload['reason']
         if 'session' in c:
-            result['session']=c['session'].payload['session']
+            result['session']={name: value for name, value in c['session'].payload['session'].items()
+                               if name != EDITING_COPY_PIN}
             if _codex_namespace_review(planned):
                 _require_codex_namespace_proof(planned,result['session'])
                 result['file_plan_validated'] = True
                 result['copy_edited'] = False
         if submitted is not None:
-            result.update(revision=number,**self.submission_view(planned,submitted))
+            result.update(revision=number,**self.submission_view(planned,submitted,number))
             if 'released' not in c:
                 result['receipt']=self.receipt('accept',work,submitted.ref)
             if head is submitted:
@@ -1156,6 +1208,17 @@ class ScopedGitWork:
             result['statement']=c['released'].payload['statement']
         if stopped := observation(self, head, c, work):
             result['interruption'] = stopped
+        if state == 'start':
+            from .platforms.provider_wait import read_provider_activity
+
+            try:
+                active_wait = read_provider_activity(self.authority.files,self.edit_root(head),head.ref.sha256)
+            except (OSError, RecordError):
+                active_wait = None
+            if active_wait is not None:
+                result['active_wait'] = active_wait
+                if stopped is not None:
+                    stopped['active_wait'] = active_wait
         if 'pseudonym_grant' in plan:
             from .platforms.windows_pseudonym_work import pseudonym_status
 

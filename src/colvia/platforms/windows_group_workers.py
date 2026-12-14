@@ -137,13 +137,13 @@ def verify_codex_project_config(root, account_home):
 
 @contextmanager
 def managed_instruction(root, approved, *, observer=None):
-    from ..project_setup import BLOCK, LEGACY_BLOCK
+    from ..project_setup import BLOCK, LEGACY_BLOCK, PORTAL_BLOCK
     from .project_launcher import project_block
     from .windows_observation import Observer
 
     path = root / 'AGENTS.md'
     # Connected projects retain the exact guide written at connection.
-    expected = (project_block(LEGACY_BLOCK, 'windows'), project_block(BLOCK, 'windows'))
+    expected = tuple(project_block(block, 'windows') for block in (LEGACY_BLOCK, PORTAL_BLOCK, BLOCK))
     code = 'group-worker-managed-instruction-unverified'
     observer = observer or Observer()
     with ExitStack() as guard:
@@ -320,9 +320,50 @@ def codex_exec_identity(result, starts):
         raise failure from exc
 
 
+class CodexProgress:
+    """Recognize new turn items, rather than treating arbitrary pipe bytes as activity."""
+
+    def __init__(self):
+        self.pending = bytearray()
+        self.seen = set()
+        self.finished = False
+
+    def __call__(self, chunk):
+        if self.finished:
+            return False
+        self.pending.extend(chunk)
+        advanced = False
+        while (index := self.pending.find(b'\n')) >= 0:
+            raw = bytes(self.pending[:index])
+            del self.pending[:index + 1]
+            try:
+                event = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if type(event) is not dict:
+                continue
+            kind = event.get('type')
+            if kind in ('turn.completed', 'turn.failed'):
+                self.finished = True
+                self.pending.clear()
+                return True
+            if kind not in ('item.started', 'item.completed'):
+                continue
+            item = event.get('item')
+            if (type(item) is not dict or type(item.get('id')) is not str or not 0 < len(item['id']) <= 128
+                    or item.get('type') not in ('agent_message','reasoning','command_execution','file_change','todo_list')):
+                continue
+            identity = kind, item['id']
+            if identity not in self.seen:
+                self.seen.add(identity)
+                advanced = True
+        return advanced
+
+
 def _codex_transport_failure(exc, starts):
     reason = getattr(exc, 'code', 'group-worker-process-unavailable')
-    stop = {'process-timeout': 'timeout', 'process-cancelled': 'cancel'}.get(reason, 'unknown')
+    stop = {'process-timeout': 'timeout', 'process-idle-timeout': 'timeout',
+            'process-cancelled': 'cancel'}.get(reason, 'unknown')
     return CodexExecFailure(reason, dict(version=1, stage='transport', exit_code=None,
                                         starts=min(starts, _CODEX_COUNT_LIMIT), controller_stop=stop))
 
@@ -349,7 +390,7 @@ class _NativeWorkers:
         require(not self.cancelled.is_set(), 'process-cancelled')
         if provider == 'codex':
             verify_codex_project_config(root, Path(env['USERPROFILE']))
-        deadline = time.monotonic() + 160  # Preserve the previous Codex auth + probes + edit budget.
+        deadline = time.monotonic() + 160  # Bound the independent login and protection probes.
         prompt=('Carry out this approved Work goal: '+item['goal']+'\n'
                 'Edit the listed files directly. Use the paths exactly as shown. Do not edit any other files.\n'
                 +'\n'.join(str(p) for p in approved))
@@ -364,7 +405,7 @@ class _NativeWorkers:
                     raise ClaudeWorkerFailure('group-worker-executable-changed',None,
                                               'executable-check','not-started') from error
                 examine(provider, cli, scratch, env, self.cancelled)
-                return run(cli,root,approved,session,env,prompt,cancelled=self.cancelled,seconds=90)
+                return run(cli,root,approved,session,env,prompt,cancelled=self.cancelled,startup_seconds=90)
         examine(provider, cli, scratch, env, self.cancelled)
         from .windows_codex_native_inputs import hold_package_search_path
 
@@ -374,7 +415,7 @@ class _NativeWorkers:
             return self._codex(cli, root, approved, scratch, env, prompt, instruction, expected, deadline)
 
     def _codex(self, cli, root, approved, scratch, env, prompt, instruction, expected, deadline):
-        from .windows_process import run
+        from .windows_process import run, run_provider
         canary = scratch.parent / ('protected-' + scratch.name + '.txt')
         write_canary = scratch.parent / ('ungranted-' + scratch.name + '.txt')
         probe_source = scratch / 'probe-source.txt'
@@ -411,12 +452,14 @@ class _NativeWorkers:
         blocked=checked('copy','/b','/y',write_source,denied_write)
         require(blocked.code!=0 and write_canary.read_bytes()==control,
                 'group-worker-codex-sandbox-unavailable')
+        remaining(20)
         stamps=[]
         try:
-            result=run([*prefix,'-c','default_permissions="colvia_worker"','-c','web_search="disabled"',
+            result=run_provider([*prefix,'-c','default_permissions="colvia_worker"','-c','web_search="disabled"',
                         '-c','mcp_servers={}','-a','never','exec','--ignore-user-config','--ignore-rules',
                         '--ephemeral','--json','-'],
-                       cwd=root,env=env,input_bytes=prompt.encode(),seconds=remaining(60),output_limit=1024*1024,
+                       cwd=root,env=env,input_bytes=prompt.encode(),
+                       progress=CodexProgress(),output_limit=1024*1024,
                        started=lambda _pid:stamps.append(time.monotonic_ns()),cancelled=self.cancelled.is_set)
         except (OSError, RecordError) as exc:
             raise _codex_transport_failure(exc, len(stamps)) from exc

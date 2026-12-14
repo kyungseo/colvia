@@ -32,7 +32,7 @@ class RuntimeLease:
 
 
 def open_managed_store(authority,slots,*,readonly=False,expected_pointer=None,_entry=None):
-    lease = None if _entry is None else _entry._take_verified_lease(slots,expected_pointer)
+    lease = None if _entry is None else _entry._take_verified_lease(authority, slots, expected_pointer)
     if lease is None:
         lease=RuntimeLease(slots,expected_pointer=expected_pointer)
     pointer=authority.pointer_value()

@@ -2,6 +2,8 @@
 
 [User guide](README.md) · [한국어](../ko/work.md) · English
 
+During protected Work or grouped execution, the agent may spend several minutes thinking without output. Colvia can show when it last verified progress. You can keep waiting or cancel. Separate startup, approved checks, and process cleanup still have limits. On Windows x64, keep the original journal if background execution stops. The agent can recover recorded reviews from it and tell you what still needs a decision.
+
 How to assign work in a connected project, review a submission and accept it or ask for changes, and pick the work up in a new chat. Colvia keeps the goal, file scope, checks, submission, and decisions together in a **Work**, a single recorded task.
 
 [Start](#start) · [What needs my attention?](#project-status) · [Delegate and review](#review) · [Pick up in a new chat](#resume) · [Revise an earlier result](#revise) · [Find a recorded next step](#follow-up) · [Child Works and isolated folders](#child-works)
@@ -43,17 +45,29 @@ In a folder without project material, the agent can explain what it sees and hel
 
 For a document, ask for an outline and a way to check it. For a new app, ask for a first version, a recommended stack and a way to run and test it. For example, a personal to-do list that runs in one browser can start with a small web page and browser storage. For a team list, review the proposed way to share the data and control access as part of the first version.
 
-If you already know what to do, ask for it directly. The agent can answer a short question or inspect files within the access already allowed.
+If you already know what to do, ask for it directly. For new file work on Windows, the agent previews the supported protected route first. If preparation is blocked, review the reason and next action before deciding whether to use ordinary Work. On macOS, the default proposal is ordinary Work. The agent can still answer a short question or inspect files within the access already allowed.
 
 You can discuss project goals and rules later, or include them when you review the proposed scope. Check the file names and changes before approving that scope. Before recording the plan, review [what Colvia keeps](records.md#retained-contents). In a working folder with many files, recording a plan or submitting a result may take longer. If the command is still running, wait for it to return a result. See [how Colvia checks large projects on Windows](#windows-ordinary-checks).
 
 ### Record decisions and reasons where your team can find them
 
-Try “Record why we chose batch delivery over sending each item separately, using our team’s usual format.” If your team uses a brief to compare options and a decision record to explain what it chose and why, the agent follows that convention. If the record and its index both need edits, the agent proposes both files in one plan. If the team is still deciding, the agent records the alternatives and open question in a draft. You can accept the wording of that draft while the policy still awaits team review.
+When you compare important options or change direction, your agent can offer to record why and what it affects. You can decline or leave it for later and keep working. Try “Record why we chose batch delivery over sending each item separately, using our team’s usual format.” If your team uses a brief to compare options and a decision record to explain what it chose and why, the agent follows that convention. If the record and its index both need edits, the agent proposes both files in one plan. If the team is still deciding, the agent records the alternatives and open question in a draft. If a decision changes, the record can keep the earlier reason and show what the new choice affects and which Work follows. You can accept a draft’s wording while policy adoption, publication and search access each remain separate decisions.
 
 Once the record is in the shared repository, colleagues can sync their checkout and follow the usual index to find the decision’s status and rationale. You can reopen the version you accepted in Colvia on your device.
 
 Colleagues need wiki access to read a decision kept only in the team wiki. If the repository has no link, syncing alone won’t help them find it. Where team sharing rules allow, the agent can propose adding a link to the existing index. If the agent lacks write access, it can prepare wording for someone who can post it. In a folder without a shared format, an existing note suitable for the intended readers can be enough.
+
+<a id="project-handoff" name="project-handoff"></a>
+
+### Leave a handoff your team can read in the project
+
+Try “Let's start a three-month project,” “This came up last time too,” or “Write down where we are so someone else can take over.” The agent looks for the team's existing plan, decisions, issue notes, and relevant Work. In an empty folder it may offer to start with a single plan. Add a separate status or handoff only when it helps someone find the next step.
+
+For a handoff, include the current goal and milestone, the decision and its reason, changed files, what you checked, what is still open, and the first action to take. If a review changed the direction, keep the important comments and why they were adopted, adjusted, declined, or deferred. For a recurring issue, add the symptom, what fixed it, how you checked the fix, and when to try again. A short note can link to the existing details.
+
+Ask for project-relative links and enough context to read the handoff without your device or private Work history. Keep proposed, accepted, and applied results distinct. Write only within approved file scope and leave private sources, credentials, pseudonym mappings, chat transcripts, and large logs out of the project notes. You can simply say goodbye and pick up later without writing a document.
+
+Project documents stay in your folder when you [disconnect](maintenance.md#disconnect), [remove Colvia and keep its records](maintenance.md#uninstall), or [remove its records](maintenance.md#remove-all). If you remove records, keep a separate backup first to preserve any Colvia approvals, submissions, or notes you still need. A new connection can read the files you choose. Open any linked review only after verifying its original acceptance record.
 
 <a id="without-work" name="without-work"></a>
 
@@ -75,6 +89,8 @@ Use a Work when you need to choose between disconnecting a folder and deleting i
 2. **The agent drafts, checks, and revises.** For example, if the counts by inquiry type don’t add up to the total in the source, the agent can correct the report within the scope you approved and check the total again. If it needs another file or different check criteria, it proposes the change and waits for your approval.
 3. **Review the submission and checks.** When the work is ready, the agent records the check results and submits it for review. Colvia checks scope at submission and blocks results that include changes outside it. If Colvia blocks a submission, the changes already made stay in the work folder. Check those changes and resolve the issue before submitting again. [How ordinary Work checks run on Windows](#windows-ordinary-checks)
 4. **Accept the result or ask for changes.** Read the submission and decide whether to accept it or ask for changes. Colvia records which submission you accepted.
+
+The agent can use a goal you have already shared in the Work plan and keep a reason you gave with the corresponding approval, change request or acceptance. For example, “Remove the figure because the source is unreliable” preserves both the request and the reason. “Accept this version” is enough on its own. The agent’s checks are recorded with the submission. In a new chat about the same project, ask why a version changed to read the recorded request and its reason when available.
 
 The agent reuses a check result when it covers the same change under the same conditions. It briefly explains a project rule when the rule changes what you can expect. For instance, if committing a document automatically publishes it and you only authorized a draft, the agent prepares the draft and stops before committing to explain the publication step.
 
@@ -146,21 +162,21 @@ On Windows, blocking has not been verified for actions carried out through WMI, 
 
 > Use a pseudonym copy of the RFP to draft requirements.md.
 
-1. Choose the original outside the project in the Colvia window. Keep the file, its path, real names and the mapping out of chat. Check the [supported environment](reference.md#protected-git-environments), target Markdown file and scope before approving.
-2. Review the suggested locations and search for missed items. Approving the full preview sends the copy. Closing the window before delivery stops the process.
-3. Check the cited slide or page in the review. Compare marked omissions such as images, scans or tables with your original on this device.
-4. You can then ask, “Use the same material to draft an implementation plan.” Each document has its own Work. Approve reuse of the original in the new local dialog. For revisions, check and approve changes to the scope from the relevant review.
-5. Open each review (V4) and choose the document and revision to restore on your device. Names return and masked text stays masked. The agent receives a save status and result ID.
+1. Choose the original outside the project in the Colvia window. Keep the file, its path, real names and the mapping out of chat.
+2. Check automatic masks in **Review the copy for the agent**. Use `Find text to mask` for missed items. `Apply selected masks` updates the local copy. Select `Continue with this copy` and approve the Work scope in chat to send it. Closing the window before delivery stops the process.
+3. Check the cited slide or page in the review. Compare marked omissions such as images, scans or tables with the original on your device.
+4. To draft an implementation plan, ask “Use the same material to draft an implementation plan.” Each document has its own Work. Confirm reuse in the new local dialog. For revisions, check and approve changes to the scope from the relevant review.
+5. Open each review and choose the document and revision. Select `Save only this document` in the local confirmation window to restore that revision. Original names return and masks stay in place. The agent receives a save status and result ID.
 
 | Format | What the copy contains |
 | --- | --- |
-| PPTX | Slide text and locations |
-| Text-layer PDF | Readable text and tables with page locations |
-| DOCX | Readable body text and tables |
-| XLSX | Readable sheets and cells |
-| MD, TXT, CSV | UTF-8 text or table rows and fields |
+| PPTX | Review slide text and locations. Check speaker notes and images in the original. |
+| Text-layer PDF | Review readable text and tables with page locations. Check scans and image-only pages in the original. |
+| DOCX | Review readable body text, tables and linked footnotes. Review tracked changes on your device and choose the version you intend to use. |
+| XLSX | Review displayed values and saved formula results. Check hidden ranges in the original. If Colvia cannot read the layout, export the values you need as UTF-8 CSV. |
+| MD, TXT, CSV | Choose UTF-8 files. Markdown supports a basic syntax subset. For CSV, review the column headings and cells. |
 
-The approved copy and each result can contain up to 128 KiB. Each edit request can contain up to 20 KiB, so use sections for longer edits. If a limit is reached, check the local notice or Work status and split the input or result as needed. Check the installed protected Work preview for your supported setup. See what happens to [mappings and restored files](records.md#pseudonym-retention) when you remove or reinstall Colvia.
+The approved copy and each result can contain up to 512 KiB. Each edit request can contain up to 20 KiB, so use sections for longer edits. If a limit is reached, check the local notice or Work status and split the input or result as needed. Check the installed protected Work preview for your supported setup. See what happens to [mappings and restored files](records.md#pseudonym-retention) when you remove or reinstall Colvia.
 
 The original, mapping, and restored file stay on your device. Select a separate approved copy for any material you want to share through the knowledge portal. Removing and reinstalling Colvia under the same account preserves Work records and the mapping. Version 0.7 has no dedicated mapping list or individual deletion control.
 
@@ -181,6 +197,16 @@ The current list hides archived and discarded Work. Open the full list or look u
 <a id="progress-note" name="progress-note"></a>
 
 ## Step away before submitting
+
+For protected Work, try “Leave a note to check the shipping fee tomorrow.” In the next chat, ask “Where did we leave off?” Check the note’s stage against the current record. Saving it does not pause execution. Only ordinary progress notes compare files. Handoff notes are unavailable for pseudonymous copies. Notes and links to protected Work enter backups. Leave out private details. Older versions without these record types cannot open the project or later backups. Back up before the first save if you may need to roll back.
+
+| Goal | Ordinary Work | Protected Work |
+| --- | --- | --- |
+| Choose what comes next, link a candidate or commit after acceptance | Supported. A Git commit needs separate approval | Supported. A Git commit needs separate approval |
+| Add files during editing | Check eligibility and approve the added scope | Keep the original scope and approve a new plan for the change |
+| Revise a submission | Request changes and resubmit | Check whether the review supports same-scope revision. Otherwise approve a new plan |
+| Pause, archive, discard or separate a colleague’s edits | Available at eligible stages | Resume from history and notes. Resolve original file conflicts before applying changes |
+| Parallel workers and grouped acceptance | Available under supported conditions | Review and accept each submission separately |
 
 On an active ordinary Work, say “Save our progress for tomorrow.” The agent records what it did, what it checked, what remains and what to do next. If you just say “Let's wrap up,” it asks whether to save. Saving leaves the Work active.
 
@@ -204,7 +230,7 @@ A partial overview suggests what to look at among the records checked. Ask “Sh
 
 ## Pick up in a new chat or with another agent
 
-In a new conversation, open the same project and ask, “Show me only what I need to review in the report I assigned earlier.” When the agent can access the project folder and Colvia records, it can find the approved scope, the last submission, differences from the current files, and any recorded next step.
+In a new conversation, open the same project and ask, “Show me only what I need to review in the report I assigned earlier.” If the agent can access the project folder and Colvia records, it starts with the project overview. It can distinguish an ordinary or protected review, a requested revision, paused ordinary Work and an already accepted result. If only some records are available, the agent tells you what it could check.
 
 If you use both Codex and Claude Code, you can switch between them in the same project. The new agent can find the records when it can read both the connected folder and the Colvia record folder. If the app created a Git worktree, first confirm which project it belongs to.
 
@@ -273,9 +299,9 @@ After you approve an addition during revision for the first time, opening these 
 
 ## Find a recorded next step
 
-Ask “What did we decide to do after the meeting report?” The agent can look up the Work using `ordinary list`, then use `ordinary view WORK_ID` for the Work or `followup WORK_ID` for its recorded choice. Use the same project launcher for each command. `candidate list` shows saved candidates and any Work already linked to them. These commands only read.
+Ask “What did we decide to do after the meeting report?” The agent finds the Work in `project status` or under accepted results. For either ordinary or protected Work, `followup WORK_ID` shows the recorded choice. If it is missing, check the history, plan or handoff. `dependency show WORK_ID` shows which results it waits for and which Works depend on it. `candidate list` shows saved ideas and any Work already linked to them. These commands only read.
 
-The record distinguishes a choice you have never made, a decision to leave no follow-up, and a decision deferred until later. A selected candidate or Work appears with its name and status. If a plan or candidate has changed, the display tells you the choice was about the earlier record. Check that follow-up Work's own approval before starting it. Reuse a recorded approval that still covers the scope.
+For both modes, the record distinguishes a choice you have never made, a decision to leave no follow-up, and a decision deferred until later. A selected candidate or Work appears with its name and status. If a plan or candidate has changed, the display tells you the choice was about the earlier record. Check that follow-up Work's own approval before starting it. Reuse a recorded approval that still covers the scope.
 
 ### Try it · Pick up a meeting report in a new chat
 

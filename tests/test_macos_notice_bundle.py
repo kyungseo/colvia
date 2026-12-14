@@ -102,6 +102,12 @@ class NoticeBundleTests(unittest.TestCase):
         builder = module("production_bundle_builder", "distribution/macos.py")
         encoded = builder.build_notice_app(ROOT, self.root / "production", fixture_root=None, build_version="2")
         self.assertEqual(set(encoded), self.m.NOTICE_MEMBERS)
+        info = plistlib.loads(base64.b64decode(encoded["Contents/Info.plist"]))
+        self.assertIs(info["LSUIElement"], True)
+        self.assertEqual(info["CFBundleIdentifier"], "org.colvia.work.notice")
+        self.assertEqual(info["CFBundleIconFile"], "Colvia")
+        self.assertEqual(base64.b64decode(encoded["Contents/Resources/Colvia.icns"]),
+                         (ROOT / "assets/brand/colvia.icns").read_bytes())
         self.m.CONFIG = {"notice_app": encoded}
         self.m.install_notice_app(self.store, self.stage, None)
         self.assertTrue(self.m.notice_matches(self.app, self.m.notice_members(encoded)))

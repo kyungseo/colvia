@@ -20,6 +20,8 @@ S = "{" + BASE + "spreadsheetml/2006/main}"
 P = "{" + BASE + "presentationml/2006/main}"
 A = "{" + BASE + "drawingml/2006/main}"
 LIMIT = 8 * 1024**2
+_MAX_PACKAGE_ENTRIES = 2048
+_MAX_PACKAGE_EXPANDED = 64 * 1024**2
 FORMATS = {"xlsx": ("xl/workbook.xml", S+"workbook"), "docx": ("word/document.xml", W+"document"),
            "pptx": ("ppt/presentation.xml", P+"presentation")}
 
@@ -59,13 +61,14 @@ class Package:
         self.relationships = {}
         entries = archive.infolist()
         self.names = {e.filename for e in entries}
-        if len(entries) > 512 or sum(e.file_size for e in entries) > 4*LIMIT:
+        if len(entries) > _MAX_PACKAGE_ENTRIES or sum(e.file_size for e in entries) > _MAX_PACKAGE_EXPANDED:
             raise _resource_limit()
         if len(entries) != len(self.names):
             raise unsupported()
         for e in entries:
             path = e.filename.lower()
-            if e.file_size > LIMIT:
+            if e.file_size > (4 * LIMIT if path.startswith(("ppt/media/", "word/media/", "xl/media/"))
+                              and not path.endswith((".xml",".rels")) else LIMIT):
                 raise _resource_limit()
             if (e.flag_bits & 1 or path.startswith("/") or "\\" in path
                     or ".." in path.split("/") or any(t in path for t in ("vbaproject","activex/","encryptedpackage","drm/"))):
@@ -89,8 +92,9 @@ class Package:
 
     def xml(self, path):
         self.used.add(path)
-        self.bytes_read += self.archive.getinfo(path).file_size
-        if self.bytes_read > 8*LIMIT:
+        size = self.archive.getinfo(path).file_size
+        self.bytes_read += size
+        if size > LIMIT or self.bytes_read > _MAX_PACKAGE_EXPANDED:
             raise _resource_limit()
         data = self.archive.read(path)
         if b"\x00" in data or re.search(br"<!\s*(?:DOCTYPE|ENTITY)",data,re.I):

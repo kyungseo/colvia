@@ -2,15 +2,21 @@
 
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import subprocess
 import sys
+from threading import Thread
+from time import monotonic
 
 from ..codec import RecordError, canonical_bytes, decode_canonical, require
-from .windows_pseudonym_work import ERROR, SOURCE_LIMIT
+from ..pseudonym_limits import MAX_PDF_PAGES, SOURCE_LIMIT
+from .windows_pseudonym_work import ERROR
 
 _EXTRACT_LIMIT = 1024 * 1024
-_EXTRACT_TIMEOUT = 25
-_LIMIT_EXIT = {3:'pdf-pages',4:'pdf-output',5:'pdf-unreadable',6:'pdf-no-text'}
+_PAGE_IDLE_SECONDS = 25
+_PROGRESS = b'page '
+_RESULT = b'result\n'
+_LIMIT_EXIT = {3:'pdf-pages',4:'pdf-output',5:'pdf-unreadable',6:'pdf-no-text',7:'pdf-password'}
 
 
 class PdfResourceLimit(RecordError):
@@ -39,26 +45,25 @@ def extract(source, checkpoint):
         environment['SystemRoot'] = os.environ['SystemRoot']
     checkpoint()
     try:
-        completed = subprocess.run(
+        with subprocess.Popen(
             [sys.executable,'-I','-B','-c',_SPAWN,str(lib),str(lib/'pdf_deps')],
-            cwd=lib,env=environment,input=source,
-            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=_EXTRACT_TIMEOUT,check=False)
-    except subprocess.TimeoutExpired:
-        raise PdfResourceLimit('pdf-time') from None
+            cwd=lib,env=environment,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL) as child:
+            code, output, pages = _read_worker(child, source, checkpoint)
     except OSError:
         raise RecordError(ERROR) from None
     checkpoint()
-    if completed.returncode in _LIMIT_EXIT:
-        pages = None
-        if completed.stdout:
-            require(len(completed.stdout) <= 32,ERROR)
-            count = decode_canonical(completed.stdout)
-            require(type(count) is list and len(count) == 2 and all(type(n) is int for n in count)
-                    and 0 <= count[0] <= count[1] <= 200,ERROR)
-            pages = tuple(count) if count[1] else None
-        raise PdfResourceLimit(_LIMIT_EXIT[completed.returncode],pages)
-    require(completed.returncode == 0 and 0 < len(completed.stdout) <= _EXTRACT_LIMIT, ERROR)
-    report = decode_canonical(completed.stdout)
+    if code in _LIMIT_EXIT:
+        if code == 3:
+            require(0 < len(output) <= 24 and output.isdigit(), ERROR)
+            total = int(output)
+            require(total > MAX_PDF_PAGES, ERROR)
+            pages = (0,total)
+        else:
+            require(not output, ERROR)
+        raise PdfResourceLimit(_LIMIT_EXIT[code],pages)
+    require(code == 0 and pages and pages[0] == pages[1] and 0 < len(output) <= _EXTRACT_LIMIT, ERROR)
+    report = decode_canonical(output)
     require(type(report) is dict and report.keys() == {'text','notes'}
             and type(report['text']) is str and type(report['notes']) is list, ERROR)
     notes = {}
@@ -68,6 +73,71 @@ def extract(source, checkpoint):
                 and entry[0] not in notes, ERROR)
         notes[entry[0]] = (entry[1],entry[2])
     return report['text'],notes
+
+
+def _read_worker(child, source, checkpoint):
+    # Windows pipes are not selectable. Bound the mailbox by the number of
+    # possible page notices and the final payload, and join after closing the
+    # isolated worker so no thread can outlive a failed extraction.
+    frames = Queue(MAX_PDF_PAGES + 3)
+
+    def feed():
+        try:
+            with child.stdin:
+                child.stdin.write(source)
+        except OSError:
+            pass  # The final exit and payload still have to match the protocol.
+
+    def collect():
+        try:
+            for _ in range(MAX_PDF_PAGES + 2):
+                line = child.stdout.readline(64)
+                if line == _RESULT:
+                    frames.put(child.stdout.read(_EXTRACT_LIMIT + 1))
+                    return
+                if not line.startswith(_PROGRESS) or not line.endswith(b'\n'):
+                    break
+                frames.put((line,monotonic()))
+        except OSError:
+            pass
+        frames.put(None)
+
+    writer, reader = Thread(target=feed), Thread(target=collect)
+    writer.start()
+    reader.start()
+    pages = None
+    deadline = monotonic() + _PAGE_IDLE_SECONDS
+    try:
+        while True:
+            try:
+                frame = frames.get(timeout=max(0,deadline-monotonic()))
+            except Empty:
+                raise PdfResourceLimit('pdf-time',pages) from None
+            if type(frame) is bytes:
+                if monotonic() > deadline:
+                    raise PdfResourceLimit('pdf-time',pages)
+                try:
+                    code = child.wait(timeout=max(0,deadline-monotonic()))
+                except subprocess.TimeoutExpired:
+                    raise PdfResourceLimit('pdf-time',pages) from None
+                return code,frame,pages
+            require(frame is not None,ERROR)
+            line, arrived = frame
+            if arrived > deadline:
+                raise PdfResourceLimit('pdf-time',pages)
+            fields = line[len(_PROGRESS):].split()
+            require(len(fields) == 2 and all(len(n) <= 3 and n.isdigit() for n in fields), ERROR)
+            done,total = map(int,fields)
+            require(0 <= done <= total <= MAX_PDF_PAGES and total > 0
+                    and (done == 0 if pages is None else (done,total) == (pages[0]+1,pages[1])), ERROR)
+            pages = done,total
+            deadline = arrived + _PAGE_IDLE_SECONDS
+            checkpoint()
+    finally:
+        if child.poll() is None:
+            child.kill()
+        writer.join()
+        reader.join()
 
 
 def _report(source, progress=None):
@@ -112,16 +182,22 @@ def _report(source, progress=None):
 
 
 def main():
-    from .._copydesk.engine.copy_names import PreviewError
-    from .._copydesk.pdf_regions import PdfPageLimit
+    try:
+        from pdfminer.pdfdocument import PDFEncryptionError, PDFPasswordIncorrect
+        from pdfminer.pdfparser import PDFSyntaxError
+    except ImportError:
+        return 2
 
-    pages = [0,0]
+    from .._copydesk.engine.copy_names import PreviewError
+    from .._copydesk.pdf_regions import PdfContentLimit, PdfPageLimit
 
     def progress(done, total):
-        pages[:] = done,total
+        sys.stdout.buffer.write(f'page {done} {total}\n'.encode('ascii'))
+        sys.stdout.buffer.flush()
 
-    def stop(code):
-        sys.stdout.buffer.write(canonical_bytes(pages))
+    def finish(code, payload=b''):
+        sys.stdout.buffer.write(_RESULT)
+        sys.stdout.buffer.write(payload)
         return code
 
     try:
@@ -129,16 +205,19 @@ def main():
         require(0 < len(source) <= SOURCE_LIMIT and source.startswith(b'%PDF-'),ERROR)
         payload=canonical_bytes(_report(source,progress))
         if len(payload) > _EXTRACT_LIMIT:
-            return stop(4)
-        sys.stdout.buffer.write(payload)
-    except PdfPageLimit:
-        return 3
+            return finish(4)
+        return finish(0,payload)
+    except PdfPageLimit as limit:
+        return finish(3,str(limit.pages).encode('ascii'))
+    except PdfContentLimit:
+        return finish(4)
     except PdfResourceLimit:
-        return stop(6)
-    except PreviewError:
-        return stop(5)
+        return finish(6)
+    except PDFPasswordIncorrect:
+        return finish(7)
+    except (PreviewError, PDFEncryptionError, PDFSyntaxError):
+        return finish(5)
     except Exception:
         # Reader exceptions can carry content and paths. The owner child
         # reports only an exit class across the boundary.
         return 2
-    return 0

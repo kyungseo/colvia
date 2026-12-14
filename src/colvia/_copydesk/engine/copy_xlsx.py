@@ -8,6 +8,10 @@ from .copy_names import PreviewError
 from .copy_ooxml import A, BASE, R, RT, S, on, unsupported
 
 
+class SpreadsheetLayoutError(PreviewError):
+    pass
+
+
 def strings(node):
     return "".join(child.text or "" for part in node for child in
                    ([part] if part.tag == S+"t" else part.findall(S+"t") if part.tag == S+"r" else []))
@@ -192,11 +196,11 @@ def extract(k, lang, grid=False):
                 k.counts["objects"]+=1
             k.counts["alt"]+=sum("descr" in e.attrib or "title" in e.attrib for e in drawing_xml.iter())
         if page.find(S+"conditionalFormatting") is not None:
-            raise PreviewError("조건부 서식이 적용된 시트입니다.", "The sheet uses conditional formatting.")
+            raise SpreadsheetLayoutError("조건부 서식이 적용된 시트입니다.", "The sheet uses conditional formatting.")
         if (page.find(S+"sheetFormatPr") is not None and on(page.find(S+"sheetFormatPr").get("zeroHeight"))):
-            raise PreviewError("기본 행 높이가 숨김인 시트입니다.", "The sheet hides rows by default.")
+            raise SpreadsheetLayoutError("기본 행 높이가 숨김인 시트입니다.", "The sheet hides rows by default.")
         if page.find(S+"tableParts") is not None or any("/querytables/" in p.lower() for p in k.names):
-            raise PreviewError("Excel 표 또는 외부 쿼리가 연결된 시트입니다.", "The sheet contains an Excel table or external query.")
+            raise SpreadsheetLayoutError("Excel 표 또는 외부 쿼리가 연결된 시트입니다.", "The sheet contains an Excel table or external query.")
         merges = merged_rows(page) if page.find(S+"mergeCells") is not None else {}
         column_styles=[]
         masters={}
@@ -249,7 +253,7 @@ def extract(k, lang, grid=False):
                 formula = cell.find(S+"f")
                 if formula is not None:
                     if not raw and (typ != "str" or cell.find(S+"v") is None):
-                        raise PreviewError("저장 계산값이 없는 셀입니다. "+addr, "No saved formula result at "+addr)
+                        raise SpreadsheetLayoutError("저장 계산값이 없는 셀입니다. "+addr, "No saved formula result at "+addr)
                     expr = formula.text or ""
                     if formula.get("t")=="shared":
                         expr,area=masters.get(formula.get("si"),("",""))

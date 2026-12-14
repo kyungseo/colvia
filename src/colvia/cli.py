@@ -12,6 +12,7 @@ from .presentation import human,failure, interruption_message
 from .records import head_summary
 from .storage.authority import Authority
 from .work import WorkService
+from .ui_language import ui_language
 from .workspace import LocalWorkspace
 
 
@@ -71,7 +72,16 @@ def parser(*,managed=False):
         manager=sub.add_parser('manage',add_help=False,help='Use this verified installation manager')
         manager.add_argument('--help',action='store_true',dest='manager_help');manager.add_argument('--json',action='store_true',dest='manager_json')
         manager.add_argument('arguments',nargs=argparse.REMAINDER)
+        from .notice_origin import CLIENTS as notice_clients
+        p.add_argument('--notice-client', choices=notice_clients)
         work_modes=sub.add_parser('work').add_subparsers(dest='action',required=True)
+        handoff=work_modes.add_parser('handoff',help='Read or save a requested protected Work note')
+        handoff.add_argument('work')
+        handoff.add_argument('--message')
+        handoff.add_argument('--receipt')
+        attention = work_modes.add_parser('attention', help='Flag a Work waiting for a human decision')
+        attention.add_argument('work')
+        attention.add_argument('--kind', choices=('ordinary', 'protected'), required=True, dest='work_kind')
         preview=work_modes.add_parser('preview',help='Review how to start a new Work without recording it')
         _protected_plan_options(preview,managed=True,required=False)
         preview.add_argument('--network',choices=('work-only','external'),default='work-only')
@@ -79,7 +89,7 @@ def parser(*,managed=False):
         report.add_argument('work', metavar='WORK_ID')
         report.add_argument('--kind', choices=('ordinary', 'protected'), required=True, dest='work_kind')
         report.add_argument('--channel', choices=('bug', 'security'), required=True)
-        report.add_argument('--language', choices=('ko', 'en'), default='ko')
+        report.add_argument('--language', choices=('ko', 'en'))
     project = sub.add_parser('project').add_subparsers(dest='action', required=True)
     status = project.add_parser('status', help='Show the next action for current Work, read-only')
     status.add_argument('--limit', type=int, default=20)
@@ -91,12 +101,16 @@ def parser(*,managed=False):
     search.add_argument('query', nargs='?', default='')
     search.add_argument('--accepted-after', metavar='CURSOR')
     search.add_argument('--page', type=int, default=1)
+    search.add_argument('--scope', default="", help='Search only the selected registered scope')
+    search.add_argument('--scan-from', type=int, default=0, help='Continue at the position reported by the previous search')
     source = operations.add_parser('source', help='Open a source ID from a search result')
     source.add_argument('source', nargs='?')
     source.add_argument('--query', help='Open from this search without copying a source ID')
     source.add_argument('--result', type=int, default=1, help='Result number')
     source.add_argument('--item', type=int, default=1, help='Source number within the result')
     source.add_argument('--page', type=int, default=1)
+    source.add_argument('--scope', default="")
+    source.add_argument('--scan-from', type=int, default=0)
     source.add_argument('--accepted-after', metavar='CURSOR')
     portal = operations.add_parser('open', help='Open the local portal in the default browser')
     if managed:
@@ -104,11 +118,18 @@ def parser(*,managed=False):
         operations.add_parser('link', help='Register an Owner-designated JSON catalog').add_argument('catalog', type=Path)
         selection = operations.add_parser('select', help='Preview or register chosen documents')
         selection.add_argument('--folder', action='append', default=[], type=Path, help='Folder inside this project')
+        selection.add_argument('--external-folder',action='append',default=[],type=Path,
+                               help='Preview an absolute folder outside this project for local search')
+        selection.add_argument('--folder-format',action='append',default=[],choices=('markdown','text','json'),
+                               help='Folder formats include Markdown by default, with text and JSON optional')
         selection.add_argument('--file', action='append', default=[], type=Path, help='Chosen project or external file')
         selection.add_argument('--agent',action='store_true',help='Approve the selected individual file versions for chat excerpts')
         selection.add_argument('--agent-work',action='store_true',help='Approve this project’s Work evidence for chat excerpts')
         selection.add_argument('--agent-clear',action='store_true',help='Revoke this project’s chat evidence approvals')
+        selection.add_argument('--preview-from',type=int,default=0,help='Continue the folder preview at the reported position')
         selection.add_argument('--receipt', help='Apply this exact preview after approval')
+        scope = operations.add_parser('scope', help='Check if one project file is included in local search')
+        scope.add_argument('--file',required=True,help='Path relative to the connected project')
         config = operations.add_parser('chat-config', help='Print the project-scoped MCP registration')
         config.add_argument('--client', choices=('codex', 'claude'), default='codex')
         setup = operations.add_parser('chat-setup', help='Preview or register the local portal in this project')
@@ -200,7 +221,7 @@ def parser(*,managed=False):
     submit=ordinary.add_parser('submit');submit.add_argument('work');submit.add_argument('--summary',required=True)
     for name in ('passed','failed','unavailable'):submit.add_argument('--'+name,action='append',default=[],metavar='CHECK::DETAIL')
     content=ordinary.add_parser('content');content.add_argument('work');content.add_argument('path');content.add_argument('--revision',type=int)
-    archive=ordinary.add_parser('archive');archive.add_argument('work');archive.add_argument('--restore',action='store_true')
+    archive=ordinary.add_parser('archive',help='Archive or restore a completed Work and keep its history.');archive.add_argument('work');archive.add_argument('--restore',action='store_true')
     listed=ordinary.add_parser('list');listed.add_argument('--limit',type=int,default=20);listed.add_argument('--cursor')
     listed.add_argument('--list-mode',choices=('current','archived','all'))
     composition=sub.add_parser('composition').add_subparsers(dest='action',required=True)
@@ -220,6 +241,10 @@ def parser(*,managed=False):
         delivery.add_parser('notify').add_argument('delivery')
         delivery.add_parser('finish-execution').add_argument('delivery')
     start_delivery=delivery.add_parser('start');start_delivery.add_argument('delivery');start_delivery.add_argument('--receipt',required=True);start_delivery.add_argument('--statement',required=True)
+    if managed:
+        from .managed_entry import RuntimeOptionOnce
+        from .notice_origin import CLIENTS
+        start_delivery.add_argument('--return-client', choices=CLIENTS, action=RuntimeOptionOnce)
     stop_delivery=delivery.add_parser('cancel');stop_delivery.add_argument('delivery');stop_delivery.add_argument('--statement',required=True)
     execution=sub.add_parser('execution').add_subparsers(dest='action',required=True)
     if managed:
@@ -237,7 +262,10 @@ def parser(*,managed=False):
         local_copy = scoped.add_parser('request-copy', help='Ask the local owner to select or reuse a source for a pseudonym Work')
         local_copy.add_argument('work')
         local_copy.add_argument('--target', required=True)
-        local_copy.add_argument('--reuse', metavar=('APPROVED_WORK', 'APPROVED_TARGET'), nargs=2)
+        source = local_copy.add_mutually_exclusive_group()
+        source.add_argument('--reuse', metavar=('APPROVED_WORK', 'APPROVED_TARGET'), nargs=2)
+        source.add_argument('--from-directory', metavar='DIRECTORY',
+                            help='Open the local source picker in this folder')
         restore_review = scoped.add_parser('restore-review', help='Ask the local owner to restore one submitted pseudonym review')
         restore_review.add_argument('work')
         restore_review.add_argument('--revision', type=int, required=True, metavar='NUMBER')
@@ -309,7 +337,8 @@ def parser(*,managed=False):
             if action=='workers-run':
                 worker_dispatch.add_argument('--receipt',required=True)
                 worker_dispatch.add_argument('--statement',required=True)
-        worker_resume=actions.add_parser('workers-resume')
+        worker_resume=actions.add_parser('workers-resume',
+            description='Recover recorded results using the same journal. Does not restart provider sessions.')
         worker_resume.add_argument('group_name')
         worker_resume.add_argument('--journal-root',required=True)
     candidate=sub.add_parser('candidate').add_subparsers(dest='action',required=True)
@@ -357,6 +386,9 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
                     message='기록에 반영된 실행입니다. 작업 상태를 확인해 주세요.' if value is not None else '기록된 완료를 찾지 못했습니다. 외부 효과 여부를 확인하기 전에는 재시도하지 마세요.')
     service=WorkService(store,workspace);planning=Planning(store)
     operation=args.operation or 'op-'+uuid.uuid4().hex
+    if args.group=='work' and args.action=='handoff':
+        from .planning import handoff
+        return handoff(service,args.work,operation=operation,message=args.message,receipt=args.receipt)
     if args.group == 'dependency':
         from . import work_dependencies
         if args.action == 'history':
@@ -386,13 +418,19 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         if args.action=='preview':return config.preview(features)
         return config.apply(operation=operation,features=features,receipt=args.receipt,statement=args.statement)
     if args.group=='backup':
-        from .backup_service import export_backup,backup_status
-        from .graph import AuditBudget
+        from .backup_service import backup_status, check_user_export, export_backup
+        from .graph import BACKUP_GRAPH
         from .records import application_registry
         require(authority is not None,'backup-authority-required')
         if args.action=='status':return backup_status(authority)
-        return export_backup(authority,destination=Path(args.destination),scratch=Path(args.scratch),operation=operation,
-            graph_budget=AuditBudget(100000,1000000,4*1024**3),registry=application_registry())
+        destination, scratch = Path(args.destination), Path(args.scratch)
+        check_user_export(authority, workspace, destination, scratch)
+        def recheck(phase):
+            if phase == 'verified':
+                check_user_export(authority, workspace, destination, scratch)
+        return export_backup(authority, destination=destination, scratch=scratch, operation=operation,
+                             graph_budget=BACKUP_GRAPH, registry=application_registry(),
+                             checkpoint=recheck, retire_audit=True)
     if args.group=='ordinary':
         action=args.action
         if action in ('start','submit','accept'):
@@ -491,7 +529,13 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
             return delivery.prepare(operation=operation,delivery=args.delivery,work=args.work,action=args.step,
                 deadline_ns=time.time_ns()+args.seconds*10**9,grant=grant,summary=args.summary,checks=checks if args.step=='submit' else None,
                 receiver=None if args.receiver is None else dict(id=args.receiver,version=args.receiver_version))
-        if args.action=='start':return delivery.start(operation=operation,delivery=args.delivery,receipt=args.receipt,statement=args.statement)
+        if args.action == 'start':
+            result = delivery.start(operation=operation, delivery=args.delivery,
+                                    receipt=args.receipt, statement=args.statement)
+            if entry is not None and getattr(args, 'return_client', None):
+                from .notice_origin import remember
+                remember(entry.home, delivery, args.delivery, args.receipt, args.return_client)
+            return result
         if args.action=='cancel':return delivery.cancel(operation=operation,delivery=args.delivery,statement=args.statement)
         if args.action=='preview':return delivery.preview(args.delivery)
         if args.action=='view':return delivery.status(args.delivery)
@@ -591,8 +635,9 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
             from .pseudonym_review_session import review_new_copy
 
             result = request_copy(scoped,args.work,args.target,
-                                  select=lambda *values:choose_source(*values,source_only=True),
-                                  reuse=args.reuse,review=review_new_copy)
+                                  select=lambda *values:choose_source(*values,source_only=True,
+                                                                      initial_directory=args.from_directory),
+                                  reuse=args.reuse,review=lambda *values:review_new_copy(*values,reused=args.reuse is not None))
             if result['status'] == 'limit':
                 explain_mask_limit(None,None,result['reason'],pages=result.get('pages'))
             return result
@@ -601,10 +646,11 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
 
             if (entry.home.os_name,entry.home.architecture) not in PSEUDONYM_HOSTS:
                 return {'status':'denied','result_id':None}
-            from .pseudonym_owner_selection import confirm_restore
+            from .pseudonym_owner_selection import confirm_restore, review_restore_names
             from .pseudonym_review_restore import restore_review
 
-            return restore_review(scoped,args.work,args.revision,args.submission,confirm=confirm_restore)
+            return restore_review(scoped,args.work,args.revision,args.submission,
+                                  confirm=confirm_restore,review_names=review_restore_names)
         if entry is None:
             require(getattr(args,'source_development',False),'scoped-git-source-candidate-required')
         else:
@@ -734,7 +780,8 @@ def parse_cursor(value):
 
 
 def command_readonly(args):
-    if args.group=='work':return args.action in ('preview', 'report-draft')
+    if args.group=='work' and args.action=='handoff':return args.message is None
+    if args.group=='work':return args.action in ('preview', 'report-draft', 'attention')
     if args.group == 'knowledge':
         return args.action != 'link'
     if args.group=='managed':return args.action in ('notice','view')
@@ -749,80 +796,19 @@ def command_readonly(args):
 def knowledge_sources(result):
     sources = [item for row in result['rows'] for item in row['sources']]
     sources.extend(result.get('related', []))
+    for link in result.get("work_links",[]):
+        if link["state"]=="verified" and link.get("source"):
+            sources.append({"id":link["source"],"title":f'{link["accepted"]["revision"]}판 수락본 열기'})
     if result['match'] != 'accepted-work' and (source := result['work'].get('source')):
         sources.append(source)
+    sources.extend(fact["source"] for fact in result.get("journey",{}).get("facts",[]))
     return sources
 
 
 def human_knowledge(value):
-    if value.get('kind') == 'knowledge-search':
-        from .knowledge import visible
+    from .knowledge_ui import human_knowledge as render_knowledge
 
-        lines = [f'조회 결과 {len(value["results"])}건 · 문서 {value.get("page", 1)}페이지']
-        lines.extend(value.get("notices", []))
-        for number, result in enumerate(value['results'], 1):
-            lines.append(f'{number}. {result["title"]}')
-            lines.extend(f'   {row["label"]} · {row["text"]}' for row in result['rows'])
-            lines.extend(f'   원문 {index}. {source["title"]}'
-                         for index, source in enumerate(knowledge_sources(result), 1))
-            work = result['work']
-            if work['state'] == 'verified':
-                lines.append(f'   수락 {work["revision"]}판')
-            elif work['state'] == 'unlinked':
-                lines.append('   Work 적용 미확인 · 명시적 연결 없음')
-            elif work['state'] in ('unverified', 'conflict'):
-                detail = f'   {work["id"]} · {work["reason"]}'
-                if work['state'] == 'conflict':
-                    detail += (f' 연결 기록 {work["linked_revision"]}판 · 수락 기록 {work["revision"]}판'
-                               f' · 수락 결정 {work["decision"]}')
-                lines.append(detail)
-            if following := result.get('next_work'):
-                lines.append('   기록으로 연결된 다음 Work')
-                for item in following:
-                    state = {'accepted':'선행 수락 확인','waiting':'선행 수락 대기',
-                             'recorded':'기록된 후속 선택'}.get(item['status'],'관계 확인 필요')
-                    title = ' '.join(visible(item['title']).splitlines())
-                    action = ' '.join(visible(item['next_action']).splitlines())
-                    lines.append(f'   - {title} · {state} · {action}')
-        if value.get('next_page'):
-            lines.append(f'다음 문서 결과 · knowledge search QUERY --page {value["next_page"]}')
-        if value.get('accepted_next'):
-            lines.append('다음 수락 이력 · knowledge search --accepted-after ' + value['accepted_next'])
-        if value.get("incomplete"):
-            lines.append("일부 자료를 검색하지 못했습니다. 등록 범위와 조회 한도를 확인하세요.")
-        if value.get('accepted_partial'):
-            lines.append('일부 수락 이력을 확인하지 못했습니다.')
-        if any(knowledge_sources(hit) for hit in value['results']):
-            lines.append('원문 열기 · knowledge source --query QUERY --result 번호 --item 번호')
-        return '\n'.join(lines)
-    if value.get('kind') == 'knowledge-selection':
-        lines = [f'등록할 문서 {len(value["include"])}건 · 제외 {len(value["exclude"])}건']
-        lines.extend("포함 " + row for row in value["include"])
-        lines.extend("제외 " + row["path"] + " · " + row["reason"] for row in value["exclude"])
-        if value.get("followed_folders"):
-            lines.append("조회할 때 갱신할 승인 폴더 · " + ", ".join(value["followed_folders"]))
-        lines.append(f'채팅 조회 허용 · 고정한 문서 {value.get("agent_documents",0)}건 · Work 기록 {"허용" if value.get("agent_work") else "미허용"}')
-        if value["state"] == "preview":
-            lines.append('선택을 확인한 뒤 같은 명령에 --receipt ' + value["receipt"] + '를 붙여 등록하세요.')
-        return '\n'.join(lines)
-    if value.get("kind") == "knowledge-agent-evidence":
-        lines = [value["notice"]]
-        for result in value["results"]:
-            lines.append(result["title"])
-            for item in result["evidence"]:
-                location = f' · {item["line"]}행' if item["line"] else ""
-                lines.append(f'  {item["label"]}{location} · {item["excerpt"]}')
-        return "\n".join(lines)
-    if value.get('kind') == 'knowledge-linked':
-        return f'지식 조회에 문서 {value["documents"]}건을 연결했습니다.'
-    if value.get('kind') == 'knowledge-portal-closed':
-        return '프로젝트 지식 포털을 종료했습니다.'
-    if 'excerpt' in value:
-        lines = [value["title"]]
-        if value.get("current_file") == "different":
-            lines.append("현재 작업 파일의 본문은 이 수락판과 다릅니다.")
-        return "\n".join([*lines,value["excerpt"]])
-    return '원문을 확인할 수 없습니다. 문서 연결이나 Work 기록을 확인해 주세요.'
+    return render_knowledge(value, knowledge_sources)
 
 
 def include_ordinary_status(service, authority, value):
@@ -870,11 +856,21 @@ def _emit_work_report(args, entry, view=None):
 
     home = getattr(entry, 'home', None)
     slot = getattr(getattr(entry, 'lease', None), 'verified', None)
-    value = report(view, mode=args.work_kind, channel=args.channel, language=args.language,
+    value = report(view, mode=args.work_kind, channel=args.channel, language=args.language or ui_language(),
                    os_name=getattr(home, 'os_name', None), architecture=getattr(home, 'architecture', None),
                    release=getattr(slot, 'release', None), sequence=getattr(slot, 'sequence', None))
     print(json.dumps(value, ensure_ascii=False, sort_keys=True) if args.json else render(value))
     return 2 if view is None else 0
+
+
+def _notify_after(entry, store, workspace, args, value):
+    if entry is None or args.group not in ('ordinary', 'scoped-git', 'managed', 'group'):
+        return
+    try:
+        from .auto_notice import after
+        after(entry, store, workspace, args, value)
+    except Exception:
+        pass
 
 
 @command_map_reads()
@@ -883,24 +879,18 @@ def main(argv=None,*,entry=None):
     args, extras = command_parser.parse_known_args(argv)
     if extras and args.group != 'guide':
         command_parser.error('unrecognized arguments: ' + ' '.join(extras))
-    store = None
+    store = workspace = None
+    notice_scope = None
+    close_inventory = getattr(entry, '_close_inventory', lambda: None)
     report_work = (args.group, getattr(args, 'action', None)) == ('work', 'report-draft')
     auto_plan = args.operation is None and args.group == 'ordinary' and args.action == 'plan'
     if not auto_plan:
         args.operation=args.operation or 'op-'+uuid.uuid4().hex
     try:
-        # These commands can keep the Windows inventory pinned until the
-        # immediate workspace open. That open consumes and releases the proof.
-        connected_work = (args.group in ('ordinary', 'group', 'parallel')
-                          or (args.group == 'scoped-git'
-                              and args.action in ('view', 'plan', 'approve', 'accept'))
-                          or (args.group, getattr(args, 'action', None)) in (
-                              ('work', 'preview'), ('work', 'report-draft'), ('project', 'status')))
-        if not connected_work or getattr(args, 'finish_plain_work', False):
-            close_inventory = getattr(entry, '_close_inventory', None)
-            if close_inventory is not None:
-                close_inventory()
+        # The first connected workspace open consumes the startup proof.
+        # Release it before handing control to a different entry flow.
         if getattr(args, 'finish_plain_work', False):
+            close_inventory()
             from .external_init import finish
             value = finish(entry, args)
             print(json.dumps(value, ensure_ascii=False, sort_keys=True) if args.json else human(value))
@@ -916,6 +906,7 @@ def main(argv=None,*,entry=None):
             print(json.dumps(value,ensure_ascii=False,sort_keys=True) if args.json else human(value))
             return 0
         if args.group=='manage':
+            close_inventory()
             from .manager_entry import main as manager
             return manager((['--help'] if args.manager_help else [])+(['--json'] if args.json or args.manager_json else [])+args.arguments,entry=entry)
         if entry is not None and args.group=='execution' and args.action in ('prepare','start'):
@@ -931,6 +922,7 @@ def main(argv=None,*,entry=None):
             native_port_factory(args.agent_kind, profile)
         available_features=None
         if entry is not None and args.group == 'knowledge' and args.action == 'mcp':
+            close_inventory()
             if args.root is not None:
                 print('The local chat tool requires the host project directory.', file=sys.stderr)
                 return 2
@@ -943,44 +935,45 @@ def main(argv=None,*,entry=None):
             print(json.dumps({'config': config}) if args.json else config, end='\n' if args.json else '')
             return 0
         if entry is not None and args.group == 'knowledge' and args.action == 'chat-setup':
-            from .knowledge_chat import setup
-            value = setup(entry, Path(args.root), args.client, receipt=args.receipt)
-            if args.json:
-                print(json.dumps(value, ensure_ascii=False))
-            else:
-                statuses = {"ready":"등록 예정","registered":"등록됨","already-registered":"이미 등록됨",
-                            "not-applied":"적용 안 됨","unconfirmed":"미확인"}
-                for row in value.get("settings", [value]):
-                    print(f'프로젝트 MCP · {row["client"]} · {row["path"]} · {statuses[row["state"]]}')
-                if value["state"] == "ready":
-                    print('검토한 뒤 같은 명령에 --receipt ' + value["receipt"] + '를 붙여 승인하세요.')
-                    print('설정에는 이 설치의 로컬 경로가 들어갑니다. Git에 추가하기 전에 공유 범위를 확인하세요.')
-                elif value["state"] == "unconfirmed":
-                    print('설정 상태를 모두 확인하지 못했습니다. 같은 명령을 미리보기부터 다시 실행하세요.')
-                else:
-                    print('호스트의 프로젝트 신뢰·MCP 승인 안내를 따른 뒤 새 채팅에서 '
-                          '“이 프로젝트 지식 검색 포털 띄워줘”라고 요청하세요.')
-            return 2 if value["state"] == "unconfirmed" else 0
+            from .ui_language import ui_scope
+            from .knowledge_chat import ChatSetupBlocked, setup, setup_guidance
+
+            try:
+                value = setup(entry,Path(args.root),args.client,receipt=args.receipt)
+            except ChatSetupBlocked as error:
+                value = error.report
+            with ui_scope(entry.home):
+                value,listing = setup_guidance(value,entry.home.os_name)
+            print(json.dumps(value,ensure_ascii=False) if args.json else listing)
+            return 2 if value["state"] in ("blocked","unconfirmed") else 0
+        if entry is not None and args.group == 'knowledge' and args.action == 'scope':
+            from .knowledge_scope import ScopeManager
+            value = ScopeManager.file_scope(entry, Path(args.root), args.file)
+            print(json.dumps(value,ensure_ascii=False) if args.json else human_knowledge(value))
+            return 0
         if entry is not None and args.group == 'knowledge' and args.action == 'select':
             from .knowledge_select import select
             value = select(entry,Path(args.root),args.folder,args.file,receipt=args.receipt,
-                           agent=args.agent,agent_work=args.agent_work,agent_clear=args.agent_clear)
+                           agent=args.agent,agent_work=args.agent_work,agent_clear=args.agent_clear,
+                           external_folders=args.external_folder,folder_choices=args.folder_format,preview_from=args.preview_from)
             print(json.dumps(value, ensure_ascii=False) if args.json else human_knowledge(value))
             return 0
         if entry is not None and args.group == 'knowledge' and args.action == 'open':
             from .knowledge import managed_lookup
             from .knowledge_portal import serve
             from .knowledge_scope import ScopeManager
+            from .ui_language import ui_text
             root = Path(args.root)
-            _, workspace, binding = managed_lookup(entry, root)
+            _, workspace, binding = managed_lookup(entry, root, _portal_open=True)
             def snapshot():
                 return managed_lookup(entry, root, expected=binding)[0].snapshot()
             def notify(origin):
                 value = {'kind': 'knowledge-portal-open', 'origin': origin, 'project': binding[0]}
                 print(json.dumps(value, ensure_ascii=True) if args.json else
-                      '프로젝트 지식 포털을 기본 브라우저에서 열었습니다. 종료는 브라우저에서 할 수 있습니다.',
+                      ui_text('프로젝트 지식 포털을 기본 브라우저에서 열었습니다. 종료는 브라우저에서 할 수 있습니다.',
+                              'The project knowledge portal opened in your default browser. You can close it there.'),
                       flush=True)
-            reason = serve(snapshot,workspace.name,notify=notify,scope_manager=ScopeManager(entry,root,binding))
+            reason = serve(snapshot,workspace.name,notify=notify,scope_manager=ScopeManager(entry,root,binding),ui_home=entry.home)
             value = {'kind': 'knowledge-portal-closed', 'reason': reason}
             print(json.dumps(value, ensure_ascii=False) if args.json else human_knowledge(value))
             return 0
@@ -996,7 +989,13 @@ def main(argv=None,*,entry=None):
             def locator_reader():return read_locator(args.root,git)
             workspace=LocalWorkspace(store,Path(args.root),args.workspace,git=git,locator_reader=locator_reader)
         else:
-            if args.group == 'knowledge' and args.action == 'link':
+            if (args.group == 'delivery' and args.action == 'notify'
+                    and getattr(entry, '_inventory', None) is not None):
+                from .notice_manager import NoticeScope
+                notice_scope = NoticeScope()
+                authority, store, workspace = entry.workspace(
+                    Path(args.root), readonly=False, _notice_scope=notice_scope)
+            elif args.group == 'knowledge' and args.action == 'link':
                 # Linking writes the local profile, not the Work authority.
                 authority,store,workspace=entry.workspace(Path(args.root), readonly=True, allow_registration=False)
             elif ((args.group in ('scoped-git', 'ordinary') and args.action == 'plan') or
@@ -1018,38 +1017,71 @@ def main(argv=None,*,entry=None):
                                 source_catalog=None if entry else args.catalog.absolute())
                 if args.action == 'open':
                     from .knowledge_portal import serve
+                    from .ui_language import ui_text
                     store.close()
                     store = None
 
                     def opened(origin):
                         value = {'kind': 'knowledge-portal-open', 'origin': origin, 'project': binding[0]}
                         print(json.dumps(value, ensure_ascii=True) if args.json else
-                              '프로젝트 지식 포털을 기본 브라우저에서 열었습니다. 종료는 브라우저에서 할 수 있습니다.',
+                              ui_text('프로젝트 지식 포털을 기본 브라우저에서 열었습니다. 종료는 브라우저에서 할 수 있습니다.',
+                              'The project knowledge portal opened in your default browser. You can close it there.'),
                               flush=True)
 
                     reason = serve(lookup.snapshot, workspace.root.name, notify=opened)
                     value = {'kind': 'knowledge-portal-closed', 'reason': reason}
                 else:
-                    agent = getattr(args,"agent",False)
-                    snapshot = lookup.snapshot(agent=agent)
-                    if args.action == 'search':
-                        if agent:
-                            from .knowledge import agent_projection
-                            require(bool(args.query.strip()) and args.accepted_after is None and args.page==1,
-                                    'knowledge-agent-query-required')
-                            value = agent_projection(snapshot,args.query)
-                        else:
+                    from contextlib import nullcontext
+                    from .knowledge import knowledge_read
+                    # Keep agent projection and its independent access checks separate.
+                    agent = getattr(args, "agent", False)
+                    with nullcontext() if agent else knowledge_read(authority, store):
+                        from .knowledge_folders import FolderIndex
+                        folder_index = FolderIndex()
+                        scope, scan_from = args.scope, args.scan_from
+                        require(not agent or (not scope and not scan_from),"knowledge-agent-query-required")
+                        snapshot = lookup.snapshot(agent=agent,scope=scope,search_window=bool(args.query) and not agent,
+                                                   scan_from=scan_from,folder_index=folder_index,
+                                                   source=getattr(args,"source",None) if args.action=="source" and args.query is None else None)
+                        def local_search():
+                            nonlocal snapshot
                             value = snapshot.lookup(args.query, accepted_cursor=args.accepted_after, page=args.page)
-                    elif args.query is not None:
-                        require(args.source is None, 'knowledge-source-ambiguous')
-                        result = snapshot.lookup(args.query, accepted_cursor=args.accepted_after, page=args.page)
-                        require(1 <= args.result <= len(result['results']), 'knowledge-source-not-found')
-                        hit = result['results'][args.result - 1]
-                        options = knowledge_sources(hit)
-                        require(1 <= args.item <= len(options), 'knowledge-source-not-found')
-                        value = snapshot.open(options[args.item - 1]['id'])
-                    else:
-                        value = snapshot.open(args.source)
+                            work_position = value.get("work_scan_next") if not scope else None
+                            work_incomplete = {reason for reason in value.get("incomplete",())
+                                               if reason.startswith(("work-","accepted-"))}
+                            current_scope = scope
+                            while args.page == 1 and not scan_from and not value["results"]:
+                                next_position = value.get("work_scan_next") if current_scope == "work" else value.get("scan_next")
+                                if not next_position and work_position:
+                                    current_scope,next_position,work_position = "work",work_position,None
+                                if not next_position:
+                                    break
+                                snapshot = lookup.snapshot(scope=current_scope,search_window=True,
+                                                           scan_from=next_position,folder_index=folder_index)
+                                value = snapshot.lookup(args.query, accepted_cursor=args.accepted_after)
+                            if work_position:
+                                value["work_scan_next"] = work_position
+                                if work_incomplete:
+                                    value["incomplete"] = sorted(work_incomplete | set(value.get("incomplete",())))
+                            return value
+                        if args.action == 'search':
+                            if agent:
+                                from .knowledge import agent_projection
+                                require(bool(args.query.strip()) and args.accepted_after is None and args.page==1,
+                                        'knowledge-agent-query-required')
+                                value = agent_projection(snapshot,args.query)
+                            else:
+                                value = local_search()
+                        elif args.query is not None:
+                            require(args.source is None, 'knowledge-source-ambiguous')
+                            result = local_search()
+                            require(1 <= args.result <= len(result['results']), 'knowledge-source-not-found')
+                            hit = result['results'][args.result - 1]
+                            options = knowledge_sources(hit)
+                            require(1 <= args.item <= len(options), 'knowledge-source-not-found')
+                            value = snapshot.open(options[args.item - 1]['id'])
+                        else:
+                            value = snapshot.open(args.source)
             print(json.dumps(value, ensure_ascii=False) if args.json else human_knowledge(value))
             return 0
         if report_work:
@@ -1086,15 +1118,31 @@ def main(argv=None,*,entry=None):
             require(runner.available(), 'group-check-environment-unavailable')
             grouped = GroupService(store, workspace, authority=authority.root, lifecycle_authority=authority,
                                    windows_runner=runner)
+            grouped.notice_entry = entry
             value = inspect_or_run(entry, grouped, name, console)
+        elif entry is not None and args.group == 'work' and args.action == 'attention':
+            from .auto_notice import after
+            status = after(entry, store, workspace, args, {})
+            messages = {'queued': ('기기 알림 전송을 요청했습니다.', 'Requested delivery of a device notification.'),
+                        'emitted': ('알림을 보냈습니다.', 'Notification sent.'),
+                        'skipped': ('알림 설정 또는 작업 상태에 따라 보내지 않았습니다.',
+                                    'Skipped because of the notification setting or Work state.'),
+                        'already-attempted': ('이미 발송을 시도한 알림입니다.', 'Notification already attempted.')}
+            print(json.dumps(dict(notification=status)) if args.json else
+                  ui_text(*messages.get(status, ('알림 전송을 확인하지 못했습니다. 작업 기록을 확인하세요.',
+                                                'Delivery is unconfirmed. Check the Work record.'))))
+            return 0
         elif entry is not None and args.group=='execution' and args.action in ('resolve-preview','resolve'):
             value=entry.document_resolution(args,store,workspace,authority)
         elif entry is not None and args.group=='delivery' and args.action=='finish-execution':
             value=entry.finish_document_delivery(args,store,workspace,authority)
         elif args.group=='delivery' and args.action=='notify':
             from .notice_manager import send
-            project=store.project;store.close();store=None
-            value=send(entry,project,args.delivery)
+            if notice_scope is not None and notice_scope.active:
+                value = send(entry, store.project, args.delivery, scope=notice_scope, store=store)
+            else:
+                project=store.project;store.close();store=None
+                value=send(entry,project,args.delivery)
         elif entry is not None and args.group=='execution' and args.action in ('prepare','start'):
             value=entry.document_execution(args,store,workspace,authority)
         elif entry is not None and args.group=='delivery' and args.action=='run':
@@ -1120,6 +1168,7 @@ def main(argv=None,*,entry=None):
             if value.get('reason'):
                 value['message'] = message
         print(json.dumps(value,ensure_ascii=False,sort_keys=True) if args.json else human(value))
+        _notify_after(entry, store, workspace, args, value)
         return 0
     except (RecordError,OSError,ValueError,TypeError) as exc:
         if report_work:
@@ -1131,6 +1180,29 @@ def main(argv=None,*,entry=None):
         # Win32 ERROR_SHARING_VIOLATION uses the same Python class as access denial.
         sharing_violation = code == 'access-denied' and isinstance(exc, PermissionError) and getattr(exc, 'winerror', None) == 32
         guidance = failure('file-in-use' if sharing_violation else code)
+        if entry is not None and args.group == 'scoped-git' and args.action == 'request-copy':
+            from .pseudonym_intake import PseudonymSourcePathRefused
+
+            if isinstance(exc, PseudonymSourcePathRefused):
+                from .presentation import pseudonym_source_path_message
+                from .pseudonym_owner_selection import explain_source_path_refusal
+                from .ui_language import ui_scope
+
+                # The source review lock and dispatch lease have exited.
+                with ui_scope(entry.home):
+                    guidance = pseudonym_source_path_message(code)
+                    try:
+                        explain_source_path_refusal(guidance)
+                    except (OSError, ValueError):
+                        pass  # Keep the original error and its CLI guidance.
+        if code == "knowledge-protection-unavailable":
+            from .knowledge_protection import protection_message
+            from .ui_language import ui_scope, ui_text
+            if entry is None:
+                guidance = protection_message(ui_text)
+            else:
+                with ui_scope(entry.home):
+                    guidance = protection_message(ui_text)
         value=dict(error=code,message=guidance)
         from .scope_addition import PathRefusal
         if isinstance(exc, PathRefusal):
@@ -1191,7 +1263,16 @@ def main(argv=None,*,entry=None):
             value['work_group']=args.group_name
             value['recovery_command']='group --destination '+args.destination+' view '+args.group_name
             value['message']='묶음 현황을 확인하세요. 반영이 예약돼 있다면 원래 요청·제출본·수락 내용 그대로 재개합니다. 파일을 덮어써서 맞추지 마세요.'
-            if code=='group-unreserved-staging-exists':
+            if args.action in ('workers-run','workers-resume'):
+                from shlex import join
+                from .ui_language import ui_text
+
+                value['recovery_command'] = join(['group','--destination',args.destination,'workers-resume',
+                                                  args.group_name,'--journal-root',args.journal_root])
+                value['message'] = failure(code) + ' ' + ui_text(
+                    '원래 작업이 끝났는지 확인한 뒤 같은 기록 경로에서 확인된 결과를 회수하세요.',
+                    'Confirm that the original worker command ended, then recover recorded results from the same journal.')
+            elif code=='group-unreserved-staging-exists':
                 value['message']='이 요청은 반영이 예약되지 않았고 준비 폴더만 남았습니다. 기존 준비 폴더를 보존하고 새 반영·요청 ID로 다시 준비하세요. 예약된 요청이 있으면 원래 요청으로 재개합니다.'
         if args.group=='worker' and getattr(args,'application',None):
             value['application']=args.application
@@ -1218,6 +1299,7 @@ def main(argv=None,*,entry=None):
         if code == 'access-denied' and not value['message'].startswith(guidance):
             value['message'] = guidance + '\n' + value['message']
         print(json.dumps(value,ensure_ascii=False) if args.json else human(value))
+        _notify_after(entry, store, workspace, args, value)
         return 2
     except Exception as exc:
         if report_work:
@@ -1238,6 +1320,12 @@ def main(argv=None,*,entry=None):
                 value['message']+=' 확인할 실행 · '+args.operation
         work_error(args,value,error=exc)
         print(json.dumps(value,ensure_ascii=False) if args.json else human(value))
+        _notify_after(entry, store, workspace, args, value)
         return 2
     finally:
-        if store is not None:store.close()
+        try:
+            close_inventory()
+            if notice_scope is not None:
+                notice_scope.close()
+        finally:
+            if store is not None:store.close()

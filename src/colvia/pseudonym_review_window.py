@@ -9,37 +9,29 @@ import sys
 
 from .codec import RecordError, require
 from .pseudonym_intake import INTAKE_ERROR
+from .darwin_ui_brand import EDIT_MENU_PRELUDE, icon_prelude
 from .pseudonym_owner_selection import WINDOWS_TEXT_CUE
+from .ui_language import ui_language
 
 
 WINDOW_ERROR = "scoped-git-pseudonym-review-window-unavailable"
 
 _MAC = r"""
+function text(ko,en) { return colviaLanguage === 'ko' ? ko : en; }
 ObjC.import('AppKit');
 ObjC.import('Foundation');
 var app = $.NSApplication.sharedApplication;
 app.setActivationPolicy(1);
-// An accessory application still needs standard Edit key equivalents.
-var mainMenu = $.NSMenu.alloc.init;
-mainMenu.addItem($.NSMenuItem.alloc.initWithTitleActionKeyEquivalent('Colvia',null,''));
-var editItem = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent('편집',null,'');
-var editMenu = $.NSMenu.alloc.initWithTitle('편집');
-[['잘라내기','cut:','x'],['복사','copy:','c'],['붙여넣기','paste:','v'],
- ['모두 선택','selectAll:','a']].forEach(function(command) {
-    editMenu.addItem($.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
-        command[0],command[1],command[2]));
-});
-editItem.submenu=editMenu;
-mainMenu.addItem(editItem);
-app.mainMenu=mainMenu;
+colviaInstallEditMenu(app);
 var input = $.NSFileHandle.fileHandleWithStandardInput;
 var output = $.NSFileHandle.fileHandleWithStandardOutput;
 var pending = '', reply, fields, boxes, buttons, controls, focusOrder, window, capture = null;
 var previewScroll, previewButton, scrollVerified, observation, selectionCount;
 function checkEnd() {
     if (!previewButton || !previewScroll || scrollVerified) return;
-    var area=previewScroll.documentVisibleRect, body=previewScroll.documentView.bounds;
-    scrollVerified = area.origin.y + area.size.height >= body.size.height - 4;
+    var document=previewScroll.documentView, area=previewScroll.documentVisibleRect;
+    scrollVerified = document.isFlipped ? area.origin.y + area.size.height >= document.bounds.size.height - 4 :
+                                          area.origin.y <= 4;
     previewButton.enabled = scrollVerified;
 }
 
@@ -57,7 +49,8 @@ function send(value) {
     output.writeData($(JSON.stringify(value)+'\n').dataUsingEncoding(4));
 }
 function closeReview() {
-    reply = {action:'cancel', values:[], selected:[]};
+    var dismiss=buttons.some(function(button) {return button[0]==='discard';}) ? 'discard' : 'cancel';
+    reply = {action:dismiss, values:[], selected:[]};
     app.stopModal;
     return false;
 }
@@ -118,7 +111,7 @@ function closeButton(view, name, index) {
     var b=$.ColviaReviewButton.buttonWithTitleTargetAction(name,controller,'choose:');
     b.tag=index;
     b.bezelStyle=1;
-    if (buttons[index][0] === 'cancel') b.keyEquivalent='\u001b';
+    if (['cancel','discard'].indexOf(buttons[index][0]) >= 0) b.keyEquivalent='\u001b';
     view.addSubview(b);
     return b;
 }
@@ -153,7 +146,9 @@ function placeButtons(view, width) {
 function showCount() {
     if (!selectionCount) return;
     var selected=boxes.filter(function(box) {return box.enabled && Number(box.state)===1;}).length;
-    selectionCount.stringValue='이 화면의 '+boxes.length+'곳 중 '+selected+'곳 선택 · 반영 전';
+    selectionCount.stringValue=text(
+        '이 화면의 '+boxes.length+'곳 중 '+selected+'곳 선택 · 반영 전',
+        selected+' of '+boxes.length+' selected · Not applied yet');
 }
 function render(frame) {
     var screen=$.NSScreen.mainScreen.visibleFrame.size;
@@ -179,6 +174,7 @@ function render(frame) {
     if (frame.hint) header+=textHeight(frame.hint,contentWidth,$.NSFont.systemFontOfSize(13))+12;
     var bodyHeight=heights.length ? rowsHeight : textHeight(frame.body || '',contentWidth-32,bodyFont)+22;
     var height=Math.min(maxHeight,Math.max(344,header+footer.top+(showSelection ? 39 : 12)+Math.max(148,bodyHeight)));
+    var compact=frame.requireEnd && height < header+footer.top+112;
     var rect=$.NSMakeRect(0,0,width,height);
     view.frame=rect;
     if (!window) {
@@ -190,16 +186,18 @@ function render(frame) {
     } else {
         window.setContentSize(rect.size);
     }
-    window.title='Colvia · 가명 사본';
+    window.title=text('Colvia · 가명 사본','Colvia · Pseudonym copy');
     window.contentView=view;
     var y=height-22;
     var color=$.NSColor.labelColor, secondary=$.NSColor.secondaryLabelColor;
-    if (showStatus) {
-        var statusColor=frame.status[0]==='caution' ? color : $.NSColor.controlAccentColor;
-        y-=label(view,frame.status[1],24,y,contentWidth,13,0.23,statusColor).frame.size.height+8;
+    if (!compact) {
+        if (showStatus) {
+            var statusColor=frame.status[0]==='caution' ? color : $.NSColor.controlAccentColor;
+            y-=label(view,frame.status[1],24,y,contentWidth,13,0.23,statusColor).frame.size.height+8;
+        }
+        y-=label(view,frame.heading,24,y,contentWidth,23,0.3,color).frame.size.height+8;
+        if (frame.hint) y-=label(view,frame.hint,24,y,contentWidth,13,0,secondary).frame.size.height+12;
     }
-    y-=label(view,frame.heading,24,y,contentWidth,23,0.3,color).frame.size.height+8;
-    if (frame.hint) y-=label(view,frame.hint,24,y,contentWidth,13,0,secondary).frame.size.height+12;
     frame.inputs.forEach(function(item) {
         var labelWidth=Math.min(176,Math.floor(contentWidth*0.35));
         label(view,item[0],24,y-3,labelWidth,13,0.23,color);
@@ -212,10 +210,10 @@ function render(frame) {
     });
     var bottom=footer.top+12;
     if (showSelection) {
-        selectionCount=label(view,'선택을 확인해 주세요.',24,bottom+20,contentWidth,12,0.23,secondary);
+        selectionCount=label(view,text('선택을 확인해 주세요.','Review the selection.'),24,bottom+20,contentWidth,12,0.23,secondary);
         bottom+=27;
     }
-    var available=Math.max(86,y-bottom);
+    var available=compact ? y-bottom : Math.max(86,y-bottom);
     var scroll=$.NSScrollView.alloc.initWithFrame($.NSMakeRect(24,bottom,contentWidth,available));
     scroll.hasVerticalScroller=true; scroll.borderType=1;
     if (frame.rows.length) {
@@ -253,7 +251,26 @@ function render(frame) {
         if (!fields.length) focusOrder.push(display);
         display.layoutManager.ensureLayoutForTextContainer(display.textContainer);
         var used=display.layoutManager.usedRectForTextContainer(display.textContainer);
-        display.frame=$.NSMakeRect(0,0,clipWidth,Math.max(available,Math.ceil(used.size.height)+22));
+        var textSize=Math.max(available,Math.ceil(used.size.height)+22);
+        display.frame=$.NSMakeRect(0,0,clipWidth,textSize);
+        if (compact) {
+            var inset=12, width=clipWidth-2*inset;
+            var helpHeight=textHeight(frame.hint,width,$.NSFont.systemFontOfSize(13));
+            var titleHeight=textHeight(frame.heading,width,$.NSFont.systemFontOfSizeWeight(17,0.3));
+            var stateHeight=showStatus ? textHeight(frame.status[1],width,$.NSFont.systemFontOfSizeWeight(13,0.23))+6 : 0;
+            var total=textSize+helpHeight+titleHeight+stateHeight+36;
+            var content=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,clipWidth,total));
+            var top=total-inset;
+            if (showStatus)
+                top-=label(content,frame.status[1],inset,top,width,13,0.23,$.NSColor.controlAccentColor).frame.size.height+6;
+            top-=label(content,frame.heading,inset,top,width,17,0.3,color).frame.size.height+6;
+            label(content,frame.hint,inset,top,width,13,0,secondary);
+            scroll.documentView=content;
+            content.addSubview(display);
+            var topOffset=Math.max(0,total-scroll.contentView.bounds.size.height);
+            scroll.contentView.scrollToPoint($.NSMakePoint(0,topOffset));
+            scroll.reflectScrolledClipView(scroll.contentView);
+        }
     }
     view.addSubview(scroll);
     footer.order.forEach(function(control) {
@@ -304,16 +321,22 @@ function run(args) {
 }
 """
 
-_WINDOWS = r"""
+_WINDOWS_SETUP = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-""" + WINDOWS_TEXT_CUE + r"""
+function Review-Text($ko,$en) { if ($colviaLanguage -eq 'ko') { $ko } else { $en } }
+"""
+_WINDOWS_UI = r"""
 [Windows.Forms.Application]::EnableVisualStyles()
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'Colvia · 가명 사본'
+$icon = $null
+if ($env:COLVIA_FORM_ICON) {
+    try { $icon = [Drawing.Icon]::new($env:COLVIA_FORM_ICON); $form.Icon = $icon } catch {}
+}
+$form.Text = Review-Text 'Colvia · 가명 사본' 'Colvia · Pseudonym copy'
 $form.StartPosition = 'CenterScreen'
 $form.AutoScaleDimensions = [Drawing.SizeF]::new(96,96)
 $form.AutoScaleMode = 'Dpi'
@@ -343,7 +366,7 @@ $form.ForeColor = $ink
 $script:answer = $null
 $form.add_FormClosing({ param($sender,$event)
     $event.Cancel = $true
-    $script:answer = 'cancel'
+    $script:answer = $script:dismiss
 })
 $form.add_Shown({param($sender,$event)
     $area = [Windows.Forms.Screen]::FromControl($sender).WorkingArea
@@ -361,11 +384,11 @@ function New-Layout {
     $null = $layout.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100))
     return $layout
 }
-function Add-Row($layout,$control,[bool]$fill = $false) {
+function Add-Row($layout,$control,[bool]$fill = $false,[single]$weight = 100) {
     $row = $layout.RowCount
     $layout.RowCount = $row + 1
     $kind = if ($fill) { 'Percent' } else { 'AutoSize' }
-    $null = $layout.RowStyles.Add([Windows.Forms.RowStyle]::new($kind,100))
+    $null = $layout.RowStyles.Add([Windows.Forms.RowStyle]::new($kind,$weight))
     $layout.Controls.Add($control,0,$row)
 }
 function New-Label([string]$text,$font,[int]$bottom) {
@@ -412,19 +435,27 @@ function New-Button($action,$primary) {
         $button.BackColor = $accent
         $button.ForeColor = $accentText
     }
-    $button.add_Click({param($sender,$event) $script:answer=[string]$sender.Tag})
+    $button.add_Click({param($sender,$event)
+        if ($sender.Tag -eq 'find' -and $fields.Count -eq 1 -and
+            ('ColviaTextCue' -as [type]) -and [ColviaTextCue]::HasComposition($fields[0].Handle)) { return }
+        $script:answer=[string]$sender.Tag
+    })
     return $button
 }
 function Update-Selection {
     if ($script:selectionStatus) {
         $picked=@($script:checks | Where-Object { $_.Checked }).Count
-        $script:selectionStatus.Text="이 목록 $($script:checks.Count)곳 중 ${picked}곳 선택"
+        $total = $script:checks.Count
+        $selectedKo = "이 목록 ${total}곳 중 ${picked}곳 선택"
+        $selectedEn = "${picked} of ${total} selected"
+        $script:selectionStatus.Text = Review-Text $selectedKo $selectedEn
     }
 }
 try {
     while ($null -ne ($line = [Console]::ReadLine())) {
         $frame = ConvertFrom-Json -InputObject $line
         $form.SuspendLayout()
+        $form.AcceptButton = $null
         $form.CancelButton = $null
         while ($form.Controls.Count -gt 0) { $form.Controls[0].Dispose() }
         $root = New-Layout
@@ -437,9 +468,16 @@ try {
             Add-Row $root $state
         }
         Add-Row $root (New-Label $frame.heading $headingFont 8)
-        $hint=New-Label $frame.hint $form.Font 12
+        if ($frame.requireEnd) {
+            $hint=New-Body $frame.hint
+            $hint.AccessibleName=Review-Text '안내' 'Review guidance'
+            $hint.BackColor=$canvas
+            Add-Row $root $hint $true 45
+        } else {
+            $hint=New-Label $frame.hint $form.Font 12
+            Add-Row $root $hint
+        }
         $hint.ForeColor=$muted
-        Add-Row $root $hint
         $fields = @()
         foreach ($item in $frame.inputs) {
             $label = [string]$item[0]
@@ -515,7 +553,7 @@ try {
             Add-Row $card $list $true
         } else {
             $body = New-Body $frame.body
-            $body.AccessibleName = '사본 또는 현재 검토 내용'
+            $body.AccessibleName = Review-Text '사본 또는 현재 검토 내용' 'Copy or current review contents'
             Add-Row $card $body $true
         }
         Update-Selection
@@ -528,27 +566,29 @@ try {
         $footer.WrapContents = $true
         $ids = @($frame.actions | ForEach-Object { $_[0] })
         $order = if ($frame.requireEnd) { @('accept','next','detail') } else {
-            @('save','recheck','apply','find','add','locations','detail','next','back','reset','close')
+            @('accept','save','recheck','apply','find','add','locations','next','detail','back','reset','close')
         }
         $primary = $order | Where-Object { $_ -in $ids } | Select-Object -First 1
         $previewButton = $null
         $cancelButton = $null
+        $script:dismiss = if ('discard' -in $ids) { 'discard' } else { 'cancel' }
         foreach ($action in $frame.actions) {
-            if ($action[0] -eq $primary -or $action[0] -eq 'cancel') { continue }
+            if ($action[0] -eq $primary -or $action[0] -eq $dismiss) { continue }
             $footer.Controls.Add((New-Button $action $primary))
         }
         foreach ($action in $frame.actions) {
-            if ($action[0] -ne $primary -and $action[0] -ne 'cancel') { continue }
+            if ($action[0] -ne $primary -and $action[0] -ne $dismiss) { continue }
             $button = New-Button $action $primary
             $footer.Controls.Add($button)
             if ($frame.requireEnd -and $button.Tag -in @('next','accept')) {
                 $previewButton = $button
                 $previewButton.Enabled = $false
             }
-            if ($button.Tag -eq 'cancel') { $cancelButton = $button }
+            if ($button.Tag -eq $dismiss) { $cancelButton = $button }
         }
         Add-Row $root $footer
         $form.Controls.Add($root)
+        if ($fields.Count) { $form.AcceptButton = $footer.Controls | Where-Object Tag -eq 'find' }
         $form.CancelButton = $cancelButton
         if ($cancelButton) { $cancelButton.DialogResult = 'None' }
         $script:answer = $null
@@ -576,19 +616,49 @@ try {
     }
 } finally {
     $form.Dispose()
+    if ($icon) { $icon.Dispose() }
     $headingFont.Dispose()
     $labelFont.Dispose()
 }
 """
 
+
+_WINDOWS = _WINDOWS_SETUP + WINDOWS_TEXT_CUE + _WINDOWS_UI
+_WIN32_COMMAND_LIMIT = 32767  # UTF-16 code units including the terminating NUL.
+
+
+def _unindent_windows_commands(source):
+    # These are static shell statements. Leave new quoting forms verbatim.
+    # The independent C# here-string is never passed through this helper.
+    lines = source.splitlines(keepends=True)
+    if any('`' in line or "@'" in line or '@"' in line
+           or (line.count('"') not in (0, 2) or (line.count('"') and "'" in line))
+           or line.count("'") % 2 for line in lines):
+        return source
+    return ''.join(line.lstrip(' \t') for line in lines)
+
+
+def _windows_review_command(command):
+    language = "$colviaLanguage = '" + ui_language() + "'\n"
+    source = (language + _unindent_windows_commands(_WINDOWS_SETUP) + WINDOWS_TEXT_CUE +
+              _unindent_windows_commands(_WINDOWS_UI))
+    encoded = base64.b64encode(source.encode('utf-16-le')).decode('ascii')
+    launch = [*command[:-1], encoded]
+    units = len(subprocess.list2cmdline(launch).encode('utf-16-le')) // 2 + 1
+    require(units <= _WIN32_COMMAND_LIMIT, WINDOW_ERROR)
+    return launch
+
+def _mac_review_script():
+    return icon_prelude() + EDIT_MENU_PRELUDE + 'var colviaLanguage = ' + json.dumps(ui_language()) + ';\n' + _MAC
+
+
 def _launch():
     if sys.platform == 'darwin':
-        return ['/usr/bin/osascript','-l','JavaScript','-e',_MAC], {'PATH':'/usr/bin:/bin'}
+        return ['/usr/bin/osascript','-l','JavaScript','-e',_mac_review_script()], {'PATH':'/usr/bin:/bin'}
     from .pseudonym_owner_selection import _command
 
     command, _, env = _command('{}')
-    command[-1] = base64.b64encode(_WINDOWS.encode('utf-16-le')).decode('ascii')
-    return command, env
+    return _windows_review_command(command), env
 
 
 @contextmanager
@@ -612,9 +682,9 @@ def local_window():
                 except (UnicodeError,ValueError):
                     raise RecordError(INTAKE_ERROR) from None
                 require(type(reply) is dict and reply.keys() == {'action','values','selected'}
-                        and reply['action'] in {action for action,_ in frame['actions']}
+                        and reply['action'] in {'cancel', *(action for action,_ in frame['actions'])}
                         and type(reply['values']) is list and type(reply['selected']) is list
-                        and (reply['action']=='cancel' or
+                        and (reply['action'] in ('cancel','discard') or
                              len(reply['values']) == len(frame['inputs']) and
                              len(reply['selected']) == len(frame['rows']))
                         and all(type(v) is str for v in reply['values'])

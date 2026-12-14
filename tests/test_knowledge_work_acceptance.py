@@ -19,6 +19,15 @@ import test_scoped_git_text_auto as git_fixture
 import test_knowledge_portal as portal_fixture
 
 
+def setUpModule():
+    from unittest import addModuleCleanup
+    from unittest.mock import patch
+
+    korean = patch("colvia.ui_language.ui_language", return_value="ko")
+    korean.start()
+    addModuleCleanup(korean.stop)
+
+
 class PortalWorkAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.sample = git_fixture.TextAutoCases()
@@ -33,6 +42,19 @@ class PortalWorkAcceptanceTests(unittest.TestCase):
         self.external.write_text("# Architecture v0.5.0\n\n## 74쪽\n\n합성 외부 근거\n", encoding="utf-8")
         self.external_review = self.sample.root / "Review.md"
         self.external_review.write_text("# 검토\n\n## 재개 조건\n\n수락 뒤 공개 예제 검증\n", encoding="utf-8")
+
+    def test_crlf_is_a_line_break_in_verified_content(self):
+        self.sample.accept(self.sample.submitted())
+        self.write_catalog()
+        with closing(self.sample.authority.store(readonly=True)) as store:
+            lookup = self.lookup(store).snapshot()
+            row = next(item for item in lookup.lookup('')['results'] if item['id'] == self.sample.work_name)
+            source = lookup.open(row['rows'][0]['sources'][0]['id'], document=True)
+        expected = git_fixture.REVIEWED_CRLF
+        self.assertEqual(sha256(expected).hexdigest(), source['sha256'])
+        self.assertEqual(expected.decode().replace('\r\n', '\n'), source['excerpt'])
+        self.assertEqual(r'enable\u000dsafe', visible('enable\rsafe'))
+        self.assertEqual(r'keep\u202etext', visible('keep\u202etext'))
 
     def write_catalog(self, *topics):
         self.catalog.write_text(json.dumps({"version":1,"documents": [
@@ -214,7 +236,7 @@ class PortalWorkAcceptanceTests(unittest.TestCase):
                 {"document":"architecture","label":"Architecture 74쪽","heading":"74쪽"}]},
             {"role":"next","label":"다음 행동","text":"공개 예제 검증 계획을 확인한다.","sources":[
                 {"document":"review","label":"Review","heading":"재개 조건"}]},
-        ], "work":{"id":protected,"path":"value.ts","revision":1}}
+        ], "work":{"id":protected,"path":"value.ts","revision":1,"decision":row["decision"]}}
         self.write_catalog(topic)
         result, = self.run_cli("search", "가명 사본")["results"]
         self.assertEqual(source, self.run_cli("source", result["work"]["source"]["id"]))
@@ -224,7 +246,7 @@ class PortalWorkAcceptanceTests(unittest.TestCase):
         topic["work"]["revision"] = 2
         self.write_catalog(topic)
         conflict = self.run_cli("search", "가명 사본")["results"][0]["work"]
-        self.assertEqual(("conflict", 2, 1), (conflict["state"], conflict["linked_revision"], conflict["revision"]))
+        self.assertEqual(("conflict", 2, 1), (conflict["state"], conflict["revision"], conflict["local_revision"]))
         self.assertNotIn("source", conflict)
         del topic["work"]
         self.write_catalog(topic)
@@ -256,13 +278,32 @@ class OrdinaryPortalWorkAcceptanceTests(unittest.TestCase):
         self.assertEqual([], fixture.search("")["results"])
         review = call("ordinary", "review", "report")
         call("ordinary", "accept", "report", "--receipt", review["receipt"], "--statement", "Accepted")
-        (fixture.fixture.root / "report.md").write_bytes(b"Different checkout\n")
-        accepted, = fixture.search("")["results"]
+        checkout = fixture.fixture.root / "report.md"
+        result = fixture.search("")
+        accepted, = result["results"]
+        from colvia.cli import human_knowledge
+        with patch("colvia.ui_language.ui_language", return_value="en"):
+            self.assertIn("Accepted revision 1", page(result, "Example"))
+            self.assertIn("Accepted revision 1", human_knowledge(result))
+        self.assertEqual("1판 수락본", accepted["rows"][0]["text"])
+        locator = accepted["work"]["source"]["id"]
+        arguments = ("knowledge", "source", locator, "--catalog", str(fixture.catalog))
+        self.assertEqual("same", call(*arguments)["current_file"])
+        checkout.unlink()
+        self.assertEqual("unconfirmed", call(*arguments)["current_file"])
+        other = checkout.with_name("other.md")
+        other.write_bytes(b"Exact acceptance behind an alias\n")
+        checkout.symlink_to(other.name)
+        self.assertEqual("unconfirmed", call(*arguments)["current_file"])
+        checkout.unlink()
+        other.unlink()
+        checkout.write_bytes(b"Different checkout\n")
         self.assertEqual("accepted-work", accepted["match"])
         source = call("knowledge", "source", accepted["work"]["source"]["id"], "--catalog", str(fixture.catalog))
         self.assertEqual(("report", 1, "Original acceptance\n"),
                          (source["work"]["id"], source["work"]["revision"], source["excerpt"]))
-        locator = accepted["work"]["source"]["id"]
+        self.assertEqual("different", source["current_file"])
+        self.assertNotIn("Different checkout", str(source))
         view = call("ordinary", "view", "report")
         call("ordinary", "revise", "report", "--receipt", view["reopen_receipt"], "--statement", "Revise")
         stale = call("knowledge", "source", locator, "--catalog", str(fixture.catalog))

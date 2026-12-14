@@ -20,6 +20,17 @@ Use this procedure for a candidate built from the current Colvia source. The out
 
 Pass the explicit inputs to `assemble`. Use its returned archive digest, manifest digest, inventory length and target in the release record. Compare capability and feature changes with the previous supported installation and exercise the affected migration path. When refreshing an image or guide, compare the full archive member list, file modes and digests before reusing earlier execution evidence.
 
+## Assemble and compare
+
+Use the [source build command](../../scripts/build-preview-bundle.py) from the intended checkout. Prepare a separate input JSON for each target using the fields listed by `--help`. Resolve file paths relative to that JSON. Supply the verified runtime, verifier, native entry, trust anchor, configuration, licenses and the platform inputs above. Keep inputs and the new output outside the checkout.
+
+~~~sh
+python3 -B scripts/build-preview-bundle.py --help
+python3 -B scripts/build-preview-bundle.py --source . --inputs "$INPUT_JSON" --output "$NEW_ZIP"
+~~~
+
+Repeat from a clean checkout with independent pinned inputs before claiming reproducibility. Compare guide sources, manifest members, modes, target identities and digests. Record the reason for legitimate differences. Check which product archive each bootstrap actually fetches. Count a shared target once per published site path and measure actual downloads separately.
+
 ## Read-only package check
 
 Run from the repository root in the build environment with the candidate's verifier dependencies available. On macOS, pass one or more prepared local archive paths. This checks the internal inventory and the current installed guide sources. Compare the printed archive digests with the independently approved record. It does not authenticate a distribution, prove native behavior or perform an installation.
@@ -55,6 +66,28 @@ PY
 ```
 
 To check source completeness, match the platform-selected modules under `lib/colvia/` with `src/colvia/` in the intended Git revision. Also compare in the other direction using the platform selection in the assembler. A missing optional source tree can produce an internally consistent archive. Exercise positive and negative combinations from [bundle tests](../../tests/test_foundation_bundle.py) and [tool supply tests](../../tests/test_windows_protected_tool_supply.py).
+
+## Distribution and recovery
+
+Use the [distribution runbook](https://github.com/colvia/downloads#publishing-a-preview) for operational inputs and approvals. Distinguish a local assembly, a hosted check and an installed device result. Include the version, platform, date and immutable target identity in each result.
+
+1. Match the intended source, approved archives, release sequences, trust metadata and installer references. Check the direct installation and previous supported update paths before changing hosts. A fixed-origin client that refuses redirects cannot fetch a redirected release asset. Verify a migration through the old client and the next update before retiring any path.
+2. Measure both the complete generated site and publication input archive against the distribution limits. Include retained targets, metadata and any separate bootstrap downloads. Never remove a previous target based on size alone. Verify its replacement, current client and recovery needs and obtain approval for exact retirements.
+3. After approval, use the distribution repository's publication workflow. Check anonymous downloads, signed metadata, package identity, installation pages in both languages and release links. If a step stops, inspect the live state before retrying. Avoid duplicated publication or rollback of trusted metadata. Follow [maintenance and recovery](../MAINTAINING.md#distribution-health-and-recovery) for renewal and incidents.
+
+## Additional installation routes
+
+These are qualification steps for proposed channels. Check the published support list before recommending a route. Keep each helper asset at a versioned release URL with the reviewed digest. Never use a moving installer URL for a pinned helper. A matching checksum alone does not establish publisher identity.
+
+- [WinGet preparation](../../scripts/winget/README.md). Rebuild the user-scope installer for each architecture and regenerate the version, installer and locale manifests. Check both silent modes, return codes, architecture selection and registration. Verify the published bytes against each manifest before submission. Exercise direct install followed by registration, an approved upgrade from each direction, a rejected downgrade, concurrent requests, removal and reinstall. Check one active installation and preserved project history.
+- [Homebrew helper preparation](../../scripts/homebrew/README.md). The proposed Formula manages only the setup command. Refresh its version, fixed installer URL and digest with each release. Verify the helper uses the same official installer as the direct route. Check the message after `brew upgrade`, then run `colvia-setup` for an approved product update. Repeat after the product updates itself, including an older installed helper. Check the first launch and notifications on macOS. Removing the helper must leave the product intact.
+- For both routes check the session update offer, an unavailable check, a declined update, an active Work, a retry on low disk space and cleanup. Test approval and the actual resulting product version independently of the package manager's displayed version.
+
+## Automation boundaries
+
+Inspect the [contributor workflow](../../.github/workflows/contributor-check.yml) for its actual trigger and selected synthetic tests. A green check covers only those assertions. Keep proposed Windows native checks separate until the exact workflow is reviewed, enabled and run. Report the runner OS, CPU, test identifiers, skips, failures and the remaining client-device tests. Hosted execution cannot establish a user's provider login, desktop notifications or retained project state.
+
+Source CI has no publication role. Publication and signed timestamp renewal belong to the distribution repository. Record which workflow actually ran, its input revision and output evidence before closing the relevant item. Keep signing credentials out of source validation.
 
 ## Handoff and remaining work
 

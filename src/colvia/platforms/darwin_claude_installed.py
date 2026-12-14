@@ -3,8 +3,11 @@
 Release composition supplies the real backend. Existing native admission,
 checker and closure handling remain in DarwinNativePort.
 """
+from contextlib import contextmanager
 import errno
 import re
+import signal
+from threading import current_thread, main_thread
 from time import monotonic
 
 from ..codec import RecordError, require
@@ -13,14 +16,19 @@ from .darwin_claude_sdk_tools import ClaudeToolChannel
 from .darwin_managed_policy import LOGIN_REQUIRED
 from .darwin_claude_startup import ClaudeJsonLines, USAGE_ERROR, USAGE_LIMITED
 from .darwin_claude_turn import ClaudeOwnedTurn
-from .darwin_scoped_goal import BoundGoal
+from .darwin_scoped_goal import BoundGoal, _write_bytes
 from .darwin_scoped_git import Launch
 from .darwin_scoped_native import DarwinNativePort
 from .runtime_channel import RuntimeChannel
 
 _EFFECTS = 'scoped-git-claude-effects-unproven'
+_CANCELLED = 'scoped-git-claude-cancelled'
+_STARTUP_SECONDS = 180
+_TOOL_RESPONSE_SECONDS = 10
+_EFFECTS_SECONDS = 60
 _SETTLE_SECONDS = 5
 _FAILURE_CODES = frozenset({
+    _CANCELLED,
     'scoped-git-approved-goal-unproven',
     'scoped-git-claude-effects-unproven',
     'scoped-git-claude-host-tool-unproven',
@@ -52,6 +60,7 @@ _TRANSPORT_FAILURES = {
     'protocol_shape_limit': 'scoped-git-claude-transport-limit',
     'protocol_chunk_limit': 'scoped-git-claude-transport-limit',
     'protocol_write_incomplete': 'scoped-git-claude-transport-write-incomplete',
+    'protocol_write_timeout': 'scoped-git-claude-transport-timeout',
     'protocol_unexpected_after_terminal': 'scoped-git-claude-transport-after-terminal',
     'protocol_shutdown_incomplete': 'scoped-git-claude-shutdown-incomplete',
     'protocol_provider_exit': 'scoped-git-claude-provider-exit',
@@ -125,6 +134,88 @@ class ClaudeStderrEvidence:
         return sorted(self.categories)
 
 
+@contextmanager
+def _observe_sigterm():
+    """Route the main CLI's SIGTERM through the normal owned-child cleanup."""
+    cancelled = False
+
+    def cancel(_number, _frame):
+        nonlocal cancelled
+        cancelled = True
+
+    def check():
+        # The handler only latches the signal. No interrupt can be raised in
+        # native admission or a process-cleanup finally block by this handler.
+        require(not cancelled, _CANCELLED)
+
+    if current_thread() is not main_thread():
+        yield check
+        return
+    prior = signal.signal(signal.SIGTERM, cancel)
+    try:
+        yield check
+    finally:
+        signal.signal(signal.SIGTERM, prior)
+
+
+class DarwinClaudeChannel(RuntimeChannel):
+    """Watch the owned provider while an approved turn may be silent."""
+
+    def __init__(self, *args, check_cancel=lambda: None, **kwargs):
+        self._check_cancel = check_cancel
+        self._waiting = None
+        self._exit_deadline = None
+        self._write_deadline = None
+        super().__init__(*args, **kwargs)
+
+    def begin_model_turn(self, *, observe):
+        from .provider_wait import ProviderWait
+
+        self._guard()
+        require(self._waiting is None and callable(observe), 'protocol_refused')
+        self._observe = observe
+        self._waiting = ProviderWait('Mac Claude 보호 Work', 'Mac Claude protected Work', clock=monotonic)
+        self.deadline = float('inf')
+
+    def record_progress(self):
+        self._guard()
+        if self._waiting is not None:
+            self._waiting.note()
+
+    def read(self, deadline):
+        try:
+            return super().read(deadline)
+        except RecordError as error:
+            if error.code == 'protocol_eof' and self.process.poll() not in (None, 0):
+                raise RecordError('protocol_provider_exit') from error
+            raise
+
+    def write_tool_response(self, raw, deadline):
+        # This deadline belongs only to writing an already produced tool reply.
+        # Computing the tool result or waiting for the model is a separate phase.
+        require(self._write_deadline is None, 'protocol_refused')
+        self._write_deadline = min(deadline, monotonic() + _TOOL_RESPONSE_SECONDS)
+        try:
+            _write_bytes(self, raw, self._write_deadline)
+        finally:
+            self._write_deadline = None
+
+    def _guard(self):
+        self._check_cancel()
+        super()._guard()
+        now = monotonic()
+        if self._waiting is not None:
+            status = self.process.poll()
+            if status is None:
+                self._waiting.poll()
+            else:
+                if self._exit_deadline is None:
+                    self._exit_deadline = now + _SETTLE_SECONDS
+                reason = 'protocol_shutdown_incomplete' if status == 0 else 'protocol_provider_exit'
+                require(now < self._exit_deadline, reason)
+        require(self._write_deadline is None or now < self._write_deadline, 'protocol_write_timeout')
+
+
 class DarwinClaudeInstalledPort(DarwinNativePort):
     """Consume protocol first, then request independent observed effect evidence.
 
@@ -143,9 +234,13 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
                          supports_expanded_plan=supports_expanded_plan, processes=processes)
 
     def start_approved(self, launch, goal, tools):
+        with _observe_sigterm() as check_cancel:
+            return self._start_approved(launch, goal, tools, check_cancel)
+
+    def _start_approved(self, launch, goal, tools, check_cancel):
         require(type(launch) is Launch and launch.provider == 'claude-code', _EFFECTS)
         bound = BoundGoal(launch, goal)
-        deadline = monotonic() + 180
+        startup_deadline = monotonic() + _STARTUP_SECONDS
         goal_attempted = False
         step = 'claude-startup'
         closure = None
@@ -158,19 +253,22 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
             last_passed = passed
 
         try:
-            with self._bound('agent', bound, self.editor_policy, tools, deadline) as (
+            check_cancel()
+            with self._bound('agent', bound, self.editor_policy, tools, startup_deadline) as (
                     process, observe, closure, applied):
+                check_cancel()
                 progress('claude-native-policy')
                 lines = ClaudeJsonLines(rate_limit_session=launch.session, existing_login=launch.in_place)
-                wire = RuntimeChannel(process,deadline=deadline,json_lines=lines,stderr_evidence=stderr)
+                wire = DarwinClaudeChannel(process, deadline=startup_deadline, json_lines=lines,
+                                           stderr_evidence=stderr, check_cancel=check_cancel)
                 channel = wire
                 try:
                     host = None
                     if launch.tools:
                         require(callable(self._host_tools), _EFFECTS)
                         host = self._host_tools(launch, applied)
-                        channel = ClaudeToolChannel(channel, host, deadline=deadline)
-                    turn = ClaudeOwnedTurn(bound, channel, applied, observe=observe, deadline=deadline)
+                        channel = ClaudeToolChannel(channel, host)
+                    turn = ClaudeOwnedTurn(bound, channel, applied, observe=observe)
                     fixtures = self._prepare(launch, applied)
                     startup, readback = turn.begin(fixtures,progress=progress)
                     progress('claude-startup-read-verified')
@@ -179,6 +277,7 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
                     goal_digest = turn.send()
                     progress('claude-goal-sent')
                     step = 'claude-turn'
+                    wire.begin_model_turn(observe=observe)
                     if host is not None:
                         host.begin_turn(launch.session,turn.request)
                     terminal = turn.finish()
@@ -187,8 +286,10 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
                     # The protocol controller emits no effect or closure proof.
                     progress('claude-terminal-verified')
                     step = 'claude-effects'
-                    probes = self._effects(launch, applied, terminal, observe, deadline)
-                    require(type(probes) is dict, _EFFECTS)
+                    check_cancel()
+                    effects_deadline = monotonic() + _EFFECTS_SECONDS
+                    probes = self._effects(launch, applied, terminal, observe, effects_deadline)
+                    require(type(probes) is dict and monotonic() < effects_deadline, _EFFECTS)
                     probes = dict(probes, claude_pre_goal_read={'pass': True, 'sha256': readback.sha256})
                     observe()
                     progress('claude-effects-verified')
@@ -197,6 +298,7 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
                     progress('claude-clean-exit')
                 finally:
                     channel.close()
+            check_cancel()
         except Exception as error:
             frame = claude_frame_failure(lines.first_failure_diagnostic) if lines is not None else None
             if frame is not None:

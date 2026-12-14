@@ -90,6 +90,72 @@ class ConnectionReadinessTests(TestCase):
             self.assertTrue(_windows_login(service, 'codex', (image,), home / image.path, home))
         self.assertEqual([], held)
 
+    def test_shared_codex_login_observation_is_bound_to_one_preview_and_exact_image(self):
+        from unittest.mock import Mock
+
+        plan = {'plan': {'topology': {'kind': 'git'}}}
+        ready = {**self.tools, 'state': 'ready'}
+        image = {'path': 'C:/fixture/codex.exe', 'version': '0.175.0', 'sha256': 'a' * 64,
+                 'rg_sha256': 'b' * 64, 'rg_size': 512}
+        home_path = Path('C:/fixture/manager/codex-home')
+        for architecture, changed, homes in (
+            ('arm64', False, ['first', 'first', 'first']),
+            ('x64', False, ['first', 'first', 'first']),
+            ('x64', True, ['first', 'first', 'first', 'first']),
+            ('x64', False, ['first', 'first', 'replaced', 'replaced']),
+        ):
+            with self.subTest(architecture=architecture, changed=changed, homes=homes):
+                entry = SimpleNamespace(home=SimpleNamespace(os_name='windows', architecture=architecture))
+                files = Mock()
+                files.directory_identity.side_effect = [[identity] for identity in homes]
+                regular = Mock(files=files, key=('windows', architecture, 'codex', False))
+                pseudonym = Mock(files=files, key=('windows', architecture, 'codex', True))
+                claude = Mock()
+                claude.preview.return_value = dict(self.tools, state='home-setup-required')
+                for service, selected in ((regular, image), (pseudonym, {**image, 'sha256': 'c' * 64} if changed else image)):
+                    service.preview.return_value = ready
+                    service._home_ready.return_value = True
+                    service._login_home.return_value = home_path
+                    service.current_verified_codex.return_value = selected
+                needs_second_probe = changed or homes[0] != homes[-1]
+                with (
+                    patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
+                    patch('colvia.git_registration.registration_readiness', return_value={}),
+                    patch('colvia.managed_scoped_git.qualified_profile') as profile,
+                    patch('colvia.connect_readiness._local_policy') as policy,
+                    patch('colvia.protected_tools.ProtectedTools', side_effect=[regular, pseudonym, claude]),
+                    patch('colvia.connect_readiness._windows_login', side_effect=[True, False]) as login,
+                ):
+                    result = preview_connection_readiness(entry, plan, None)
+                regular.current_verified_codex.assert_called_once_with()
+                pseudonym.current_verified_codex.assert_called_once_with()
+                self.assertEqual(3, profile.call_count)
+                self.assertEqual(3, policy.call_count)
+                self.assertEqual(2 if needs_second_probe else 1, login.call_count)
+                self.assertEqual(['ready', 'login-required' if needs_second_probe else 'ready'],
+                                 [r['state'] for r in result['profiles'][:2]])
+
+        shared_files = Mock()
+        shared_files.directory_identity.return_value = ['original']
+        service = Mock(files=shared_files, key=('windows', 'x64', 'codex', False))
+        service._home_ready.return_value = True
+        service._login_home.return_value = home_path
+        service.current_verified_codex.return_value = image
+        service.preview.return_value = ready
+        claude = Mock()
+        claude.preview.return_value = dict(self.tools, state='home-setup-required')
+        with (
+            patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
+            patch('colvia.git_registration.registration_readiness', return_value={}),
+            patch('colvia.managed_scoped_git.qualified_profile'),
+            patch('colvia.connect_readiness._local_policy'),
+            patch('colvia.protected_tools.ProtectedTools', side_effect=[service, service, claude] * 2),
+            patch('colvia.connect_readiness._windows_login', return_value=True) as login,
+        ):
+            preview_connection_readiness(self.entry, plan, None)
+            preview_connection_readiness(self.entry, plan, None)
+        self.assertEqual(2, login.call_count)
+
     def test_mac_claude_login_checks_only_colvia_config(self):
         home = Path('/private/fixture/colvia/claude-home')
         directory = Path('/private/fixture/colvia/cache')
@@ -122,7 +188,8 @@ class ConnectionReadinessTests(TestCase):
             status = preview_connection_readiness(self.entry, None, None, git_error='managed-git-changed')
         agent.assert_not_called()
         self.assertEqual('Git 확인 필요', status['git']['message'])
-        self.assertEqual(2, len(status['profiles']))
+        self.assertEqual([('codex', False), ('codex', True), ('claude-code', False)],
+                         [(row['agent'], row['pseudonym']) for row in status['profiles']])
         for profile in status['profiles']:
             self.assertEqual('unavailable', profile['state'])
             self.assertEqual('scoped-git-windows-build-unqualified', profile['reason']['code'])
@@ -139,8 +206,9 @@ class ConnectionReadinessTests(TestCase):
             patch('colvia.connect_readiness._profile_readiness', return_value={'state':'ready'}) as agent,
         ):
             result = preview_connection_readiness(self.entry, preview, self.tools)
-        self.assertEqual(2, agent.call_count)
-        self.assertEqual(['ready', 'ready'], [row['state'] for row in result['profiles']])
+        self.assertEqual([('codex', False), ('codex', True), ('claude-code', False)],
+                         [call.args[1:] for call in agent.call_args_list])
+        self.assertEqual(['ready']*3, [row['state'] for row in result['profiles']])
 
     def test_windows_os_refusal_is_visible_before_login(self):
         with (

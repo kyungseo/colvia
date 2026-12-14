@@ -1,5 +1,5 @@
 """Focused local knowledge projection, existing Work, and portal boundary checks."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from hashlib import sha256
 from io import BytesIO, StringIO
 from http.client import HTTPConnection
@@ -20,6 +20,15 @@ from colvia.knowledge_portal import Portal, page, serve, source_page
 from colvia.storage.files import platform_files
 import test_foundation_cli
 import test_foundation_managed_entry
+
+
+def setUpModule():
+    from unittest import addModuleCleanup
+    from unittest.mock import patch
+
+    korean = patch("colvia.ui_language.ui_language", return_value="ko")
+    korean.start()
+    addModuleCleanup(korean.stop)
 
 
 class KnowledgeTests(unittest.TestCase):
@@ -64,6 +73,10 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual("unverified", self.search("가명 사본")["results"][0]["work"]["state"])
         review = self.fixture.call("ordinary", "review", "report")
         self.fixture.call("ordinary", "accept", "report", "--receipt", review["receipt"], "--statement", "Accept")
+        accepted = self.fixture.call("ordinary", "accepted", "report")
+        self.assertEqual("unverified", self.search("가명 사본")["results"][0]["work"]["state"])
+        self.data["topics"][0]["work"]["decision"] = accepted["decision"]
+        self.write_catalog()
         (self.fixture.root / "report.md").write_bytes(b"Later contents\n")
         work = self.search("가명 사본")["results"][0]["work"]
         self.assertEqual(("verified", "report", 1), (work["state"], work["id"], work["revision"]))
@@ -73,7 +86,7 @@ class KnowledgeTests(unittest.TestCase):
         self.data["topics"][0]["work"]["revision"] = 2
         self.write_catalog()
         work = self.search("가명 사본")["results"][0]["work"]
-        self.assertEqual(("conflict", 2, 1), (work["state"], work["linked_revision"], work["revision"]))
+        self.assertEqual(("conflict", 2, 1), (work["state"], work["revision"], work["local_revision"]))
         self.assertNotIn("source", work)
 
     def test_registry_add_edit_replace_and_proof_scope(self):
@@ -172,6 +185,62 @@ class KnowledgeTests(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", port), timeout=1)
 
+    def test_authenticated_lookup_can_finish_after_input_deadline(self):
+        lookup = Lookup(project=test_foundation_cli.P, instance=test_foundation_cli.I, authority=None,
+                        workspace=None, source_catalog=self.catalog)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def snapshot():
+            entered.set()
+            if not release.wait(2):
+                raise RuntimeError("test did not release snapshot")
+            return lookup.snapshot()
+
+        with (patch("colvia.knowledge_portal._REQUEST_INPUT_SECONDS", .4),
+              patch("colvia.knowledge_portal._QUERY_RESPONSE_SECONDS", 2),
+              Portal(snapshot, "test") as portal):
+            worker = threading.Thread(target=portal.run, daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 3)
+            self.addCleanup(portal.finish, "test")
+            self.addCleanup(release.set)
+
+            def request(client, path, **headers):
+                client.request("GET", path, headers=headers)
+                return client.getresponse()
+
+            with closing(HTTPConnection("127.0.0.1", portal.server_port, timeout=3)) as client:
+                denied = request(client, "/api/search")
+                self.assertEqual(403, denied.status)
+                denied.read()
+                bootstrap = request(client, "/start/" + portal.token)
+                self.assertEqual(303, bootstrap.status)
+                cookie = bootstrap.getheader("Set-Cookie").split(";")[0]
+                bootstrap.read()
+                denied = request(client, "/api/search", Cookie=cookie, **{"Sec-Fetch-Site": "cross-site"})
+                self.assertEqual(403, denied.status)
+                denied.read()
+                self.assertFalse(entered.is_set())
+                client.request("GET", "/api/search", headers={"Cookie": cookie})
+                self.assertTrue(entered.wait(2))
+                with socket.create_connection(("127.0.0.1", portal.server_port), timeout=1.5) as incomplete:
+                    incomplete.sendall(b"GET / HTTP/1.1\r\n")
+                    self.assertEqual(b"", incomplete.recv(1))
+                release.set()
+                response = client.getresponse()
+                self.assertEqual(200, response.status)
+                self.assertEqual(self.search(""), json.loads(response.read()))
+
+    def test_local_portal_binds_without_reverse_lookup(self):
+        from colvia.knowledge_portal import Portal
+        with patch('socket.getfqdn', side_effect=AssertionError('unneeded reverse lookup')):
+            with Portal(None, 'sample') as portal:
+                host, port = portal.socket.getsockname()
+                self.assertEqual('127.0.0.1', host)
+                self.assertEqual((host, port), (portal.server_name, portal.server_port))
+                self.assertEqual(f'http://127.0.0.1:{port}', portal.origin)
+
     def test_managed_link_open_and_search_parser_paths(self):
         from colvia.cli import main
         from colvia.storage.authority import Authority
@@ -180,7 +249,7 @@ class KnowledgeTests(unittest.TestCase):
         workspace = SimpleNamespace(root=self.fixture.root, workspace=test_foundation_cli.W)
         entry = SimpleNamespace(home=SimpleNamespace(root=self.management, files=platform_files()))
 
-        def connected(path, *, readonly, allow_registration=True):
+        def connected(path, *, readonly, allow_registration=True, _portal_read=False):
             self.assertEqual(self.fixture.root, path)
             self.assertTrue(readonly)
             return authority, authority.store(readonly=True), workspace
@@ -194,7 +263,8 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(0, status)
         self.assertEqual("현재 계획 v5", output[0]["results"][0]["rows"][0]["label"])
 
-        def sample(get_snapshot, name, *, notify, scope_manager):
+        def sample(get_snapshot, name, *, notify, scope_manager, ui_home):
+            self.assertIs(entry.home, ui_home)
             self.assertEqual(output[0], get_snapshot().lookup("가명 사본"))
             notify("http://127.0.0.1:1234")
             return "requested"
@@ -309,7 +379,10 @@ class KnowledgeChatTests(unittest.TestCase):
         reply = call(self.chat, {"name": TOOL_NAME, "_meta": {"client": "fixture"}})
         self.assertEqual("already-active", reply["structuredContent"]["status"])
         self.assertEqual(1, len(self.urls))
-        self.assertEqual(200, self.http(origin, "/stop", "POST", dict(credentials, Origin=origin))[0])
+        status, _, closing_page = self.http(origin, "/stop", "POST", dict(credentials, Origin=origin))
+        self.assertEqual(200, status)
+        self.assertNotIn(b'/style.css', closing_page)
+        self.assertNotIn(b'/reader.js', closing_page)
         self.chat.worker.join(2)
         self.assert_closed(origin)
 

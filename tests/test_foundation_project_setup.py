@@ -51,8 +51,31 @@ class SetupTests(SetupFixture,unittest.TestCase):
         self.assertLess(windows.index(b'open_project_knowledge_portal'),
                         windows.index(b'.\\colvia.cmd guide'))
         self.assertIn(b'For other tasks or if the tool is unavailable', windows)
+        self.assertIn(b'.\\colvia.cmd --json project status', windows)
+        self.assertIn(b'.\\colvia.cmd --json project status --accepted', windows)
+        self.assertNotIn(b'ordinary list', windows)
         self.assertEqual(b'Existing report',(self.root/'report.md').read_bytes())
         self.assertFalse((self.root/'.git').exists())
+    def test_plain_connection_question_respects_saved_display_language(self):
+        from colvia.ui_language import set_ui_preference, ui_scope
+
+        report = self.root / 'report.md'
+        report.write_bytes(b'Existing report')
+        for chosen, system, expected in (
+            ('en', 'ko-KR', 'Connect this as an ordinary folder?'),
+            ('ko', 'en-US', '일반 폴더로 연결할까요?'),
+        ):
+            with self.subTest(choice=chosen), patch('colvia.ui_language._system_name', return_value=system):
+                with ui_scope(self.manager):
+                    set_ui_preference(chosen)
+                    plan = self.setup.preview(self.root)
+                self.assertTrue(plan['git_choice_available'])
+                self.assertTrue(plan['question'].startswith(expected), plan['question'])
+                self.assertEqual(hashlib.sha256(canonical_bytes(plan['plan'])).hexdigest(), plan['receipt'])
+                self.assertEqual((), self.manager.projects())
+                self.assertFalse((self.root / '.colvia-link.json').exists())
+                self.assertEqual(b'Existing report', report.read_bytes())
+
     def test_changed_preview_refuses_before_authority_creation(self):
         p=self.setup.preview(self.root);(self.root/'AGENTS.md').write_bytes(b'New rule')
         with self.assertRaisesRegex(RecordError,'review-changed'):

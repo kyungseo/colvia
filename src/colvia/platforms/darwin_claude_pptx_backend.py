@@ -15,6 +15,7 @@ from .darwin_pptx_in_place import observe_claude, sandbox_argv, verify_claude
 from .darwin_scoped_native import BoundChild
 from .darwin_scoped_process import AppliedPolicy
 from .windows_codex_edit_calls import _anchored_replacement
+from ..pseudonym_limits import NAMES_LIMIT
 from .windows_codex_file_editor import EDIT_ANCHOR_BYTES
 from .windows_pseudonym_work import (
     COPY_PART_MAXIMUM, EDIT_SIZE_ERROR, ERROR, PSEUDONYM_EDIT_LIMIT, PSEUDONYM_RESULT_LIMIT,
@@ -266,7 +267,7 @@ class Backend:
         work=self.work
         current=_sha(self.files.read(self.target,PSEUDONYM_RESULT_LIMIT))
         roots={'source.pptx':work.grant['source_sha256'],'names.json':work.grant['names_sha256']}
-        limits = {'source.pptx':SOURCE_LIMIT,'names.json':8192}
+        limits = {'source.pptx':SOURCE_LIMIT,'names.json':NAMES_LIMIT}
         require(all(_sha(self.files.read(work.root/name,limits[name]))==digest for name,digest in roots.items())
                 and all(self.files.read(path,128)==body for path,body in self.created.items())
                 and not server_caches(self.env),ERROR)

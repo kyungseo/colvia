@@ -3,7 +3,7 @@
 Real pinned-TUF signature/expiry checks have their separate fixed signed fixture.
 No signature or key is generated to make a package fixture appear authenticated.
 """
-import hashlib,shutil,tempfile,unittest
+import hashlib,tempfile,unittest
 from pathlib import Path
 from colvia.codec import RecordError,require
 from colvia.management import ManagerHome
@@ -13,13 +13,24 @@ import test_foundation_package as package_fixture
 import test_foundation_slots as slot_fixture
 
 class DownloadDouble:
-    def __init__(self,archive,target):self.archive=archive;self.target=target;self.expired=False;self.calls=0
+    def __init__(self,archive,target):self.archive=archive;self.target=target;self.expired=False;self.calls=0;self.downloads=0
     def inspect(self,target):return {'path':target,**self.target}
-    def stage(self,target,*,destination,cancelled,already_present=lambda _:False):
+    def stage(self,target,*,destination,cancelled,already_present=lambda _:False,staging=None):
         self.calls+=1;require(not cancelled(),'update-cancelled')
         description=self.inspect(target)
-        if already_present(description):return dict(description,staged=None,synthetic_verifier_double=True)
-        shutil.copyfile(self.archive,destination)
+        current=already_present(description)
+        def verify(source):
+            require(hashlib.file_digest(source,'sha256').hexdigest()==description['sha256'],'synthetic-download-changed')
+        reused=staging is not None and staging.reuse(description,verify,wanted=not current)
+        if current:return dict(description,staged=None,synthetic_verifier_double=True)
+        if not reused:
+            self.downloads+=1
+            if staging is None:
+                destination.write_bytes(self.archive.read_bytes())
+            else:
+                with staging.files.create_stream(destination) as stream:
+                    staging.download_created(description,stream)
+                    stream.write(self.archive.read_bytes())
         return dict(description,staged=str(destination),synthetic_verifier_double=True)
     def activation_check(self,download):require(not self.expired,'update-preparation-expired')
 

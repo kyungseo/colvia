@@ -10,10 +10,10 @@ from .bodies import BODY_LIMIT, descriptor, submission_size
 from .codec import RecordError, canonical_bytes, decode_envelope, require
 from .credentials import protected_git_path
 from .graph import Schema
-from .maps import build_map, map_get, read_map, scan_map
+from .maps import MAP_BYTES_LIMIT, build_map, map_get, read_map, scan_map
 from .progress import eligible
 from .records import fields, head_summary, identity, link, one, record, text
-from .rework import MAX_HEADS, PathIndex, SubmissionBlocked, attribution
+from .rework import PathIndex, SubmissionBlocked, attribution
 from .tree import entry_at, logical_path, read_tree
 from .storage.sqlite import _token
 
@@ -183,7 +183,6 @@ def peer_heads(head_map, work, load):
     selected = {}
     for key, ref in scan_map(head_map, load):
         if key.startswith('work:') and key != 'work:' + work:
-            require(len(selected) < MAX_HEADS, 'scope-peer-read-limit')
             require(ref.kind == 'work.head', 'scope-peer-history-uncertain')
             selected[key] = ref
     return selected
@@ -192,10 +191,11 @@ def peer_heads(head_map, work, load):
 def check_open_peer_scopes(service, head, snapshot, paths):
     proposed = PathIndex(paths)
     for key, peer_ref in peer_heads(snapshot.heads, head.payload['work'], service.store.load).items():
-        peer, plan, _, _ = head_summary(peer_ref, service.store.load)
+        peer = service._object(peer_ref)
         require(key == 'work:' + peer.payload['work'], 'scope-peer-history-uncertain')
         if (peer.payload['workspace'] == head.payload['workspace']
                 and peer.payload['phase'] in ('approved', 'active', 'paused', 'review')):
+            _, plan, _, _ = head_summary(peer_ref, service.store.load)
             for path in plan.payload['scope']:
                 if proposed.overlaps(path):
                     raise PathRefusal('scope-peer-overlap', path)
@@ -238,7 +238,7 @@ def check_peer_submissions(service, head, snapshot):
         basis = service._object(link(amendment, 'basis'))
         approval = link(basis, 'approval')
     current = peer_heads(snapshot.heads, head.payload['work'], load)
-    steps = 0
+    inspected_bytes = 0
     for saved_heads, paths in grants:
         saved = peer_heads(saved_heads, head.payload['work'], load)
         require(saved.keys() <= current.keys(), 'scope-peer-history-uncertain')
@@ -257,9 +257,9 @@ def check_peer_submissions(service, head, snapshot):
             stop = link(previous, 'result') if previous else None
             cursor = link(peer, 'result')
             while cursor != stop:
-                steps += 1
-                require(steps <= MAX_HEADS, 'scope-peer-read-limit')
-                require(cursor is not None, 'scope-peer-history-uncertain')
+                require(cursor is not None and cursor.kind == 'work.submission', 'scope-peer-history-uncertain')
+                inspected_bytes += cursor.byte_length
+                require(inspected_bytes <= MAP_BYTES_LIMIT, 'scope-peer-read-limit')
                 submitted = service._object(cursor)
                 require(all(submitted.payload[k] == peer.payload[k] for k in ('work', 'workspace')),
                         'scope-peer-history-uncertain')

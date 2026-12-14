@@ -1,12 +1,44 @@
 ## Revising an already submitted result
 
-Use `ordinary revise` once after the person requests a concrete modification to
-the reviewed result. That records the request and keeps the original approved
-file scope, checks and previous submitted content. A new conversation reads
-`ordinary view`: `rework.approved_request`, `approved_scope`, `checks`, scoped
-`differences`, and `submission_check`. Do not re-approve a recorded request or
-call `plan-review` for an active Work. Ask only about a genuinely changed scope,
-ambiguous result or unresolved effect; final acceptance remains a separate decision.
+When a substantive review changes the result or leaves something open, use the
+existing review, decision or handoff document if the project needs the result
+to carry forward. Record whether each material point was adopted, adjusted,
+declined or deferred, the reason actually given, and a condition or next
+action for deferred items. Keep the original proposal or earlier version
+reachable when it matters. A suggestion is neither a human decision nor a
+successful check. Use only authorized files and avoid duplicating the private
+review record or importing the full discussion.
+
+For “이전 판에서 숫자만 고쳐 줘,” open the selected revision and its
+current Work. First determine whether it is ordinary or protected and whether
+the referenced submission still awaits review or was accepted. Follow the
+decision statement guidance in `guide work` before recording the request.
+
+For a protected submission still awaiting review, verify that the submitted
+revision and hash match the request. Use that current view's `revise_receipt`
+with `scoped-git revise WORK --receipt RECEIPT --statement DECISION`. Once
+recorded, reopen `scoped-git view WORK` and read the request and previous
+submission. Use the existing `scoped-git start` and `scoped-git submit` path
+after verifying readiness and the existing approved scope. The new review still
+needs its own acceptance. If that protected result was already accepted, use
+a follow-up Work and retain the accepted result. Never revise a historical
+view or repeat a start with an unresolved outcome.
+
+For a pseudonym result, keep the existing approved source and local name
+mapping. Use the submitted pseudonym review for prior text. If the window
+needs another local review, the person can close it and pause the edit.
+When asked to revise two documents, match each document's exact submitted V4
+and record the request separately for each approved Work. Summarize the edits
+from the new reviews and leave both acceptance decisions with the person.
+
+For ordinary Work, use `ordinary revise` once for the concrete modification to
+the reviewed result, including a supported reopening of a completed Work. That
+keeps the original approved scope, checks and earlier submission. A new
+conversation reads `ordinary view` for `rework.approved_request`,
+`approved_scope`, `checks`, scoped `differences` and `submission_check`.
+Use the rest of this guide for the ordinary revision. Reuse an existing
+recorded request. Ask only about a changed scope, ambiguity or unresolved
+effect. Final acceptance remains separate.
 
 While the Work is active, its last submitted body is retained history, not a
 currently pending review. This read does not establish whether checks were run

@@ -7,7 +7,7 @@ _SECURITY = "https://github.com/kyungseo/colvia/security/advisories/new"
 _UNKNOWN = "unknown"
 
 _STATES = {
-    "ordinary": frozenset(("planned", "approved", "active", "review", "completed", "discarded")),
+    "ordinary": frozenset(("planned", "approved", "active", "paused", "review", "completed", "discarded")),
     "protected": frozenset(("plan", "approval", "start", "session", "submission", "acceptance",
                             "abandoned", "effect", "released", "revision")),
 }
@@ -30,6 +30,14 @@ _FAILURES = frozenset((
     "scoped-git-session-abandoned", "scoped-git-session-closure-unproven",
     "scoped-git-closed-session-required", "scoped-git-pseudonym-copy-unproven",
     "scoped-git-codex-work-unproven", "scoped-git-codex-login-required",
+    "scoped-git-codex-work-idle-timeout",
+    "scoped-git-codex-connection-closed",
+    "scoped-git-codex-approved-operation-timeout",
+    "scoped-git-windows-claude-process-exited",
+    "scoped-git-windows-claude-child-exit-timeout",
+    "scoped-git-windows-claude-cancelled",
+    "scoped-git-windows-claude-login-expired",
+    "scoped-git-windows-claude-observation-failed",
     "scoped-git-codex-job-coverage-unproven", "scoped-git-codex-native-startup-unproven",
     "scoped-git-codex-sealed-check-unproven", "scoped-git-release-unqualified",
     "scoped-git-codex-file-callback-unproven",
@@ -198,6 +206,8 @@ def render(value):
     if value["source_status"] == "unavailable":
         lines.insert(0, "기존 Work 상태를 확인하지 못했습니다." if language == "ko"
                      else "The existing Work state could not be checked.")
+    if diagnosis["work_state"] == "paused":
+        lines.insert(0, "Work 상태 · 일시정지" if language == "ko" else "Work state · Paused")
     if diagnosis.get("local_restoration") == "saved":
         lines.append("로컬 원복본 · 저장됨" if language == "ko" else "Local restoration · Saved")
     lines.append(value["next_step"])

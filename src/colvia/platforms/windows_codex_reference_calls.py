@@ -1,6 +1,6 @@
 """Read only the reference files already approved for this protected Work."""
 from ..codec import require
-from ..scoped_git_records import WINDOWS_REFERENCE_LIMIT
+from ..scoped_git_records import check_reference_metadata
 from .windows_codex_edit_calls import FileEditCalls, _call_id, _READ_TOOL
 from .windows_codex_startup_channel import mark_work
 
@@ -9,11 +9,14 @@ _ERROR = 'scoped-git-codex-file-callback-unproven'
 
 def reference_labels(launch, approved):
     require(launch.file_worker and not launch.pseudonym and type(approved) is dict and
-            1 <= len(approved) <= WINDOWS_REFERENCE_LIMIT, _ERROR)
+            bool(approved), _ERROR)
     paths = [path for path, _ in approved.values()]
     require(len(set(paths)) == len(paths) and all(path != launch.edit and
             path.is_relative_to(launch.edit) and path not in launch.writes for path in paths), _ERROR)
-    return {ident:path.relative_to(launch.edit).as_posix() for ident,(path,_) in approved.items()}
+    labels = {ident:path.relative_to(launch.edit).as_posix() for ident,(path,_) in approved.items()}
+    require(list(labels) == [f'approved-reference-{i}' for i in range(1, len(labels) + 1)], _ERROR)
+    check_reference_metadata(labels.values())
+    return labels
 
 
 class ReferenceReadCalls:

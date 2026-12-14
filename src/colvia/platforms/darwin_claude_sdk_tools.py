@@ -5,12 +5,9 @@ server declared as type sdk in the launch MCP config. The host answers on the
 same pipe, so no port, token or environment value reaches the agent. Rows the
 startup and turn readers see are unchanged; any other control request fails.
 """
-from time import monotonic
-
 from ..codec import canonical_bytes, require
 from ..execution.guards import wire_bytes
 from .darwin_scoped_git import CLAUDE_SDK_SERVER
-from .darwin_scoped_goal import _write_bytes
 
 _ERROR = 'scoped-git-claude-host-tool-unproven'
 _LIMIT = 256
@@ -19,12 +16,18 @@ _LIMIT = 256
 class ClaudeToolChannel:
     """Wrap a RuntimeChannel; handler gives tools() and invoke(name, arguments) -> dict."""
 
-    def __init__(self, channel, handler, *, deadline):
-        require(callable(getattr(handler, 'tools', None)) and callable(getattr(handler, 'invoke', None))
-                and type(deadline) in (int, float) and monotonic() < deadline, _ERROR)
-        self.channel, self.handler, self.deadline = channel, handler, deadline
+    def __init__(self, channel, handler):
+        require(callable(getattr(handler, 'tools', None)) and callable(getattr(handler, 'invoke', None)), _ERROR)
+        self.channel, self.handler = channel, handler
         self.lines = channel.lines
         self.served = 0
+
+    @property
+    def deadline(self):
+        return self.channel.deadline
+
+    def record_progress(self):
+        self.channel.record_progress()
 
     def write(self, raw):
         return self.channel.write(raw)
@@ -47,9 +50,11 @@ class ClaudeToolChannel:
             answer = self._answer(request['message'], receipt)
             frame = {'type': 'control_response', 'response': {
                 'subtype': 'success', 'request_id': row['request_id'], 'response': {'mcp_response': answer}}}
-            _write_bytes(self.channel, wire_bytes(frame) + b'\n', min(deadline, self.deadline))
+            self.channel.write_tool_response(wire_bytes(frame) + b'\n', deadline)
             if receipt:
                 self.handler.response_sent(*receipt)
+                if receipt[1]['status'] in ('ready', 'edited', 'pending_review'):
+                    self.record_progress()
 
     def _answer(self, message, receipt):
         method, ident = message.get('method'), message.get('id')

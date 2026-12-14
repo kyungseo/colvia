@@ -45,7 +45,7 @@ class ClaudeTerminal:
 class ClaudeOwnedTurn:
     """One startup, one approved message, one terminal; failures are latched."""
 
-    def __init__(self, bound, channel, applied, *, observe, deadline):
+    def __init__(self, bound, channel, applied, *, observe):
         require(type(bound) is BoundGoal and type(bound.launch) is Launch
                 and bound.launch.provider == 'claude-code'
                 and type(applied) is AppliedPolicy
@@ -55,12 +55,15 @@ class ClaudeOwnedTurn:
                      and applied.seatbelt_memory_sha256 is not None), _ERROR)
         require(type(getattr(channel, 'lines', None)) is ClaudeJsonLines
                 and channel.lines.rate_limit_session == bound.launch.session
-                and callable(observe) and type(deadline) in (int, float)
-                and monotonic() < deadline, _ERROR)
+                and callable(observe) and monotonic() < channel.deadline, _ERROR)
         self.bound, self.channel, self.applied = bound, channel, applied
-        self.observe, self.deadline = observe, deadline
+        self.observe = observe
         self.state = 'new'
         self.startup = self.readback = self.request = self.goal_digest = None
+
+    @property
+    def deadline(self):
+        return self.channel.deadline
 
     @contextmanager
     def _step(self, previous, following):
@@ -100,6 +103,7 @@ class ClaudeOwnedTurn:
         lifecycle = ClaudeLifecycle(session, self.request)
         lifecycle.read(self.channel, 'queued', self.deadline)
         lifecycle.read(self.channel, 'started', self.deadline)
+        self.channel.record_progress()
         pending, seen, names = set(), set(), {}
         reinit = False
         extra = frozenset(self.bound.launch.tools)
@@ -127,7 +131,9 @@ class ClaudeOwnedTurn:
                     require(type(errors) is list and all(type(item) is str for item in errors), _ERROR)
                 else:
                     require(not pending and type(row.get('result')) is str, _ERROR)
+                    self.channel.record_progress()
                     lifecycle.read(self.channel, 'completed', self.deadline)
+                    self.channel.record_progress()
                 self.observe()
                 return ClaudeTerminal(session, self.request, self.goal_digest, subtype,
                                       error, bool(denials), digest.hexdigest())
@@ -145,6 +151,7 @@ class ClaudeOwnedTurn:
             message = row.get('message')
             require(type(message) is dict and message.get('role') == kind
                     and type(message.get('content')) is list, _ERROR)
+            made_progress = False
             for part in message['content']:
                 require(type(part) is dict, _ERROR)
                 block = part.get('type')
@@ -152,6 +159,7 @@ class ClaudeOwnedTurn:
                     if block in ('text', 'thinking', 'redacted_thinking'):
                         field = {'text': 'text', 'thinking': 'thinking', 'redacted_thinking': 'data'}[block]
                         require(type(part.get(field)) is str, _ERROR)
+                        made_progress |= bool(part[field].strip())
                         continue
                     identity = part.get('id')
                     require(block == 'tool_use' and part.get('name') in allowed
@@ -161,6 +169,7 @@ class ClaudeOwnedTurn:
                     seen.add(identity)
                     pending.add(identity)
                     names[identity] = part['name']
+                    made_progress = True
                 else:
                     identity = part.get('tool_use_id')
                     content = part.get('content')
@@ -169,4 +178,7 @@ class ClaudeOwnedTurn:
                             and (type(content) is str
                                  or (names[identity] in extra and _text_parts(content))), _ERROR)
                     pending.remove(identity)
+                    made_progress = True
+            if made_progress:
+                self.channel.record_progress()
         require(False, _ERROR)

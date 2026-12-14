@@ -24,10 +24,14 @@ Colvia records each task you scope and review as a **Work**. Granting file or co
 
    > Connect this folder to Colvia.
 
-4. If the folder is a Git repository and you have not registered the Git executable Colvia will use, your agent will ask you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview again.
+4. On supported Windows setups, Colvia suggests a Git connection and protected Work for file edits. If you want a new repository, check the folder and initial branch before approving initialization. If asked to [register Git](git.md#git-register), check which executable Colvia will use.
 
-   In the preview your agent shows in the chat, check the folder, the files Colvia will add, and where it will store the records. Approve the connection if those details are right. If the app or CLI blocks access, [check the permissions it needs](install.md#access). For this exercise, choose “Use a regular folder” unless you want Git.
+   In the connection preview, check which files will be added and where records will go. If a first commit is needed, review the files, exclude secrets and large temporary files, and approve the commit separately. To defer Git, say “Just connect the folder.” You can start protected Git Work once Git is ready. [Check access](install.md#access)
+
+   **Check where edits will happen.** In ordinary Work, your agent edits project files directly, even before acceptance. Stopping submission or deferring acceptance does not undo those edits. In protected Git Work on Windows, Colvia runs the agent in a separate copy. After accepting a revision, check that the changes reached your project. [If preparation stops](work.md#protected-tool-preparation)
 5. In the current chat, tell the agent what you want to do in a sentence or two. If you’ve already shared a goal, the agent can use it and your project rules to propose a plan. In an empty folder, you could start with “I’d like to make a team to-do app.”
+
+On a new installation, Colvia sets up automatic notifications at the first connection. Allow notifications on your device to hear when a revision is ready. You can keep working if you decline. Updates preserve your setting. To turn them off, say “Turn off Colvia notifications.”
 
 Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](work.md#progress-note)
 
@@ -119,7 +123,7 @@ If the fix needs a configuration file outside the plan, the agent explains why t
 
 ## What to try next
 
-- **Try a notification for the report.** After preparing the report above and before submitting it for review, ask, “The draft is ready. Submit it for review and notify me on this device.” One submission covers the request when the agent handles the submission and notification. If prompted, grant notification permission yourself. Open the result from the notification and read the submission before accepting it or asking for changes. If delivery is uncertain, check the existing notification record first. If you miss the notification or it doesn’t open the result, ask in the same project, “Is anything waiting for my review?” [Set up notifications and check delivery](maintenance.md#notifications)
+- **Check the report notification.** With automatic notifications enabled, you don’t need to ask. In request-only mode, say “Notify me when the report is ready” before submission. If a notification is missing, ask “Is anything waiting for my review?” before submitting again. [Settings and delivery](maintenance.md#notifications)
 - **Pick up with another agent.** If you use both Codex and Claude Code, open the same project with the other agent and find the Work. That agent needs access to the project folder and the Colvia records.
 - **Put an accepted result into Git.** If your project uses Git, review the changes to commit and the current staging area, then approve the integration separately. [Git integration guide](git.md#git-integration)
 - **Back up the records.** Back up your project files and Colvia records separately. [Back up and restore records](records.md#backup)

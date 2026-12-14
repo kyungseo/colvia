@@ -1,6 +1,14 @@
 # Colvia interface guidelines
 
-People should be able to start with one short request. Colvia handles the steps and asks for decisions in the language of the task. Use these guidelines when changing notifications, desktop windows, the knowledge portal or command output. Keep [user guides](user-documentation.md) aligned with the actions people can take.
+People should be able to start with one short request. Colvia handles the steps and asks for decisions in the chosen display language. Use these guidelines when changing notifications, desktop windows, the knowledge portal or command output. Keep [user guides](user-documentation.md) aligned with the actions people can take.
+
+## Display language
+
+Let people choose Automatic, 한국어 or English. Apply their explicit Colvia choice across projects and retain it through updates. In Automatic, use the operating system's display language. Use Korean for Korean language tags such as `ko-KR` and English for other or unavailable languages. Region, keyboard, shell, browser, chat and document language do not change this choice.
+
+- Use the same choice for the portal, local windows, notifications, prompts, human-readable output, recovery steps and accessibility labels. Keep an explicit report language local to that report. The agent can explain the next step in the language of the conversation.
+- Offer a visible language switch in the portal. Preserve the query, selected source and reading position. A link must never change a saved preference or grant access to a folder or chat excerpt.
+- Translate product-owned strings at the point of display. Preserve user text, filenames, search terms, evidence, masking decisions, restored content and identifiers. Use stable action codes for decisions. Keep machine-readable contracts independent of translated labels.
 
 ## What people need to know
 

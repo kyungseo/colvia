@@ -174,7 +174,8 @@ class ProtectedResumeJourney(unittest.TestCase):
             current_human=cli("knowledge","source",line["sources"][0]["id"],
                               "--catalog",str(base.catalog),human=True)
             note="# 가명 사본\n\n검증 뒤 반영한다.\n"
-            base.project_plan.write_text(note+f"적용 Work: {work_a} · 수락 3판\n")
+            reference = f' <!-- colvia-acceptance: {acceptance["acceptance"]} | value.ts -->'
+            base.project_plan.write_text(note+f"적용 Work: {work_a} · 수락 3판{reference}\n")
             linked=base.run_cli("search","가명 사본")["results"][0]
             self.assertEqual("verified",linked["work_links"][0]["state"])
             base.project_plan.write_text(note)

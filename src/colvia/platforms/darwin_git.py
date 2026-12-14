@@ -52,6 +52,15 @@ class DarwinGit(GitCandidate):
         self.children=GitChild(self.scratch/'children')
         self.env={**self.git.env,'GIT_NO_REPLACE_OBJECTS':'1','GIT_NO_LAZY_FETCH':'1'}
 
+    def child_options(self,args):
+        command = tuple(args)
+        if (command in (('write-tree',), ('cat-file', '--batch-check')) or
+                command[:4] == ('rev-list', '--objects', '--no-object-names', '--missing=error') or
+                command == ('hash-object', '-w', '--no-filters', '--stdin') or
+                command[:3] == ('check-attr', '-z', '--stdin')):
+            return {'git_progress':True}
+        return {}
+
     def acquire_index(self,m):
         self.verify_manifest(m);require(all(absent(p) for p in self.locks(m)),'git-child-lock-present')
         path=self.lock_path(m);fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)

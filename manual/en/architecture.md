@@ -10,7 +10,7 @@ Read when needed · [The Git boundary](#git-boundary) · [Installation and updat
 
 ## Three things to know first
 
-1. **Colvia does not run the agent for you.** Your usual Codex or Claude Code does the work and calls Colvia commands when it needs to.
+1. **The type of Work determines where edits happen.** In ordinary Work, your agent edits project files directly. Files can change before acceptance. In protected Git Work on Windows, Colvia launches a verified agent CLI in a separate working copy. Only changes from a revision you accept can be applied to the original project.
 2. **Records live outside the project folder.** Approvals, submissions and decisions are kept in a per-project SQLite database in the operating system’s user-data directory. The project folder holds only the launcher, connection information and guidance.
 3. **Decisions are separated by kind.** Scope approval, result acceptance, Git integration and notification never stand in for one another. The whole structure is arranged to keep that separation.
 
@@ -48,11 +48,14 @@ flowchart TB
         Selection["Runtime selection · installation state"]
     end
 
-    Git[("Git repository<br/>optional")]
+    Git[("Git repository<br/>required for protected Git Work on Windows")]
 
     User <-->|chat| Agent
     Agent -->|read| Rules
-    Agent -->|work and checks| Files
+    Agent -->|ordinary Work| Files
+    App -->|protected Git Work on Windows| Worker[Verified agent CLI]
+    Worker --> Copy[Separate working copy]
+    Copy -->|apply after review and acceptance| App
     Agent -->|commands| Launcher
     Launcher --> Native
     Native --> CLI
@@ -78,7 +81,7 @@ flowchart TB
 | External agent | Reads the project rules, proposes a task, does the work, and runs the checks. | It does not stand in for your approval or acceptance. |
 | Project launcher | Calls the installation’s native launcher from the project folder. | It holds no records. |
 | Native launcher | Checks that the selected runtime slot is unaltered, then starts dedicated Python. `colvia` leads to the project CLI and `colvia-manage` to the manager CLI. | It never uses your own Python or `PATH`. |
-| Project CLI and application services | Compare and record plans, approvals, submissions and decisions. When applying an approved result from an isolated folder or integrating into Git, they change the destination files and Git. | They do not write or check the contents of ordinary Work, and they do not call the agent. |
+| Project CLI and application services | Record plans, approvals, submissions and acceptance. Launch a verified CLI for protected Work and apply accepted changes in protected Git Work. | Your agent edits files in ordinary Work. Committing to Git is a separate decision. |
 | Manager CLI and management services | Handle installation and updates, connecting, disconnecting and moving projects, restoring backups, Git registration and notification registration. They live in the same runtime slot as the project CLI. | They record no Work approval or acceptance. |
 | View | Shows results as a human summary or JSON. | It changes no state. |
 | Per-project records | Hold immutable records and retained contents. | They do not mix into the project folder or Git history. |
@@ -572,17 +575,17 @@ A notification is only a shortcut back to a result. A notification event is a po
 | What Colvia aims to guarantee | What it does not guarantee |
 | --- | --- |
 | It records which plan you approved and which submission you accepted, bound to the exact contents. | It does not authenticate who made a decision. It trusts the same device account. |
-| It compares changes in the observed files with the approved scope and stops the submission when it finds a change outside the scope that is not allowed. | It is not a security sandbox. It does not prevent an agent or another program from editing files. |
+| In ordinary Work, Colvia checks observed files against the approved scope and stops submission on unauthorized changes. | This check cannot block edits by other programs or undo changes already made. |
 | Just before finalizing an ordinary Work submission for review on Windows, Colvia rereads all file contents covered by the check. | Out-of-scope changes missing from the directory listing when saving the plan, starting work, or requesting a submission can surface later. Colvia may miss a temporary change that has already been undone before finalization. [User guide](work.md#windows-ordinary-checks) |
 | It verifies integrity when reading records, and stops on corruption instead of silently falling back to an earlier state. | It cannot stop an attacker using the same account from rewriting all the records. It provides no encryption. |
 | It assumes durability on local APFS and local NTFS. | It does not guarantee the safety of records kept on a network share or in a synchronized folder. |
 | It keeps the records and decisions of several Works without one overwriting another. | It does not coordinate several agents editing the same files at once. |
 
-The files an agent can read and write and the tools it can run are set by the app or CLI’s permissions, not by Colvia. Messages and materials you share with an agent follow the AI service’s data handling settings.
+In ordinary Work, the app or CLI controls file and tool permissions. Protected Work adds [environment checks](reference.md#protected-git-environments). Pseudonym copies with Claude Code on Mac use a separate workflow. Your AI service’s data settings apply to material you share in chat.
 
 ### Optional feature · document execution
 
-A feature in which Colvia calls an agent directly to edit a document remains in the code as an optional module, but it is disabled in this Preview and a request to enable it is refused. Ordinary Work runs without this module. You can inspect the current state with `execution readiness`.
+The optional document execution module is disabled in this Preview. `execution readiness` reports only that module’s state. Ordinary and protected Work run independently of it.
 
 <a id="source-map" name="source-map"></a>
 

@@ -1,0 +1,34 @@
+class ColviaSetup < Formula
+  desc "Set up Colvia for the current macOS account"
+  homepage "https://colvia.github.io/"
+  url "@SETUP_SH_URL@", using: :nounzip
+  version "@SETUP_VERSION@"
+  sha256 "@SETUP_SH_SHA256@"
+  license "Apache-2.0"
+
+  depends_on :macos
+  depends_on arch: :arm64
+
+  def install
+    bin.install "install-macos-arm64.sh" => "colvia-setup"
+  end
+
+  def caveats
+    <<~EOS
+      Run colvia-setup to install or update Colvia for your macOS account.
+      In a Colvia session, check for updates and approve the update separately.
+      brew upgrade and brew uninstall manage only the colvia-setup command.
+      Use Colvia's uninstall instructions to remove Colvia and keep your records.
+      To erase Colvia records, export what you need and follow Colvia's complete-removal instructions first.
+      Keep this helper until removal finishes so you can resume an interrupted removal.
+      Then run brew uninstall colvia/tap/colvia-setup to remove the helper.
+    EOS
+  end
+
+  test do
+    setup = bin/"colvia-setup"
+    assert_predicate setup, :executable?
+    system "/bin/sh", "-n", setup
+    assert_match "Unknown recovery action.", shell_output("#{setup.to_s.shellescape} --invalid-option fixture 2>&1", 2)
+  end
+end

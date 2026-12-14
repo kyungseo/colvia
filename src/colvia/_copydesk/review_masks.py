@@ -106,7 +106,7 @@ def row_labels(values, headers):
     return headers, headers
 
 
-def fields(source, kind, ko):
+def fields(source, kind, ko, *, csv_headings=False):
     headers = []
     if kind == 'csv':
         coordinates = []
@@ -117,7 +117,7 @@ def fields(source, kind, ko):
                 continue
             where = f'사본 {row}행' if ko else f'Copy row {row}'
             addresses = None
-            if row == 1 and values[:2] in (['Sheet', 'Row'], ['시트', '행']):
+            if row == 1 and not csv_headings and values[:2] in (['Sheet', 'Row'], ['시트', '행']):
                 coordinates = values[2:]
             elif coordinates and len(values) == len(coordinates) + 2 and values[1].isascii() and values[1].isdigit():
                 if sheet != values[0]:
@@ -127,7 +127,10 @@ def fields(source, kind, ko):
                 titles, headers = row_labels(values[2:], headers)
                 yield from table_fields(cells, values, ['', ''] + titles, where, ko, addresses)
                 continue
-            yield from table_fields(cells, values, [], where, ko, addresses)
+            if csv_headings and not coordinates and row == 1:
+                headers = values
+            titles = headers if csv_headings and not coordinates and row > 1 else []
+            yield from table_fields(cells, values, titles, where, ko, addresses)
         return
     pos = 0
     in_table = False
@@ -158,7 +161,7 @@ def collect_suggestions(sources):
     seeds = {}
     numbers = {}
     for source in sources:
-        for _, raw, esc, _, _, title in fields(source.source, source.kind, source.ko):
+        for _, raw, esc, _, _, title in fields(source.source, source.kind, source.ko, csv_headings=source.csv_headings):
             text = decoded(raw, esc)
             labelled = title + ': ' + text.strip() if title else text
             collect_names(labelled, seeds)
@@ -202,9 +205,10 @@ def literal_hits(text, phrase):
 
 
 class MaskedCopy:
-    def __init__(self, source, kind, lang):
+    def __init__(self, source, kind, lang, *, csv_headings=False):
         self.source, self.kind, self.ko = source, kind, lang == 'ko'
         self.chosen = {}
+        self.csv_headings = csv_headings
 
     def matches(self, phrase=None, suggestions=None, *, protected=()):
         if phrase is not None and (not phrase.strip() or len(phrase.splitlines()) != 1 or '\n' in phrase or '\r' in phrase):
@@ -212,7 +216,7 @@ class MaskedCopy:
         if phrase is None and suggestions is None:
             suggestions = collect_suggestions([self])
         ends = tuple(end for _,end in protected)
-        for base, raw, escape, where, detail, title in fields(self.source, self.kind, self.ko):
+        for base, raw, escape, where, detail, title in fields(self.source,self.kind,self.ko,csv_headings=self.csv_headings):
             # Keep offsets into the exact approved bytes' decoded text even
             # when the visible spelling uses doubled quotes or escaped Markdown.
             skips = []

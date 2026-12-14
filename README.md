@@ -36,6 +36,8 @@ A Work is a task you give an agent within a defined scope and review when it’s
 
 ## Install and start your first task
 
+We recommend at least 1 GB of free disk space before you install or update Colvia. Downloading and unpacking the installer files requires temporary space.
+
 First, sign in to the Codex or Claude Code app or command-line tool (CLI) you use.
 
 1. Sign in with the user account on this computer where you’ll use Colvia. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your platform from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and sets up the components it needs to run. When setup completes, [check the installed version](manual/en/install.md#check-installed-version).
@@ -89,7 +91,7 @@ In the same chat, say “Show me revision 2 of the proposal.” Your agent opens
 
 ![Colvia prepares the approved copy. The agent edits it, and you open the V4 review before restoring a selected version on your device.](manual/assets/gallery/pseudonym-flow.en.png)
 
-Choose a source and review masking in Colvia’s local window. After the agent works on the approved copy, open each V4 review and restore the version you select on your device. The original, mapping, and restored file stay on your device.
+“Use a pseudonym copy of the proposal request to list the requirements.” Choose the original in Colvia’s window and keep it out of chat. Check for missed details such as company names and internal addresses before approving the copy. Review each revision (V4) and choose which one to restore on your device. Restoration reverses registered pseudonyms and leaves masked values hidden. The original, mapping and restored document stay on your device. [Try a pseudonym copy](manual/en/pseudonym-copy.md)
 
 On Mac, Claude Code’s CLI permissions limit the agent’s file reads to the approved scope. Colvia runs the sealed checker in the macOS sandbox before submission.
 
@@ -181,17 +183,19 @@ Ask “Why did we remove the market estimate from the proposal?” You can find 
 
 ### Find the records behind a Work
 
-“Why did we cut the retry limit from five to three?” Search the knowledge portal for a phrase you remember. Read the matching passage in context and compare the decision with the accepted revision when one is available.
+“Why did we cut the retry limit from five to three?” Search your project’s Work records and accepted revisions even if you haven’t written separate documents. Look for reasons recorded in the plan or change request. If a reason exists only in chat, ask the agent to record it in the Work. Include documents in your search to compare a proposal with what you accepted.
 
 **You can search the portal and read source documents and accepted revisions without using AI tokens.** Searches run on your device. If you ask an agent to open the portal or analyze material, that chat uses tokens.
 
-[Try the two-document walkthrough](manual/en/knowledge-portal.md) to register a practice folder and add a decision. Once the chat tool is set up, ask it to open the knowledge portal for this project. To open it directly from the connected folder, run `./colvia knowledge open` on macOS or `.\colvia.cmd knowledge open` in Windows PowerShell. Review the sharing scope separately before allowing an agent to retrieve excerpts.
+[Try the two-document walkthrough](manual/en/knowledge-portal.md) to choose a folder and add a decision. With the chat tool configured, you can start from your conversation. To open the portal directly, run `./colvia knowledge open` on macOS or `.\colvia.cmd knowledge open` in Windows PowerShell from the connected folder.
 
 [Follow a decision through to the next Work in screenshots](manual/en/portal-tour.md)
 
-![Search for a pseudonym copy, open the changed decision, compare accepted revision 1 with the current file, and find the next Work.](manual/assets/gallery/portal-readme-journey.gif)
+Ask “Open this project’s knowledge portal” and search for “payment retries.” Use `Select sentence` on the passages you need from the proposal and accepted revision. Choose `Review text to copy` at the bottom, then `Copy with sources`. Paste it into your chosen chat and ask “Compare the five-attempt proposal with the accepted three-attempt limit.” Colvia checks the sources again when you copy. Closing the portal or changing the search scope cannot recall text already copied or shared in chat.
 
-Public synthetic project. The chat request is recreated. The rest is edited from real macOS portal screens showing the search, source documents, accepted revision and follow-up Work.
+![A payment retry search opens the decision and accepted revision 2, then previews and copies two sentences with their sources.](manual/assets/gallery/portal-copy-sentences-en.gif)
+
+Public synthetic project. The GIF is edited from captures of the English portal in Chrome on macOS, from search to copying the selected sentences.
 
 <details>
 <summary>Windows terminal view from the early sample project</summary>
@@ -327,6 +331,10 @@ You decide what to delegate and which results to accept. Just before finalizing 
 - **From individual work to teams and organizations.** We want to start by showing how to work in a shared repository while keeping your approval and acceptance records on your device and committing just the work you want to share. We’re exploring how teams could review the results their members have accepted across projects, and how organizations could track who accepted which version and set approval permissions and retention periods. We’re also looking at ways to view approval and execution records from other tools alongside Colvia’s records.
 
 We’re also exploring support for Linux and additional agents. See the [release notes](https://github.com/colvia/downloads/releases) for features that have shipped.
+
+## Help improve Colvia
+
+Did a step leave you guessing? Tell us [where you got stuck](https://github.com/kyungseo/colvia/issues/new/choose), suggest a translation or try a [first contribution](CONTRIBUTING.md). You can [follow a change from review to acceptance](docs/development/first-contribution.md) without an agent account. [Report security issues privately](SECURITY.md#english).
 
 ## Project history
 

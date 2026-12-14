@@ -77,6 +77,31 @@ class ReworkTests(WorkFixture,unittest.TestCase):
         self.assertFalse(self.store.has_active_imports())
         self.assertEqual((self.root / 'report.md').read_text(), 'edited during selection')
 
+
+    def test_related_submission_is_found_beyond_a_thousand_draft_heads(self):
+        from colvia.maps import scan_map
+        from colvia.records import record
+
+        self.scenario()
+        self.plan('draft-peer', ('untouched.md',))
+        draft = self.service._object(self.store.head('work:draft-peer'))
+        rows = tuple(scan_map(self.store.root().heads, self.store.load))
+        extras = {}
+        for index in range(1001):
+            work = f'older-draft-{index}'
+            payload = {k:v for k,v in draft.payload.items() if k != 'links'}
+            links = {name:(draft.edges[indices[0]].role, draft.edges[indices[0]].ref)
+                     if indices else ('decision', None) for name, indices in draft.payload['links'].items()}
+            ref, raw = record('work.head', payload | {'work':work}, links, version=draft.ref.version)
+            extras[ref] = ('work:' + work, raw)
+        loader = self.store.load
+        def load(ref, **kwargs):
+            return extras[ref][1] if ref in extras else loader(ref, **kwargs)
+        with patch('colvia.rework.scan_map', side_effect=lambda *_: iter(
+                  [*((key, ref) for ref, (key, _) in extras.items()), *rows])), patch.object(self.store,'load',side_effect=load):
+            self.assertEqual(self.submit(operation='long-history')['state'], 'review')
+        self.assertEqual(set(attribution(self.result(), self.store.load)), {'other.md'})
+
     def test_unsubmitted_addition_is_not_attributed(self):
         self.scenario();(self.root/'unknown.md').write_text('not submitted');before=self.store.root().ref
         with self.assertRaisesRegex(RecordError,'outside-scope-change'):self.submit(operation='blocked')
@@ -273,13 +298,6 @@ class ReworkTests(WorkFixture,unittest.TestCase):
         ref,raw=record('work.submission',payload,links)
         with self.assertRaisesRegex(RecordError,'attribution-protection-removed'):
             self.service.registry.inspect(ref,raw,required=True)
-
-    def test_discovery_limit_refuses_without_authority_change(self):
-        from unittest.mock import patch
-        self.scenario();before=self.store.root().ref
-        with patch('colvia.rework.MAX_HEADS',1):
-            with self.assertRaisesRegex(RecordError,'attribution-discovery-limit'):self.submit(operation='limit')
-        self.assertEqual(before,self.store.root().ref)
 
     def test_diagnostics_bound_output_and_name_only_offending_modification(self):
         from colvia.rework import SubmissionBlocked

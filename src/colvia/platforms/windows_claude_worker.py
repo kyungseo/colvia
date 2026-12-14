@@ -7,6 +7,7 @@ import time
 
 from ..codec import RecordError, require
 from .windows_claude_events import check_rate_notice, same_session
+from .provider_wait import ProviderWait
 
 
 TOOLS = frozenset({'Read','Edit','Write'})
@@ -23,7 +24,10 @@ PROVIDER_ERROR = 'group-worker-claude-provider-error'
 RESPONSE_INCOMPLETE = 'group-worker-claude-response-incomplete'
 NO_EDITS = 'group-worker-result-unavailable'
 _CATEGORIES = {LOGIN_REQUIRED: 'authentication-failed', PROVIDER_ERROR: 'provider-error',
-               RESPONSE_INCOMPLETE: 'response-incomplete', NO_EDITS: 'no-edit-result'}
+               RESPONSE_INCOMPLETE: 'response-incomplete', NO_EDITS: 'no-edit-result',
+               'process-idle-timeout': 'response-incomplete', 'process-timeout': 'response-incomplete',
+    'windows-provider-output-closed': 'response-incomplete',
+    'windows-provider-shutdown-timeout': 'response-incomplete'}
 _STAGES = ('executable-check', 'login-check', 'job-start', 'initialize', 'goal-delivery',
            'tool-inventory', 'provider-response', 'job-exit', 'edit-proof', 'cleanup')
 
@@ -143,7 +147,7 @@ class Conversation:
         return None
 
 
-def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
+def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds):
     from .windows_job import JobAPI
     convo=Conversation(root,paths,session,prompt)
     argv=[str(cli),*OPTIONS,'--settings',json.dumps(PERMISSION,separators=(',',':')),
@@ -159,8 +163,8 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
             while piece:=a.read_pipe(handle,16384):
                 total+=len(piece)
                 require(total<=1024*1024,'group-worker-output-limit')
-                data.extend(piece)
                 if label=='stdout':
+                    data.extend(piece)
                     while (end:=data.find(b'\n'))>=0:
                         line=bytes(data[:end]);del data[:end+1]
                         queue.put(('line',line))
@@ -194,11 +198,24 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
             thread=threading.Thread(target=drain,args=(handle,label),daemon=True)
             thread.start();threads.append(thread);handles.remove(handle)
         send(inp[1],convo.request('startup','initialize'))
-        end=time.monotonic()+seconds
+        startup_deadline = time.monotonic() + startup_seconds
+        exit_deadline = None
+        waiting = ProviderWait('Claude 작업기', 'Claude worker', clock=time.monotonic)
+        seen_messages = set()
+        seen_requests = set()
         eof=set()
         while len(eof)<2 or not (job.exited() and job.active()==0):
             require(not cancelled.is_set(),'process-cancelled')
-            require(time.monotonic()<end,'process-timeout')
+            now = time.monotonic()
+            if not convo.prompt_sent:
+                require(now < startup_deadline, 'process-timeout')
+            if (job.exited() or 'stdout' in eof or convo.result) and exit_deadline is None:
+                exit_deadline = now + 5
+            if exit_deadline is not None:
+                require(now < exit_deadline, 'windows-provider-shutdown-timeout' if job.exited() or convo.result
+                        else 'windows-provider-output-closed')
+            elif convo.prompt_sent:
+                waiting.poll()
             try:
                 kind,value=queue.get(timeout=.03)
             except Empty:
@@ -208,8 +225,24 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
             if kind=='eof':
                 eof.add(value)
             if kind=='line' and value.strip():
-                was_started = convo.started
-                reply=convo.receive(json.loads(value))
+                was_started, had_result = convo.started, convo.result
+                event = json.loads(value)
+                reply = convo.receive(event)
+                message = event.get('message')
+                message_id = message.get('id') if type(message) is dict else None
+                fresh_message = (event.get('type') == 'assistant' and same_session(event, session)
+                                 and type(message_id) is str and message_id not in seen_messages)
+                content = message.get('content') if type(message) is dict else None
+                fresh_message = fresh_message and type(content) is list and bool(content)
+                if fresh_message:
+                    seen_messages.add(message_id)
+                control = event.get('response') if event.get('type') == 'control_response' else event
+                request_id = control.get('request_id') if type(control) is dict else None
+                fresh_request = reply is not None and type(request_id) is str and request_id not in seen_requests
+                if fresh_request:
+                    seen_requests.add(request_id)
+                if not had_result and (fresh_request or fresh_message or convo.started != was_started or convo.result):
+                    waiting.note()
                 if convo.started and not was_started:
                     last_passed,stage = 'tool-inventory','provider-response'
                 if reply is not None:
@@ -219,6 +252,7 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
                     send(inp[1],reply)
                     if reply.get('type')=='user':
                         convo.prompt_sent = True
+                        waiting.note()
                         last_passed = 'goal-delivery'
                         stage = 'provider-response' if convo.started else 'tool-inventory'
                 if convo.result and inp[1] in handles:
@@ -258,8 +292,6 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, seconds):
                 first_failure,stage = error,'cleanup'
     if first_failure is not None:
         code = getattr(first_failure,'code','group-worker-process-unavailable')
-        if code=='process-timeout' and convo.prompt_sent and not convo.result:
-            code = RESPONSE_INCOMPLETE
         raise ClaudeWorkerFailure(code,last_passed,stage,execution) from first_failure
     return dict(identity=session,provider='claude',started_ns=started,closed_ns=time.monotonic_ns(),
                 writes=[str(convo.allowed[key].relative_to(root).as_posix()) for key in sorted(convo.edits)],

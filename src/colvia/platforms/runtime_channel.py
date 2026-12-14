@@ -14,6 +14,8 @@ class RuntimeChannel:
         require(type(deadline) in (int,float) and deadline>time.monotonic(),'deadline')
         require(type(diagnostic_limit) is int and 0<diagnostic_limit<=1048576,'protocol_limit')
         self.process=process;self.deadline=deadline;self.limit=diagnostic_limit
+        self._idle_seconds = self._observe = None
+        self._next_observation = 0
         self.lines=JsonLines() if json_lines is None else json_lines
         self.stderr_evidence=stderr_evidence
         self.diagnostic_bytes=0;self.failed=False;self.closed=False
@@ -23,11 +25,27 @@ class RuntimeChannel:
                 os.set_blocking(stream.fileno(),False);self.selector.register(stream,selectors.EVENT_READ,label)
             os.set_blocking(process.stdin.fileno(),False)
         except BaseException:self.selector.close();raise
+    def begin_idle_phase(self, seconds, *, observe):
+        """Start a renewable deadline only after the caller admits a protocol turn."""
+        require(self._idle_seconds is None and type(seconds) in (int,float) and seconds > 0
+                and callable(observe),'deadline')
+        self._idle_seconds, self._observe = seconds, observe
+        self.record_progress()
+
+    def record_progress(self):
+        """The protocol controller calls this after validating a progress event."""
+        self._guard()
+        if self._idle_seconds is not None:
+            self.deadline = time.monotonic() + self._idle_seconds
+
     def _guard(self):
         require(not self.closed and not self.failed,'protocol_refused')
         require(time.monotonic()<self.deadline,'deadline')
     def _pump(self,timeout,*,writable=False):
         self._guard()
+        if self._observe is not None and time.monotonic() >= self._next_observation:
+            self._observe()
+            self._next_observation = time.monotonic() + .25
         if writable:self.selector.register(self.process.stdin,selectors.EVENT_WRITE,'in')
         ready=False
         try:

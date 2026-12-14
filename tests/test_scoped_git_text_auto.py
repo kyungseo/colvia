@@ -45,6 +45,47 @@ class TextAutoCases(ScopedGitTests):
         self.assertEqual(self.checker.read_bytes(), CHECKER_LF.replace(b'\n',b'\r\n'))
         self.assertIn(b'i/lf    w/crlf  attr/text=auto',self.command('ls-files','--eol','--','value.ts'))
 
+    def test_protected_crlf_commit(self):
+        from hashlib import sha256
+        self.add_eol_fixture()
+        self.accept(self.submitted())
+        index = (self.root/'.git/index').read_bytes()
+        old = self.command('rev-parse','HEAD')
+        before = self.stored_acceptances()
+        candidate = self.git_candidate()
+        from dataclasses import replace
+        from colvia.codec import RecordError, encode_envelope
+        from colvia.git_integration import key
+        from colvia.records import application_registry, link
+        registry = application_registry()
+        with closing(self.authority.store(readonly=True)) as store:
+            state = store.head(key('commit-review'))
+            ref = link(registry.inspect(state,store.load(state),required=True),'plan')
+            plan = registry.inspect(ref,store.load(ref),required=True)
+            self.assertEqual(ref.version,3)
+            edges = list(plan.edges)
+            i, = plan.payload['links']['accepted']
+            edges[i] = replace(edges[i],ref=replace(edges[i].ref,kind='work.head'))
+            with self.assertRaisesRegex(RecordError,'git-acceptance-kind-mismatch'):
+                registry.inspect(*encode_envelope(ref.kind,3,plan.payload,tuple(edges)),required=True)
+        row = candidate['line_endings']['value.ts']
+        lf = REVIEWED_CRLF.replace(b'\r\n', b'\n')
+        self.assertEqual(row['accepted_sha256'], sha256(REVIEWED_CRLF).hexdigest())
+        self.assertEqual(row['git_sha256'], sha256(lf).hexdigest())
+        self.assertEqual(row['crlf_count'], 1)
+        self.assertEqual(self.git_candidate('show')['line_endings'], candidate['line_endings'])
+        self.assertEqual(self.command('show',candidate['commit']+':value.ts'), lf)
+        self.git_candidate('apply', receipt='0'*64, error='git-integration-review-changed')
+        self.assertEqual(old,self.command('rev-parse','HEAD'))
+        self.assertEqual(index,(self.root/'.git/index').read_bytes())
+        self.git_candidate('apply',receipt=candidate['receipt'])
+        self.assertEqual(self.command('show','HEAD:value.ts'),lf)
+        self.assertEqual(self.command('show',':value.ts'),lf)
+        self.assertEqual(self.target.read_bytes(),REVIEWED_CRLF)
+        self.assertEqual(self.command('diff','--cached','--name-only'),b'report.md\n')
+        self.assertEqual(self.command('show',':report.md'),b'Peer staged content\n')
+        self.assertEqual(self.stored_acceptances(), before)
+
     def call_plan(self, error=None):
         git = str(self.git.executable)
         return self.cli('plan','--synthetic-opt-in','--target','value.ts','--title','Change synthetic answer',

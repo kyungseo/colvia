@@ -1,13 +1,14 @@
 """Completed release retention using isolated APFS fixtures and a download double."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from io import StringIO
 from pathlib import PureWindowsPath
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from colvia.codec import RecordError
-from colvia.manager_entry import parser, run
+from colvia.manager_entry import main, parser, run
 from colvia.updates.lease import RuntimeLease
 from colvia.updates.purge import CompleteRemoval
 from colvia.updates.purge_inventory import inventory
@@ -122,21 +123,77 @@ class ReleaseCleanupTests(TestCase):
         self.assertEqual(1, trust.calls)
         self.assertTrue(inventory(self.home))
 
-    def test_resume_with_no_durable_activation_completion_keeps_download(self):
+    def test_resume_confirms_selected_activation_before_removing_its_download(self):
         def stop(phase):
             if phase == 'activated':
                 raise InterruptedError(phase)
+        operation = 'resume-fourth'
         with self.assertRaises(InterruptedError):
-            self.update(4, 'resume-fourth', checkpoint=stop)
-        _, receipt, trust = self.release['resume-fourth']
-        result = self.manager(trust, 'update-resume', 'resume-fourth', '--receipt', receipt)
+            self.update(4, operation, checkpoint=stop)
+        area = self.home.root/'operations'
+        release_zip = area/operation/'release.zip'
+        completion = area/(operation+'-activate')/'completed.json'
+        self.assertTrue(release_zip.is_file())
+        self.assertFalse(completion.exists())
+        self.assertEqual('activated-unrecorded', inspect_release(self.home, operation)['state'])
+        _, receipt, trust = self.release[operation]
+        entry = SimpleNamespace(home=self.home, lease=RuntimeLease(self.home.slots))
+        for language, text in (('ko', '같은 실행을 재개'), ('en', 'Resume the same operation')):
+            with self.subTest(language=language), StringIO() as output, redirect_stdout(output), patch(
+                    'colvia.manager_entry.ui_text', side_effect=lambda ko, en: ko if language == 'ko' else en):
+                self.assertEqual(0, main(['update-status', operation], entry=entry))
+                self.assertIn(text, output.getvalue())
+                from shlex import split
+
+                command = split(output.getvalue().splitlines()[-1])
+                self.assertEqual(command, [
+                    str(self.home.root/'bin/colvia-manage'), '--management-root', str(self.home.root),
+                    'update-resume', operation, '--receipt', receipt,
+                ])
+        # The selected slot must not make a fresh Windows install/update look
+        # current or allow a higher release to replace the evidence.
+        with patch.object(self.home, 'os_name', 'windows'), patch.object(trust, 'stage') as transfer:
+            with self.assertRaisesRegex(RecordError, 'release-update-recovery-required') as error:
+                ReleaseUpdate(self.home, trust, channel='preview').prepare(
+                    operation='ordinary-retry', target=self.fixture.config['target'])
+            self.assertEqual(operation, error.exception.operation)
+            self.assertFalse((area/'ordinary-retry').exists())
+            transfer.assert_not_called()
+        self.assertFalse(completion.exists())
+        backups = sorted((self.home.root/'backups').iterdir())
+        result = self.manager(trust, 'update-resume', operation, '--receipt', receipt)
         self.assertEqual('updated', result['state'])
-        self.assertEqual(dict(state='release-cleanup-deferred', reason='release-cleanup-update-not-confirmed'),
-                         result['cleanup'])
-        self.assertTrue((self.home.root/'operations/resume-fourth/release.zip').is_file())
-        self.assertEqual({'third', 'resume-fourth'}, {
+        self.assertEqual('release-cleanup-complete', result['cleanup']['state'])
+        self.assertIn(operation, result['cleanup']['archives'])
+        self.assertTrue(completion.is_file())
+        self.assertFalse(release_zip.exists())
+        self.assertEqual({'third', operation}, {
             self.home.slots.selection()[1][name]['slot'] for name in ('selected', 'recovery')})
-        self.assertFalse(list(self.home.root.glob('operations/release-cleanup-*')))
+        self.assertEqual('updated', inspect_release(self.home, operation)['state'])
+        self.assertEqual(1, trust.calls)
+        self.assertEqual(backups, sorted((self.home.root/'backups').iterdir()))
+        again = self.manager(trust, 'update-resume', operation, '--receipt', receipt)
+        self.assertEqual('updated', again['state'])
+        self.assertEqual(1, trust.calls)
+        self.assertTrue(inventory(self.home))
+
+    def test_resume_preserves_archive_when_confirmed_record_state_is_unavailable(self):
+        def stop(phase):
+            if phase == 'activated':
+                raise InterruptedError(phase)
+        operation = 'no-completion-proof'
+        with self.assertRaises(InterruptedError):
+            self.update(4, operation, checkpoint=stop)
+        release, receipt, trust = self.release[operation]
+        area = self.home.root/'operations'
+        archive = area/operation/'release.zip'
+        before = archive.read_bytes()
+        with patch.object(self.home, 'requirements', return_value=(set(), set(), [{'project':'changed'}])):
+            with self.assertRaisesRegex(RecordError, 'manager-update-followup-required'):
+                release.resume(operation=operation, receipt=receipt)
+        self.assertEqual(before, archive.read_bytes())
+        self.assertFalse((area/(operation+'-activate')/'completed.json').exists())
+        self.assertEqual(1, trust.calls)
 
     def test_interrupted_automatic_cleanup_returns_the_existing_receipt(self):
         apply = ReleaseCleanup.apply
@@ -154,15 +211,54 @@ class ReleaseCleanupTests(TestCase):
         self.assertEqual('updated', inspect_release(self.home, 'fourth')['state'])
         self.assertEqual('release-cleanup-complete', self.cleanup.apply(cleanup['receipt'])['state'])
 
-    def test_unknown_file_defers_automatic_cleanup_without_failing_update(self):
+    def test_unknown_old_slot_does_not_accumulate_completed_downloads(self):
         unknown = self.home.slots.root/'slots/first/unknown.txt'
         unknown.write_bytes(b'keep')
-        result = self.manager(self.download(4), 'update', '--operation', 'fourth')
+        self.update(4, 'pending', apply=False)
+        pending_archive = self.home.root/'operations/pending/release.zip'
+        pending_bytes = pending_archive.read_bytes()
+        for sequence, operation in ((5, 'fifth'), (6, 'sixth')):
+            result = self.manager(self.download(sequence), 'update', '--operation', operation)
+            self.assertEqual('updated', result['state'])
+            self.assertEqual('release-cleanup-deferred', result['cleanup']['state'])
+            archive = result['cleanup']['archive_cleanup']
+            self.assertEqual([operation], archive['archives'])
+            self.assertEqual([], archive['slots'])
+            self.assertEqual(archive, self.cleanup.apply(archive['receipt']))
+            area = self.home.root/'operations'/operation
+            self.assertFalse((area/'release.zip').exists())
+            self.assertTrue((area/'release.json').is_file())
+            self.assertEqual(b'keep', unknown.read_bytes())
+            self.assertEqual(pending_bytes, pending_archive.read_bytes())
+        self.assertTrue((self.home.root/'operations/first/release.zip').is_file())
+        self.assertEqual('sixth', self.home.slots.selection()[1]['selected']['slot'])
+        self.assertEqual('fifth', self.home.slots.selection()[1]['recovery']['slot'])
+        fixture = self.fixture
+        with closing(self.home.store(fixture.authority.project, readonly=True)) as store:
+            self.assertEqual(fixture.work_before, store.head(work_key('report')))
+            self.assertEqual(fixture.root_before, store.root().ref)
+
+    def test_interrupted_archive_fallback_resumes_the_scoped_receipt(self):
+        (self.home.slots.root/'slots/first/unknown.txt').write_bytes(b'keep')
+        apply = ReleaseCleanup.apply
+
+        def stop(phase):
+            if phase == 'claimed':
+                raise InterruptedError(phase)
+
+        def interrupted(service, receipt, **kwargs):
+            return apply(service, receipt, checkpoint=stop, **kwargs)
+
+        with patch.object(ReleaseCleanup, 'apply', autospec=True, side_effect=interrupted):
+            result = self.manager(self.download(4), 'update', '--operation', 'fourth')
         self.assertEqual('updated', result['state'])
-        self.assertEqual('release-cleanup-deferred', result['cleanup']['state'])
-        self.assertEqual(b'keep', unknown.read_bytes())
-        self.assertTrue((self.home.root/'operations/fourth/release.zip').is_file())
-        self.assertFalse(list(self.home.root.glob('operations/release-cleanup-*')))
+        cleanup = result['cleanup']
+        self.assertEqual('release-cleanup-resume-required', cleanup['state'])
+        self.assertEqual(cleanup['receipt'], self.cleanup.preview()['receipt'])
+        final = self.cleanup.apply(cleanup['receipt'])
+        self.assertEqual(['fourth'], final['archives'])
+        self.assertEqual([], final['slots'])
+        self.assertEqual(b'keep', (self.home.slots.root/'slots/first/unknown.txt').read_bytes())
 
     def test_already_current_does_not_trigger_automatic_cleanup(self):
         trust = self.release['third'][2]

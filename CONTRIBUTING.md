@@ -2,7 +2,7 @@
 
 [한국어](CONTRIBUTING.ko.md) · English · [Colvia README](README.md)
 
-Small changes are welcome for review.
+To propose a change, follow [the fork and PR steps](#from-a-fork-to-a-pull-request). Choose your own tools. You can submit one language and describe any tests you could not run. Maintainers handle internal records, independent reviews, translation gaps and release checks. You do not need approval from the upstream Owner to commit or push to your own fork or to propose a PR. Discuss the changes listed in step 2 before implementation.
 
 ## Questions and bug reports
 
@@ -22,17 +22,41 @@ Colvia’s own code and documentation in this revision use Apache-2.0. Contribut
 
 See the [Colvia Preview guide](manual/en/README.md) for the user workflow.
 
-For this developer check, use GIL-enabled CPython 3.14.7 in a POSIX shell. The installed product uses its own dedicated Python.
+For the first local exercise, start with GIL-enabled CPython 3.14 in a POSIX shell. We checked 3.14.7 locally and pinned it for CI. Report your patch version if results differ. The installed product uses its own dedicated Python.
 
-From the repository root, run this command before opening a PR for a change to the ordinary Work flow.
+If you change the ordinary Work flow, try this check from the repository root on a supported system. If you cannot run it, explain the gap in your PR.
 
 ```sh
 PYTHONPATH=src:tests python3.14 -B -m unittest test_foundation_work.WorkTests.test_one_approval_submission_prepares_review_and_one_acceptance
 ```
 
-The test should report `OK`. It uses a synthetic project to check scope approval, submission for review, and acceptance of a specific result. Installed behavior, native execution, and a Windows contributor command need their own verification.
+The test should report `OK`. It uses a synthetic project to check scope approval, submission for review, and acceptance of a specific result. For Windows, try the [portable record check](docs/development/first-contribution.md#windows-powershell). Native and installed behavior need separate verification.
 
-For a documentation change, check links and applicable instructions. For storage, packaging, or platform changes, choose the relevant checks from [Maintaining](docs/MAINTAINING.md#evidence-reuse-and-selection) and the [verification map](docs/development/product-evidence-and-followups.md#record-foundation-verification). Run the checks locally and include the command, environment and result in your PR to `main`.
+For a documentation change, check links and applicable instructions. For storage, packaging, or platform changes, choose the relevant checks from [Maintaining](docs/MAINTAINING.md#evidence-reuse-and-selection) and the [verification map](docs/development/product-evidence-and-followups.md#record-foundation-verification). Run applicable checks locally where you can. Include the command, environment, result and any untested cases in your PR to `main`.
+
+## From a fork to a pull request
+
+You can ask questions, reproduce a problem or improve a single sentence in English or Korean. We can help with the other language. No agent subscription, signing key or release machine is needed for these checks. Please follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+1. For a small fix, fork this repository on GitHub. Clone your fork, then create a branch from its up-to-date `main` with `git switch -c fix/clearer-example`.
+2. For a larger proposal, [open an issue first](https://github.com/kyungseo/colvia/issues/new/choose). Agree on the intended behavior before changing approvals, network or file access, credentials, original or restored documents, portal search scope, stored records, updates or signing. [Report vulnerabilities privately](SECURITY.md#english).
+3. Make one focused change. Follow the [source map and test examples](docs/development/first-contribution.md). For bugs, show a small failing example and the result after the fix. Use invented data throughout.
+4. Commit the files you intended, push your branch to your fork and open a PR against `kyungseo/colvia:main`. Link any issue. Include commands, results and what you could not check. A draft is fine if you need feedback.
+5. Respond to review on the same branch. Maintainers arrange any missing platform, protection and release checks. Merge, distribution and access to the repository are separate decisions.
+
+### Rights, credit and AI assistance
+
+Submit only work you have permission to contribute, including any employer-owned work. Identify reused material, its source, license and required notices. If unsure, ask the rights holder privately before submission. Section 5 of the [Apache License](LICENSE) covers intentional contributions unless stated otherwise, subject to any separate agreement. The PR checklist does not transfer ownership or require a separate agreement or `Signed-off-by` trailer.
+
+AI tools are optional. The person submitting an AI-assisted change remains responsible for the content and the right to contribute it. Describe material assistance, review the changes yourself, verify their provenance and explain how you tested them. Keep chat transcripts, original documents, replacement maps and credentials private.
+
+Keep the original Git author. Agree on the name and email before adding a real collaborator with `Co-authored-by`. Use a GitHub no-reply address if preferred. Tell us if you would like credit for testing, translation or review in release notes and which public handle to use. If wording differs, consult the [license](LICENSE) for license terms and the [source workflow](docs/development/WORKFLOW.md) for maintainer decisions.
+
+---
+
+## For maintainers
+
+The remaining sections cover official project work, decisions and release preparation. Independent contributors can stop here.
 
 ## Maintainer Git policy (proposal)
 
@@ -40,7 +64,7 @@ Use a topic branch and a PR to main. Keep related changes reviewable and prefer 
 
 ## Source development workflow
 
-This file locates the rules for developing Colvia itself. Start with [Source Project Rules And Development Workflow](docs/development/WORKFLOW.md) and the [Development Index](docs/development/README.md). Choose the language for a new page using [Document language](docs/development/document-ownership.md#document-language). Use [Document and artifact placement](docs/development/document-ownership.md) to keep product specifications and reusable material in source while preserving private evidence separately. Decision-document rules are in the [Decision Guide](docs/DECISION-GUIDE.md); technical verification remains in [Maintaining](docs/MAINTAINING.md).
+For assigned maintenance and upstream integration, use the following references. Start with [Source Project Rules And Development Workflow](docs/development/WORKFLOW.md) and the [Development Index](docs/development/README.md). Choose the language for a new page using [Document language](docs/development/document-ownership.md#document-language). Use [Document and artifact placement](docs/development/document-ownership.md) to keep product specifications and reusable material in source while preserving private evidence separately. Decision-document rules are in the [Decision Guide](docs/DECISION-GUIDE.md); technical verification remains in [Maintaining](docs/MAINTAINING.md).
 
 Reorganization and effective-state record: [DR-0006](docs/decisions/DR-0006-source-contributor-document-structure.md). Until the Owner accepts and activates its exact amendment, the [retained source procedures](docs/DECISION-GUIDE.md#retained-source-procedures) remain effective. After that recorded activation, the identified guides own the relocated rules. This entry does not activate them.
 

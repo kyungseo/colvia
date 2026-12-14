@@ -28,6 +28,21 @@ class SupportDraftTests(unittest.TestCase):
         for item in _SECRET:
             self.assertNotIn(item, output)
 
+    def test_long_work_stop_and_runtime_change_provide_bilingual_next_actions(self):
+        from colvia.presentation import failure, human_group_workers
+        status = {'group':'pair','workers':{'a':{'reason':'windows-provider-output-closed'}},
+                  'worker_outcomes':{'a':{'new_review':False,'next_action':'inspect-work'}}}
+        for language, messages, guidance in (
+            ('en',('Original files unchanged','No new review','connection closed','same journal'), 'approve a new plan'),
+            ('ko',('원본 미반영','새 검토판 없음','통신이 종료','같은 기록 위치'), '새 계획을 검토하고 승인'),
+        ):
+            with (self.subTest(language=language),
+                  patch('colvia.ui_language.ui_language',return_value=language),
+                  patch('colvia.presentation.ui_language',return_value=language)):
+                for message in messages:
+                    self.assertIn(message,human_group_workers(status))
+                self.assertIn(guidance,failure('scoped-git-codex-runtime-changed'))
+
     def test_protected_partial_and_previous_review_keep_only_fixed_status(self):
         raw = {"state": "effect", "work": _WORK, "title": _TITLE, "reviewed": {_PATH: _BODY},
                "account": _ACCOUNT, "token": _TOKEN, "log": _LOG,
@@ -125,6 +140,29 @@ class SupportDraftTests(unittest.TestCase):
 
 
 class OrdinaryDraftTests(WorkFixture, unittest.TestCase):
+    def test_paused_state_remains_confirmed_in_a_redacted_support_draft(self):
+        self.start(_WORK)
+        flags = ['--reason',_TOKEN]
+
+        def lifecycle(action, decision, *options):
+            parser = cli.parser(managed=True)
+            args = parser.parse_args(['ordinary','lifecycle-'+action,_WORK,decision,*flags,*options])
+            return cli.dispatch(args,self.store,self.workspace)
+
+        pause = lifecycle('preview','pause')
+        lifecycle('apply','pause','--receipt',pause['receipt'])
+        root = self.store.root().ref
+        view = self.service.view(_WORK)
+        self.assertEqual('paused',view['state'])
+        for language, label in (('ko','Work 상태 · 일시정지'), ('en','Work state · Paused')):
+            with self.subTest(language=language):
+                value = report(view,mode='ordinary',channel='bug',language=language)
+                self.assertEqual('paused',value['diagnosis']['work_state'])
+                self.assertIn(label,render(value))
+                self.assertIn('- work state · `paused`',value['draft']['body'])
+                self.assertNotIn(_TOKEN,json.dumps(value,ensure_ascii=False)+render(value))
+        self.assertEqual(root,self.store.root().ref)
+
     def test_start_edited_file_and_failed_submit_reuse_the_recorded_comparison(self):
         self.start(_WORK)
         (self.root / "report.md").write_text(_BODY)

@@ -5,30 +5,35 @@ from unicodedata import category
 
 from ..codec import RecordError, decode_canonical, require
 from ..storage.sqlite import _token
+from ..ui_language import ui_language
 
 
 HIGHLIGHTS_PATH = 'lib/colvia/release-highlights.json'
 NOTES = 'https://github.com/colvia/downloads/releases'
 VERSION = re.compile(r'[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?')
-COMMON_070 = (
-    ('기존 프로젝트 연결과 Work·검토판을 이어서 사용할 수 있습니다.',
-     'Continue using your existing project connections, Works and reviews.'),
-    ('중단된 Work를 열어 파일 상태, 검토판과 다음 행동을 확인할 수 있습니다.',
-     'Reopen a stopped Work to see file status, available reviews and the next action.'),
-)
-PLATFORM_070 = {
-    'macos': ('연결 폴더에서 프로젝트 실행기의 knowledge open으로 기본 브라우저에 포털을 열 수 있습니다.',
-              'Run knowledge open from the connected project to open the portal in your default browser.'),
-    'windows': ('같은 설치 경로와 공급자가 확인되면 다음 Work 전에 업데이트된 Git을 다시 검증합니다. 공급을 확인할 수 없으면 교체 등록 안내를 따르세요.',
-                'Before the next Work, Colvia verifies an updated Git from the same provider at the same path. Follow the replacement registration steps if the source cannot be verified.'),
+WORK_070 = {
+    'macos': ('Codex와 Claude Code에서 같은 프로젝트를 열고, 새 대화에서도 진행 중인 Work와 검토판을 이어서 볼 수 있습니다.',
+              'Open the same project in Codex or Claude Code to pick up an ongoing Work and its review in a new chat.'),
+    'windows': ('Codex와 Claude Code의 보호 Work는 승인된 범위에서 별도 사본으로 작업합니다. 검토하고 수락한 변경만 원본 Git 프로젝트에 반영됩니다.',
+                'Protected Work in Codex and Claude Code edits a separate copy within the approved scope. Only changes you review and accept are applied to your Git project.'),
 }
+PSEUDONYM_070 = {
+    'macos': ('Claude Code에 문서를 맡기기 전에 가명과 가림을 확인하세요. 원하는 결과판 하나를 골라 이 기기에 원복본을 저장할 수 있습니다.',
+              'Review pseudonyms and masks before sharing a document with Claude Code. Choose a reviewed version and save its restored copy on this device.'),
+    'windows': ('Codex에 문서를 맡기기 전에 가명과 가림을 확인하세요. 원하는 결과판 하나를 골라 이 기기에 원복본을 저장할 수 있습니다.',
+                'Review pseudonyms and masks before sharing a document with Codex. Choose a reviewed version and save its restored copy on this device.'),
+}
+KNOWLEDGE_070 = (
+    '지식 포털에서 프로젝트 문서의 본문을 검색하고, 일치한 원문과 수락한 검토판, 다음 Work를 찾아보세요.',
+    'Search the full text of project documents in the knowledge portal, open the matching source, and find accepted reviews and follow-up Works.',
+)
 
 
 def package_highlights(release, os_name, architecture):
     """Short bilingual excerpts of the release notes for this package."""
     if release != '0.7.0':
         return None
-    rows = COMMON_070 + (PLATFORM_070[os_name],)
+    rows = (WORK_070[os_name], PSEUDONYM_070[os_name], KNOWLEDGE_070)
     return dict(release=release, os=os_name, architecture=architecture,
                 highlights={tag: [row[i] for row in rows] for i, tag in enumerate(('ko', 'en'))})
 
@@ -103,8 +108,10 @@ def read_completion(home, plan):
 def print_completion(completion):
     installed = completion['installed']['release']
     previous = completion['previous']
-    print(f"{previous['release']} → {installed} 업데이트 완료"
-          if previous is not None else f"Colvia {installed} 업데이트 완료")
-    for item in completion['highlights'].get('ko', ()):
+    version = f"{previous['release']} → {installed}" if previous is not None else f"Colvia {installed}"
+    language = ui_language()
+    print(f"{version} 업데이트 완료" if language == "ko" else f"{version} update complete")
+    for item in completion['highlights'].get(language, ()):
         print(f"• {item}")
-    print("공식 릴리스 노트 " + completion['release_notes_url'])
+    label = "공식 릴리스 노트 " if language == "ko" else "Official release notes "
+    print(label + completion['release_notes_url'])
