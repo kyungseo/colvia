@@ -82,6 +82,31 @@ class WindowsEffectsTests(unittest.TestCase):
         self.assertFalse(port.published_identity(dict(item,pre_native=None),[4,'b'*32,70]))
         self.assertFalse(self.port.published_identity(item,[4,'b'*32,70]))
 
+    def test_connection_tunneling_requires_exact_staged_id_for_both_guides(self):
+        from colvia.platforms.windows_connect import WindowsConnect, WindowsDetach, WindowsRebind
+        from unittest.mock import Mock
+
+        for cls, locator in ((WindowsConnect,'project'),(WindowsConnect,'git'),
+                             (WindowsRebind,'project'),(WindowsDetach,'project')):
+            wrapper = object.__new__(cls)
+            wrapper.locations = {'project':self.root,'locator':self.root/locator}
+            for name in ('AGENTS.md','CLAUDE.md','colvia.cmd'):
+                step = dict(root='project',role='entry',path=name)
+                with self.subTest(port=cls.__name__, locator=locator, file=name):
+                    wrapper._port = Mock(return_value=self.port)
+                    wrapper._step_port(step)
+                    self.assertEqual(wrapper._port.call_args.kwargs, {'connection_entry':name!='colvia.cmd'})
+                    self.port.connection_entry = name!='colvia.cmd'
+                    item = dict(path=name,pre_native=[4,'a'*32,70],post_native=[4,'b'*32,80])
+                    self.assertEqual(self.port.published_identity(item,[4,'b'*32,70]), name!='colvia.cmd')
+                    self.assertFalse(self.port.published_identity(item,[4,'a'*32,70]))
+                    self.assertFalse(self.port.published_identity(item,[5,'b'*32,70]))
+                    self.assertFalse(self.port.published_identity(item,[4,'b'*32,91]))
+                    self.assertFalse(self.port.published_identity(dict(item,pre_native=None),[4,'b'*32,70]))
+            wrapper._port = Mock(return_value=self.port)
+            wrapper._step_port(dict(root='locator',role='locator',path='AGENTS.md'))
+            self.assertFalse(wrapper._port.call_args.kwargs['connection_entry'])
+
     def test_replace_preserves_original_and_repeated_inspection_does_not_move(self):
         m=self.prepare()
         with self.port.exclusion():

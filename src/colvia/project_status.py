@@ -58,6 +58,41 @@ def _accepted_fields(head, result, decision):
 
 
 
+def previous_acceptance(head, result, load, *, revision=None):
+    """Find a recorded acceptance on this Work’s own published head chain."""
+    identity = tuple(head.payload[key] for key in ('work', 'workspace'))
+    for _ in range(10000):
+        if result is None or (revision is not None and result.payload['revision'] < revision):
+            return None
+        ref = link(head, 'previous')
+        if ref is None:
+            return None
+        head, _, result, decision = head_summary(ref, load)
+        require(tuple(head.payload[key] for key in ('work', 'workspace')) == identity,
+                'work-reference-mismatch')
+        if head.payload['phase'] == 'completed':
+            verified = _accepted_fields(head, result, decision)
+            if revision is None or verified['revision'] == revision:
+                return head, result, decision
+    raise RecordError('history-page-limit')
+
+
+def _previous_fields(head, accepted):
+    fields = _accepted_fields(*accepted)
+    return dict(work=head.payload['work'], title=head.payload['title'], workspace=head.payload['workspace'],
+                archived=head.payload['archived'], current_state=head.payload['phase'],
+                last_accepted={key: fields[key] for key in ('revision','submission','decision')})
+
+
+def previous_acceptance_label(revision, state):
+    current = {
+        'active': ('진행 중', 'In progress'), 'review': ('검토 중', 'In review'),
+        'paused': ('일시정지', 'Paused'), 'discarded': ('폐기됨', 'Discarded'), 'completed': ('수락됨', 'Accepted'),
+    }.get(state, ('확인 필요', 'Check status'))
+    return ui_text(f'이전에 수락한 {revision}판 · 현재 Work 상태 {current[0]}',
+                   f'Previously accepted revision {revision} · Current Work status {current[1]}')
+
+
 def read_scoped_work(key, ref, load):
     registry = application_registry()
     return read_work_chain(ref, key.removeprefix(PREFIX),
@@ -88,13 +123,15 @@ def _scoped_paths(plan, result):
     return sorted(result.payload.get('paths', result.payload.get('changes', ())))
 
 
-def _scoped_body(ref, load, *, text_limit=65536):
+def _scoped_body(ref, load, *, text_limit=65536, read_large=None):
     if ref is None:
         return {'exists':False}
     from .bodies import body_bytes, descriptor
 
     info = descriptor(ref, load(ref)).payload
     result = dict(exists=True, size=info['size'], sha256=info['sha256'], text=None, display='too-large')
+    if info["size"]>text_limit and read_large is not None:
+        return read_large(ref,load)
     if info['size'] <= text_limit:
         data = b''.join(body_bytes(ref, load))
         try:
@@ -108,9 +145,7 @@ def _scoped_body(ref, load, *, text_limit=65536):
     return result
 
 
-def _scoped_accepted(service, store, root, key, ref, *, path, revision, submission, knowledge=False):
-    from .scoped_git import ScopedGitWork
-
+def _scoped_acceptance(store, key, ref, *, knowledge):
     work = key.removeprefix(PREFIX)
     chain = read_scoped_work(key, ref, store.load)
     require('acceptance' in chain and next(iter(chain)) == 'acceptance', 'work-not-currently-accepted')
@@ -120,16 +155,31 @@ def _scoped_accepted(service, store, root, key, ref, *, path, revision, submissi
     if knowledge and plan.payload.get('pseudonym_grant'):
         value['files'] = list(chain['submission'].payload['paths'])
         value['pseudonym'] = True
+    return value,chain
+
+
+def _scoped_accepted(service, store, root, key, ref, *, path, revision, submission, knowledge, cursor, read_large):
+    from .bodies import reviewed_text_page
+    from .scoped_git import ScopedGitWork
+
+    value,chain = _scoped_acceptance(store,key,ref,knowledge=knowledge)
+    work,plan = value['work'],chain['plan']
     require((revision is None or value['revision'] == revision) and
             (submission is None or value['submission'] == submission), 'accepted-result-changed')
     if path is not None:
         require(path in value['files'], 'path-not-in-accepted-result')
         scoped = ScopedGitWork(store, service.workspace, None, runner=object())
-        before = None if knowledge else scoped.original_refs(plan).get(path)
-        after = scoped.reviewed_refs(plan, chain['submission']).get(path)
+        edited = scoped.reviewed_refs(plan, chain['submission']).get(path)
+        if knowledge:
+            before = _scoped_body(None,store.load)
+            after = _scoped_body(edited,store.load,text_limit=1024**2,read_large=read_large)
+        else:
+            before = None if cursor is not None else _scoped_body(scoped.original_refs(plan).get(path),store.load)
+            selection = [store.project,store.instance,'protected-accepted',work,value['revision'],
+                         value['submission'],value['decision'],path]
+            after = reviewed_text_page(edited,store.load,selection=selection,cursor=cursor)
         value['content'] = {name:value[name] for name in ('work','title','revision','submission')}
-        value['content'].update(path=path, before=_scoped_body(before, store.load),
-                                after=_scoped_body(after, store.load,text_limit=1024**2 if knowledge else 65536))
+        value['content'].update(path=path,before=before,after=after)
     require(store.root().ref == root.ref, 'list-changed')
     return value
 
@@ -172,8 +222,55 @@ def _scoped_row(key, ref, load, workspace, *, accepted):
                 head=ref.sha256, plan=chain['plan'].ref.sha256, next_action=action)
 
 
-def accepted_result(service, *, work=None, title=None, path=None, revision=None, submission=None, knowledge=False):
-    """Read one accepted submission from the current project without using workspace bytes."""
+def _ordinary_acceptance(store, work, ref, revision, include_previous):
+    head, _, result, decision = head_summary(ref, store.load)
+    require(head.payload['work'] == work, 'wrong-work-head')
+    current = _accepted_fields(head, result, decision) if head.payload['phase'] == 'completed' else None
+    if include_previous and (current is None or revision is not None and current['revision'] != revision):
+        accepted = previous_acceptance(head, result, store.load, revision=revision)
+        require(accepted is not None, 'accepted-result-changed' if current else 'work-not-currently-accepted')
+        value = dict(kind='accepted-work-history', **_previous_fields(head, accepted))
+        _, result, _ = accepted
+        pins = value['last_accepted']
+    else:
+        require(current, 'work-not-currently-accepted')
+        value = dict(kind='accepted-work', **current)
+        pins = value
+    value['files'] = result.payload['changed']
+    return value,pins
+
+
+def accepted_knowledge(service, work, root):
+    """Select the acceptance and its files once inside the caller’s root-checked search."""
+    store = service.store
+    _token(work)
+    key, ref = select_work_head(lambda name: map_get(root.heads,name,store.load),work)
+    require(ref is not None,'work-not-found')
+    if key.startswith(PREFIX):
+        from .scoped_git import ScopedGitWork
+
+        value,chain = _scoped_acceptance(store,key,ref,knowledge=True)
+        scoped = ScopedGitWork(store,service.workspace,None,runner=object())
+        edited = scoped.reviewed_refs(chain['plan'],chain['submission']) if value['files'] else {}
+
+        def read(path, *, read_large=None):
+            return _scoped_body(edited.get(path),store.load,text_limit=1024**2,read_large=read_large)
+    else:
+        value,pins = _ordinary_acceptance(store,work,ref,revision=None,include_previous=True)
+        read = service.result_body_reader(work,pins['revision'],pins['submission'])
+    allowed = frozenset(value['files'])
+
+    def body(path, *, read_large=None):
+        require(path in allowed,'path-not-in-accepted-result')
+        return read(path,read_large=read_large)
+    return value,body
+
+
+def accepted_result(service, *, work=None, title=None, path=None, revision=None, submission=None,
+                    knowledge=False, cursor=None, read_large=None, include_previous=False):
+    """Read a verified acceptance. Previous acceptances are opt-in for read-only callers."""
+    require(cursor is None or (path is not None and not knowledge),'reviewed-text-selection-changed')
+    require(read_large is None or (knowledge and path is not None),'reviewed-text-selection-changed')
     store = service.store
     root = store.root()
     if title is not None:
@@ -209,19 +306,17 @@ def accepted_result(service, *, work=None, title=None, path=None, revision=None,
     key, ref = select_work_head(lambda name: map_get(root.heads, name, store.load), work)
     require(ref is not None, 'work-not-found')
     if key.startswith(PREFIX):
-        return _scoped_accepted(service, store, root, key, ref, path=path, revision=revision, submission=submission, knowledge=knowledge)
-    head, _, result, decision = head_summary(ref, store.load)
-    require(head.payload['work'] == work, 'wrong-work-head')
-    require(head.payload['phase'] == 'completed', 'work-not-currently-accepted')
-    value = dict(kind='accepted-work', **_accepted_fields(head, result, decision))
-    require((revision is None or value['revision'] == revision) and
-            (submission is None or value['submission'] == submission), 'accepted-result-changed')
-    value['files'] = result.payload['changed']
+        return _scoped_accepted(service,store,root,key,ref,path=path,revision=revision,
+                                submission=submission,knowledge=knowledge,cursor=cursor,read_large=read_large)
+    value,pins = _ordinary_acceptance(store,work,ref,revision,include_previous)
+    require((revision is None or pins['revision'] == revision) and
+            (submission is None or pins['submission'] == submission), 'accepted-result-changed')
     if path is not None:
         require(path in value['files'], 'path-not-in-accepted-result')
-        content = service.result_content(work,path,revision=value['revision'],
-                                         text_limit=1024**2 if knowledge else 65536,include_before=not knowledge)
-        require(content['submission'] == value['submission'], 'accepted-result-changed')
+        content = service.result_content(work,path,revision=pins['revision'],
+                                         text_limit=1024**2 if knowledge else 65536,include_before=not knowledge,
+                                         paged=not knowledge,cursor=cursor,acceptance=pins['decision'],read_large=read_large)
+        require(content['submission'] == pins['submission'], 'accepted-result-changed')
         value['content'] = content
     require(store.root().ref == root.ref, 'list-changed')
     return value
@@ -237,11 +332,18 @@ def _row(key, ref, heads, load, workspace, *, accepted=False):
         work_lifecycle.validate_content(ref, load)
     state = p['phase']
     if accepted:
-        if state != 'completed':
-            return None
-        fields = _accepted_fields(head, result, decision)
+        if state == 'completed':
+            fields = _accepted_fields(head, result, decision)
+            group = 'accepted'
+        else:
+            accepted_result = previous_acceptance(head,result,load)
+            if accepted_result is None:
+                return None
+            fields = _previous_fields(head,accepted_result)
+            _, result, _ = accepted_result
+            group = 'previously-accepted'
         paths = result.payload['changed']
-        return dict(**fields, group='accepted', state=state, submitted_paths=paths[:5],
+        return dict(**fields, group=group, state=state, submitted_paths=paths[:5],
                     submitted_file_count=len(paths))
     if p['archived'] or state in ('completed', 'discarded'):
         return None
@@ -360,7 +462,7 @@ def project_status(store, workspace, *, limit=20, cursor=None, accepted=False):
                        next_action=ui_text('기록을 확인한 뒤 다시 조회하기', 'Check the record, then look up the Work again'))
         if row is not None:
             rows.append(row)
-    groups = ('accepted', 'unavailable') if accepted else tuple(GROUPS)
+    groups = ('accepted', 'previously-accepted', 'unavailable') if accepted else tuple(GROUPS)
     rows.sort(key=lambda row: (groups.index(row['group']), row['work']))
     require(not offset or offset < len(rows), 'list-changed-or-invalid-cursor')
     page = rows[offset:offset + limit]
@@ -395,11 +497,15 @@ def render(value, printable):
             work = printable(row['work'])
             label = ui_text(' · 보관됨', ' · Archived') if row['archived'] else ''
             title = printable(row['title'])
-            revision = row['revision']
-            lines.append(ui_text(f"수락 · {title} ({work}) · 제출본 {revision}판{label}",
-                                 f"Accepted · {title} ({work}) · revision {revision}{label}"))
+            if row['group'] == 'previously-accepted':
+                revision = row['last_accepted']['revision']
+                lines.append(f"{title} ({work}) · {previous_acceptance_label(revision, row['current_state'])}{label}")
+            else:
+                revision = row['revision']
+                lines.append(ui_text(f"수락 · {title} ({work}) · 제출본 {revision}판{label}",
+                                     f"Accepted · {title} ({work}) · revision {revision}{label}"))
             command = ('scoped-git view ' + work if row.get('view_command') else 'ordinary accepted ' + work)
-            lines.append(f"  {command} --revision {row['revision']}")
+            lines.append(f"  {command} --revision {revision}")
         if value['partial']:
             lines.append(ui_text('일부 수락 기록만 표시합니다.', 'Showing some accepted results.'))
         if value['next']:

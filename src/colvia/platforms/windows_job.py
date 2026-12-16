@@ -209,7 +209,7 @@ class Child:
     def code(self):
         require(self.exited() and self.active()==0,'windows-child-closure-unproven')
         code=self.api.W.DWORD();self.api.ok(self.api.GetExitCodeProcess(self.process,C.byref(code)));return int(code.value)
-    def contains_process(self, pid, executable):
+    def contains_process(self, pid, executable, *, architecture=None):
         """Verify the waiting process belongs to this exact job and image."""
         a = self.api
         require(type(pid) is int and 1 < pid <= 0xffffffff and pid != self.pid,
@@ -221,6 +221,11 @@ class Child:
             a.ok(a.IsProcessInJob(process, self.job, C.byref(member)))
             if not member.value or a.WaitForSingleObject(process, 0) != 258:
                 return False
+            if architecture is not None:
+                from .windows_architecture import native_group_process
+
+                if native_group_process(process) != architecture:
+                    return False
             return self._has_image(process,executable)
         finally:
             a.close(process)

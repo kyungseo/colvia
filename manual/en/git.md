@@ -42,6 +42,8 @@ If the connection preview asks you to register Git, or you want to register it i
 
 > Register the Git executable I use for this project with Colvia.
 
+If the folder is not connected yet, [set up chat](install.md#chat-setup) or [register Git manually](#git-register-cli).
+
 The agent can find the executable in its current environment and prepare a registration preview. If it finds several paths, choose the Git installation you use. Check the path in the preview and approve the registration. The agent then applies the original preview. To change an existing registration, review the replacement path and approve the replacement separately. The replacement applies to every project using the registered Git executable in this account. Once registration is confirmed, ask to [connect the repository root](install.md#connect).
 
 If the app or CLI blocks the command or a required path, ask the agent what access it needs. If the host lets you grant only that access, use that option. To register Git yourself, follow the [commands below](#git-register-cli).
@@ -101,14 +103,42 @@ Check the files, changes including earlier edits, commit message and any uncheck
 If a check blocks the commit or the result cannot be verified, the agent stops. It will not use a direct Git commit to bypass the check. See below for what to fix.
 
 <a id="git-credential-check" name="git-credential-check"></a>
+<a id="credential-coverage"></a>
+
+### Files and credentials checked before a commit
+
+**Paths that block additions and edits regardless of content**
+
+| Category | Files and folders |
+| --- | --- |
+| Environment settings and secrets | `.env`, `.env.local`, `.env.production` and every file under a `secrets/` directory |
+| Login files and keystores | `.netrc`, `_netrc` and files ending in `.p12`, `.pfx`, `.jks` or `.keystore` |
+| Terraform state and backups | `*.tfstate`, `*.tfstate.backup` and `*.tfstate.<digits>.backup` |
+
+These rules apply at any depth in the project and ignore case. When you delete a tracked file at a protected path, the preview shows only the deletion. Share settings in `.env.example` or `.env.template` outside `secrets/` and keep real keys out of these templates.
+
+Colvia checks the contents of `.env.example` too. Leave the value empty (`API_KEY=`), refer to an environment variable (`API_KEY=${API_KEY}`) or use `API_KEY=<your-api-key>`. A literal example such as `API_KEY=changeme` stops the commit.
+
+**Credentials Colvia looks for in text**
+
+| Category | Examples |
+| --- | --- |
+| Values written directly into settings or code | Passwords, keys or tokens assigned to fields such as `password`, `secret`, `api_key`, `private_key`, `access_token` or `refresh_token` |
+| Recognizable keys and tokens | Some API keys starting with `sk-`, GitHub tokens, AWS access key IDs, Bearer tokens and Stripe live secret keys |
+| Private keys | PEM or PGP private key headers |
+| Connection details | Passwords embedded in URLs and credentials written directly into `.npmrc` |
+
+The check relies on recognizable formats and context, so it can miss secrets. Git commands you run outside Colvia do not trigger this check.
+
+To review and mask names and contact details before sharing a document with your agent, use a [pseudonymized copy](pseudonym-copy.md#mask-coverage).
+
+<a id="git-credential-help"></a>
 
 <a id="if-the-credential-check-stops-a-commit--v020"></a>
 
 ### If the credential check stops a commit
 
-Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit only the message. In either case, review and approve a fresh preview. This check covers Git changes prepared through Colvia. Previously stored Work and Git history keep their original contents.
-
-Colvia blocks additions and edits to `.env`, `.env.local`, `.env.production`, and any file inside a `secrets/` directory. These names are matched case-insensitively at every level of the project. To share settings, keep `.env.example` or `.env.template` outside `secrets/` and use environment references for real values. Templates still go through the content check. The same protection covers `.netrc` (including `_netrc` on Windows), Terraform state files (`*.tfstate`), and backups (`*.tfstate.backup` or `*.tfstate.<digits>.backup`). Keystores (`.p12`, `.pfx`, `.jks`, `.keystore`) are also protected by path. When you delete a tracked file at a protected path, the preview shows the deletion and withholds its contents.
+Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit only the message. In either case, review and approve a fresh preview. Previously stored Work and Git history keep their original contents.
 
 You can share a project `.npmrc`. Colvia blocks literal credentials in settings such as `_authToken`, `_auth`, and `_password`. Keep the registry settings and reference an environment variable such as `${NPM_TOKEN}` for the credential. When you replace a stored token with a reference, the preview shows the new configuration and withholds the old contents.
 

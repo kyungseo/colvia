@@ -382,7 +382,9 @@ def inventory(home):
         record(root / name)
     for name in ('management.lock', 'runtime/runtime.lock'):
         known_regular(root / name, b'')
-    for name in ('tools.json', 'notice-registration.json', 'ui-language.json'):
+    from ..agent_skills import RECORD as SKILL_RECORD
+
+    for name in ('tools.json', 'notice-registration.json', 'ui-language.json', SKILL_RECORD):
         if present(root / name):
             record(root / name)
     if present(root/'git-source.json'):

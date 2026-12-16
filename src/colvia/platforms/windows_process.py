@@ -17,24 +17,24 @@ PROTECTED_MXC_PROCESS_SECONDS = 215
 
 def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,
         api=None,admit_input=None,started=None,cancelled=None,observation=None,parent_job=None,
-        protected_mxc=False,health=None):
+        protected_mxc=False,health=None,architecture=None):
     limit = PROTECTED_MXC_PROCESS_SECONDS if protected_mxc else DEFAULT_WINDOWS_PROCESS_SECONDS
     require(type(protected_mxc) is bool and type(seconds) in (int,float) and 0 < seconds <= limit,
             'invalid-process-budget')
     return _run(args,cwd=cwd,env=env,input_bytes=input_bytes,seconds=seconds,output_limit=output_limit,
                 api=api,admit_input=admit_input,started=started,cancelled=cancelled,observation=observation,
-                parent_job=parent_job,health=health)
+                parent_job=parent_job,health=health,architecture=architecture)
 
 
-def run_provider(args,*,cwd,env,input_bytes,output_limit,progress,cancelled,started=None,api=None):
+def run_provider(args,*,cwd,env,input_bytes,output_limit,progress,cancelled,started=None,api=None,architecture=None):
     """An admitted provider turn has no elapsed/silence deadline."""
     require(callable(progress) and callable(cancelled),'invalid-process-budget')
     return _run(args,cwd=cwd,env=env,input_bytes=input_bytes,seconds=None,output_limit=output_limit,
-                api=api,started=started,cancelled=cancelled,progress=progress)
+                api=api,started=started,cancelled=cancelled,progress=progress,architecture=architecture)
 
 
 def _run(args,*,cwd,env,input_bytes,seconds,output_limit,api=None,admit_input=None,started=None,
-         cancelled=None,observation=None,parent_job=None,progress=None,health=None):
+         cancelled=None,observation=None,parent_job=None,progress=None,health=None,architecture=None):
     require(type(input_bytes) is bytes and len(input_bytes)<=4*1024*1024,'process-input-limit')
     require(health is None or callable(health),'invalid-process-budget')
     require(type(output_limit) is int and 0 < output_limit <= 128*1024*1024, 'invalid-process-budget')
@@ -80,7 +80,16 @@ def _run(args,*,cwd,env,input_bytes,seconds,output_limit,api=None,admit_input=No
         stdout=a.pipe();owned.update(stdout)
         stderr=a.pipe();owned.update(stderr)
         streams=(stdin[0],stdout[1],stderr[1])
-        attached = {} if observation is None else {'before_resume':observation.attach}
+        attached = {}
+        if architecture is not None or observation is not None:
+            def attest(child):
+                if architecture is not None:
+                    from .windows_architecture import require_group_child
+
+                    require_group_child(child, args[0], architecture)
+                if observation is not None:
+                    observation.attach(child)
+            attached['before_resume'] = attest
         if parent_job is not None:
             require(observation is not None,'windows-child-observer-required')
             attached['parent_job']=parent_job

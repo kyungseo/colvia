@@ -26,13 +26,15 @@ colviaInstallEditMenu(app);
 var input = $.NSFileHandle.fileHandleWithStandardInput;
 var output = $.NSFileHandle.fileHandleWithStandardOutput;
 var pending = '', reply, fields, boxes, buttons, controls, focusOrder, window, capture = null;
-var previewScroll, previewButton, scrollVerified, observation, selectionCount;
+var previewScroll, previewButton, scrollVerified, observation, selectionCount, scrollHint, previewState, previousScroll;
 function checkEnd() {
     if (!previewButton || !previewScroll || scrollVerified) return;
     var document=previewScroll.documentView, area=previewScroll.documentVisibleRect;
     scrollVerified = document.isFlipped ? area.origin.y + area.size.height >= document.bounds.size.height - 4 :
                                           area.origin.y <= 4;
     previewButton.enabled = scrollVerified;
+    previewButton.bezelColor = scrollVerified ? $.NSColor.controlAccentColor : null;
+    if (scrollHint) scrollHint.hidden=scrollVerified;
 }
 
 function nextRequest() {
@@ -65,10 +67,27 @@ ObjC.registerSubclass({
     }
 });
 ObjC.registerSubclass({
+    name:'ColviaPreviewScroller',
+    superclass:'NSScroller',
+    methods:{
+        'drawKnob': {types:['void',[]], implementation:function() {
+            if (!this.enabled) return;
+            var r=this.rectForPart(2);
+            var knob=$.NSInsetRect(r,4,0);
+            $.NSColor.secondaryLabelColor.setFill;
+            $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(knob,4,4).fill;
+        }}
+    }
+});
+ObjC.registerSubclass({
     name:'ColviaReviewActions',
     methods:{
         'choose:': {types:['void',['id']], implementation:function(sender) {
+            if (reply || !sender.enabled) return;
             var action = buttons[sender.tag][0];
+            if (previewState) {
+                previousScroll={key:previewState.key, depth:previewState.top-previewState.scroll.contentView.bounds.origin.y};
+            }
             reply = {action:action,
                      values:fields.map(function(field) {
                          var editor=field.currentEditor;
@@ -81,8 +100,8 @@ ObjC.registerSubclass({
             implementation:function(control,editor,command) {
                 if (ObjC.unwrap($.NSStringFromSelector(command)) !== 'insertNewline:' ||
                     editor.hasMarkedText) return false;
-                // Return in an input can search. It never applies or approves.
-                var find=buttons.findIndex(function(button) {return button[0] === 'find';});
+                // In an editor Return adds a name or searches, without applying.
+                var find=buttons.findIndex(function(button) {return ['find','add'].indexOf(button[0])>=0;});
                 if (find !== -1 && controls[find].enabled) controls[find].performClick(null);
                 return true;
             }},
@@ -115,13 +134,26 @@ function closeButton(view, name, index) {
     view.addSubview(b);
     return b;
 }
-function placeButtons(view, width) {
-    var primary=['accept','save','apply','find','add','recheck','locations','next','back',
-                 'detail','names','changes','reset','close'].map(function(action) {
+function placeButtons(view, width, frame) {
+    var primary=['accept','save','apply','recheck','locations','next','back','find',
+                 'add','names','changes','reset','close'].map(function(action) {
         return buttons.findIndex(function(button) {return button[0]===action;});
     }).find(function(index) {return index >= 0;});
     controls=buttons.map(function(action,index) {return closeButton(view,action[1],index);});
-    var order=controls.filter(function(control) {return Number(control.tag)!==primary;});
+    var order=controls.filter(function(control) {
+        return Number(control.tag)!==primary &&
+            (!frame.editor || frame.editor.footer.indexOf(buttons[Number(control.tag)][0])>=0);
+    });
+    var left=frame.cards ? order.filter(function(control) {
+        return ['names','find'].indexOf(buttons[Number(control.tag)][0])>=0;
+    }) : [];
+    var leftX=24;
+    left.forEach(function(control) {
+        var w=Math.max(82,Math.ceil(control.fittingSize.width)+12);
+        control.frame=$.NSMakeRect(leftX,16,w,30);
+        leftX+=w+8;
+    });
+    order=order.filter(function(control) {return left.indexOf(control)<0;});
     if (primary !== undefined) {
         controls[primary].bezelColor=$.NSColor.controlAccentColor;
         controls[primary].font=$.NSFont.systemFontOfSizeWeight(13,0.23);
@@ -130,7 +162,7 @@ function placeButtons(view, width) {
     var right=width-24, y=16;
     order.slice().reverse().forEach(function(control) {
         var w=Math.min(width-48,Math.max(82,Math.ceil(control.fittingSize.width)+12));
-        if (right-w<24) {
+        if (right-w<(y===16 ? leftX : 24)) {
             y+=36;
             right=width-24;
         }
@@ -138,6 +170,7 @@ function placeButtons(view, width) {
         right-=w+8;
     });
     // Follow the displayed rows from left to right, then down.
+    order=order.concat(left);
     order.sort(function(a,b) {
         return b.frame.origin.y-a.frame.origin.y || a.frame.origin.x-b.frame.origin.x;
     });
@@ -150,16 +183,134 @@ function showCount() {
         '이 화면의 '+boxes.length+'곳 중 '+selected+'곳 선택 · 반영 전',
         selected+' of '+boxes.length+' selected · Not applied yet');
 }
+function inputField(view,item,x,top,width) {
+    label(view,item[0],x,top,width,13,0.23,$.NSColor.labelColor);
+    var field=$.NSTextField.alloc.initWithFrame($.NSMakeRect(x,top-50,width,27));
+    field.stringValue=item[1]; field.placeholderString=item[2] || '';
+    field.accessibilityLabel=item[0];
+    field.delegate=controller;
+    view.addSubview(field);
+    fields.push(field);
+    focusOrder.push(field);
+}
+function panel(view, heading, rows, x, bottom, width, height) {
+    var font=$.NSFont.systemFontOfSize(13);
+    label(view,heading,x,bottom+height,width,14,0.28,$.NSColor.labelColor);
+    var scroll=$.NSScrollView.alloc.initWithFrame($.NSMakeRect(x,bottom,width,height-24));
+    scroll.hasVerticalScroller=true; scroll.borderType=1;
+    var inside=width-17;
+    var sizes=rows.map(function(row) { return Math.max(47,textHeight(row[0],inside-122,font)+14); });
+    var total=Math.max(height-26,sizes.reduce(function(a,b) {return a+b;},10));
+    var body=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,inside,total));
+    var top=total-5;
+    rows.forEach(function(row,index) {
+        var h=sizes[index];
+        var shade=index%2===0 ? $.NSColor.controlBackgroundColor : $.NSColor.windowBackgroundColor;
+        var tile=$.NSBox.alloc.initWithFrame($.NSMakeRect(0,top-h,inside,h));
+        tile.boxType=4; tile.titlePosition=0; tile.borderWidth=0; tile.fillColor=shade;
+        tile.contentViewMargins=$.NSMakeSize(0,0);
+        if (row[0]) label(tile.contentView,row[0],10,h-7,inside-(row[1] ? 123 : 22),13,0,$.NSColor.labelColor);
+        if (row[1]) {
+            var which=buttons.findIndex(function(button) {return button[0]===row[1];});
+            var button=controls[which];
+            button.accessibilityLabel=row[3];
+            var buttonWidth=row[2]==='×' ? 38 : 102;
+            button.frame=$.NSMakeRect(inside-8-buttonWidth,Math.max(4,Math.floor(h/2)-15),buttonWidth,30);
+            tile.contentView.addSubview(button);
+            focusOrder.push(button);
+        }
+        body.addSubview(tile);
+        top-=h;
+    });
+    scroll.documentView=body;
+    scroll.contentView.scrollToPoint($.NSMakePoint(0,total));
+    scroll.reflectScrolledClipView(scroll.contentView);
+    view.addSubview(scroll);
+}
+function renderEditor(view,frame,width,height,footer) {
+    var left=24, usable=width-48, top=height-24, bottom=footer.top+14;
+    top-=label(view,frame.heading,left,top,usable,23,0.3,$.NSColor.labelColor).frame.size.height+10;
+    top-=label(view,frame.hint,left,top,usable,13,0,$.NSColor.secondaryLabelColor).frame.size.height+14;
+    var editor=frame.editor;
+    var inline=buttons.findIndex(function(button) {return button[0]===editor.inline;});
+    var button=controls[inline], pane;
+    if (editor.kind==='names') {
+        var fieldWidth=Math.floor(usable*0.37), gap=100;
+        frame.inputs.forEach(function(item) {
+            inputField(view,item,left,top,fieldWidth); top-=64;
+        });
+        var origin=left+fieldWidth+gap;
+        button.frame=$.NSMakeRect(left+fieldWidth+7,top+43,gap-14,33);
+        focusOrder.push(button);
+        pane=editor.panels[0];
+        panel(view,pane[0],pane[1],origin,bottom,usable-fieldWidth-gap,top+128-bottom);
+    } else {
+        inputField(view,frame.inputs[0],left,top,Math.max(100,usable-130));
+        button.frame=$.NSMakeRect(left+usable-122,top-51,122,29);
+        focusOrder.push(button);
+        top-=67;
+        var column=(usable-14)/2;
+        editor.panels.forEach(function(item,index) {
+            panel(view,item[0],item[1],left+index*(column+14),bottom,column,top-bottom);
+        });
+    }
+}
+function cardsView(frame,width,available,compact) {
+    var font=$.NSFont.systemFontOfSize(14), inset=13, firstChange=null;
+    var cards=frame.cards;
+    var intro=[frame.heading,frame.hint,frame.progress].filter(Boolean).join('\n');
+    var lead=compact ? textHeight(intro,width-28,font)+16 : 0;
+    var sizes=cards.map(function(card) {return textHeight(card[1],width-4*inset,font)+55;});
+    var total=Math.max(available,lead+sizes.reduce(function(a,b) {return a+b;},12));
+    var content=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,width,total));
+    var y=total-6;
+    if (compact) {
+        y-=label(content,intro,inset,y,width-2*inset,14,0,$.NSColor.labelColor).frame.size.height+8;
+    }
+    cards.forEach(function(card,index) {
+        var h=sizes[index], w=width-2*inset;
+        var tile=$.NSBox.alloc.initWithFrame($.NSMakeRect(inset,y-h+6,w,h-8));
+        tile.boxType=4; tile.titlePosition=0; tile.fillColor=$.NSColor.controlBackgroundColor;
+        tile.borderColor=$.NSColor.separatorColor; tile.borderWidth=1; tile.cornerRadius=7;
+        tile.contentViewMargins=$.NSMakeSize(0,0);
+        var changed=frame.changedCards && frame.changedCards[index];
+        if (changed && firstChange===null) firstChange=y;
+        var heading=card[0]+(changed ? text(' · 바뀐 내용',' · Changed') : '');
+        label(tile.contentView,heading,inset,h-16,w-2*inset,14,0.29,
+              changed ? $.NSColor.controlAccentColor : $.NSColor.labelColor);
+        var body=$.NSTextView.alloc.initWithFrame($.NSMakeRect(inset,5,w-2*inset,h-51));
+        body.drawsBackground=false; body.editable=false; body.selectable=true; body.importsGraphics=false;
+        body.textContainerInset=$.NSMakeSize(0,0); body.font=font;
+        body.string=card[1];
+        body.accessibilityLabel=card[0];
+        tile.contentView.addSubview(body); content.addSubview(tile); focusOrder.push(body);
+        y-=h;
+    });
+    return {view:content,firstChange:firstChange};
+}
 function render(frame) {
     var screen=$.NSScreen.mainScreen.visibleFrame.size;
-    var width=Math.min(800,screen.width-32), maxHeight=Math.min(660,screen.height-48);
+    var width=Math.min(frame.editor ? 930 : 850,screen.width-32), maxHeight=Math.min(665,screen.height-48);
     var contentWidth=width-48;
     var view=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,width,maxHeight));
     if (observation) $.NSNotificationCenter.defaultCenter.removeObserverNameObject(
         controller,$.NSViewBoundsDidChangeNotification,observation);
     fields=[]; boxes=[]; controls=[]; focusOrder=[]; buttons=frame.actions.slice();
     previewScroll=null; previewButton=null; scrollVerified=false; observation=null; selectionCount=null;
-    var footer=placeButtons(view,width);
+    previewState=null; scrollHint=null;
+    var footer=placeButtons(view,width,frame);
+    if (frame.cards && frame.below) {
+        footer.top+=label(view,frame.below,24,footer.top+8+
+            textHeight(frame.below,contentWidth,$.NSFont.systemFontOfSize(12)),contentWidth,12,0,
+            $.NSColor.secondaryLabelColor).frame.size.height+8;
+    }
+    if (frame.cards && frame.requireEnd) {
+        var hintWidth=Math.min(485,contentWidth), message=frame.scrollHint;
+        var noteHeight=textHeight(message,hintWidth,$.NSFont.systemFontOfSize(12));
+        scrollHint=label(view,message,width-24-hintWidth,footer.top+noteHeight+5,hintWidth,12,0,$.NSColor.secondaryLabelColor);
+        scrollHint.alignment=2;
+        footer.top+=noteHeight+5;
+    }
     var showSelection=frame.selection===true && frame.rows.length;
     var showStatus=Array.isArray(frame.status) && ['local','applied','caution'].includes(frame.status[0]);
     var rowWidth=contentWidth-22;
@@ -172,9 +323,16 @@ function render(frame) {
         frame.inputs.length*34;
     if (showStatus) header+=textHeight(frame.status[1],contentWidth,$.NSFont.systemFontOfSizeWeight(13,0.23))+8;
     if (frame.hint) header+=textHeight(frame.hint,contentWidth,$.NSFont.systemFontOfSize(13))+12;
+    if (frame.progress) header+=textHeight(frame.progress,contentWidth,$.NSFont.systemFontOfSize(12))+6;
     var bodyHeight=heights.length ? rowsHeight : textHeight(frame.body || '',contentWidth-32,bodyFont)+22;
-    var height=Math.min(maxHeight,Math.max(344,header+footer.top+(showSelection ? 39 : 12)+Math.max(148,bodyHeight)));
-    var compact=frame.requireEnd && height < header+footer.top+112;
+    if (frame.cards) {
+        bodyHeight=frame.cards.reduce(function(total,card) {
+            return total+textHeight(card[1],contentWidth-68,bodyFont)+55;
+        },24);
+    }
+    var height=Math.min(maxHeight,Math.max(frame.cards ? 420 : 344,header+footer.top+(showSelection ? 39 : 12)+Math.max(148,bodyHeight)));
+    if (frame.editor) height=maxHeight;
+    var compact=(frame.requireEnd || frame.cards) && height < header+footer.top+112;
     var rect=$.NSMakeRect(0,0,width,height);
     view.frame=rect;
     if (!window) {
@@ -186,8 +344,14 @@ function render(frame) {
     } else {
         window.setContentSize(rect.size);
     }
-    window.title=text('Colvia · 가명 사본','Colvia · Pseudonym copy');
+    window.title=frame.cards ? frame.heading : text('Colvia · 가명 사본','Colvia · Pseudonym copy');
     window.contentView=view;
+    if (frame.editor) {
+        renderEditor(view,frame,width,height,footer);
+        focusOrder=focusOrder.concat(footer.order);
+        bindFocus();
+        return view;
+    }
     var y=height-22;
     var color=$.NSColor.labelColor, secondary=$.NSColor.secondaryLabelColor;
     if (!compact) {
@@ -197,6 +361,7 @@ function render(frame) {
         }
         y-=label(view,frame.heading,24,y,contentWidth,23,0.3,color).frame.size.height+8;
         if (frame.hint) y-=label(view,frame.hint,24,y,contentWidth,13,0,secondary).frame.size.height+12;
+        if (frame.progress) y-=label(view,frame.progress,24,y,contentWidth,12,0.23,secondary).frame.size.height+6;
     }
     frame.inputs.forEach(function(item) {
         var labelWidth=Math.min(176,Math.floor(contentWidth*0.35));
@@ -208,7 +373,7 @@ function render(frame) {
         view.addSubview(field); fields.push(field); focusOrder.push(field);
         y-=34;
     });
-    var bottom=footer.top+12;
+    var bottom=footer.top+(compact && frame.cards ? 8 : 12);
     if (showSelection) {
         selectionCount=label(view,text('선택을 확인해 주세요.','Review the selection.'),24,bottom+20,contentWidth,12,0.23,secondary);
         bottom+=27;
@@ -216,7 +381,32 @@ function render(frame) {
     var available=compact ? y-bottom : Math.max(86,y-bottom);
     var scroll=$.NSScrollView.alloc.initWithFrame($.NSMakeRect(24,bottom,contentWidth,available));
     scroll.hasVerticalScroller=true; scroll.borderType=1;
-    if (frame.rows.length) {
+    if (frame.cards) {
+        // Keep the scrollbar visible by default when there is more copy below.
+        scroll.scrollerStyle=0;
+        scroll.verticalScroller=$.ColviaPreviewScroller.alloc.initWithFrame($.NSMakeRect(0,0,17,32));
+        scroll.autohidesScrollers=true;
+        var content=cardsView(frame,contentWidth-16,available,compact);
+        scroll.documentView=content.view;
+        if (scrollHint) {
+            var extra=scrollHint.frame.size.height+5;
+            var rect=scroll.frame;
+            var viewport=scroll.contentView.bounds.size.height;
+            if (content.view.bounds.size.height<=viewport+extra) {
+                scrollHint.hidden=true;
+                scroll.frame=$.NSMakeRect(24,rect.origin.y-extra,contentWidth,rect.size.height+extra);
+            }
+        }
+        var visible=scroll.contentView.bounds.size.height;
+        var topOffset=Math.max(0,content.view.bounds.size.height-visible);
+        var key=JSON.stringify(frame.cards.map(function(card) {return card[0];}));
+        var preserved=previousScroll && previousScroll.key===key;
+        var yOffset=preserved ? Math.max(0,Math.min(topOffset,topOffset-previousScroll.depth)) : topOffset;
+        if (preserved && content.firstChange!==null) yOffset=Math.max(yOffset,content.firstChange-visible);
+        scroll.contentView.scrollToPoint($.NSMakePoint(0,yOffset));
+        scroll.reflectScrolledClipView(scroll.contentView);
+        previewState={key:key,scroll:scroll,top:topOffset};
+    } else if (frame.rows.length) {
         var fullHeight=Math.max(available-2,rowsHeight);
         var rows=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,rowWidth,fullHeight));
         var rowTop=fullHeight-10;
@@ -279,12 +469,10 @@ function render(frame) {
         if (frame.requireEnd && (action==='next' || action==='accept')) {
             previewScroll=scroll; previewButton=control;
             control.enabled=false;
+            control.bezelColor=null;
         }
     });
-    focusOrder.forEach(function(control,index) {
-        control.nextKeyView=focusOrder[(index+1)%focusOrder.length];
-    });
-    window.initialFirstResponder=focusOrder.find(function(control) {return control.canBecomeKeyView;});
+    bindFocus();
     if (previewButton) {
         observation=scroll.contentView;
         observation.postsBoundsChangedNotifications=true;
@@ -293,6 +481,12 @@ function render(frame) {
         checkEnd();
     }
     return view;
+}
+function bindFocus() {
+    focusOrder.forEach(function(control,index) {
+        control.nextKeyView=focusOrder[(index+1)%focusOrder.length];
+    });
+    window.initialFirstResponder=focusOrder.find(function(control) {return control.canBecomeKeyView;});
 }
 function run(args) {
     if (args.length) capture=args[0];
@@ -303,6 +497,7 @@ function run(args) {
             view.appearance=$.NSAppearance.appearanceNamed('NSAppearanceNameAqua');
             view.wantsLayer=true; view.layer.backgroundColor=$.NSColor.windowBackgroundColor.CGColor;
             view.layoutSubtreeIfNeeded;
+            checkEnd();
             var rep=view.bitmapImageRepForCachingDisplayInRect(view.bounds);
             view.cacheDisplayInRectToBitmapImageRep(view.bounds,rep);
             if (!rep.representationUsingTypeProperties(4,$({})).writeToFileAtomically(capture,true))
@@ -331,294 +526,269 @@ function Review-Text($ko,$en) { if ($colviaLanguage -eq 'ko') { $ko } else { $en
 """
 _WINDOWS_UI = r"""
 [Windows.Forms.Application]::EnableVisualStyles()
-$form = [Windows.Forms.Form]::new()
-$icon = $null
+$form=[Windows.Forms.Form]::new()
+$form.StartPosition='CenterScreen'
+$form.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
+$form.AutoScaleMode='Dpi'
+$form.ClientSize=[Drawing.Size]::new(910,660)
+$form.Font=[Windows.Forms.SystemInformation]::MenuFont
+$bold=[Drawing.Font]::new($form.Font,[Drawing.FontStyle]::Bold)
+$title=[Drawing.Font]::new($form.Font.FontFamily,17,[Drawing.FontStyle]::Bold)
+$ink=[Drawing.SystemColors]::WindowText
+$paper=[Drawing.SystemColors]::Window
+$muted=[Drawing.SystemColors]::Control
+$icon=$null
 if ($env:COLVIA_FORM_ICON) {
-    try { $icon = [Drawing.Icon]::new($env:COLVIA_FORM_ICON); $form.Icon = $icon } catch {}
+    try { $icon=[Drawing.Icon]::new($env:COLVIA_FORM_ICON); $form.Icon=$icon } catch {}
 }
-$form.Text = Review-Text 'Colvia · 가명 사본' 'Colvia · Pseudonym copy'
-$form.StartPosition = 'CenterScreen'
-$form.AutoScaleDimensions = [Drawing.SizeF]::new(96,96)
-$form.AutoScaleMode = 'Dpi'
-$form.ClientSize = [Drawing.Size]::new(930,665)
-$form.MinimizeBox = $false
-$ui = [Drawing.SystemFonts]::MessageBoxFont
-$form.Font = [Drawing.Font]::new($ui.FontFamily,[single]10,[Drawing.FontStyle]::Regular)
-$headingFont = [Drawing.Font]::new($ui.FontFamily,[single]17,[Drawing.FontStyle]::Bold)
-$labelFont = [Drawing.Font]::new($ui.FontFamily,[single]10,[Drawing.FontStyle]::Bold)
-$system = [Windows.Forms.SystemInformation]::HighContrast
-$theme = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue
-$dark = !$system -and ($null -ne $theme.AppsUseLightTheme) -and $theme.AppsUseLightTheme -eq 0
-function Color([string]$value) { [Drawing.ColorTranslator]::FromHtml($value) }
-$palette=if ($dark) {
-    '#101b1c','#192727','#edf6f4','#8cc6bc','#112a28','#243e39','#b4c9c6'
-} else {
-    '#eef2f1','#ffffff','#182e2c','#1f5f5b','#ffffff','#e8f4f0','#49605e'
-}
-$canvas,$paper,$ink,$accent,$accentText,$soft,$muted=$palette | ForEach-Object { Color $_ }
-if ($system) {
-    $canvas=$paper=$soft=[Drawing.SystemColors]::Window
-    $muted=$ink=[Drawing.SystemColors]::WindowText
-    $accent=[Drawing.SystemColors]::Highlight; $accentText=[Drawing.SystemColors]::HighlightText
-}
-$form.BackColor = $canvas
-$form.ForeColor = $ink
-$script:answer = $null
-$form.add_FormClosing({ param($sender,$event)
-    $event.Cancel = $true
-    $script:answer = $script:dismiss
+$form.add_FormClosing({param($sender,$event)
+    $event.Cancel=$true
+    if (!$script:answer) { $script:answer=$script:dismiss }
 })
 $form.add_Shown({param($sender,$event)
-    $area = [Windows.Forms.Screen]::FromControl($sender).WorkingArea
-    $w = [Math]::Min($sender.Width,$area.Width)
-    $h = [Math]::Min($sender.Height,$area.Height)
-    $sender.MinimumSize = [Drawing.Size]::new([Math]::Min(580,$w),[Math]::Min(390,$h))
-    $sender.SetBounds($area.Left + [int](($area.Width-$w)/2),
-                      $area.Top + [int](($area.Height-$h)/2),$w,$h)
+    $area=[Windows.Forms.Screen]::FromControl($sender).WorkingArea
+    $w=[Math]::Min($sender.Width,$area.Width)
+    $h=[Math]::Min($sender.Height,$area.Height)
+    $sender.MinimumSize=[Drawing.Size]::new([Math]::Min(540,$w),[Math]::Min(400,$h))
+    $sender.SetBounds($area.Left + [int](($area.Width-$w)/2),$area.Top + [int](($area.Height-$h)/2),$w,$h)
 })
-function New-Layout {
-    $layout = [Windows.Forms.TableLayoutPanel]::new()
-    $layout.Dock = 'Fill'
-    $layout.ColumnCount = 1
-    $layout.Margin = [Windows.Forms.Padding]::new(0)
-    $null = $layout.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100))
-    return $layout
-}
-function Add-Row($layout,$control,[bool]$fill = $false,[single]$weight = 100) {
-    $row = $layout.RowCount
-    $layout.RowCount = $row + 1
-    $kind = if ($fill) { 'Percent' } else { 'AutoSize' }
-    $null = $layout.RowStyles.Add([Windows.Forms.RowStyle]::new($kind,$weight))
-    $layout.Controls.Add($control,0,$row)
-}
-function New-Label([string]$text,$font,[int]$bottom) {
-    $label = [Windows.Forms.Label]::new()
-    $label.Text = $text
-    $label.Font = $font
-    $label.AutoSize = $true
-    $label.Dock = 'Fill'
-    $label.UseMnemonic = $false
-    $label.Margin = [Windows.Forms.Padding]::new(0,0,0,$bottom)
-    return $label
-}
-function New-Body([string]$text) {
-    $body = [Windows.Forms.RichTextBox]::new()
-    $body.ReadOnly = $true
-    $body.DetectUrls = $false
-    $body.ShortcutsEnabled = $true
-    $body.ScrollBars = 'Vertical'
-    $body.Dock = 'Fill'
-    $body.BorderStyle = 'None'
-    $body.BackColor = $paper
-    $body.ForeColor = $ink
-    $body.Text = $text
-    return $body
-}
-function New-Button($action,$primary) {
-    $button = [Windows.Forms.Button]::new()
-    $button.Tag = $action[0]
-    $button.Text = $action[1]
-    $button.UseMnemonic = $false
-    $button.AutoSize = $true
-    $button.AutoSizeMode = 'GrowAndShrink'
-    $button.MinimumSize = [Drawing.Size]::new(88,36)
-    $button.Padding = [Windows.Forms.Padding]::new(10,2,10,2)
-    $button.Margin = [Windows.Forms.Padding]::new(0,4,8,0)
-    if ($dark -or $action[0] -eq $primary) {
-        $button.UseVisualStyleBackColor=$false
-        $button.FlatStyle='Flat'
-        $button.BackColor=$paper
-        $button.ForeColor=$ink
+function Layout([int]$columns=1) {
+    $g=[Windows.Forms.TableLayoutPanel]::new()
+    $g.Dock='Fill'; $g.ColumnCount=$columns
+    for ($i=0;$i -lt $columns;$i++) {
+        $null=$g.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100/$columns))
     }
-    if ($action[0] -eq $primary) {
-        $button.Font = $labelFont
-        $button.BackColor = $accent
-        $button.ForeColor = $accentText
-    }
-    $button.add_Click({param($sender,$event)
-        if ($sender.Tag -eq 'find' -and $fields.Count -eq 1 -and
-            ('ColviaTextCue' -as [type]) -and [ColviaTextCue]::HasComposition($fields[0].Handle)) { return }
-        $script:answer=[string]$sender.Tag
+    $g
+}
+function Row($g,$c,[bool]$fill=$false) {
+    $i=$g.RowCount
+    $g.RowCount++
+    $kind=if ($fill) {'Percent'} else {'AutoSize'}
+    $null=$g.RowStyles.Add([Windows.Forms.RowStyle]::new($kind,100))
+    $g.Controls.Add($c,0,$i)
+}
+function Label($text,$font) {
+    $c=[Windows.Forms.Label]::new()
+    $c.Text=$text; $c.Font=$font; $c.AutoSize=$true
+    $c.UseMnemonic=$false; $c.Dock='Fill'; $c.Padding=[Windows.Forms.Padding]::new(2,2,2,4)
+    $c
+}
+function Button($id,$text,$access='') {
+    $c=[Windows.Forms.Button]::new()
+    $c.Text=$text; $c.Tag=$id; $c.AutoSize=$true; $c.UseMnemonic=$false
+    $c.AccessibleName=if ($access) {$access} else {$text}
+    $c.MinimumSize=[Drawing.Size]::new(38,31)
+    $c.add_Click({param($sender,$event)
+        if ($script:answer) {return}
+        if ($sender.Tag -in @('add','find') -and ('ColviaTextCue' -as [type])) {
+            foreach ($field in $fields) { if ([ColviaTextCue]::HasComposition($field.Handle)) {return} }
+        }
+        $script:answer=$sender.Tag
     })
-    return $button
+    $c
 }
-function Update-Selection {
-    if ($script:selectionStatus) {
-        $picked=@($script:checks | Where-Object { $_.Checked }).Count
-        $total = $script:checks.Count
-        $selectedKo = "이 목록 ${total}곳 중 ${picked}곳 선택"
-        $selectedEn = "${picked} of ${total} selected"
-        $script:selectionStatus.Text = Review-Text $selectedKo $selectedEn
+function Field($g,$item) {
+    $inputBox=[Windows.Forms.TextBox]::new()
+    $inputBox.Text=$item[1]; $inputBox.AccessibleName=$item[0]
+    $inputBox.Dock='Fill'; $inputBox.ShortcutsEnabled=$true
+    $label=$item[0]
+    if ($item[2] -and !(Set-ColviaPlaceholder $inputBox $item[2])) {$label+=' · '+$item[2]}
+    $inputBox.add_KeyDown({param($sender,$event)
+        if ($event.Control -and !$event.Shift -and !$event.Alt -and $event.KeyCode -eq 'A') {
+            $sender.SelectAll(); $event.SuppressKeyPress=$true
+        }
+    })
+    Row $g (Label $label $bold)
+    Row $g $inputBox
+    $inputBox
+}
+function Flow($direction) {
+    $p=[Windows.Forms.FlowLayoutPanel]::new()
+    $p.Dock='Fill'; $p.AutoSize=$true; $p.WrapContents=$true; $p.FlowDirection=$direction
+    $p
+}
+function Items($heading,$items) {
+    $surface=Layout
+    if ($heading) { Row $surface (Label $heading $bold) }
+    $list=Flow 'TopDown'
+    $list.AutoSize=$false; $list.WrapContents=$false; $list.AutoScroll=$true
+    $list.add_SizeChanged({param($sender,$e)
+        $w=[Math]::Max(90,$sender.ClientSize.Width-25)
+        foreach ($item in $sender.Controls) {$item.MaximumSize=[Drawing.Size]::new($w,0)}
+    })
+    foreach ($row in $items) {
+        $item=Flow 'LeftToRight'
+        $item.BackColor=$paper
+        if ($row[0]) { $item.Controls.Add((Label $row[0] $form.Font)) }
+        if ($row[1]) { $item.Controls.Add((Button $row[1] $row[2] $row[3])) }
+        $list.Controls.Add($item)
     }
+    Row $surface $list $true
+    $surface
+}
+function Document($frame) {
+    $body=[Windows.Forms.RichTextBox]::new()
+    $body.ReadOnly=$true; $body.DetectUrls=$false; $body.ShortcutsEnabled=$true
+    $body.Dock='Fill'; $body.BackColor=$paper; $body.ForeColor=$ink
+    $body.ScrollBars='Vertical'
+    $body.AccessibleName=Review-Text '미리보기 본문' 'Preview text'
+    if ($frame.cards) {
+        $firstChange=-1
+        for ($i=0;$i -lt $frame.cards.Count;$i++) {
+            $card=$frame.cards[$i]
+            $heading=$card[0]
+            if ($frame.changedCards[$i]) {
+                if ($firstChange -lt 0) {$firstChange=$body.TextLength}
+                $heading+=Review-Text ' · 바뀐 내용' ' · Changed'
+            }
+            $body.SelectionFont=$bold; $body.SelectionBackColor=$muted
+            $body.AppendText($heading+[Environment]::NewLine)
+            $body.SelectionFont=$form.Font; $body.SelectionBackColor=$paper
+            $body.AppendText($card[1].TrimEnd([char[]]@(13,10)))
+            if ($i+1 -lt $frame.cards.Count) {
+                $body.AppendText([Environment]::NewLine+[Environment]::NewLine)
+            }
+        }
+        $body.Tag=$firstChange
+    } else { $body.Text=$frame.body }
+    $body.Select(0,0); $body.ScrollToCaret()
+    $body
+}
+function Accent($button) {
+    $button.UseVisualStyleBackColor=$false
+    $button.BackColor=[Drawing.SystemColors]::Highlight
+    $button.ForeColor=[Drawing.SystemColors]::HighlightText
+}
+function Editor($g,$frame) {
+    $inputPane=Layout
+    $script:fields=@(foreach ($item in $frame.inputs) { Field $inputPane $item })
+    $inside=Layout 2
+    $act=$frame.actions | Where-Object { $_[0] -eq $frame.editor.inline } | Select-Object -First 1
+    $inline=Button $act[0] $act[1]
+    $form.AcceptButton=$inline
+    if ($frame.editor.kind -eq 'names') {
+        $inside.ColumnCount=3
+        $inside.ColumnStyles.Clear()
+        foreach ($pct in 37,12,51) {$null=$inside.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',$pct))}
+        $inside.Controls.Add($inputPane,0,0)
+        $inline.Anchor='Top'
+        $inside.Controls.Add($inline,1,0)
+        $pane=$frame.editor.panels[0]
+        $inside.Controls.Add((Items $pane[0] $pane[1]),2,0)
+    } else {
+        $search=Layout 2
+        $search.AutoSize=$true
+        $search.ColumnStyles[0].Width=80; $search.ColumnStyles[1].Width=20
+        $search.Controls.Add($inputPane,0,0); $search.Controls.Add($inline,1,0)
+        Row $g $search
+        for ($i=0;$i -lt 2;$i++) {
+            $pane=$frame.editor.panels[$i]
+            $inside.Controls.Add((Items $pane[0] $pane[1]),$i,0)
+        }
+    }
+    Row $g $inside $true
 }
 try {
-    while ($null -ne ($line = [Console]::ReadLine())) {
-        $frame = ConvertFrom-Json -InputObject $line
+    $previous=$null
+    while ($null -ne ($line=[Console]::ReadLine())) {
+        $frame=ConvertFrom-Json -InputObject $line
         $form.SuspendLayout()
-        $form.AcceptButton = $null
-        $form.CancelButton = $null
-        while ($form.Controls.Count -gt 0) { $form.Controls[0].Dispose() }
-        $root = New-Layout
-        $root.Padding = [Windows.Forms.Padding]::new(22,20,22,18)
-        if ($frame.status) {
-            $state=New-Label $frame.status[1] $labelFont 8
-            $state.Padding=[Windows.Forms.Padding]::new(8,4,8,4)
-            $state.BackColor=$soft
-            $state.ForeColor=$ink
-            Add-Row $root $state
-        }
-        Add-Row $root (New-Label $frame.heading $headingFont 8)
-        if ($frame.requireEnd) {
-            $hint=New-Body $frame.hint
-            $hint.AccessibleName=Review-Text '안내' 'Review guidance'
-            $hint.BackColor=$canvas
-            Add-Row $root $hint $true 45
+        $form.AcceptButton=$null; $form.CancelButton=$null
+        while ($form.Controls.Count) {$form.Controls[0].Dispose()}
+        $form.Text=if ($frame.cards) {$frame.heading} else {Review-Text 'Colvia · 가명 사본' 'Colvia · Pseudonym copy'}
+        $root=Layout
+        $root.Padding=[Windows.Forms.Padding]::new(18)
+        $head=Layout
+        if ($frame.status) { Row $head (Label $frame.status[1] $bold) }
+        Row $head (Label $frame.heading $title)
+        Row $head (Label $frame.hint $form.Font)
+        if ($frame.progress) { Row $head (Label $frame.progress $bold) }
+        Row $root $head
+        $script:fields=@(); $boxes=@(); $body=$null
+        if ($frame.editor) {
+            Editor $root $frame
         } else {
-            $hint=New-Label $frame.hint $form.Font 12
-            Add-Row $root $hint
-        }
-        $hint.ForeColor=$muted
-        $fields = @()
-        foreach ($item in $frame.inputs) {
-            $label = [string]$item[0]
-            $field = [Windows.Forms.TextBox]::new()
-            $field.BackColor=$paper
-            $field.ForeColor=$ink
-            if ($item.Count -ge 3 -and $item[2]) {
-                $field.AccessibleDescription=$item[2]
-                if (-not (Set-ColviaPlaceholder $field $item[2])) { $label += '  ·  ' + $item[2] }
+            $script:fields=@(foreach ($item in $frame.inputs) {Field $root $item})
+            if ($frame.rows.Count) {
+                $list=Flow 'TopDown'
+                $list.AutoSize=$false; $list.WrapContents=$false; $list.AutoScroll=$true
+                foreach ($row in $frame.rows) {
+                    $check=[Windows.Forms.CheckBox]::new()
+                    $check.Checked=$row[1]; $boxes+=$check
+                    $control=if ($row[2]) {$check} else {[Windows.Forms.Label]::new()}
+                    $control.Text=$row[0]; $control.AutoSize=$true; $control.UseMnemonic=$false
+                    $control.MaximumSize=[Drawing.Size]::new([Math]::Max(100,$form.Width-100),0)
+                    $list.Controls.Add($control)
+                }
+                Row $root $list $true
+            } else {
+                $body=Document $frame
+                Row $root $body $true
             }
-            Add-Row $root (New-Label $label $labelFont 3)
-            $field.Text = $item[1]
-            $field.AccessibleName = $item[0]
-            $field.ShortcutsEnabled = $true
-            $field.Dock = 'Fill'
-            $field.Margin = [Windows.Forms.Padding]::new(0,0,0,10)
-            $field.add_KeyDown({param($sender,$event)
-                if ($event.Control -and !$event.Shift -and !$event.Alt -and $event.KeyCode -eq 'A') {
-                    $sender.SelectAll()
-                    $event.SuppressKeyPress = $true
-                }
-            })
-            Add-Row $root $field
-            $fields += $field
         }
-        $card = New-Layout
-        $card.BackColor = $paper
-        $card.Padding = [Windows.Forms.Padding]::new(12)
-        $card.BorderStyle = 'FixedSingle'
-        $body = $null
-        $script:selectionStatus=$null
-        $script:checks=@()
-        $boxes = @()
-        if ($frame.selection) {
-            $script:selectionStatus=New-Label '' $labelFont 6
-            Add-Row $card $script:selectionStatus
-        }
-        if ($frame.rows.Count) {
-            $list = [Windows.Forms.FlowLayoutPanel]::new()
-            $list.Dock = 'Fill'
-            $list.AutoScroll = $true
-            $list.FlowDirection = 'TopDown'
-            $list.WrapContents = $false
-            $list.add_SizeChanged({param($sender,$event)
-                $width = [Math]::Max(100,$sender.ClientSize.Width - [Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 12)
-                foreach ($item in $sender.Controls) {
-                    $item.MaximumSize = [Drawing.Size]::new($width,0)
-                }
-            })
-            foreach ($row in $frame.rows) {
-                $check = [Windows.Forms.CheckBox]::new()
-                $check.Checked = $row[1]
-                $boxes += $check
-                if ($row[2]) {
-                    $control = $check
-                    if ($frame.selection) {
-                        $script:checks += $check
-                        if ($check.Checked) { $check.BackColor=$soft }
-                        $check.add_CheckedChanged({param($sender,$event)
-                            $sender.BackColor=if ($sender.Checked) { $soft } else { $paper }
-                            Update-Selection
-                        })
-                    }
-                } else {
-                    $control = [Windows.Forms.Label]::new()
-                }
-                $control.Text = $row[0]
-                $control.AutoSize = $true
-                $control.UseMnemonic = $false
-                $control.Margin = [Windows.Forms.Padding]::new(0,5,0,5)
-                $list.Controls.Add($control)
-            }
-            Add-Row $card $list $true
-        } else {
-            $body = New-Body $frame.body
-            $body.AccessibleName = Review-Text '사본 또는 현재 검토 내용' 'Copy or current review contents'
-            Add-Row $card $body $true
-        }
-        Update-Selection
-        Add-Row $root $card $true
-        $footer = [Windows.Forms.FlowLayoutPanel]::new()
-        $footer.Dock = 'Fill'
-        $footer.AutoSize = $true
-        $footer.AutoSizeMode = 'GrowAndShrink'
-        $footer.Margin = [Windows.Forms.Padding]::new(0,10,0,0)
-        $footer.WrapContents = $true
-        $ids = @($frame.actions | ForEach-Object { $_[0] })
-        $order = if ($frame.requireEnd) { @('accept','next','detail') } else {
-            @('accept','save','recheck','apply','find','add','locations','next','detail','back','reset','close')
-        }
-        $primary = $order | Where-Object { $_ -in $ids } | Select-Object -First 1
-        $previewButton = $null
-        $cancelButton = $null
-        $script:dismiss = if ('discard' -in $ids) { 'discard' } else { 'cancel' }
+        $ids=@($frame.actions | ForEach-Object {$_[0]})
+        $script:dismiss=if ('discard' -in $ids) {'discard'} else {'cancel'}
+        $primary=@('accept','next','save','apply','find','add','close') | Where-Object {$_ -in $ids} | Select-Object -First 1
+        $preview=$null; $scrollHint=$null
+        $foot=Layout 2; $foot.AutoSize=$true
+        $foot.ColumnStyles[0].Width=62; $foot.ColumnStyles[1].Width=38
+        $left=Flow 'LeftToRight'; $right=Flow 'RightToLeft'
         foreach ($action in $frame.actions) {
-            if ($action[0] -eq $primary -or $action[0] -eq $dismiss) { continue }
-            $footer.Controls.Add((New-Button $action $primary))
-        }
-        foreach ($action in $frame.actions) {
-            if ($action[0] -ne $primary -and $action[0] -ne $dismiss) { continue }
-            $button = New-Button $action $primary
-            $footer.Controls.Add($button)
-            if ($frame.requireEnd -and $button.Tag -in @('next','accept')) {
-                $previewButton = $button
-                $previewButton.Enabled = $false
+            if ($frame.editor -and $action[0] -notin $frame.editor.footer) {continue}
+            $button=Button $action[0] $action[1]
+            if ($action[0] -in @($primary,$dismiss)) {
+                $right.Controls.Add($button)
+            } else { $left.Controls.Add($button) }
+            if ($action[0] -eq $dismiss) {$form.CancelButton=$button; $button.DialogResult='None'}
+            if (!$frame.editor -and $fields.Count -and $action[0] -eq 'find') {$form.AcceptButton=$button}
+            if ($action[0] -eq $primary) {
+                if ($frame.requireEnd -and $action[0] -in @('next','accept')) {
+                    $preview=$button; $preview.Enabled=$false
+                } else {Accent $button}
             }
-            if ($button.Tag -eq $dismiss) { $cancelButton = $button }
         }
-        Add-Row $root $footer
+        if ($frame.below) {Row $root (Label $frame.below $form.Font)}
+        if ($preview -and $frame.scrollHint) {
+            $scrollHint=Label $frame.scrollHint $form.Font
+            $scrollHint.TextAlign='MiddleRight'
+            Row $root $scrollHint
+        }
+        $foot.Controls.Add($left,0,0); $foot.Controls.Add($right,1,0)
+        Row $root $foot
         $form.Controls.Add($root)
-        if ($fields.Count) { $form.AcceptButton = $footer.Controls | Where-Object Tag -eq 'find' }
-        $form.CancelButton = $cancelButton
-        if ($cancelButton) { $cancelButton.DialogResult = 'None' }
-        $script:answer = $null
+        $script:answer=$null
         $form.ResumeLayout($true)
-        if (!$form.Visible) { $form.Show() }
-        if ($fields.Count) {
-            $fields[0].Select()
-        } elseif ($body -and $frame.requireEnd) {
+        if (!$form.Visible) {$form.Show()}
+        if ($fields.Count) {$fields[0].Select()} elseif ($frame.cards -and $body) {
             $body.Select()
-        } else {
-            $null = $form.SelectNextControl($null,$true,$true,$true,$false)
+            $key=($frame.cards | ForEach-Object {$_[0]}) -join '|'
+            if ($previous -and $previous[0] -ceq $key) {
+                $position=[Math]::Min($body.TextLength,$previous[1])
+                if ($body.Tag -ge 0) {$position=[Math]::Min($position,$body.Tag)}
+                $body.Select($position,0); $body.ScrollToCaret()
+            }
         }
-        while ($null -eq $script:answer) {
+        while (!$script:answer) {
             [Windows.Forms.Application]::DoEvents()
-            if ($null -ne $previewButton -and !$previewButton.Enabled) {
-                $end = $body.GetPositionFromCharIndex([Math]::Max(0,$body.TextLength-1))
-                $previewButton.Enabled = ($end.Y -ge 0 -and $end.Y + $body.Font.Height -le $body.ClientSize.Height)
+            if ($preview -and !$preview.Enabled) {
+                $end=$body.GetPositionFromCharIndex([Math]::Max(0,$body.TextLength-1))
+                if ($end.Y -ge 0 -and $end.Y+$body.Font.Height -le $body.ClientSize.Height) {
+                    $preview.Enabled=$true; Accent $preview
+                    if ($scrollHint) {$scrollHint.Visible=$false}
+                }
             }
             Start-Sleep -Milliseconds 15
         }
-        $answer = @{action=$script:answer; values=@($fields | ForEach-Object {$_.Text});
-                    selected=@($boxes | ForEach-Object {$_.Checked})}
+        if ($frame.cards) {
+            $previous=@($key,$body.GetCharIndexFromPosition([Drawing.Point]::new(1,1)))
+        }
+        $answer=@{action=$script:answer;values=@($fields | ForEach-Object {$_.Text});selected=@($boxes | ForEach-Object {$_.Checked})}
         [Console]::WriteLine((ConvertTo-Json -Compress -InputObject $answer))
-        if ($script:answer -eq 'cancel') { break }
+        if ($script:answer -eq 'cancel') {break}
     }
 } finally {
-    $form.Dispose()
-    if ($icon) { $icon.Dispose() }
-    $headingFont.Dispose()
-    $labelFont.Dispose()
+    $form.Dispose(); $bold.Dispose(); $title.Dispose()
+    if ($icon) {$icon.Dispose()}
 }
 """
 

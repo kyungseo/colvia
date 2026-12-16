@@ -119,20 +119,28 @@ def _run(service,port,ref,event):
 def execute(service,*,operation,group,application,request,receipt,statement,actor='owner',event=lambda stage:None):
     _token(operation); _token(application); _token(request); text(statement); text(actor,256)
     require(application.startswith('group-'),'group-application-prefix-required')
-    selection=service.store.head(request_key(request)) or service._selected(group).ref
+    saved=service.store.head(request_key(request))
+    selection=saved or service._selected(group).ref
     plan=gr.plan_for(selection,service.store.load)
+    gr.require_plan_host(plan)
+    def require_new_application():
+        require(plan.ref.version != gr.WINDOWS_ARM64_GROUP_VERSION or service.windows_runner is not None,
+                'group-windows-arm64-unavailable')
+    if saved is None:
+        require_new_application()
     port=service._port(version=plan.ref.version)
     with port.exclusion():
         saved=service.store.head(request_key(request))
         if saved:
             effect,auth,review,parts=_parts(service,saved,service.store.load)
-            require(parts[2].ref.version==plan.ref.version,'group-record-version-mismatch')
+            require(parts[2].ref==plan.ref,'group-record-version-mismatch')
             require(parts[2].payload['group']==group and auth.payload['request_digest']==gr.request_digest(review.ref,receipt,request,actor,statement,application), 'group-request-mismatch')
             if effect.payload['state']=='completed': return _outcome(effect,parts)
             require(effect.payload['state']=='pending','group-request-cancelled')
             return _run(service,port,effect.ref,event)
+        require_new_application()
         selected=service._selected(group)
-        require(selected.ref.version==plan.ref.version,'group-record-version-mismatch')
+        require(gr.plan_for(selected.ref,service.store.load).ref==plan.ref,'group-record-version-mismatch')
         require(selected.ref.kind=='group.review','group-tested-review-required')
         gr.require_checks(selected,service.store.load)
         require(receipt==service._receipt('accept',group,selected.ref),'group-stale-receipt')
@@ -167,7 +175,9 @@ def execute(service,*,operation,group,application,request,receipt,statement,acto
 
 def cancel(service,*,operation,group):
     selected=service._selected(group); require(selected.ref.kind=='group.effect','group-pending-effect-required')
-    port=service._port(version=selected.ref.version)
+    plan=gr.plan_for(selected.ref,service.store.load)
+    gr.require_plan_host(plan)
+    port=service._port(version=plan.ref.version)
     with port.exclusion():
         effect,auth,review,parts=_parts(service,selected.ref,service.store.load)
         require(effect.payload['state']=='pending','group-pending-effect-required')

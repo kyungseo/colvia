@@ -147,7 +147,7 @@ class Conversation:
         return None
 
 
-def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds):
+def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, architecture=None):
     from .windows_job import JobAPI
     convo=Conversation(root,paths,session,prompt)
     argv=[str(cli),*OPTIONS,'--settings',json.dumps(PERMISSION,separators=(',',':')),
@@ -189,7 +189,12 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds):
     try:
         inp=pipe(); out=pipe(); err=pipe()
         execution = 'unknown'
-        job=a.start(argv,str(root),env,(inp[0],out[1],err[1]))
+        checks = {}
+        if architecture is not None:
+            from .windows_architecture import require_group_child
+
+            checks['before_resume'] = lambda child: require_group_child(child, cli, architecture)
+        job=a.start(argv,str(root),env,(inp[0],out[1],err[1]), **checks)
         started=time.monotonic_ns()
         last_passed,stage = 'job-start','initialize'
         for handle in (inp[0],out[1],err[1]):

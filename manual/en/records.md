@@ -66,6 +66,8 @@ Before restoring, check what will be restored.
 
 > Before restoring this backup, check the target project and the Works it retains, and explain the decisions needed to restore and reconnect.
 
+On a new computer, check [chat setup](install.md#chat-setup) before requesting a restore.
+
 1. Export the records to a new file.
 2. Store the backup file as you would your project data, preferably on another device or a private external drive.
 3. When restoring, check the Works and their retained contents.
@@ -83,6 +85,8 @@ If the backup includes an unfinished external operation, such as applying files 
 If you’ve already moved the folder, open a new chat outside the project folder and ask:
 
 > I moved this project folder. Help me continue with its existing Colvia records.
+
+If your agent can’t find Colvia outside the connected folder, [point it to your installation](install.md#chat-setup). A new project won’t resume the original records.
 
 Give the agent the new path if it asks. With the access it needs, the agent can use the installed Colvia manager to prepare a move preview. Review the old and new paths. Once Colvia verifies it is the same folder, approve updating the existing connection. The agent can apply that preview, and you can open the project at its new location and check your earlier Work.
 

@@ -139,7 +139,21 @@ def _windows_sign_details(path, expected, *, version, publisher=None):
     return lines[1] if len(lines)==2 else ''
 
 
+def setup_service(entry, agent, pseudonym, *, node=None):
+    home = entry.home
+    if (home.os_name, home.architecture, agent, pseudonym) == ('macos','arm64','claude-code',True):
+        from .platforms.darwin_pptx_in_place import InPlaceSetup
+
+        return InPlaceSetup(entry, node)
+    require(node is None, _SOURCE)
+    return ProtectedTools(entry, agent, pseudonym)
+
+
 def tool_setup_message(value):
+    if value.get('authentication') == 'existing-claude-login':
+        from .platforms.darwin_pptx_in_place import setup_text
+
+        return setup_text(value)
     state = value['state']
     if state=='login-command-completed':
         return '공식 로그인 명령이 종료됐습니다. 보호 Work 미리보기에서 전용 환경을 다시 확인해 주세요.'

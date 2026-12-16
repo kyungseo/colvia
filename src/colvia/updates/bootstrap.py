@@ -285,6 +285,48 @@ fi
 """
 
 
+def offer_macos_agent_skills(root):
+    """Offer the optional guide after first-install publication and cleanup."""
+    import os
+    import subprocess
+    import sys
+
+    from ..agent_skills import first_connection_intro
+    from ..ui_language import ui_text
+    from .installation import ManagerHome
+    from .native_entry import NativeEntryUpdate
+
+    if (sys.stdout.isatty() and sys.stderr.isatty()
+            and not os.environ.get('CI') and not os.environ.get('NONINTERACTIVE')):
+        try:
+            # The installer script may be coming from a pipe. The choice
+            # belongs to the foreground terminal.
+            with open('/dev/tty', 'rb') as terminal:
+                if os.tcgetpgrp(terminal.fileno()) == os.getpgrp():
+                    home = ManagerHome(root, os_name='macos', architecture='arm64')
+                    launcher = home.root/'bin'/'colvia-manage'
+                    home.files.private_directory(launcher.parent)
+                    selected = home.slots.selection()[1]['selected']
+                    native = NativeEntryUpdate(home, selected, 'agent-skills-offer')
+                    expected = native.candidate()
+                    require(expected is not None
+                            and home.files.read(home.root/'entry.json') == native.description(expected)
+                            and home.files.read(launcher, len(expected)) == expected and os.access(launcher, os.X_OK),
+                            'native-entry-changed')
+                    if subprocess.run([str(launcher), 'agent-skills', 'offer'], stdin=terminal).returncode == 0:
+                        return
+        except (OSError, ValueError, KeyError, KeyboardInterrupt):
+            # The installation is already complete. The user may choose again later.
+            pass
+    print(*first_connection_intro(), sep='\n')
+    print(ui_text('Colvia 설치는 완료됐습니다. 첫 연결 안내 없이도 직접 연결할 수 있습니다.',
+                  'Colvia is installed. You can connect directly without adding the connection guide.'))
+    print('    ~/.agents/skills/colvia-connect/SKILL.md')
+    print('    ~/.claude/skills/colvia-connect/SKILL.md')
+    print(ui_text('나중에 선택하려면 다음 명령을 실행하세요.', 'Run this command to choose later.'))
+    print('    "$HOME/Library/Application Support/Colvia/bin/colvia-manage" agent-skills offer')
+
+
 _WINDOWS_EXISTING = r"""# The bootstrap may discover an installed entry, but must never repair it.
 function Get-ColviaExistingHome([string]$Root) {
     # Confirm absence by enumerating the already checked parent. Access or
@@ -315,7 +357,7 @@ function Assert-ColviaPrivateEntry($Item, [bool]$Directory, [bool]$InheritedDire
     }
     if (($allowed -band 0x1f01ff) -ne 0x1f01ff) { throw 'Installed owner access is incomplete.' }
 }
-function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architecture) {
+function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architecture, [switch]$OfferAgentSkills) {
     Assert-ColviaPrivateEntry $HomeItem $true
     $root = $HomeItem.FullName
     $bin = Get-Item -LiteralPath (Join-Path $root 'bin') -Force
@@ -360,6 +402,12 @@ function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architect
             if ($process.ExitCode -ne 0 -or -not $pending.Wait(5000)) { throw 'Installed runtime verification failed.' }
             $inspection = ConvertFrom-Json -InputObject $pending.Result
         } finally { $process.Dispose() }
+        if ($OfferAgentSkills) {
+            # Use the installed launcher while its verified bytes are held.
+            & $launcher.FullName 'agent-skills' 'offer'
+            if ($LASTEXITCODE -ne 0) { throw 'Colvia Skill selection did not finish.' }
+            return
+        }
     } finally {
         if ($null -ne $launcherFile) { $launcherFile.Dispose() }
         if ($null -ne $recordFile) { $recordFile.Dispose() }
@@ -380,6 +428,31 @@ function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architect
             $path -ne [IO.Path]::GetFullPath($path)) { throw 'Invalid installed runtime path.' }
     }
     return $command
+}
+function Show-ColviaAgentSkills([bool]$AcceptInput, [string]$Root, [Type]$Native, [string]$Architecture) {
+    $command = '& (Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''Colvia\bin\colvia-manage.exe'') agent-skills offer'
+    $savedExit = $global:LASTEXITCODE
+    try {
+        $nonInteractive = @([Environment]::GetCommandLineArgs() | Where-Object {
+            $_ -imatch '^[-/]non[a-z]*$' -and 'noninteractive'.StartsWith($_.Substring(1), [StringComparison]::OrdinalIgnoreCase)
+        }).Count -gt 0
+        if ($AcceptInput -and -not $nonInteractive -and $Host.Name -ceq 'ConsoleHost' -and
+            [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
+            -not [Console]::IsOutputRedirected -and -not [Console]::IsErrorRedirected) {
+            Get-ColviaInstalledCommand (Get-ColviaExistingHome $Root) $Native $Architecture -OfferAgentSkills
+            return
+        }
+    } catch {
+        Write-Output 'Colvia is ready. The optional Skill selection can be retried. / Colvia 준비는 끝났습니다. 선택 사항인 Skill 설정은 다시 실행할 수 있습니다.'
+    } finally {
+        $global:LASTEXITCODE = $savedExit
+    }
+    Write-Output 'Connect from chat (recommended) / 채팅에서 바로 연결하기(권장)'
+    Write-Output 'Register once and ask “Connect this folder to Colvia” in new folders without explaining the installation path each time. / 한 번 등록한 뒤 새 폴더에서 “이 폴더를 Colvia에 연결해 줘”라고 요청할 수 있습니다.'
+    Write-Output 'The same Skill goes to ~/.agents/skills and ~/.claude/skills. Each connection still needs a preview and approval. / Codex와 Claude Code에 같은 Skill을 추가하며 매번 연결 미리보기와 승인을 거칩니다.'
+    Write-Output 'Colvia is installed. You can also connect directly. / Colvia 설치는 완료됐으며 직접 연결도 가능합니다.'
+    Write-Output 'Choose later in PowerShell. / 나중에 PowerShell에서 선택하세요.'
+    Write-Output $command
 }
 function Open-ColviaInstalledFile([Type]$Native, [string]$Path) {
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -588,13 +661,16 @@ case "$command" in
   bootstrap-install-or-update|bootstrap-resume-install|bootstrap-retry-install|bootstrap-mac-legacy-update)
     set -- "$@" --cleanup-preparation '{bundle.sha256}' "$stage_identity";;
 esac
+if [ "$command" = bootstrap-install-or-update ] && [ ! -e "$parent/Colvia" ] && [ ! -L "$parent/Colvia" ]; then
+    set -- "$@" --offer-agent-skills
+fi
 exec "$stage/runtime/{bundle.python}" -I -B "$stage/runtime/{bundle.manager}" "$command" --management-root "$parent/Colvia" --bootstrap-stage "$stage/runtime" --bootstrap-manifest-sha256 '{bundle.manifest_sha256}' "$@"
 '''
     require(bundle.os_name=='windows','bootstrap-platform-unavailable')
     machine = {'arm64': '0xAA64', 'x64': '0x8664'}[bundle.architecture]
     local_parameters, local_dispatch = _windows_local_removal(bundle)
     return f'''\ufeff#requires -Version 5.1
-param([string]$ResumeInstall = '', [string]$RepairRuntime = '', [string]$ResumeRepair = '', [string]$RetryInstall = '', [string]$RefreshInstall = '', [string]$RollbackPreview = '', [string]$RollbackUpdate = '', [string]$Receipt = '', [string]$Renewal = '', [string]$RollbackReceipt = '', [string]$QuarantinePreview = '', [string]$ReplaceInstall = '', [switch]$InstallStatus, [string]$UninstallPreview = '', [string]$Uninstall = '', [string]$ResumeUninstall = '', [string]$RestoreUninstall = '', [switch]$ResumeReinstall, [string]$PurgePreview = '', [string]$Purge = '', [string]$ResumePurge = '', [switch]$ExcludeUnavailable{local_parameters})
+param([string]$ResumeInstall = '', [string]$RepairRuntime = '', [string]$ResumeRepair = '', [string]$RetryInstall = '', [string]$RefreshInstall = '', [string]$RollbackPreview = '', [string]$RollbackUpdate = '', [string]$Receipt = '', [string]$Renewal = '', [string]$RollbackReceipt = '', [string]$QuarantinePreview = '', [string]$ReplaceInstall = '', [switch]$InstallStatus, [string]$UninstallPreview = '', [string]$Uninstall = '', [string]$ResumeUninstall = '', [string]$RestoreUninstall = '', [switch]$ResumeReinstall, [string]$PurgePreview = '', [string]$Purge = '', [string]$ResumePurge = '', [switch]$ExcludeUnavailable, [switch]$NoAgentSkillsPrompt{local_parameters})
 $managerArgs = @('bootstrap-install-or-update')
 if ($InstallStatus) {{
     if (@(@($ResumeInstall, $RepairRuntime, $ResumeRepair, $RetryInstall, $RefreshInstall, $RollbackPreview, $RollbackUpdate, $QuarantinePreview, $ReplaceInstall) | Where-Object {{ $_ -ne '' }}).Count -gt 0) {{ throw 'Choose one recovery action.' }}
@@ -680,6 +756,7 @@ $lease = [Threading.Mutex]::new($false, ('Global\\ColviaPreparation-' + $sid.Val
 $locked = $false
 $cleanup = $false
 $completed = $false
+$freshInstall = $false
 $archiveLease = $null
 try {{
     try {{ $locked = $lease.WaitOne(0) }} catch [Threading.AbandonedMutexException] {{ $locked = $true }}
@@ -688,6 +765,7 @@ if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
     $removedHome = $false
     try {{
         $homeItem = Get-ColviaExistingHome (Join-Path $parent 'Colvia')
+        $freshInstall = $null -eq $homeItem
         if ($null -ne $homeItem) {{
             Assert-ColviaPrivateEntry $homeItem $true
             $marker = Get-Item -LiteralPath (Join-Path $homeItem.FullName 'uninstall.json') -Force -ErrorAction SilentlyContinue
@@ -803,5 +881,8 @@ if (-not $confirmed) {{ throw 'Colvia could not confirm the result. Keep the ver
         if ($locked) {{ $lease.ReleaseMutex() }}
         $lease.Dispose()
     }}
+}}
+if ($confirmed -and ($freshInstall -or $managerArgs[0] -cin @('bootstrap-resume-install', 'bootstrap-retry-install'))) {{
+    Show-ColviaAgentSkills (-not $NoAgentSkillsPrompt) (Join-Path $parent 'Colvia') $native '{bundle.architecture}'
 }}
 '''

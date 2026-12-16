@@ -65,6 +65,9 @@ class NativeEntryTests(unittest.TestCase):
         self.install()
         project=self.base/'project'
         project.mkdir()
+        rules = {project/'AGENTS.md': b'Existing A', project/'CLAUDE.md': b'Existing B\r\n'}
+        for path, data in rules.items():
+            path.write_bytes(data)
         setup=ProjectSetup(self.home)
         with patch('colvia.project_setup.BLOCK',LEGACY_BLOCK):
             preview=setup.preview(project)
@@ -72,7 +75,14 @@ class NativeEntryTests(unittest.TestCase):
             for _ in range(4):
                 connected=setup.resume('connect')
         self.assertEqual('connected',connected['state'])
-        old_instruction_bytes=(project/'AGENTS.md').read_bytes()
+        from colvia.platforms.project_launcher import project_block
+        expected = project_block(LEGACY_BLOCK, self.home.os_name)
+        for path, data in rules.items():
+            self.assertEqual(path.read_bytes(), data + (b'' if data.endswith(b'\n') else b'\n') + expected)
+            path.write_bytes(path.read_bytes()+b'Local edit\n')
+        def snapshot():
+            return {path:(path.read_bytes(),path.stat().st_ino,path.stat().st_mtime_ns) for path in rules}
+        old_instructions = snapshot()
         old_locator=(project/'.colvia-link.json').read_bytes()
         _,store,workspace=entry().workspace(project,readonly=False)
         with closing(store):
@@ -100,6 +110,11 @@ class NativeEntryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError,'synthetic interruption before activation'):
             service.apply(operation='existing-update',receipt=plan['receipt'],checkpoint=interrupt)
+        self.assertEqual(snapshot(),old_instructions)
+        if change_before_resume:
+            path = project / 'CLAUDE.md'
+            path.write_bytes(b'Updated while paused\r\n' + path.read_bytes())
+            old_instructions = snapshot()
         backups_root = self.home.root/'backups'
         backup, = backups_root.iterdir()
         original, = backup.glob('*.colvia-export')
@@ -129,8 +144,7 @@ class NativeEntryTests(unittest.TestCase):
         self.assertEqual('updated',service.resume(operation='existing-update',receipt=plan['receipt'])['state'])
         self.assertEqual(selected,self.manager.selection()[0])
         self.assertEqual(backups,sorted((self.home.root/'backups').iterdir()))
-        self.assertEqual(old_instruction_bytes,(project/'AGENTS.md').read_bytes())
-        self.assertEqual(old_instruction_bytes,(project/'CLAUDE.md').read_bytes())
+        self.assertEqual(snapshot(),old_instructions)
         self.assertEqual(old_locator,(project/'.colvia-link.json').read_bytes())
         self.assertEqual('first',self.manager.selection()[1]['recovery']['slot'])
         for _agent in ('Codex','Claude'):

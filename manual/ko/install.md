@@ -2,9 +2,9 @@
 
 [사용 설명서](README.md) · 한국어 · [English](../en/install.md)
 
-설치·업데이트와 보호 도구 준비에는 공식 다운로드 주소로 직접 연결할 수 있는 HTTPS 환경이 필요합니다. 프록시가 필수인 네트워크에서는 시작하기 전에 네트워크 관리자에게 승인된 직접 연결을 확인하세요. 회사 관리 PC의 실행 정책으로 공식 설치기나 업데이트가 차단되면 IT 관리자에게 확인하세요. 실행 정책과 보안 설정은 유지하세요.
+Colvia를 설치하거나 업데이트할 때, 또는 보호 Work 도구를 준비할 때는 공식 다운로드 주소에 HTTPS로 직접 연결할 수 있어야 합니다. 회사에서 프록시를 반드시 사용해야 하거나 PC 보안 정책으로 설치가 중단되면 보안 설정을 그대로 두고 IT 관리자에게 허용된 연결 방법을 문의하세요.
 
-Colvia를 사용할 운영체제 계정에 한 번 설치한 뒤, 해당 계정에서 사용할 프로젝트 폴더를 하나씩 연결하세요. 같은 계정에서 설치한 Colvia로 여러 프로젝트를 사용할 수 있습니다.
+이 컴퓨터에서 Colvia를 사용할 계정으로 한 번만 설치하세요. 같은 계정으로 여러 프로젝트를 사용할 수 있습니다. 작업할 폴더마다 한 번씩 연결하면 됩니다.
 
 [설치하기](#install) · [설치한 버전 확인하기](#check-installed-version) · [프로젝트 폴더 연결하기](#connect) · [접근이 막혔을 때](#access)
 
@@ -14,17 +14,18 @@ Colvia를 사용할 운영체제 계정에 한 번 설치한 뒤, 해당 계정�
 
 - 평소 쓰는 Codex나 Claude Code를 여세요. 둘 다 없다면 하나를 설치하고, 도구가 요청할 때 로그인하세요.
 - 사용 중인 운영체제와 에이전트가 [지원 환경](reference.md#environments)에 해당하는지 확인하세요.
-- 운영체제의 실행 허용, 알림 허용, Codex·Claude 구독 로그인은 사용자가 직접 해야 할 수 있습니다. 설치 명령은 Colvia 실행에 필요한 Python을 준비합니다.
-
+- 운영체제의 실행 허용, 알림 허용, Codex·Claude 구독 로그인은 사용자가 직접 해야 할 수 있습니다. Colvia 전용 Python은 설치 파일에 들어 있으므로 따로 설치할 필요가 없습니다.
 - Mac에서는 Colvia를 사용할 계정으로 터미널을 여세요. 각 계정의 `~/Library/Application Support/Colvia`에 설치됩니다. `sudo` 없이 설치하세요. 다른 계정의 Colvia 기록과 Codex·Claude 로그인은 각 계정에 남습니다.
+
+Windows 설치 파일에는 보호 실행 도구(MXC)와 내부 검사용 Node.js도 포함되어 있습니다. Mac에서는 일반 Work에 Node.js가 필요하지 않습니다. [Mac에서 가명 사본을 사용하려면](pseudonym-copy.md#copy-ready) 공식 Node.js 24.23.0(macOS ARM64)이 설치되어 있는지 확인하세요.
 
 <a id="install" name="install"></a>
 
 ## 설치하기
 
-Windows에서는 시작 메뉴에서 일반 PowerShell을 표준 사용자로 열어 설치 명령을 실행하세요. 앱 전용 셸에서 설치 위치를 확인할 수 없다는 안내가 나오면 일반 PowerShell에서 이어가세요. 디스크 공간이 부족하다는 안내가 나오면 표시된 필요 공간과 여유 공간을 확인하세요.
+Windows에서는 시작 메뉴에서 관리자 권한 없이 PowerShell을 열어 설치 명령을 실행하세요. 앱 전용 셸에서 설치 위치를 확인할 수 없다는 안내가 나오면 일반 PowerShell에서 이어가세요. 디스크 공간이 부족하다는 안내가 나오면 표시된 필요 공간과 여유 공간을 확인하세요.
 
-[공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 이미 0.6.4를 사용 중이라면 [0.6.4에서 올리는 첫 업데이트](maintenance.md#update-from-064)를 확인하세요. 설치가 중단되면 [설치·업데이트 복구](maintenance.md#update-recovery)를 참고하세요.
+[공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 설치가 중단되면 [설치·업데이트 복구](maintenance.md#update-recovery)를 참고하세요.
 
 Windows 보호 Work에는 Windows 11 빌드 26300 이상이 필요합니다. 보호 Work를 쓰려면 설치 전에 설정 → 시스템 → 정보에서 OS 빌드를 확인하세요. 공식 CLI와 동반 파일은 [보호 Work의 도구 준비](work.md#protected-tool-preparation)에서 확인하세요.
 
@@ -62,6 +63,51 @@ Windows의 일반 PowerShell
 
 체험을 마친 뒤에는 [기록을 보존하며 제거](maintenance.md#uninstall)하거나 [이 계정의 연결과 기록까지 완전 제거](maintenance.md#remove-all)할 수 있습니다.
 
+<a id="chat-setup" name="chat-setup"></a>
+
+### 채팅에서 바로 연결하기(권장)
+
+새 폴더를 열고 “이 폴더를 Colvia에 연결해 줘”라고 말하려면 설치할 때 한 번만 설정하세요. 매번 에이전트에게 Colvia 설치 위치를 알려 주는 수고를 덜 수 있습니다.
+
+동의하면 이 계정의 Codex와 Claude Code에 같은 안내 파일(Skill)을 하나씩 추가합니다. 폴더가 자동으로 연결되지는 않습니다. 연결할 때마다 변경할 내용을 먼저 보여 드리고 승인을 받습니다.
+
+앱이 프로젝트 밖의 Colvia 관리 폴더에 미리보기를 저장할 권한을 물을 수 있습니다. 이번 저장을 허용해도 폴더가 바로 연결되지는 않습니다. 변경할 파일을 확인하고 연결을 승인하세요.
+
+- Codex용 파일은 사용자 홈의 `.agents/skills/colvia-connect/SKILL.md`에 있습니다.
+- Claude Code용 파일은 사용자 홈의 `.claude/skills/colvia-connect/SKILL.md`에 있습니다.
+
+기존에 같은 이름으로 만든 안내는 덮어쓰지 않습니다. 설치할 때 Enter를 눌러 결정을 미뤘거나 질문이 나오지 않았다면 아래 명령을 실행하세요. 표시된 경로를 확인한 뒤 등록하려면 `y`를 입력하세요.
+
+이미 `n`을 선택했다면 Colvia가 다시 묻지 않습니다. 나중에 등록하려면 위 두 경로를 확인하고 아래 명령 끝의 `offer`를 `enable`로 바꾸세요. 이 명령은 추가 질문 없이 등록을 시작합니다.
+
+macOS 터미널
+
+~~~sh
+"$HOME/Library/Application Support/Colvia/bin/colvia-manage" agent-skills offer
+~~~
+
+Windows PowerShell
+
+WinGet 등으로 설치할 때 등록 질문이 보이지 않았다면 Windows PowerShell에서 다음 명령을 한 번 실행하세요. 같은 계정에서 이미 등록했다면 다시 실행할 필요가 없습니다.
+
+~~~powershell
+& (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
+~~~
+
+설정한 뒤 이 컴퓨터에서 프로젝트를 여세요. Claude 데스크톱 앱에서는 Code 탭에서 로컬 폴더를 선택하세요. 에이전트가 Colvia를 찾지 못하면 새 대화에서 Skill 목록의 `colvia-connect`를 선택하고 같은 요청을 해보세요. 목록에 없다면 앱이나 CLI를 다시 시작하세요.
+
+안내 파일을 추가하지 않아도 됩니다. 이 경우 아래의 해당 문장에 이어 원하는 요청을 적으세요.
+
+- Mac에서 “이 계정에 설치된 `~/Library/Application Support/Colvia/bin/colvia`로 `guide management`를 먼저 읽어 줘.”
+- Windows에서 “이 계정에 설치된 `%LOCALAPPDATA%\Colvia\bin\colvia.exe`로 `guide management`를 먼저 읽어 줘.”
+
+이 안내에 다음 중 필요한 요청 하나를 덧붙이세요.
+
+- “이 폴더를 연결하기 전에 바뀔 내용을 보여 줘.”
+- “Colvia에서 쓸 Git을 등록하기 전에 경로와 적용 범위를 보여 줘.”
+- “프로젝트를 옮겼어. 이전 위치와 새 위치를 확인해 줘.”
+- “새 컴퓨터에서 백업을 복원하고 싶어. 복원할 내용부터 보여 줘.”
+
 <a id="connect" name="connect"></a>
 
 ## 프로젝트 폴더 연결하기
@@ -70,6 +116,8 @@ Windows의 일반 PowerShell
 
 > 이 폴더에 Colvia를 연결해 주세요.
 
+에이전트가 연결 방법을 찾지 못하면 [채팅 연결 설정](#chat-setup)을 확인하세요. 연결 요청만으로 폴더가 바뀌지는 않습니다.
+
 - Git을 쓰지 않는 폴더: 일반 폴더로 연결할 수 있습니다. 첫 연결 때 Git 사용 여부를 묻는다면 “일반 폴더로 쓸게요” 또는 “이 폴더에서 Git도 시작할게요”라고 답하세요. [Git을 함께 시작하는 조건과 변경 내용](#first-git)을 확인하세요. 다만 Git 저장소 안의 하위 폴더는 그 저장소의 일부로 처리되어 따로 연결할 수 없으니, Git 저장소 밖의 폴더를 쓰세요.
 - 이미 Git을 쓰는 폴더: 같은 계정의 Colvia에 등록한 Git을 사용할 수 있습니다. Colvia가 쓸 Git 실행 파일을 아직 등록하지 않았다면 에이전트가 연결 미리보기를 보여 주기 전에 Git 등록부터 안내합니다. 이때 [등록 내용을 확인하고 승인](git.md#git-register)한 뒤 연결 미리보기를 요청하세요. Git 등록은 계정의 Colvia 설치에, 프로젝트 연결은 선택한 폴더에 적용됩니다.
 
@@ -77,7 +125,7 @@ Windows에서는 로컬 고정 NTFS 드라이브에서 프로젝트를 연결합
 
 에이전트가 대화에 보여 주는 연결 미리보기에서 대상 폴더, 추가할 실행기와 안내, 기록 저장 위치를 확인한 뒤 승인하세요. 기존 프로젝트 규칙을 사용하고, 필요한 경우 에이전트 지침에 Colvia 안내를 덧붙입니다.
 
-연결을 마치면 [하고 싶은 일부터 시작](work.md#start)하세요. macOS에서는 평소 대화에서 무엇을 고치고 싶은지 말하면 일반 Work로 진행하고, 같은 프로젝트에서 결과를 검토하고 수락할 수 있습니다. 지원하는 Windows 환경에서 첫 보호 Work를 시작할 때는 계획 미리보기에서 이 조합의 전용 도구를 준비할 수 있는지, 별도 로그인이 필요한지 확인하세요. [보호 Work 준비](work.md#protected-tool-preparation)를 참고하세요.
+연결을 마치면 [하고 싶은 일](work.md#start)을 채팅에서 요청하세요. Mac에서는 일반 Work로 진행합니다. Windows에서 처음 Git 보호 Work를 맡길 때는 계획 미리보기에서 어떤 도구가 필요하고 별도로 로그인해야 하는지 확인하세요. [보호 Work 준비](work.md#protected-tool-preparation)
 
 ### Colvia 화면 언어 바꾸기
 
@@ -97,6 +145,19 @@ Windows에서는 로컬 고정 NTFS 드라이브에서 프로젝트를 연결합
 Colvia는 운영체제의 사용자 데이터 폴더에 있는 SQLite 데이터베이스에 프로젝트별 작업 기록을 보관합니다. 프로젝트 폴더에는 연결 정보와 에이전트용 안내를 둡니다. 앱과 CLI는 같은 전용 실행기를 사용합니다. 정확한 경로는 [파일과 폴더 위치](reference.md#locations)에 있습니다.
 
 연결한 폴더에서는 macOS의 `./colvia guide` 또는 Windows의 프로젝트 실행기 `colvia.cmd`(PowerShell에서는 `.\colvia.cmd guide`)로 안내를 읽습니다. 에이전트는 같은 실행기의 프로젝트 현황에서 일반 Work와 보호 Work를 함께 확인합니다. 수락한 판을 찾을 때는 수락 기록도 확인합니다.
+
+### 프로젝트 지침을 직접 고칠 때
+
+팀 규칙은 `AGENTS.md`와 `CLAUDE.md`에서 자유롭게 고칠 수 있습니다. `<!-- colvia:managed:start -->`와 `<!-- colvia:managed:end -->` 사이에는 Colvia 안내만 두세요. 시작·끝 표시를 예시로 복사하거나 안내를 다시 작성하지 마세요. 편집기의 자동 정리나 `/init`으로 파일을 다시 만들었다면 원래 안내가 한 번만 남아 있는지 확인하세요.
+
+처음 연결할 때 Colvia는 기존 내용을 보존하고 필요한 안내를 덧붙입니다. 업데이트해도 두 파일은 그대로입니다. [연결을 해제](maintenance.md#disconnect)하거나 완전히 제거하면 이 연결에서 추가한 안내만 빠집니다. 저장소를 복제할 때 이미 있던 안내는 Colvia가 확인할 수 있으면 그대로 사용하고 해제 후에도 남겨 둡니다.
+
+- **다른 컴퓨터에서 프로젝트를 열었다면** 그 컴퓨터에 설치된 Colvia로 연결을 확인하세요. 안내만으로는 프로젝트가 연결되지 않습니다. `colvia`, `colvia.cmd`, `.colvia-link.json`은 이 기기에서만 쓰므로 직접 커밋할 때도 제외하세요.
+- **복사본을 새 프로젝트로 쓰려면** 원래 폴더는 그대로 두고 새 폴더에 프로젝트 자료와 팀 규칙만 복사하세요. 기존 실행기나 연결 정보, `.git` 폴더는 옮기지 마세요. Git 이력이 필요하면 저장소를 새로 복제하세요. 복사된 실행기는 실행하지 마세요.
+- **연결이 멈췄다면** 두 파일이 서로 연결된 링크인지 먼저 확인하세요. Colvia는 링크를 따라가서 수정하지 않습니다. 팀과 상의해 각 파일을 독립된 일반 파일로 준비한 뒤 다시 미리 보세요.
+- **연결했는데도 안내를 놓친다면** 프로젝트 최상위에서 새 대화를 열고 “이 폴더의 Colvia 작업을 보여 줘”라고 요청하세요. `AGENTS.override.md`가 있거나 지침이 길면 [설치된 도구로 직접 연결을 확인](#chat-setup)하세요.
+
+Windows x64에서 Codex에 병렬 작업을 맡길 때도 팀 규칙은 그대로 두세요. 작업 폴더의 `AGENTS.md`에 팀 규칙이 있으면 Colvia는 보호 Work용 Codex 로그인을 사용합니다. 작업자에게는 승인한 작업 내용과 파일 경로를 알려 주고, 팀 규칙이 담긴 파일은 읽지 못하도록 차단합니다.
 
 <a id="first-git"></a>
 

@@ -548,10 +548,9 @@ class FirstConnection(unittest.TestCase):
         root = case.base / 'new'
         root.mkdir()
         before = self.receiver.call_count
-        preview = case.call('connect-preview',str(root))
+        preview = case.call('connect-preview',str(root),'--save-plan')
         self.assertEqual(self.receiver.call_count, before)
-        plan = case.base / 'new-plan.json'
-        plan.write_bytes(canonical_bytes(preview))
+        plan = preview['plan_path']
         return case.call('connect','--plan',str(plan),'--receipt',preview['receipt'],
                          '--statement','Connect','--operation','add')
 

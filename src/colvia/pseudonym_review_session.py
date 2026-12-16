@@ -1,11 +1,13 @@
 """Prepare and approve the exact agent copy in one owner-local window."""
 
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import re
 
-from ._copydesk.review_masks import MaskedCopy, selected_phrase
+from ._copydesk.review_masks import MaskedCopy, Match, selected_phrase
+from .pseudonym_review_cards import card_pages, display_cards, location, source_sections
 from ._copydesk.engine.copy_names import key
 from ._copydesk.engine.copy_office import LABELS, PRESENCE_ONLY, READING_NOTES, VISIBLE_OMISSIONS
 from .ui_language import ui_text as _t
@@ -18,9 +20,6 @@ from .pseudonym_limits import COPY_LIMIT, NAME_CHARACTERS, NAMES_COUNT, NAMES_LI
 
 _PREVIEW_CHARACTERS = 12000
 _ROWS = 14
-_LOCAL = 'local'
-_APPLIED = 'applied'
-_CAUTION = 'caution'
 _UNREAD = re.compile(r'^〔원본 (슬라이드 )?([0-9]+)(?:쪽)? 확인(?: 필요)? · (.+)〕$')
 
 
@@ -33,14 +32,7 @@ class ApprovedCopy:
 
 
 def screen(heading, hint, body='', *, actions=(), inputs=(), rows=(), require_end=False,
-           status=_LOCAL, selection=False, dismiss=None, cancel_label=None):
-    labels = {
-        _LOCAL: ('내 기기에서 확인 · 아직 보내지 않았어요', 'Review on this device · Not sent yet'),
-        _APPLIED: ('사본에 반영됨 · 아직 보내지 않았어요', 'Applied to the copy · Not sent yet'),
-        _CAUTION: ('확인이 필요해요 · 아직 보내지 않았어요', 'Review required · Not sent yet'),
-    }
-    if isinstance(status, str):
-        status = (status, _t(*labels[status]))
+           status=None, selection=False, dismiss=None, cancel_label=None):
     dismissal = ('cancel',cancel_label or _t('취소', 'Cancel')) if dismiss is None else ('discard',dismiss)
     return {'heading':heading,'hint':hint,'body':body,'actions':(*actions,dismissal),
             'inputs':inputs,'rows':rows,'requireEnd':require_end,'status':status,'selection':selection}
@@ -156,11 +148,18 @@ class Review:
                                stored != encode_review_positions(body,()))
         self.page=0
         self.preview_sections=()
+        self._card_contents={}
+        self._changed_card_labels=set()
         self.reviewed_sections=set()
         self.changed_sections=set()
         self.message = (_t('이전에 고른 가림 위치를 적용했습니다. ', 'Your earlier mask choices are applied. ') if self.positions else '')
         self.mask_undo = None
         self.mask_changes = ()
+        self._preview_cache = None
+        self._notes_cache = None
+        self._location_cache = None
+        self._queries = OrderedDict()
+        self._frame_number = 0
 
     def _prepare(self,names):
         driver=PptxDriver(self.source,names,lambda:None,source_type=self.source_type,manual_review=True,
@@ -169,6 +168,8 @@ class Review:
         return driver
 
     def source_review_notes(self):
+        if self._notes_cache is not None and self._notes_cache[0] is self.driver:
+            return self._notes_cache[1]
         groups={
             'unread': [_display_omission(note) for note in _missing(self.driver.document.source)],
             'omitted': [], 'reading': [],
@@ -191,131 +192,124 @@ class Review:
             'reading': _t('사본에 포함한 값의 읽는 방식 · 수식은 다시 계산하지 않았습니다. 원본에서 저장값과 참조 범위를 확인하세요',
                           'How included values were read · Formulas were not recalculated. Check saved values and referenced cells in the original'),
         }
-        return '\n\n'.join(descriptions[group]+'\n'+'\n'.join(lines) for group,lines in groups.items() if lines)
+        notes='\n\n'.join(descriptions[group]+'\n'+'\n'.join(lines) for group,lines in groups.items() if lines)
+        self._notes_cache=(self.driver,notes)
+        return notes
 
-    def detail(self):
-        actions=(('find',_t('직접 찾아 가리기', 'Find text to mask')),('auto',_t('자동 가림 위치', 'Automatic mask locations')),('missing',_t(
-            '원본 확인 사항',
-            'Source review notes')))
-        if self.editable_names:
-            actions=(('names',_t('이름 바꾸기', 'Change names')),*actions)
-        value=self.ask(screen(_t('사본 자세히 고치기', 'Adjust the copy'),
-                              _t('이 창의 내용은 내 기기에만 표시됩니다.', 'This window is visible only on your device.'),
-                              _t(
-                                  '자동으로 찾지 못한 내부 주소, 서버 이름이나 내선은 직접 찾아 가릴 수 있습니다. 자동 가림은 그대로 적용됩니다.',
-                                  'Find and mask internal addresses, server names or extensions the automatic scan missed. Automatic masks stay in place.'),
-                              actions=actions,dismiss=_t('미리보기로', 'Back to preview')))
-        action=value['action']
-        if action=='names':
-            return self.rename()
-        if action=='find':
-            return self.find()
-        if action=='auto':
-            return self.automatic()
-        if action=='missing':
-            text = self.source_review_notes()
-            return self.ask(screen(_t('원본 확인 사항', 'Source review notes'),_t(
-                '표시된 위치를 내 기기에서 원본과 대조하세요.',
-                'Compare the listed locations with the original on this device.'),
-                                   text or _t('별도로 확인할 항목이 없습니다.', 'There are no additional items to check.'),
-                                   dismiss=_t('미리보기로', 'Back to preview'),
-                                   status=_CAUTION if text else _LOCAL))['action']
-        return action
+    def review_sources(self):
+        notes=self.source_review_notes()
+        return self.ask(screen(_t('원본 확인 사항', 'Source review notes'),
+                               _t('표시된 위치를 내 기기에서 원본과 대조하세요.',
+                                  'Compare the listed locations with the original on this device.') if notes else
+                               _t('별도로 확인할 항목이 없습니다.', 'There are no additional items to check.'),
+                               notes, dismiss=_t('미리보기로', 'Back to preview')))['action']
+
+    def editor(self, kind, heading, hint, *, inputs, inline, panels):
+        action, label=inline
+        footer=(('apply',_t('반영','Apply')),)
+        rows=tuple(row for _,items in panels for row in items)
+        row_actions=tuple((row[1],row[2]) for row in rows if row[1])
+        frame=screen(heading,hint,inputs=inputs,actions=(*footer,inline,*row_actions),
+                     dismiss=_t('취소','Cancel changes'))
+        frame.update(editor={'kind':kind,'inline':action,'panels':panels,
+                             'footer':('discard','apply')})
+        return self.ask(frame)
 
     def rename(self):
         names=dict(self.names)
         hint=''
         fields=('', '')
-        marked=set()
         missing=set()
-        first=0
         while True:
-            labels=tuple(names)
-            first=min(first, max(0, (len(labels)-1)//_ROWS*_ROWS))
-            page=labels[first:first+_ROWS]
-            rows=tuple((f'{names[label]} → {label}' +
-                        (_t(' · 원본에서 찾지 못함', ' · Not found in the original') if label in missing else ''),
-                        label in marked, True) for label in page)
-            inputs = ((_t('실제 이름', 'Real name'),fields[0],_t('예: 푸른섬상점', 'Example: Blue Island Store')),
-                      (_t('사본에 쓸 이름', 'Name to use in the copy'),fields[1],_t('예: 기관 A', 'Example: Organization A')))
-            actions=(('add',_t('목록에 추가', 'Add to list')),)
-            if page:
-                actions+=(('remove',_t('선택한 이름 빼기', 'Remove selected names')),)
-            actions+=self.list_navigation(first,len(page),len(labels))
-            actions+=(('apply',_t('이름 변경 반영', 'Apply name changes')),)
-            guidance=_t('실제 이름은 이 기기에만 남습니다. 여러 이름을 목록에 담은 뒤 한 번에 반영하세요.',
-                        'Real names stay on this device. Add several names to the list and apply them together.')
-            count=_t('목록에 {0:,}개 · 새 변경은 반영 전입니다.', '{0:,} in the list · Draft changes not applied.').format(len(labels))
-            value=self.ask(screen(_t('사본에 쓸 이름', 'Names to use in the copy'),
-                                  '\n'.join(filter(None,(guidance,count,hint))),
-                                  inputs=inputs,rows=rows,actions=actions,
-                                  dismiss=_t('변경 취소', 'Discard changes')))
+            self._frame_number+=1
+            rows=[]
+            for index,(label,original) in enumerate(names.items()):
+                text=f'{original} → {label}'
+                if label in missing:
+                    text+=_t(' · 원본에서 찾지 못함',' · Not found in the original')
+                rows.append((text,f'remove-{self._frame_number}-{index}','×',
+                             _t('{0} 빼기','Remove {0}').format(label)))
+            if not rows:
+                rows.append((_t('등록한 이름이 없어요.','No names in the list.'),'','',''))
+            inputs=((_t('실제 이름','Real name'),fields[0],_t('예: 푸른섬상점','Example: Blue Island Store')),
+                    (_t('바꿀 이름','Replacement name'),fields[1],_t('예: 기관 A','Example: Organization A')))
+            value=self.editor('names',_t('이름 바꾸기','Change names'),
+                hint or _t('실제 이름은 이 기기에 남아요. 목록에 있는 이름을 한 번에 바꿉니다.',
+                            'Real names stay on this device. Apply the names in the list together.'),
+                inputs=inputs,inline=('add',_t('추가 →','Add →')),
+                panels=((_t('등록 목록 · {0:,}개','Name list · {0:,}').format(len(names)),rows),))
             action=value['action']
-            if action in ('cancel','discard'):
+            if action in ('discard','cancel'):
                 return self.discard_batch(action)
-            marked.difference_update(page)
-            marked.update(label for label, selected in zip(page,value['selected']) if selected)
             fields=tuple(value['values'])
-            if action in ('prev','next'):
-                first+=_ROWS if action=='next' else -_ROWS
-                continue
-            if action=='remove':
-                names={label:original for label,original in names.items() if label not in marked}
-                marked.clear()
-                missing.intersection_update(names)
+            if action.startswith(f'remove-{self._frame_number}-'):
+                label=tuple(names)[int(action.rsplit('-',1)[1])]
+                del names[label]
+                missing.discard(label)
                 hint=''
                 continue
+            if action=='apply' and any(field.strip() for field in fields):
+                hint=_t('입력한 이름이 목록에 없어요. 추가하거나 입력란을 비운 뒤 반영하세요.',
+                        'The names you typed are not in the list. Add them or clear the fields before applying.')
+                continue
             try:
-                if action=='add' or any(field.strip() for field in fields):
+                if action=='add':
                     original,label=(field.strip() for field in fields)
-                    require(bool(original),INTAKE_ERROR)
+                    if not original or not label:
+                        hint=_t('실제 이름과 바꿀 이름을 모두 입력하세요.','Enter both the real name and its replacement.')
+                        continue
                     original_key=key(original)
-                    require(label not in names or key(names[label])==original_key,INTAKE_ERROR)
-                    earlier=next((value for value in names.values() if key(value)==original_key),original)
-                    proposal={old:value for old,value in names.items() if key(value)!=original_key}
+                    if label in names and key(names[label])!=original_key:
+                        hint=_t('이 바꿀 이름은 다른 실제 이름에 사용 중이에요. 다른 이름을 입력하세요.',
+                                'This replacement belongs to another real name. Enter a different replacement.')
+                        continue
+                    if label in names:
+                        hint=_t('이미 목록에 있는 이름이에요.','This pair is already in the list.')
+                        continue
+                    earlier=next((entry for entry in names.values() if key(entry)==original_key),original)
+                    proposal={old:entry for old,entry in names.items() if key(entry)!=original_key}
                     proposal[label]=earlier
                     _mapping(proposal)
                     names=proposal
                     fields=('', '')
-                    missing.discard(label)
+                    missing.intersection_update(names)
                     hint=''
-                    if action=='add':
-                        first=(len(names)-1)//_ROWS*_ROWS
-                        continue
+                    continue
+                require(action=='apply',INTAKE_ERROR)
                 if names==self.names:
-                    self.message=_t('이름이 바뀌지 않았습니다.', 'No names changed.')
+                    self.message=_t('이름이 바뀌지 않았어요.','No names changed.')
                     return 'back'
                 driver=self.driver.reconfigure(names)
                 missing=set(names)-set(driver.names_in_copy)
                 if missing:
-                    first=next(index for index,label in enumerate(names) if label in missing)//_ROWS*_ROWS
-                    hint=_t('원본에서 찾지 못한 이름을 목록에서 빼거나 올바른 이름으로 바꿔 주세요.',
-                            'Remove or correct the names marked as not found in the original.')
+                    hint=_t('원본에서 찾지 못한 이름에 표시했어요. 고치거나 목록에서 빼 주세요.',
+                            'Correct or remove each name marked as not found in the original.')
                     continue
             except (RecordError, ValueError) as error:
                 if isinstance(error, MappingLimit):
-                    hint=_t('이름은 {0:,}개, 실제 이름 하나는 {1:,}자, 목록은 {2:,} KiB까지 등록할 수 있습니다. 목록은 그대로입니다.',
-                            'Up to {0:,} names, {1:,} characters per real name and {2:,} KiB total. The existing list is unchanged.').format(
-                                NAMES_COUNT, NAME_CHARACTERS, NAMES_LIMIT//1024)
+                    hint=_t('이름 {0:,}개, 실제 이름 {1:,}자, 목록 {2:,} KiB까지 등록할 수 있어요.',
+                            'The limits are {0:,} names, {1:,} characters per real name and {2:,} KiB total.').format(
+                                NAMES_COUNT,NAME_CHARACTERS,NAMES_LIMIT//1024)
                 else:
-                    hint=_t('원본에 나오는 실제 이름과 ‘기관 A’ 같은 사본 이름을 확인하세요.',
-                            'Enter a real name from the original and a replacement such as Organization A.')
+                    hint=_t('원본에 나오는 실제 이름과 ‘기관 A’ 같은 바꿀 이름을 확인하세요.',
+                            'Check the real name from the original and use a replacement such as Organization A.')
                 continue
             break
 
-        kept, unresolved = _rebase(self.driver,driver,self.positions)
-        kept_count = len(kept)
+        kept,unresolved=_rebase(self.driver,driver,self.positions)
         if unresolved:
-            decision,selection = self.resolve_rename(driver,kept,unresolved)
-            if decision != 'apply':
+            decision,selection=self.resolve_rename(driver,kept,unresolved)
+            if decision!='apply':
                 return decision
-            kept = selection
+            kept=selection
+        changed=sum(self.names.get(label)!=name for label,name in names.items())
+        removed=len(self.names.keys()-names.keys())
         self.driver,self.names,self.positions=driver,names,kept
+        self._queries.clear()
         self.mask_undo,self.mask_changes=None,()
-        tail = _t(' 기존 가림 {0:,}곳을 유지했습니다.', ' Locations kept masked: {0:,}.').format(kept_count) if kept_count else ''
-        if unresolved:
-            tail += _t(' 다시 확인할 가림 {0:,}곳을 처리했습니다.', ' Mask locations reviewed again: {0:,}.').format(len(unresolved))
-        self.message=_t('이름 변경을 반영했습니다.', 'Name changes applied.')+tail
+        self.message=_t('이름 {0:,}개를 바꿨어요.','Changed {0:,} names.').format(changed) if changed else ''
+        if removed:
+            self.message+=_t(' 이름 {0:,}개를 목록에서 뺐어요.',' Removed {0:,} names from the list.').format(removed)
         return 'back'
 
     def discard_batch(self, action):
@@ -359,7 +353,7 @@ class Review:
                                              *actions,('release',_t(
                                                  '이 위치 가림 해제',
                                                  'Unmask this location'))),
-                                         status=_CAUTION,dismiss=_t('이름 변경 취소', 'Cancel name changes')))['action']
+                                         dismiss=_t('이름 변경 취소', 'Cancel name changes')))['action']
                 if answer == 'cancel':
                     return 'cancel',None
                 if answer == 'discard':
@@ -418,62 +412,126 @@ class Review:
             if positions and self.positions_screen(positions,manual=False)=='cancel':
                 return 'cancel'
 
+    def _structure(self):
+        if self._location_cache is None or self._location_cache[0] is not self.driver:
+            sections=source_sections(self.driver)
+            self._location_cache=(self.driver,sections,tuple(item[0] for item in sections))
+        return self._location_cache[1:]
+
+    def _match_at(self, span):
+        first,last=span
+        body=self.driver.document.source
+        left=max(body.rfind('\n',0,first)+1,first-54)
+        newline=body.find('\n',last)
+        right=min(last+54,newline if newline!=-1 else len(body))
+        sections,starts=self._structure()
+        return Match(first,last,'manual',location(sections,starts,first),body[left:right])
+
+    def _find_phrase(self, phrase):
+        if phrase in self._queries:
+            self._queries.move_to_end(phrase)
+            return self._queries[phrase]
+        matches=tuple(sorted({(hit.start,hit.end) for hit in self.driver.find(phrase)}))
+        if len(matches)<=4096:
+            self._queries[phrase]=matches
+            if len(self._queries)>16:
+                self._queries.popitem(last=False)
+        return matches
+
     def find(self):
         phrase=hint=''
         chosen=set(self.positions)
-        hits={}
-        first=0
+        matches=()
+        offsets=[0,0]
+        eligible=set()
+        automatic=self.driver.mask_ranges(())
+        ends=[last for _,last in automatic]
+
+        def automatically_covered(span):
+            index=bisect_left(ends,span[1])
+            return index<len(ends) and automatic[index][0]<=span[0]
+
         while True:
-            changes=sorted(chosen ^ self.positions)
-            first=min(first,max(0,(len(changes)-1)//_ROWS*_ROWS))
-            page=changes[first:first+_ROWS]
-            rows=tuple((f'{display_review_location(hits[span].location)} · '
-                        + (_t('가림 추가 예정', 'Will mask') if span in chosen else _t('가림 해제 예정', 'Will unmask'))
-                        + f' · {hits[span].passage[:140]}',False,True) for span in page)
-            actions=(('find',_t('위치 찾기', 'Find locations')),)
-            if rows:
-                actions+=(('remove',_t('선택한 변경 빼기', 'Remove selected changes')),)
-                actions+=self.list_navigation(first,len(page),len(changes))
-                actions+=(('apply',_t('가림 선택 반영', 'Apply selected masks')),)
-            guidance=_t('문구를 찾아 가릴 위치를 목록에 담으세요. 다른 문구를 계속 찾을 수 있습니다.',
-                        'Find text and add its locations to the list. You can then look for more text.')
-            count=_t('반영할 변경 {0:,}곳 · 새 변경은 반영 전입니다.', '{0:,} draft mask changes · Not applied.').format(len(changes))
-            result=self.ask(screen(_t('직접 찾아 가리기', 'Find text to mask'),
-                                   '\n'.join(filter(None,(guidance,count,hint))),
-                                   inputs=((_t('찾을 문구', 'Text to find'),phrase,_t('예: internal.example', 'Example: internal.example')),),
-                                   rows=rows,actions=actions,dismiss=_t('변경 취소', 'Discard changes')))
-            action=result['action']
+            self._frame_number+=1
+            commands={}
+            panels=[]
+            bulk=eligible-chosen
+            def row(text,action,label,span=None):
+                token=f'row-{self._frame_number}-{len(commands)}'
+                commands[token]=(action,span)
+                return text,token,label,f'{label} · {text}'
+            for index,(heading,spans) in enumerate((
+                    (_t('검색 결과','Search results'),matches),
+                    (_t('직접 가림 목록','Manual masks'),sorted(chosen | self.positions)))):
+                first=min(offsets[index],max(0,(len(spans)-1)//_ROWS*_ROWS))
+                offsets[index]=first
+                rows=[]
+                end=min(first+_ROWS,len(spans))
+                for span in spans[first:end]:
+                    hit=self._match_at(span)
+                    covered=automatically_covered(span)
+                    text=f'{hit.location} · {hit.passage}'
+                    if span in chosen and span not in self.positions:
+                        text+=_t(' · 추가 예정',' · Will mask')
+                    elif span not in chosen and span in self.positions:
+                        text+=_t(' · 해제 예정',' · Will unmask')
+                    elif span in self.positions:
+                        text+=_t(' · 가림 적용됨',' · Mask applied')
+                    if covered:
+                        text+=_t(' · 자동 가림 유지',' · Automatically masked')
+                    if (span in chosen)!=(span in self.positions):
+                        rows.append(row(text,'undo',_t('되돌리기','Undo'),span))
+                    elif span in chosen:
+                        rows.append(row(text,'remove',_t('해제','Unmask'),span))
+                    elif not covered:
+                        rows.append(row(text,'add',_t('가리기','Mask'),span))
+                    else:
+                        rows.append((text,'','',''))
+                if index==0 and len(matches)>1 and not first and bulk:
+                    rows.append(row('', 'all',_t('모두 가리기','Mask all results')))
+                if first:
+                    rows.append(row('', 'page',( _t('이전 결과','Previous results')),(index,-_ROWS)))
+                if end<len(spans):
+                    rows.append(row('', 'page',_t('다음 결과','Next results'),(index,_ROWS)))
+                if not rows:
+                    rows.append((_t('문구를 검색하면 여기에 위치가 나와요.','Search to show locations here.') if index==0 else
+                                 _t('직접 가린 위치가 없어요.','No manual masks.'),'','',''))
+                else:
+                    heading+=f' · {first+1}–{end} / {len(spans)}'
+                panels.append((heading,rows))
+            value=self.editor('mask',_t('직접 가리기','Mask text'),
+                hint or _t('자동 가림은 유지됩니다. 위치별로 가리거나 해제한 뒤 한 번에 반영하세요.',
+                            'Automatic masks stay in place. Mask or unmask individual locations, then apply together.'),
+                inputs=((_t('찾을 문구','Text to find'),phrase,_t('예: internal.example','Example: internal.example')),),
+                inline=('find',_t('위치 찾기','Find locations')),panels=panels)
+            action=value['action']
             if action in ('cancel','discard'):
                 return self.discard_batch(action)
-            phrase,=result['values']
-            if action in ('prev','next'):
-                first+=_ROWS if action=='next' else -_ROWS
-                continue
-            if action=='remove':
-                chosen.symmetric_difference_update(span for span,selected in zip(page,result['selected']) if selected)
+            phrase,=value['values']
+            hint=''
+            if action=='find':
+                if not phrase.strip() or len(phrase.splitlines())!=1 or '\n' in phrase or '\r' in phrase:
+                    hint=_t('찾을 문구를 한 줄로 입력하세요.','Enter one line of text to find.')
+                    continue
+                matches=self._find_phrase(phrase)
+                eligible={span for span in matches if not automatically_covered(span)}
+                offsets[0]=0
+                if not matches:
+                    hint=_t('같은 문구를 찾지 못했어요.','No matching text found.')
                 continue
             if action=='apply':
-                if phrase.strip():
-                    hint=_t('입력한 문구를 먼저 찾거나 지운 뒤 반영하세요.', 'Find or clear the typed text before applying.')
-                    continue
-                return self.apply_masks(chosen,(hits[span] for span in changes))
-            if not phrase.strip() or len(phrase.splitlines())!=1 or '\n' in phrase or '\r' in phrase:
-                hint=_t('찾을 문구를 한 줄로 입력해 주세요.', 'Enter the text to find on one line.')
-                continue
-            matches=self.driver.find(phrase)
-            if not matches:
-                hint=_t('같은 문구를 찾지 못했습니다. 입력을 고쳐 다시 찾아보세요.', 'No match found. Edit the text and try again.')
-                continue
-            result=self.choose_locations(matches,manual=True,initial=chosen,staged=True)
-            if result=='cancel':
-                return 'cancel'
-            if result=='discard':
-                continue
-            chosen=result
-            delta=chosen ^ self.positions
-            hits={span:hit for span,hit in hits.items() if span in delta}
-            hits.update(((hit.start,hit.end),hit) for hit in matches if (hit.start,hit.end) in delta)
-            phrase=hint=''
+                changes=sorted(chosen ^ self.positions)
+                return self.apply_masks(chosen,(self._match_at(span) for span in changes))
+            require(action in commands,INTAKE_ERROR)
+            command,span=commands[action]
+            if command=='all':
+                chosen.update(bulk)
+            elif command=='page':
+                offsets[span[0]]+=span[1]
+            elif command=='add' or (command=='undo' and span in self.positions):
+                chosen.add(span)
+            else:
+                chosen.discard(span)
 
     def choose_locations(self, matches, *, manual, initial, needs_choice=False, staged=False):
         first=0
@@ -579,10 +637,31 @@ class Review:
             action=self.ask(screen(_t('바뀐 가림 위치', 'Changed mask locations'),_t(
                 '{0:,}–{1:,} / {2:,}곳',
                 '{0:,}–{1:,} of {2:,} locations').format(first + 1, end, len(self.mask_changes)),
-                                   rows=rows,actions=actions,status=_APPLIED,dismiss=_t('미리보기로', 'Back to preview')))['action']
+                                   rows=rows,actions=actions,dismiss=_t('미리보기로', 'Back to preview')))['action']
             if action in ('discard','cancel'):
                 return action
             first+=_ROWS if action=='next' else -_ROWS
+
+    def edit_actions(self):
+        direct=(('find',_t('직접 가리기','Mask text')),)
+        return (('names',_t('이름 바꾸기','Change names')),*direct) if self.editable_names else direct
+
+    def perform_edit(self, action):
+        return {'names':self.rename,'find':self.find,'auto':self.automatic,'missing':self.review_sources}[action]()
+
+    def _preview(self):
+        selection=frozenset(self.positions)
+        cached=self._preview_cache
+        if cached is None or (cached[0],cached[1])!=(self.driver,selection):
+            preview=self.driver.preview(selection)
+            sections,_=self._structure()
+            cards=tuple(card_pages(preview,sections,self.driver.mask_ranges(selection),budget=_PREVIEW_CHARACTERS))
+            chunks=tuple(''.join(body for _,body in group) for group in cards)
+            require(''.join(chunks)==preview,INTAKE_ERROR)
+            omissions=tuple(_display_omission(note) for note in _missing(preview))
+            cached=(self.driver,selection,preview,cards,chunks,omissions)
+            self._preview_cache=cached
+        return cached[2:5]
 
     def update_preview_sections(self, sections):
         before=self.preview_sections
@@ -611,14 +690,14 @@ class Review:
                                    _t(
                                        '취소하면 기존 선택을 보존합니다. 이전 선택을 해제하면 현재 사본에서 다시 검토할 수 있습니다.',
                                        'Cancel to keep the saved choices, or clear them and review the current copy.'),
-                                   actions=(('reset',_t('이전 가림 해제 후 검토', 'Clear earlier masks and review')),),status=_CAUTION))['action']
+                                   actions=(('reset',_t('이전 가림 해제 후 검토', 'Clear earlier masks and review')),)))['action']
             if result!='reset':
                 return None
             self.saved_unproven = False
             self.message=_t('이전 선택을 해제했습니다. 가릴 위치를 다시 확인하세요.', 'Earlier choices cleared. Review the locations to mask.')
         while True:
             try:
-                preview=self.driver.preview(self.positions)
+                preview,cards,chunks=self._preview()
             except ReviewLimit as error:
                 if error.reason!='copy':
                     raise
@@ -627,28 +706,49 @@ class Review:
                                        _t(
                                            '현재 사본 {0:,}바이트 · 한도 {1:,}바이트 ({2:,} KiB). 더 가릴 위치를 선택하거나 필요한 절을 나눠 다시 요청하세요. 취소해도 적용한 이름과 가림은 보존합니다.',
                                            'Current copy: {0:,} bytes. Limit: {1:,} bytes ({2:,} KiB). Mask more locations or request smaller chapters. Cancel to keep your applied names and masks.').format(error.copy_bytes, COPY_LIMIT, COPY_LIMIT // 1024),
-                                       actions=(('detail',_t('자세히 고치기', 'Make adjustments')),),status=_CAUTION))
-                if choice['action']=='cancel' or self.detail()=='cancel':
+                                       actions=self.edit_actions()))
+                action=choice['action']
+                if action=='cancel' or self.perform_edit(action)=='cancel':
                     return None
                 continue
-            chunks=tuple(pages(preview))
             require(bool(chunks),INTAKE_ERROR)
+            all_cards={label:body for group in cards for label,body in group}
+            if all_cards!=self._card_contents:
+                if self._card_contents:
+                    self._changed_card_labels.update(
+                        label for label,body in all_cards.items() if self._card_contents.get(label)!=body)
+                self._card_contents=all_cards
             self.update_preview_sections(chunks)
-            notes=_missing(preview)
-            notices=(_t(' · 원본에서 확인할 위치 {0:,}곳',' · Source locations to check: {0:,}').format(len(notes)) if notes else '')
-            stats=(_t(
-                '자동 가림 {0:,}곳 · 직접 가림 {1:,}곳 · 이름 바꾸기 {2:,}개',
-                'Automatic masks: {0:,} · Manual masks: {1:,} · Changed names: {2:,}').format(len(self.driver.hits), len(self.positions), len(self.names))+notices)
-            if self.driver.office_notices:
-                stats += _t(' · 자세히 고치기 → 원본 확인 사항에서 제외·누락·읽는 방식을 확인하세요.',
-                            ' · Under Make adjustments → Source review notes, check exclusions, unreadable content and how values were read.')
+            notes=tuple(_display_omission(note) for note in _missing(chunks[self.page]))
+            if self.driver.hits:
+                intro=_t('민감한 정보를 찾아 자동으로 가렸어요. 더 가릴 내용이 있으면 아래에서 이름을 바꾸거나 직접 가려 주세요.',
+                         'Colvia found and masked sensitive information. Change names or mask more text below.')
+            else:
+                intro=_t('자동으로 가린 내용이 없어요. 보내기 전에 가릴 내용이 있는지 확인해 주세요.',
+                         'No text was masked automatically. Check for details to mask before sending.')
+            if not self.editable_names and self.driver.hits:
+                intro=_t('민감한 정보를 찾아 자동으로 가렸어요. 더 가릴 내용이 있으면 아래에서 직접 가려 주세요.',
+                         'Colvia found and masked sensitive information. Mask more text below if needed.')
+            privacy=_t('Colvia는 원본을 AI에 전달하지 않으며, 사용자가 승인한 최종 사본만 전달합니다.',
+                       'Colvia keeps the original on this device and sends the AI only the final copy you approve.')
+            listed=notes or self._preview_cache[-1]
+            warning='\n'.join(listed[:2])
+            if len(listed)>2:
+                warning+='\n'+_t('그 외 {0:,}곳은 원본 확인 사항에서 확인하세요.',
+                                  'See Source review notes for {0:,} more locations.').format(len(listed)-2)
+            if not warning and self.source_review_notes():
+                warning=_t('원본 확인 사항에서 빠진 내용과 추출 방식을 확인하세요.',
+                           'See Source review notes for excluded content and extraction details.')
             last=self.page==len(chunks)-1
             pending=set(range(len(chunks)))-self.reviewed_sections
-            recheck=len(pending & self.changed_sections)
-            unread=len(pending)-recheck
+            changed_pending=pending & self.changed_sections
             current_pending=self.page in pending
             can_accept=last and not (pending-{self.page})
-            actions=(('detail',_t('자세히 고치기', 'Make adjustments')),)
+            actions=self.edit_actions()
+            if self.driver.hits:
+                actions+=(('auto',_t('자동 가림 내역','Automatic masks')),)
+            if warning or self.driver.office_notices:
+                actions+=(('missing',_t('원본 확인 사항','Source review notes')),)
             if self.mask_changes:
                 actions+=(('changes',_t('바뀐 위치 보기', 'Show changed locations')),)
             if self.mask_undo is not None:
@@ -660,25 +760,24 @@ class Review:
             next_label = (_t('다음 확인할 구간', 'Next section to review') if pending else
                           _t('마지막 구간으로', 'Go to final section'))
             actions+= (('accept',accept),) if can_accept else (('next',next_label),)
-            progress=_t(
-                '{0}/{1}구간 · 바뀌어 다시 확인 {2} · 아직 확인 전 {3}',
-                'Section {0} of {1} · Changed to review: {2} · Unread: {3}').format(
-                    self.page+1,len(chunks),recheck,unread)
-            if self.page in self.changed_sections and current_pending:
-                progress+=_t(' · 이 구간이 바뀌었습니다.', ' · This section changed.')
-            elif not current_pending:
-                progress+=_t(' · 이 구간은 확인했습니다.', ' · This section was reviewed.')
-            if current_pending:
-                progress+=_t(' · 현재 구간을 끝까지 스크롤하면 다음 버튼을 누를 수 있어요.',
-                             ' · Scroll to the end of this section to enable the next button.')
+            progress=[]
+            if len(chunks)>1:
+                progress.append(_t('전체 {0:,}개 중 {1:,}번째', 'Section {1:,} of {0:,}').format(
+                    len(chunks),self.page+1))
+            if self.page in changed_pending:
+                progress.append(_t('이 부분의 변경 내용을 다시 확인해 주세요.',
+                                   'Review the changes in this section.'))
+            elif changed_pending:
+                progress.append(_t('바뀐 부분 {0:,}개를 다시 확인해 주세요.',
+                                   'Review the sections marked “Changed” ({0:,} left).').format(len(changed_pending)))
             if not can_accept:
                 next_step = _t(
-                    '확인할 구간을 모두 읽으면 마지막 구간에서 승인할 수 있습니다. 이 단계에서는 사본을 보내지 않습니다.',
-                    'Review every pending section to enable approval on the final section. The copy stays on this device at this step.')
+                    '확인할 부분을 모두 읽은 뒤 마지막 구간에서 계속할 수 있어요.',
+                    'Read each remaining section to continue from the final section.')
             elif self.editable_names:
                 next_step = _t(
                     '‘작업 범위 확인’을 누르면 결과 파일과 작업 범위를 확인합니다. 이 버튼으로는 사본이 전송되지 않습니다.',
-                    '“Review Work scope” opens the scope and result file for review. This button keeps the copy on your device.')
+                    '“Review Work scope” lets you check the result file and scope. This step keeps the copy on your device.')
             else:
                 agent = {'claude-code':'Claude Code', 'codex':'Codex'}.get(self.agent)
                 if agent is None:
@@ -693,17 +792,22 @@ class Review:
                 '이전 작업의 사본 설정을 확인하고 있습니다. 여기서 바꾼 내용은 이 작업에만 적용됩니다.',
                 'You are reviewing settings from an earlier Work. Changes here apply only to this Work.')
                 if self.reused else '')
-            hint = '\n'.join(line for line in (restore_note, next_step, f'{self.scope} · {progress}',
-                                                stats, origin, self.message.strip()) if line)
-            selected=self.ask(screen(_t('에이전트에 보낼 사본을 확인해 주세요', 'Review the copy for the agent'), hint,
-                                     chunks[self.page],actions=actions,require_end=current_pending,
-                                     status=_APPLIED if self.mask_changes else _LOCAL,
-                                     cancel_label=_t('요청 종료', 'End request')))['action']
+            hint='\n'.join(line for line in (intro,privacy,warning,self.message.strip()) if line)
+            frame=screen(_t('가명 사본 미리보기','Pseudonym copy preview'),hint,chunks[self.page],
+                         actions=actions,require_end=current_pending,cancel_label=_t('요청 종료','End request'))
+            group=cards[self.page]
+            changed=tuple(label in self._changed_card_labels and current_pending for label,_ in group)
+            sections, _ = self._structure()
+            frame.update(cards=display_cards(group, sections), changedCards=changed, progress='\n'.join(progress),
+                         below='\n'.join(filter(None,(next_step,restore_note,origin if can_accept else ''))),
+                         scrollHint=_t('이 구간을 끝까지 읽으면 다음으로 갈 수 있어요.',
+                                       'Read to the end of this section to continue.'))
+            selected=self.ask(frame)['action']
             self.message=''
             if selected=='cancel':
                 return None
-            if selected=='detail':
-                if self.detail()=='cancel':
+            if selected in ('names','find','auto','missing'):
+                if self.perform_edit(selected)=='cancel':
                     return None
             elif selected=='changes':
                 if self.change_details()=='cancel':
@@ -716,6 +820,7 @@ class Review:
             elif selected=='prev':
                 self.page-=1
             elif selected=='next':
+                self._changed_card_labels.difference_update(label for label,_ in group)
                 self.reviewed_sections.add(self.page)
                 remaining=sorted(pending-{self.page})
                 after=bisect_right(remaining,self.page)

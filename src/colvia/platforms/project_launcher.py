@@ -8,8 +8,20 @@ from ..storage.windows import local_path
 def project_launcher(entry,home,os_name,*,known_local_appdata=None,environment_local_appdata=None,
                      known_user_profile=None,environment_user_profile=None):
     if os_name=='macos':
-        raw=('#!/bin/sh\nset -eu\nproject_root=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\nexec '+shlex.quote(str(entry))+
-             ' --management-root '+shlex.quote(str(home))+' --root "$project_root" "$@"\n').encode()
+        import hashlib
+        standard = Path.home() / 'Library/Application Support/Colvia'
+        invocation = shlex.quote(str(entry))+' --management-root '+shlex.quote(str(home))
+        guard = ''
+        if Path(home) == standard and Path(entry) == standard/'bin'/'colvia':
+            # Avoid embedding a literal account path. The digest is a guard, not a secret.
+            digest = hashlib.sha256(bytes(Path.home())).hexdigest()
+            guard = ('home=${HOME:-}\nwhile [ "$home" != "${home%/}" ]; do home=${home%/}; done\n'
+                     '[ "$(printf %s "$home" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a 256)" = "' + digest +
+                     '  -" ] || { echo "Colvia: check this folder connection and HOME." >&2; exit 1; }\n'
+                     'manager="$home/Library/Application Support/Colvia"\n')
+            invocation = '"$manager/bin/colvia" --management-root "$manager"'
+        raw=('#!/bin/sh\nset -eu\n'+guard+'project_root=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\nexec '+
+             invocation+' --root "$project_root" "$@"\n').encode()
         return 'colvia','100755',raw
     require(os_name=='windows','connect-platform-port-unavailable')
     executable=local_path(entry);management=local_path(home)

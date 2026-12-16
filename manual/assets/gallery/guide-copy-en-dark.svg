@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 398" width="960" height="398" role="img" aria-labelledby="guide-copy-en-title guide-copy-en-desc">
+<title id="guide-copy-en-title">How a pseudonym copy moves</title><desc id="guide-copy-en-desc">The agent uses an approved copy. Restore names locally for a revision you choose.</desc>
+<defs><marker id="guide-copy-en-tip" markerUnits="userSpaceOnUse" viewBox="0 0 8 8" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#88D8C6"/></marker></defs>
+<rect width="960" height="398" fill="#101D20"/>
+<g font-family="Pretendard, -apple-system, 'Segoe UI', sans-serif">
+<rect x="26" y="26" width="438" height="346" rx="20" fill="#183F40" stroke="#183F40"/>
+<g transform="translate(50 48)">
+<path d="M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="86" y="68" font-size="22" fill="#88D8C6" font-weight="700" text-anchor="start">On this device · Colvia</text>
+<rect x="50" y="91" width="390" height="91" rx="16" fill="#1C3033" stroke="#435F60"/>
+<text x="70" y="122" font-size="18" fill="#88D8C6" font-weight="700" text-anchor="start">You choose the alias</text>
+<text x="70" y="158" font-size="20" fill="#F7FBF9" font-weight="400" text-anchor="start">Blue Island Store   →   Organization A</text>
+<rect x="50" y="244" width="390" height="94" rx="16" fill="#1C3033" stroke="#435F60"/>
+<text x="70" y="276" font-size="18" fill="#88D8C6" font-weight="700" text-anchor="start">Restore names in the chosen revision</text>
+<text x="70" y="312" font-size="20" fill="#F7FBF9" font-weight="400" text-anchor="start">Organization A   →   Blue Island Store</text>
+<text x="244" y="221" font-size="18" fill="#88D8C6" font-weight="700" text-anchor="middle">Name mapping stays local</text>
+<rect x="642" y="26" width="292" height="346" rx="20" fill="#1C3033" stroke="#435F60"/>
+<g transform="translate(665 48)">
+<path d="M12 2l9 4v5q0 7-9 11-9-4-9-11V6z M8 12l3 3 5-6" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="700" y="68" font-size="21" fill="#88D8C6" font-weight="700" text-anchor="start">Isolated agent</text>
+<rect x="664" y="91" width="248" height="91" rx="16" fill="#88D8C6" stroke="#88D8C6"/>
+<text x="788" y="126" font-size="21" fill="#1C3033" font-weight="700" text-anchor="middle">Approved copy</text>
+<text x="788" y="157" font-size="18" fill="#1C3033" font-weight="400" text-anchor="middle">Organization A · 3 retries</text>
+<path d="M788 190L788 232" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-en-tip)"/>
+<rect x="664" y="244" width="248" height="94" rx="16" fill="#40321B" stroke="#40321B"/>
+<text x="788" y="279" font-size="20" fill="#FFDB9D" font-weight="700" text-anchor="middle">Draft with aliases</text>
+<text x="788" y="311" font-size="18" fill="#F7FBF9" font-weight="400" text-anchor="middle">requirements.md</text>
+<text x="553" y="202" font-size="16" fill="#CEE2DF" font-weight="400" text-anchor="middle">Windows · MXC</text>
+<text x="553" y="225" font-size="15" fill="#CEE2DF" font-weight="400" text-anchor="middle">Mac · Seatbelt + MCP</text>
+<path d="M470 137L630 137" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-en-tip)"/>
+<path d="M636 293L476 293" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-en-tip)"/>
+<text x="553" y="118" font-size="17" fill="#88D8C6" font-weight="700" text-anchor="middle">Approve &amp; start</text>
+<text x="553" y="273" font-size="17" fill="#88D8C6" font-weight="700" text-anchor="middle">Choose revision</text></g></svg>

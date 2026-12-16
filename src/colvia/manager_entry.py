@@ -24,6 +24,25 @@ class ConnectPlanPrivacyError(RecordError):
     """The plan read was refused before any connection reservation."""
 
 
+class PreviewSaveDenied(PermissionError):
+    """Access denied while saving a review, before any connection intent."""
+
+
+def _decode_connection_plan(raw):
+    value = decode_canonical(raw)
+    if type(value) is dict and value.get('kind') == 'colvia.connection-summary':
+        raise RecordError('connection-summary-not-plan')
+    return value
+
+
+def _save_connection_plan(setup, home, preview):
+    try:
+        with setup.management():
+            return str(save_plan(home, preview))
+    except PermissionError as exc:
+        raise PreviewSaveDenied(exc.errno, 'Preview storage denied') from exc
+
+
 def space_message(error, message):
     detail = error.diagnostic if isinstance(error, SpaceError) else getattr(error, 'staging_diagnostic', None)
     if not detail:
@@ -119,6 +138,8 @@ def parser(*,bound=False):
     p.add_argument('--json',action='store_true')
     commands=p.add_subparsers(dest='command',required=True)
     commands.add_parser('status')
+    skills = commands.add_parser('agent-skills', help='Choose the account-local Colvia connection Skill')
+    skills.add_argument('action', nargs='?', default='status', choices=('status', 'offer', 'enable', 'disable'))
     for name in ('preview-local-removal', 'prepare-local-removal'):
         local = commands.add_parser(name, allow_abbrev=False)
         local.add_argument('--action', required=True, action=RuntimeOptionOnce)
@@ -200,6 +221,8 @@ def parser(*,bound=False):
                          help='Save the reviewed plan in the current private Colvia management folder')
     apply=commands.add_parser('connect');apply.add_argument('--plan',type=Path,required=True)
     apply.add_argument('--receipt',required=True);apply.add_argument('--statement',required=True);apply.add_argument('--operation',required=True)
+    discard=commands.add_parser('connect-discard',help='Discard one saved connection preview, keeping any pending operation')
+    discard.add_argument('--receipt',required=True)
     resume=commands.add_parser('connect-resume');resume.add_argument('operation')
     cancel=commands.add_parser('connect-cancel',help='Cancel first Git setup before connection files are applied');cancel.add_argument('operation')
     detach=commands.add_parser('detach-preview');detach.add_argument('project');detach.add_argument('root',type=Path)
@@ -242,24 +265,21 @@ def run(args,entry):
             from .updates.local_removal import preview
             return preview(entry, args.action, args.operation, exclude=args.exclude_unavailable)
         return prepare(entry, args.action, args.operation)
-    if args.command in ('status', 'update', 'update-resume') and home.os_name == 'windows':
+    if args.command in ('status', 'agent-skills', 'update', 'update-resume') and home.os_name == 'windows':
         from .updates.initial_home import require_initial_completion
 
         require_initial_completion(home, home.slots.selection()[1]['selected'])
+    if args.command == 'agent-skills':
+        from .agent_skills import manage
+
+        return manage(entry, args)
     if args.command == 'language':
         return language_status() if args.choice is None else set_ui_preference(args.choice)
     if args.command.startswith('protected-tools-'):
-        from .protected_tools import ProtectedTools
+        from .protected_tools import setup_service
 
-        node = getattr(args,'in_place_node',None)
-        if node is not None:
-            require((home.os_name,home.architecture,args.agent_kind,args.pseudonym)==('macos','arm64','claude-code',True),
-                    'protected-tool-source-unavailable')
-            from .platforms.darwin_pptx_in_place import InPlaceSetup
-
-            service = InPlaceSetup(entry,node)
-        else:
-            service = ProtectedTools(entry,args.agent_kind,args.pseudonym)
+        service = setup_service(entry, args.agent_kind, args.pseudonym,
+                                node=getattr(args,'in_place_node',None))
         action = args.command.removeprefix('protected-tools-')
         return service.prepare(args.receipt) if action=='prepare' else getattr(service,action)()
     if args.command == 'notice-auto-deliver':
@@ -352,26 +372,38 @@ def run(args,entry):
                     'connection-move-review-changed')
             return setup.start(operation=args.operation,plan=value['plan'],receipt=args.receipt,statement=args.statement)
         return setup.status(args.operation) if args.command=='move-status' else setup.resume(args.operation)
+    if args.command == 'connect-discard':
+        from .connect_plan import forget_preview
+        with ProjectSetup(home,entry.git(),runtime_lease=entry.lease).management():
+            forget_preview(home, args.receipt)
+        return dict(state='preview-discarded')
     if args.command.startswith('rebind'):
         from .restored_setup import RestoredSetup
         setup=RestoredSetup(home,entry.git(),runtime_lease=entry.lease)
         if args.command=='rebind-preview':
             preview = setup.preview(args.project, args.root)
             if args.save_plan:
-                with setup.management():
-                    return dict(preview, plan_path=str(save_plan(home, preview)))
+                return dict(preview, plan_path=_save_connection_plan(setup, home, preview))
             return preview
         if args.command=='rebind':
             try:
                 raw = home.files.read(args.plan, CONNECT_PLAN_LIMIT)
+            except FileNotFoundError as error:
+                raise RecordError('connection-preview-missing') from error
             except RecordError as error:
                 if error.code not in ('windows-store-not-private', 'windows-private-dacl-not-protected'):
                     raise
                 raise ConnectPlanPrivacyError(error.code) from error
-            value=decode_canonical(raw)
+            value=_decode_connection_plan(raw)
             require(type(value) is dict and 'plan' in value and value.get('receipt')==args.receipt,'restore-rebind-review-changed')
+            args.connection_stage = 'starting'
             setup.start(operation=args.operation,plan=value['plan'],receipt=args.receipt,statement=args.statement)
-        return finish(setup.resume,args.operation)
+            args.connection_stage = 'reserved'
+        result = finish(setup.resume,args.operation)
+        if args.command == 'rebind':
+            from .connect_plan import cleanup_consumed
+            cleanup_consumed(setup, home, args.plan, args.receipt, raw, result)
+        return result
     if args.command=='update-check':
         from .updates.reauthentication import metadata_only
         config=update_configuration(home)
@@ -412,23 +444,28 @@ def run(args,entry):
                     entry, None, git, git_error=error.code)) from error
             readiness = preview_connection_readiness(entry, preview, git)
         if args.save_plan:
-            with setup.management():
-                return dict(preview, plan_path=str(save_plan(home, preview)), readiness=readiness)
+            return dict(preview, plan_path=_save_connection_plan(setup, home, preview), readiness=readiness)
         return dict(preview, readiness=readiness)
     setup=ProjectSetup(home,entry.git(),runtime_lease=entry.lease)
     if args.command=='connect':
         try:
             raw = home.files.read(args.plan, CONNECT_PLAN_LIMIT)
+        except FileNotFoundError as error:
+            raise RecordError('connection-preview-missing') from error
         except RecordError as error:
             if error.code not in ('windows-store-not-private', 'windows-private-dacl-not-protected'):
                 raise
             raise ConnectPlanPrivacyError(error.code) from error
-        value = decode_canonical(raw)
+        value = _decode_connection_plan(raw)
         # Accept the exact preview envelope, never an executable command file.
         require(type(value) is dict and 'plan' in value and value.get('receipt')==args.receipt,'connect-review-changed')
+        args.connection_stage = 'starting'
         setup.start(operation=args.operation,plan=value['plan'],receipt=args.receipt,statement=args.statement)
+        args.connection_stage = 'reserved'
         result = finish(setup.resume,args.operation)
         if result.get("state")=="connected":
+            from .connect_plan import cleanup_consumed
+            cleanup_consumed(setup, home, args.plan, args.receipt, raw, result)
             from .knowledge_scope import initial_source_suggestions
 
             plan = value["plan"]
@@ -678,6 +715,7 @@ def main(argv=None,*,entry=None):
         p.add_argument('--bootstrap-stage',required=True,type=Path,action=RuntimeOptionOnce)
         p.add_argument('--bootstrap-manifest-sha256',required=True,action=RuntimeOptionOnce)
         p.add_argument('--cleanup-preparation',nargs=2,action=RuntimeOptionOnce)
+        p.add_argument('--offer-agent-skills',nargs=0,action=RuntimeOptionOnce)
         p.add_argument('--windows-result-token',action=RuntimeOptionOnce)
         resuming=argv[0]=='bootstrap-resume-install';repairing=argv[0] in ('bootstrap-repair-runtime','bootstrap-resume-repair')
         refreshing=argv[0]=='bootstrap-refresh-install';retrying=argv[0]=='bootstrap-retry-install';inspecting=argv[0]=='bootstrap-install-status'
@@ -688,6 +726,8 @@ def main(argv=None,*,entry=None):
         if refreshing or rolling or argv[0]=='bootstrap-replace-install':p.add_argument('--receipt',required=True)
         if argv[0]=='bootstrap-rollback':p.add_argument('--rollback-receipt',required=True)
         a=p.parse_args(argv[1:])
+        if a.offer_agent_skills and (sys.platform != 'darwin' or argv[0] != 'bootstrap-install-or-update'):
+            p.error('the first-connection offer requires a new Mac installation')
         if a.windows_result_token is not None:
             from re import fullmatch
             if sys.platform != 'win32' or not fullmatch('[0-9a-f]{32}', a.windows_result_token):
@@ -703,6 +743,7 @@ def main(argv=None,*,entry=None):
                 p.error('invalid preparation cleanup binding')
             from .updates.purge_stage import clean_macos
         finished = False
+        offer_after_install = False
         try:
             from .updates.installation import bootstrap
             result=bootstrap(a.management_root,a.bootstrap_stage,a.bootstrap_manifest_sha256,
@@ -731,6 +772,7 @@ def main(argv=None,*,entry=None):
             if isinstance(result, dict) and (detail := result.get('staging')):
                 print(update_staging_note(detail))
             print(ui_text('Colvia 실행환경을 복구했습니다. 기존 기록과 설정은 그대로 유지했습니다.', 'The Colvia runtime was restored. Existing records and settings were preserved.') if repairing else ui_text('Colvia 실행환경을 준비했습니다. 사용할 프로젝트 폴더를 연결해 주세요.', 'Colvia is ready. Connect the project folder you want to use.'))
+            offer_after_install = a.offer_agent_skills and isinstance(result, dict) and result.get('state') == 'installed'
             return complete()
         except (RecordError,OSError,ValueError,TypeError,KeyError) as exc:
             finished = True
@@ -759,6 +801,10 @@ def main(argv=None,*,entry=None):
                     print(ui_text('설치 준비 파일 정리를 완료하지 못했습니다. 남은 준비 폴더를 확인해 주세요.',
                                   'Colvia could not finish cleaning up its preparation files. Check the remaining preparation directory.'),
                           a.bootstrap_stage.parent, file=sys.stderr)
+            if offer_after_install:
+                from .updates.bootstrap import offer_macos_agent_skills
+
+                offer_macos_agent_skills(a.management_root)
     args=parser(bound=entry is not None).parse_args(argv)
     with ExitStack() as resources:
         return _managed_command(args, entry, resources)
@@ -794,6 +840,9 @@ def _managed_command(args, entry, resources):
                 from .notice_defaults import on_connection
                 result = on_connection(entry.home, result)
         if args.command=='git-register-preview' or (args.json and args.command in ('connect-preview','move-preview','git-transition-preview','rebind-preview')):
+            if args.command in ('connect-preview', 'rebind-preview'):
+                from .connect_plan import preview_summary
+                result = preview_summary(result)
             raw = canonical_bytes(result)
             if hasattr(sys.stdout, 'buffer'):
                 sys.stdout.buffer.write(raw)
@@ -810,6 +859,11 @@ def _managed_command(args, entry, resources):
         elif args.command in ('prepare-local-removal', 'preview-local-removal'):
             print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         elif args.json:print(json.dumps(result,ensure_ascii=False,sort_keys=True))
+        elif args.command == 'agent-skills':
+            from .agent_skills import render_status
+
+            for line in render_status(result, entry.home):
+                print(line)
         elif args.command.startswith('protected-tools-'):
             from .protected_tools import tool_setup_message
 
@@ -908,20 +962,18 @@ def _managed_command(args, entry, resources):
             print(ui_text('Colvia Git 등록 · ', 'Colvia Git registration · ')+result['version'])
             print(ui_text('실행 파일 · ', 'Executable · ')+display_path(result['path']))
             print('SHA-256 · '+result['sha256'])
-        elif args.command=='connect-preview':
+        elif args.command == 'connect-discard':
+            print(ui_text('저장된 미리보기만 지웠습니다. 연결과 진행 중인 작업은 그대로입니다.',
+                          'Removed the saved preview only. Connections and pending operations are unchanged.'))
+        elif args.command in ('connect-preview', 'rebind-preview'):
+            from .connect_plan import preview_lines
             from .connect_readiness import connection_readiness_lines
 
-            for line in connection_readiness_lines(result['readiness']):
+            if args.command == 'connect-preview':
+                for line in connection_readiness_lines(result['readiness']):
+                    print(line)
+            for line in preview_lines(result):
                 print(line)
-            if result['plan'].get('action') == 'first-connect-git':
-                print(ui_text('연결할 폴더: ', 'Folder to connect · ')+repr(result['plan']['basis']['root']))
-                git = result['plan']['git']
-                print('Git: '+repr(git['path'])+' · SHA-256 '+git['sha256'])
-            print(ui_text('변경할 파일: ', 'Files to change · ')+', '.join(result['files']));print(result['question'])
-            if 'plan_path' in result:
-                from .presentation import display_path
-                print(ui_text('저장한 계획 ', 'Saved plan ')+display_path(result['plan_path']))
-                print(ui_text('계획 확인값 ', 'Plan receipt ')+result['receipt'])
         elif args.command=='connect-cancel':print(ui_text('첫 연결 예약을 취소했습니다. 기존 자료와 이미 생성된 Git 저장소·계정 등록은 그대로입니다.', 'The first connection was cancelled. Existing data, the Git repository and account registrations were preserved.'))
         elif args.command=='detach-preview':print(ui_text('Colvia가 추가한 연결과 안내를 제거하고 작업 기록은 보존합니다. 해제할까요?', 'Disconnect this project? Colvia will remove its connection and guide files and keep the Work records.'))
         elif args.command=='identity-preview':
@@ -964,7 +1016,7 @@ def _managed_command(args, entry, resources):
         elif args.command in ('move-apply','move-status','move-resume'):
             print({'moved':ui_text('프로젝트의 새 위치를 확인했습니다.', 'Verified the project’s new location.'), 'pending':ui_text('이동 승인이 기록됐습니다. 같은 실행을 재개할 수 있습니다.', 'The move approval was recorded. You can resume the same operation.'),
                    'subsequently-changed':ui_text('이동을 완료한 뒤 연결 상태가 달라졌습니다.', 'The connection changed after the move finished.')}[result['state']])
-        elif args.command in ('restore-prepare','rebind-preview'):
+        elif args.command == 'restore-prepare':
             print(result['question'])
             if 'plan_path' in result:
                 from .presentation import display_path
@@ -984,6 +1036,9 @@ def _managed_command(args, entry, resources):
             from .knowledge_chat import setup_hint
 
             print(setup_hint('windows' if sys.platform=='win32' else 'macos'))
+        if not args.json and args.command in ('connect', 'rebind') and result.get('preview_cleanup_pending'):
+            print(ui_text('연결은 완료됐습니다. 비공개 미리보기 정리를 확인하지 못했습니다. 다시 연결할 필요는 없습니다.',
+                          'Connected. Cleanup of the private preview was not confirmed. Do not connect again.'))
         if not args.json and args.command in ('connect', 'connect-resume', 'rebind', 'rebind-resume') and result.get('notice_hint'):
             print(result['notice_hint'])
         if not args.json and result.get("knowledge_scope_suggestions"):
@@ -1013,7 +1068,71 @@ def _managed_command(args, entry, resources):
     except (RecordError,OSError,ValueError,TypeError,KeyError) as exc:
         code=exc.code if isinstance(exc,RecordError) else 'manager-access-unavailable'
         operation = getattr(exc, 'operation', None) or getattr(args, 'operation', None)
-        if isinstance(exc, ConnectPlanPrivacyError) and args.command == 'rebind':
+        from .presentation import GUIDE_ERRORS
+        if code == 'connection-preview-missing':
+            message = ui_text(
+                '저장한 미리보기가 없습니다. 연결에 성공하면 미리보기는 정리됩니다. 먼저 연결 상태를 확인하세요. 중단됐다면 같은 작업 번호로 재개하고 시작하지 않았다면 다시 미리 보세요.',
+                'The saved preview is missing. Successful connections remove it. Check connection status first. Resume an interrupted operation with its original ID or preview again if it never started.')
+            if not args.json:
+                message += ' [' + code + ']'
+        elif code in GUIDE_ERRORS:
+            message = failure(code)
+            if not args.json:
+                message += ' [' + code + ']'
+            if args.command in ('connect-preview', 'rebind-preview', 'detach-preview'):
+                message = ui_text('미리보기에서 멈췄습니다. 프로젝트는 바뀌지 않았습니다. ',
+                                  'Stopped during preview. No project files changed. ') + message
+            elif operation:
+                message += ui_text(' 변경된 파일이 있을 수 있습니다. 같은 작업의 진행 상태를 먼저 확인하세요.',
+                                   'Some files may have changed. Check this operation before retrying.')
+        elif code == 'connection-summary-not-plan':
+            message = ui_text(
+                '미리보기 요약으로는 연결할 수 없습니다. --save-plan으로 다시 미리 보고 승인한 뒤 plan_path의 파일과 receipt를 사용하세요.',
+                'A preview summary cannot connect a folder. Preview again with --save-plan, review and approve it, then use the file at plan_path and its receipt.')
+        elif isinstance(exc, PreviewSaveDenied):
+            code = 'connection-preview-save-denied'
+            message = ui_text(
+                'Colvia 관리 폴더에 연결 미리보기를 저장할 권한이 없습니다. 연결을 적용하지 않았고 프로젝트 파일도 바꾸지 않았습니다. '
+                '앱에서 이번 미리보기 저장만 허용한 뒤 새 미리보기를 확인하세요.',
+                'Colvia could not access its management folder to save the preview. No connection was applied and no project files changed. '
+                'Allow this preview to be saved in the app, then review a new preview.')
+            if not args.json:
+                message += ' [' + code + ']'
+        elif isinstance(exc, PermissionError) and args.command in ('connect', 'rebind') and getattr(args, 'connection_stage', None) != 'reserved':
+            # Both start methods validate the operation token before I/O.
+            # All three connection paths reserve a private directory before
+            # changing a project. Never infer absence from access denied.
+            uncertain = getattr(args, 'connection_stage', None) == 'starting'
+            if uncertain:
+                try:
+                    (entry.home.root / 'operations' / operation).lstat()
+                except FileNotFoundError:
+                    uncertain = False
+                except OSError:
+                    pass
+            if uncertain:
+                code = 'connection-reservation-unknown'
+                message = ui_text(
+                    '연결 진행 상태를 확인할 수 없습니다. 다시 연결하기 전에 접근 권한과 다음 실행의 기록을 확인하세요. ',
+                    'Connection status is unknown. Check access and the following operation before trying again. ') + operation
+            else:
+                code = 'connection-start-access-denied'
+                operation = None
+                message = ui_text(
+                    '접근 권한이 없어 연결을 시작하지 못했습니다. 앱의 폴더 접근 권한을 확인한 뒤 새 미리보기를 검토하세요.',
+                    'Access was denied before the connection started. Check folder permissions in the app and review a new preview.')
+        elif isinstance(exc, PermissionError) and args.command in ('connect', 'connect-resume', 'rebind', 'rebind-resume'):
+            code = 'connection-apply-access-denied'
+            message = ui_text(
+                '연결을 적용하는 중 접근이 거부됐습니다. 일부 변경이 남아 있을 수 있습니다. 새 연결을 시작하지 말고 기존 실행의 상태를 확인하세요.',
+                'Access was denied while applying the connection. Some changes may remain. Check the existing operation before starting another connection.')
+            if operation:
+                message += ui_text(' 확인할 실행 · ', ' Operation · ') + operation
+        elif args.command == 'update-check' and code == 'update-version-rollback':
+            message = ui_text(
+                '이미 확인한 버전보다 오래된 업데이트 정보가 도착해 갱신을 건너뛰었습니다. 현재 설치판으로 계속 작업하고 나중에 다시 확인하세요.',
+                'The update metadata is older than the version already verified. Keep working with the installed version and check again later.')
+        elif isinstance(exc, ConnectPlanPrivacyError) and args.command == 'rebind':
             message = ui_text(
                 '계획 파일에 현재 Windows 계정만 접근할 수 있는지 확인하지 못해 재연결 전에 멈췄습니다. '
                 'rebind-preview에 --save-plan을 붙이고, 검토 후 저장한 계획 경로와 확인값을 사용하세요.',
@@ -1026,6 +1145,10 @@ def _managed_command(args, entry, resources):
                 '승인한 뒤 출력된 계획 경로와 확인값으로 connect를 다시 시작하세요.',
                 'Colvia stopped before connecting because it could not verify that only this Windows account can access the plan file. '
                 'Run connect-preview again with --save-plan. After approval, use the displayed path and receipt to connect.')
+        elif args.command == 'agent-skills':
+            message = ui_text(
+                '연결 Skill을 확인하거나 변경할 수 없습니다. 설치한 표준 계정에서 경로와 권한을 확인한 뒤 다시 시도하세요.',
+                'Colvia could not check or change the connection Skill. Check the paths and permissions from the standard account used to install Colvia.')
         elif args.command == 'move-preview' and code == 'connection-move-identity-changed':
             message = ui_text(
                 '선택한 폴더가 연결된 프로젝트 원본과 다릅니다. 연결·원본·기존 검토판은 그대로입니다. 기존 위치를 열거나, 원본을 옮겼다면 실제로 옮긴 폴더를 선택해 주세요.',
@@ -1055,6 +1178,8 @@ def _managed_command(args, entry, resources):
                           'invalid-store-id', 'uninstall-operation-limit', 'purge-operation-id'):
                 message = ui_text('요청 형식을 확인하고 새 제거 미리보기를 요청하세요.',
                                   'Check the request format and ask for a fresh removal preview.')
+            elif code in ('uninstall-standard-account-required', 'uninstall-default-home-required'):
+                message = failure(code)
             elif code in ('installation-channel-changed', 'local-removal-source-changed',
                           'local-removal-stage-changed', 'slot-inventory-mismatch', 'slot-manifest-mismatch'):
                 message = ui_text('설치본을 확인할 수 없습니다. 공식 복구 안내를 확인하세요.',
@@ -1095,5 +1220,16 @@ def _managed_command(args, entry, resources):
         code=trust_failure(exc)
         if code is None:raise
         message=failure(code);operation=getattr(args,'operation',None)
+        if args.command == 'update-check' and code == 'update-download-failed':
+            message = ui_text(
+                '업데이트 정보를 받지 못했습니다. 현재 설치판으로 계속 작업할 수 있습니다. 네트워크 연결과 앱의 인터넷 접근 권한을 확인하세요.',
+                'Colvia could not fetch update information. You can keep working with the installed version. Check your connection and the app’s network access.')
+        elif args.command == 'update-check' and code == 'update-trust-verification-failed':
+            from tuf.api.exceptions import ExpiredMetadataError
+            if isinstance(exc, ExpiredMetadataError):
+                code = 'update-metadata-expired'
+                message = ui_text(
+                    '업데이트 정보가 만료됐습니다. 현재 설치판을 유지합니다. 기기 날짜와 시간을 확인하고 나중에 다시 확인하세요.',
+                    'The update metadata has expired. The installed version is unchanged. Check your device clock and try again later.')
         if operation:message+=ui_text(' 확인할 실행: ', ' Operation ')+operation
         print(json.dumps(dict(error=code,message=message,operation=operation),ensure_ascii=False) if args.json else message);return 2

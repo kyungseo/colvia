@@ -49,6 +49,7 @@ class DecisionQuestion:
         self.kinds, self.versions = kinds, versions
         self.deadline = deadline
         self.entries = {kind: [] for kind in kinds}
+        self.limited = False
 
     @classmethod
     def parse(cls, question, *, deadline):
@@ -119,12 +120,14 @@ class DecisionQuestion:
 
     def consider(self, key, title, lines, state):
         if monotonic() >= self.deadline:
+            self.limited = True
             return
         topical_title = self.topic(title)
         join_title = INTEGRATE.search(title)
         section = ""
         for number, row in enumerate(lines, 1):
             if number % 64 == 0 and monotonic() >= self.deadline:
+                self.limited = True
                 return
             if match := HEADING.match(row):
                 section = match[1].strip(" #")
@@ -159,6 +162,7 @@ class DecisionQuestion:
 
     def add(self, kind, key, title, number, row, section, strength, *, span=None, version=""):
         start, stop = span or (len(row)-len(row.lstrip()),len(row))
+        self.limited |= stop > start+280
         record = (strength,-number,key,title,start,min(stop,start+280),section[:150],version)
         entries = self.entries[kind]
         entries.append(record)
@@ -167,9 +171,12 @@ class DecisionQuestion:
             unique = {}
             for entry in entries:
                 unique.setdefault(entry[-1].lstrip("vV"),entry)
+            self.limited |= len(unique)>3
             entries[:] = list(unique.values())[:3]
         else:
-            del entries[2 if kind=="separation" else 1:]
+            limit = 2 if kind=="separation" else 1
+            self.limited |= len(entries)>limit
+            del entries[limit:]
 
     def results(self):
         present = sum(bool(items) for items in self.entries.values())

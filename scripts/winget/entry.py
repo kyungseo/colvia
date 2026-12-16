@@ -152,7 +152,37 @@ def refuse_state_change(*_):
     raise RecordError('winget-installation-state-changed')
 
 
-def registered(root, expected, exe):
+def offer_agent_skills(home, target):
+    # Even a WinGet invocation from a terminal cannot supply consent.
+    files = home.files
+    release = home.slots.root / 'slots' / target['slot']
+    launcher = home.root / 'bin' / 'colvia-manage.exe'
+    try:
+        raw = files.read(release / 'manifest.json', 4 * 1024 * 1024)
+        require(hashlib.sha256(raw).hexdigest() == target['manifest_sha256'],
+                'winget-installed-build-differs')
+        members = {item['path']: item for item in json.loads(raw)['inventory']}
+        config = files.read(release / 'installation.json', 16384)
+        require(hashlib.sha256(config).hexdigest() == members['installation.json']['sha256'],
+                'winget-installed-build-differs')
+        native = members[json.loads(config)['native_entry']]
+        require(native['mode'] == '100755', 'winget-installed-manager-changed')
+        files.private_directory(launcher.parent)
+        with files.read_stream(launcher, native['size']) as stream:
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == native['sha256'],
+                    'winget-installed-manager-changed')
+            done = subprocess.run([str(launcher), 'agent-skills', 'offer'],
+                                  stdin=subprocess.DEVNULL, check=False)
+        if done.returncode == 0:
+            return
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    print('Choose the optional first-connection Skill for Codex and Claude Code later. / '
+          'Codex와 Claude Code의 첫 연결 Skill은 나중에 선택할 수 있습니다.',
+          manager_command('agent-skills', 'offer'), sep='\n')
+
+
+def registered(root, expected, exe, *, offer=False):
     home = ManagerHome(root, os_name='windows', architecture=expected['architecture'])
     with home.files.exclusion(root / 'management.lock'), home.files.exclusion(home.slots.root / 'runtime.lock', shared=True):
         require(not present(root / MARKER), 'uninstall-transition-pending')
@@ -163,6 +193,8 @@ def registered(root, expected, exe):
         require(slot.manifest_sha256 == expected['descriptor']['manifest_sha256'],
                 'winget-installed-build-differs')
         synchronize(home, register_from=exe)
+    if offer:
+        offer_agent_skills(home, target)
     return 0
 
 
@@ -197,7 +229,8 @@ def main(root, exe, removing=False):
     if removing:
         return remove(root, expected)
     files = platform_files()
-    if present(root):
+    fresh = not present(root)
+    if not fresh:
         files.private_directory(root)
         if not present(root / MARKER):
             if present(root / 'initial-install.json') and not present(root / 'runtime/runtime.json'):
@@ -211,7 +244,7 @@ def main(root, exe, removing=False):
                        launch=refuse_state_change, reuse_bootstrap_archive=False)
     require(result['state'] in ('installed', 'updated'), 'winget-installation-incomplete')
     report_cleanup(result)
-    return registered(root, expected, exe)
+    return registered(root, expected, exe, offer=fresh and result['state'] == 'installed')
 
 
 if __name__ == '__main__':

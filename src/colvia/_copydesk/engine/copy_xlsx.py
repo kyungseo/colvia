@@ -170,11 +170,13 @@ def extract(k, lang, grid=False):
     k.counts["defined"] += len(k.main.findall("./"+S+"definedNames/"+S+"definedName"))
     date1904 = on(k.main.find(S+"workbookPr").get("date1904")) if k.main.find(S+"workbookPr") is not None else False
     visible_tab = 0
+    section_offsets = {}
     for tab in sheets:
         if tab.get("state","visible") != "visible":
             k.counts["hidden_sheet"] += 1
             continue
         visible_tab += 1
+        section_start = rows.tell()
         place = (f"보이는 시트 {visible_tab}" if lang == "ko" else f"visible sheet {visible_tab}")
         path = k.target(k.start,tab.attrib[R+"id"],"worksheet")
         page = k.xml(path)
@@ -313,8 +315,16 @@ def extract(k, lang, grid=False):
                 if rows.tell() + len(value) + len(tab.attrib["name"]) > 1024**2:
                     raise unsupported()
                 writer.writerow((safe(tab.attrib["name"]),addr,safe(value)))
+        if rows.tell() != section_start:
+            section_offsets[section_start] = ('sheet', visible_tab)
     if not grid:
-        return rows.getvalue()
+        content = rows.getvalue()
+        offset = 0
+        for number,line in enumerate(content.splitlines(keepends=True),1):
+            if offset in section_offsets:
+                k.counts.section_lines[number] = section_offsets[offset]
+            offset += len(line)
+        return content
     cells={}
     width=0
     for tab,addr,value in list(csv.reader(io.StringIO(rows.getvalue())))[1:]:

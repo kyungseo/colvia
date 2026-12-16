@@ -42,6 +42,16 @@ def updater_factory(*, transient=False, **kwargs):
         # The pinned verifier still authenticates the root chain, timestamp,
         # snapshot and targets. Its probe must not replace the live cache of
         # an interrupted or concurrently prepared installation.
+        def _load_timestamp(self):
+            # In the pinned client only a signed timestamp or its signed
+            # snapshot version going backwards escapes here as BadVersion.
+            # Equal versions are handled by the client. Never accept a fallback.
+            from tuf.api.exceptions import BadVersionNumberError
+            try:
+                super()._load_timestamp()
+            except BadVersionNumberError as exc:
+                raise RecordError('update-version-rollback') from exc
+
         def _persist_metadata(self, rolename, data):
             pass
 

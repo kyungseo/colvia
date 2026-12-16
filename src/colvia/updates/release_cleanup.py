@@ -432,6 +432,9 @@ class ReleaseCleanup:
                 'release-cleanup-complete', 'nothing-to-clean'):
             from .backup_retention import rotate
             output['backup_retention'] = rotate(self.home, operation)
+        from ..agent_skills import after_activation
+
+        after_activation(self.home, output)
 
     def after_update(self, operation):
         result = self._after_activation(operation, archive_only=False)
@@ -511,7 +514,8 @@ class ReleaseCleanup:
                         'release-cleanup-review-changed')
                 if not present(area):
                     files.create_directory(area)
-                files.create(area/'plan.json', raw)
+                create_plan = getattr(files, 'create_release_cleanup_plan', files.create)
+                create_plan(area/'plan.json', raw)
                 files.sync_directory(area)
                 checkpoint('planned')
             _, plan, seal, deleting, done = _record(home, area, completed)

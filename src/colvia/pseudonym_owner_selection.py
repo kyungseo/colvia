@@ -87,7 +87,7 @@ function run() {
     if (request.pdf) formats.push("pdf");
     var picker = $.NSOpenPanel.openPanel;
     picker.title = text("Colvia · 원본 문서 선택","Colvia · Choose the original");
-    picker.message = scope + text("\n프로젝트 밖 원본을 선택하세요. 원본은 이 기기에서만 읽습니다.\n취소하면 이 요청에서 사본을 만들거나 보내지 않습니다.","\nChoose an original outside the project. It is read only on this device.\nCancel to leave without creating or sending a copy.");
+    picker.message = scope + text("\n프로젝트 밖 원본을 선택하세요. 원본은 이 기기에서만 읽습니다.","\nChoose an original outside the project. It is read only on this device.");
     picker.prompt = text("파일 선택","Choose file");
     if (request.initialDirectory) picker.directoryURL = $.NSURL.fileURLWithPath(request.initialDirectory);
     picker.allowedFileTypes = $(formats);
@@ -381,8 +381,8 @@ def confirm_restore(work, revision, submission, target, destination, partial):
     from .pseudonym_review_window import local_window
 
     body=_t(
-        '{0} · {1}판\n\n이 기기에 저장할 위치\n{2}',
-        '{0} · Revision {1}\n\nSave on this device\n{2}').format(target, revision, destination)
+        '{0} · {1}판\n\n저장 위치\n{2}',
+        '{0} · Revision {1}\n\nSave location\n{2}').format(target, revision, destination)
     hint=_t(
         '선택한 판의 바꾼 이름을 되돌려 아래 위치에 저장합니다. 원본과 검토판은 그대로입니다.',
         'Restore names in the selected revision and save it to the location below. The original and review stay as they are.')
@@ -430,7 +430,7 @@ def review_restore_names(target, revision, text, matches, *, blocked):
             reply = ask(screen(title,hint,summary+'\n\n'+'\n'.join(rows),
                                actions=(('details',_t('적용 위치 보기','Show locations')),
                                         ('accept',_t('이 이름으로 되돌리기','Restore these names'))),
-                               require_end=True,status=('caution',_t('저장 전 확인','Review before saving'))))
+                               require_end=True))
             if reply['action'] != 'details':
                 return reply['action'] == 'accept'
         for first in range(0,len(matches),page_size):
@@ -456,7 +456,7 @@ def review_restore_names(target, revision, text, matches, *, blocked):
                 actions = (('next',_t('다음 위치', 'Next locations')),)
                 action = 'next'
             answer = ask(screen(title,hint,'\n\n'.join(rows),actions=actions,
-                                require_end=True, status=('caution',_t('저장 전 확인', 'Review before saving'))))
+                                require_end=True))
             if answer['action'] != action:
                 return False
     return not blocked
@@ -647,10 +647,7 @@ def explain_source_path_refusal(message):
 
     frame = screen(
         _t('선택한 원본을 읽을 수 없어요', 'Could not read the selected original'),
-        _t('파일 위치를 확인해 주세요.', 'Check the file location.'),
-        message,
-        actions=(('cancel', _t('닫기', 'Close')),),
-        status=('caution', _t('사본을 보내지 않았어요', 'The copy was not sent')))
+        '', message, cancel_label=_t('닫기', 'Close'))
     with local_window() as ask:
         ask(frame)
 
@@ -671,12 +668,6 @@ def explain_mask_limit(groups, occurrences, reason, *, pages=None):
             detail.append(_t('전체 {0:,}쪽 중 {1:,}쪽까지 검사했습니다.', 'Checked {1:,} of {0:,} pages.').format(total, done))
         detail.append(_t('가림 후보를 검토하기 전에 중단했습니다.', 'Processing stopped before the mask review.'))
     with local_window() as ask:
-        hint = (_t('원본을 다시 선택하면 같은 요청을 이어갈 수 있어요.',
-                   'Choose the original again to continue the same request.') if reason == 'source-location' else
-                _t('이 기기에서 원본과 처리 범위를 확인하세요.',
-                   'Check the original and the processed range on this device.'))
-        frame = screen(_t('가명 사본을 준비하지 못했어요', 'Could not prepare the copy'), hint,
-                       pseudonym_limit_message(reason,detail=' '.join(detail)),
-                       status=('caution',_t('사본을 보내지 않았어요', 'The copy was not sent')))
-        frame['actions'] = (('cancel', _t('닫기', 'Close')),)
-        ask(frame)
+        ask(screen(_t('가명 사본을 준비하지 못했어요', 'Could not prepare the copy'), '',
+                   pseudonym_limit_message(reason,detail=' '.join(detail)),
+                   cancel_label=_t('닫기', 'Close')))

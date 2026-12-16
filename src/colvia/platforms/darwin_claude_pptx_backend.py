@@ -19,7 +19,7 @@ from ..pseudonym_limits import NAMES_LIMIT
 from .windows_codex_file_editor import EDIT_ANCHOR_BYTES
 from .windows_pseudonym_work import (
     COPY_PART_MAXIMUM, EDIT_SIZE_ERROR, ERROR, PSEUDONYM_EDIT_LIMIT, PSEUDONYM_RESULT_LIMIT,
-    RESULT_SIZE_ERROR, SOURCE_LIMIT,
+    READ_RESULT, RESULT_SIZE_ERROR, SOURCE_LIMIT,
 )
 
 _ERROR = ERROR
@@ -115,19 +115,24 @@ class HostTools:
         self.work,self.files,self.target = work,files,target
         self.session,self.turn = session,None
         self.edited = None
+        initial, self.target_stamp = self.read_target()
+        require(_sha(initial) == work.initial, ERROR)
         self.pending_seen=False
         common=('project_id','document_id','copy_id')
-        self.fields={'prepare_copy':common,'edit_copy':(*common,'markdown')}
+        self.fields={'prepare_copy':common,READ_RESULT:(*common,'sha256'),'edit_copy':(*common,'markdown')}
 
     def tools(self):
         identifiers = {field:{'type':'string','enum':[self.work.grant[field]]}
                        for field in self.fields['prepare_copy']}
         options = {
-            'prepare_copy': ('Get the authorized pseudonym copy or local review status. '
-                             'If ready includes parts, request part from 2 through parts in order before '
-                             'using the copy as a whole. Cite the original slide or page headings '
-                             'and report any marked omissions.',
-                             {'part':{'type':'integer','minimum':2,'maximum':COPY_PART_MAXIMUM}}),
+            'prepare_copy': ('Get the authorized pseudonym copy or local review status. Once ready, '
+                             'omit part or use part 1 for the beginning. Request any approved part again '
+                             'as needed. Cite source page or slide headings and report marked omissions.',
+                             {'part':{'type':'integer','minimum':1,'maximum':COPY_PART_MAXIMUM}}),
+            READ_RESULT: ('Read your edited result after a confirmed edit. Use the latest SHA-256 and '
+                          'request any part of that result as needed.',
+                          {'sha256':{'type':'string','pattern':'^[a-f0-9]{64}$'},
+                           'part':{'type':'integer','minimum':1,'maximum':COPY_PART_MAXIMUM}}),
             'edit_copy': (f'Edit the approved Work copy after receiving ready. Maximum '
                           f'{PSEUDONYM_EDIT_LIMIT} UTF-8 bytes per request. To replace a unique '
                           'old_text anchor, also give the current before_sha256.',
@@ -144,28 +149,36 @@ class HostTools:
         require(session==self.session and self.turn is None and type(turn) is str and bool(turn),ERROR)
         self.turn=turn
 
+    def read_target(self, expected=None):
+        with self.files.read_stream(self.target,PSEUDONYM_RESULT_LIMIT,with_stamp=True) as (stream,stamp):
+            require(stamp is not None and (expected is None or expected == stamp), ERROR)
+            raw = stream.read(PSEUDONYM_RESULT_LIMIT+1)
+            require(len(raw) <= PSEUDONYM_RESULT_LIMIT, ERROR)
+        return raw, stamp
+
     def invoke(self,name,args):
         require(self.turn is not None and name in self.fields and type(args) is dict,ERROR)
         fields = set(self.fields[name])
         segment = name == 'edit_copy' and 'old_text' in args
         if segment:
             fields.update(('old_text','before_sha256'))
-        part = None
-        if name == 'prepare_copy' and 'part' in args:
+        part = 1
+        if name in ('prepare_copy',READ_RESULT) and 'part' in args:
             part = args['part']
-            require(type(part) is int and 2 <= part <= COPY_PART_MAXIMUM,ERROR)
+            require(type(part) is int and 1 <= part <= COPY_PART_MAXIMUM,ERROR)
             fields.add('part')
         require(args.keys() == fields and
                 all(args[field]==self.work.grant[field] for field in self.fields['prepare_copy']),ERROR)
         if name=='prepare_copy':
-            if part is not None:
-                return self.work.read_part(self.session,self.turn,part)
-            return self.work.prepare()
+            return self.work.copy_response(self.session,self.turn,part)
+        if name == READ_RESULT:
+            return self.work.read_result(self.session,self.turn,args['sha256'],self.edited,part,
+                                         read=lambda: self.read_target(self.target_stamp)[0])
         self.work.authorize_edit(self.session,self.turn,self.target)
         text = args['markdown']
         require(type(text) is str,ERROR)
         raw = text.encode('utf-8')
-        prior = self.files.read(self.target,PSEUDONYM_RESULT_LIMIT)
+        prior, _ = self.read_target(self.target_stamp)
         current = _sha(prior)
         require(current == (self.edited or self.work.initial),ERROR)
         if segment:
@@ -183,8 +196,9 @@ class HostTools:
         require(raw!=prior,ERROR)
         self.work.authorize_edit(self.session,self.turn,self.target)
         self.files.replace(self.target,raw,prior,limit=PSEUDONYM_RESULT_LIMIT)
-        self.edited = _sha(self.files.read(self.target,PSEUDONYM_RESULT_LIMIT))
-        require(self.edited==_sha(raw),ERROR)
+        written, stamp = self.read_target()
+        require(written==raw,ERROR)
+        self.edited,self.target_stamp = _sha(written),stamp
         return {'status':'edited','copy_id':self.work.grant['copy_id'],'after_sha256':self.edited}
 
     def response_sent(self,name,value):
@@ -265,7 +279,7 @@ class Backend:
     def confirm_claude_effects(self,launch,applied,terminal,observe,deadline):
         observe()
         work=self.work
-        current=_sha(self.files.read(self.target,PSEUDONYM_RESULT_LIMIT))
+        current=_sha(self.host.read_target(self.host.target_stamp)[0])
         roots={'source.pptx':work.grant['source_sha256'],'names.json':work.grant['names_sha256']}
         limits = {'source.pptx':SOURCE_LIMIT,'names.json':NAMES_LIMIT}
         require(all(_sha(self.files.read(work.root/name,limits[name]))==digest for name,digest in roots.items())

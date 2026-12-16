@@ -1,5 +1,7 @@
 # Propose a new Work
 
+In the first plan and each revised plan, show the title and intended result, Work mode, files to change and any material exclusions, and how the result will be checked. State when the project files will change. Even a one-line plan needs the scope and check. Keep private paths and sensitive inputs local. Before execution, obtain human approval of this specific plan unless it is already covered by valid authorization. Starting the Work does not accept the result or authorize a commit.
+
 ## Start a new Work
 
 On Windows, use the connected project's read-only `--json work preview WORK

@@ -182,6 +182,48 @@ class ManagedScopedGitEntry(unittest.TestCase):
                 admission.qualified_profile(key,pseudonym=True)
 
 
+class CodexScopeRouting(unittest.TestCase):
+    def test_windows_admission_uses_existing_expanded_validation_for_root_and_nested_scopes(self):
+        from types import SimpleNamespace
+        from colvia import managed_scoped_git as managed
+        from colvia.codec import RecordError
+
+        valid = (
+            {'target': ['memo.md']},
+            {'target': ['docs/memo.md']},
+            {'target': ['memo.js']},
+            {'target': ['memo.js', 'peer.js']},
+            {'target': ['memo.md', 'docs/peer.md']},
+            {'add': ['new.md'], 'delete': ['retired.md'], 'rename': [('before.md', 'after.md')]},
+        )
+        refused = (
+            ({'target': ['a.md', 'A.md']}, 'scoped-git-overlapping-input'),
+            ({'target': ['memo.md'], 'input': ['memo.md']}, 'scoped-git-overlapping-input'),
+            ({'add': ['.git/config']}, 'scoped-git-unsupported-filename'),
+            ({'target': ['memo.md'], 'reuse_prettier': True}, 'scoped-git-release-unqualified'),
+            ({'target': ['memo.md', 'peer.md'], 'pseudonym_grant': 'a'*64},
+             'scoped-git-release-unqualified'),
+            ({'target': ['folder/memo.md'], 'pseudonym_grant': 'a'*64},
+             'scoped-git-release-unqualified'),
+        )
+
+        def options(changes):
+            return SimpleNamespace(**dict(dict(agent_kind='codex', target=[], input=['check.cjs'],
+                add=[], delete=[], rename=[], reuse_prettier=False, pseudonym_grant=None), **changes))
+
+        for arch in ('x64', 'arm64'):
+            with (patch.object(managed, 'current_platform', return_value=('windows', arch)),
+                  patch.object(managed, '_qualified_codex') as qualify):
+                for changes in valid:
+                    with self.subTest(arch=arch, changes=changes):
+                        managed.require_codex_plan_scope(options(changes))
+                self.assertEqual(qualify.call_count, len(valid) if arch == 'arm64' else 0)
+                for changes, reason in refused:
+                    with self.subTest(arch=arch, changes=changes):
+                        with self.assertRaisesRegex(RecordError, reason):
+                            managed.require_codex_plan_scope(options(changes))
+
+
 class NativeWindowsToolArchitecture(unittest.TestCase):
     def test_arm64_file_and_pseudonym_release_entries_are_independent(self):
         from colvia.platforms import windows_architecture

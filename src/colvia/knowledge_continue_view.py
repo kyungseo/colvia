@@ -5,41 +5,41 @@ from .knowledge_ui import text
 
 def selection_hint():
     return text(
-        '<p class="continue-hint" data-continue-hint>채팅에 가져갈 문장을 골라 보세요. 직접 붙여넣기 전까지 채팅으로 보내지 않습니다.</p>',
-        '<p class="continue-hint" data-continue-hint>Choose sentences to take into chat. Nothing is sent until you paste and send it yourself.</p>')
+        '<p class="continue-hint" data-continue-hint>채팅에서 쓰고 싶은 문장을 골라 복사할 수 있어요. 채팅에는 직접 붙여넣고 보내세요.</p>',
+        '<p class="continue-hint" data-continue-hint>You can copy sentences for a chat. Paste them into your chat and send them yourself.</p>')
 
 
 def controls(tab_namespace):
     labels = {
         "select": text("문장 선택","Select sentence"),
         "selected": text("문장 선택 해제","Deselect sentence"),
-        "selected-opening": text("첫 부분 선택 해제","Deselect opening excerpt"),
+        "selected-opening": text("원문 앞부분 선택 해제","Deselect opening excerpt"),
         "count": text("문장 {count}개 선택됨","{count} sentences selected"),
         "count-one": text("문장 1개 선택됨","1 sentence selected"),
-        "size": text("이번 발췌 {used}자","{used} excerpt characters in this batch"),
+        "size": text("복사할 내용 · 본문 {used}자","Text to copy · {used} excerpt characters"),
         "remaining": text("나머지 {count}개는 선택에 남습니다. 이 묶음을 먼저 복사하세요.",
                           "{count} more will stay selected. Copy this batch first."),
         "storage": text("이 브라우저에 선택을 저장하지 못했습니다. 다른 페이지로 이동하기 전에 이 화면에서 복사하세요.",
                         "The browser could not save your selection. Copy it from this page before navigating away."),
         "more": text("남은 문장 확인","Review remaining sentences"),
-        "opening": text("첫 부분 선택","Select opening excerpt"),
+        "opening": text("원문 앞부분 선택","Select the opening passage"),
         "omitted": text("일부 생략","Some text omitted"),
         "capacity": text("열린 근거 미리보기가 많습니다. 쓰지 않는 미리보기를 닫은 뒤 다시 시도하세요.",
                          "Several large evidence previews are open. Close a preview you no longer need and try again."),
-        "access": text("검색 범위나 보호 상태가 달라졌습니다. 현재 검색에서 근거를 다시 고르세요.",
-                       "Search access has changed. Choose the evidence again from current results."),
+        "access": text("읽을 수 있는 자료가 달라졌어요. 새 검색 결과에서 문장을 다시 골라 주세요.",
+                       "The available sources have changed. Search again and select the passages you need."),
         "unavailable": text("원문이나 권한이 달라졌거나 근거를 확인할 수 없습니다. 닫고 원문을 다시 검색해 선택하세요.",
                             "A source or permission may have changed. Close this view, find the source again and select the new match."),
         "read-limited": text("근거 확인이 오래 걸렸습니다. 선택을 유지했습니다. 다시 시도하거나 근거를 나눠 복사하세요.",
                              "Checking the evidence took too long. Your selection is saved. Try again or copy fewer items at a time."),
-        "copied": text("복사했어요. 원하는 채팅에 붙여넣고 질문하세요. 아직 전송되지 않았어요.",
-                       "Copied. Paste into a chat and add your question. Nothing has been sent."),
+        "copied": text("출처와 함께 복사했어요. 채팅에 붙여넣고 질문을 적어 보내세요.",
+                       "Copied with sources. Paste into your chat, add your question, and send it yourself."),
         "manual": text("자동 복사를 할 수 없습니다. 아래 내용을 직접 복사하세요. 선택은 유지했습니다.",
                        "Automatic copy is unavailable. Copy the text below yourself. Your selection is still there."),
         "details": text("출처·판 상세", "Source and revision details"),
         "retry": text("다시 미리보기", "Preview again"),
         "revision":text("수락한 {revision}판","Accepted revision {revision}"),
-        "line":text("행","line"),
+        "line":text("{line}행","line {line}"),
         "version":text("문서 버전","Document version"),
         "location":text("출처","Source"),
     }
@@ -50,12 +50,12 @@ def controls(tab_namespace):
                   '<button type="button" id="continue-clear">Clear all</button>')
             +text('<button type="button" id="continue-preview" class="primary">복사할 내용 확인</button>',
                   '<button type="button" id="continue-preview" class="primary">Review text to copy</button>')
-            +'</div><p id="continue-status" role="status"></p></section>'
+            +'</div><p id="continue-status" role="status"></p><p id="continue-copy-note"></p></section>'
             +'<dialog id="continue-dialog" aria-labelledby="continue-title">'
             +text('<h2 id="continue-title">채팅에 붙여넣을 내용 확인</h2>',
                   '<h2 id="continue-title">Review what to paste into chat</h2>')
-            +text('<p>복사할 근거를 확인하세요. 복사 직전에 원문과 권한을 다시 확인합니다. 채팅에 붙여넣은 내용은 포털에서 지울 수 없습니다.</p>',
-                  '<p>Review the evidence you want to copy. Colvia rechecks sources and permissions when you copy. Once pasted into a chat, the text cannot be removed by the portal.</p>')
+            +text('<p>복사할 근거를 확인하세요. 복사 직전에 원문과 권한을 다시 확인합니다. 전송한 내용은 포털에서 지울 수 없습니다.</p>',
+                  '<p>Review the evidence you want to copy. Colvia rechecks sources and permissions when you copy. The portal cannot remove a message you send in a chat.</p>')
             +text('<label><input type="checkbox" id="continue-context"> 앞뒤 한 줄 포함</label>',
                   '<label><input type="checkbox" id="continue-context"> Include the adjacent lines</label>')
             +'<p id="continue-size" aria-live="polite"></p><p id="continue-remaining"></p>'
@@ -67,14 +67,14 @@ def controls(tab_namespace):
             +text('<label for="continue-manual" id="continue-manual-label" hidden>복사할 발췌</label>',
                   '<label for="continue-manual" id="continue-manual-label" hidden>Excerpts to copy</label>')
             +'<textarea id="continue-manual" rows="8" readonly hidden></textarea>'
-            +text('<button type="button" id="continue-manual-done" hidden>이 묶음 선택 해제</button>',
-                  '<button type="button" id="continue-manual-done" hidden>Deselect this batch</button>')
+            +text('<button type="button" id="continue-manual-done" hidden>복사했어요. 이 묶음 비우기</button>',
+                  '<button type="button" id="continue-manual-done" hidden>I copied this batch. Clear it</button>')
             +text('<button type="button" id="continue-confirm" class="primary">출처와 함께 복사</button> '
                   '<button type="button" id="continue-cancel">닫기</button>',
                   '<button type="button" id="continue-confirm" class="primary">Copy with sources</button> '
                   '<button type="button" id="continue-cancel">Close</button>')
-            +text('<p>원하는 채팅에 근거를 붙여넣고 요약이나 비교처럼 필요한 요청을 덧붙이세요.</p>',
-                  '<p>Paste the evidence into the chat you choose and add any request, such as a summary or comparison.</p>')
+            +text('<p>복사한 문장은 원하는 채팅에 붙여넣을 수 있어요. 채팅에서 보내기를 눌러야 전달됩니다.</p>',
+                  '<p>Paste the copied text into the chat you choose. It stays in the composer until you send it.</p>')
             +'</dialog>')
 
 
@@ -82,14 +82,14 @@ STYLE = """
 :root { scroll-padding-block-end: calc(var(--continue-height, 0px) + .5rem); }
 body { padding-block-end: var(--continue-height, 0px); }
 #continue-shelf { position: fixed; z-index: 5; inset: auto 0 0; background: var(--surface); }
-#continue-bar, #continue-status:not(:empty) {
+#continue-bar, #continue-status:not(:empty), #continue-copy-note:not(:empty) {
   border-block-start: 1px solid var(--line); padding: .55rem max(.75rem, env(safe-area-inset-right))
     max(.55rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left)); }
 #continue-bar { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .4rem .7rem; }
 #continue-count { font-weight: 700; }
-#continue-status { text-align: center; color: var(--dim); }
+#continue-status, #continue-copy-note { text-align: center; color: var(--dim); }
 #continue-shelf [hidden], #continue-dialog [hidden], [data-continue-hint][hidden] { display: none; }
-#continue-status:empty, #continue-dialog-status:empty { display: none; }
+#continue-status:empty, #continue-dialog-status:empty, #continue-copy-note:empty { display: none; }
 .continue-hint { color: var(--dim); margin-block: .6rem; }
 #continue-dialog { width: min(92vw, 48rem); max-height: 88dvh; border: 1px solid var(--line);
   border-radius: .8rem; color: var(--ink); background: var(--paper, white); padding: 1rem; }
@@ -120,6 +120,7 @@ SCRIPT = r"""
   const count = document.querySelector('#continue-count');
   const clear = document.querySelector('#continue-clear');
   const status = document.querySelector('#continue-status');
+  const copiedNote = document.querySelector('#continue-copy-note');
   const dialogStatus = document.querySelector('#continue-dialog-status');
   const cards = document.querySelector('#continue-items');
   const size = document.querySelector('#continue-size');
@@ -171,15 +172,13 @@ SCRIPT = r"""
   function hydrate() {
     for (const link of document.querySelectorAll('.search-results a[href^="/source?"]')) {
       const id = new URL(link.href).searchParams.get('id');
-      if (eligible(id) && !link.nextElementSibling?.matches('[data-continue-pick]')) {
-        const pick = button(id);
-        if (id.startsWith('accepted-')) pick.dataset.pickLabel = 'opening';
-        link.after(pick);
+      if (!link.hasAttribute('data-no-continue') && eligible(id) && !id.startsWith('accepted-') && !link.nextElementSibling?.matches('[data-continue-pick]')) {
+        link.after(button(id));
       }
     }
     const reader = document.querySelector('#source-reader');
     const actions = reader?.querySelector('.reader-actions');
-    if (actions && reader.querySelector('.document-body, mark, pre')) {
+    if (actions && !reader.hasAttribute('data-no-continue') && reader.querySelector('.document-body, mark, pre')) {
       const url = new URL(location.href);
       const id = url.searchParams.get('id');
       if (eligible(id)) {
@@ -192,7 +191,8 @@ SCRIPT = r"""
         pick.dataset.continuePick = key;
         pick.dataset.pickLabel = id.startsWith('accepted-') && key === id ? 'opening' : 'select';
         const paragraph = mark?.closest('.document-body p, .document-body li');
-        const anchor = mark?.closest('#source-reader > pre');
+        const anchor = mark?.closest('.document-body pre') ? mark : mark?.closest('#source-reader > pre') ||
+          (pick.dataset.pickLabel === 'opening' ? reader.querySelector(':scope > .document-body, :scope > pre') : null);
         if (paragraph) {
           if (pick.parentElement !== paragraph) paragraph.append(pick);
         } else if (anchor) {
@@ -245,7 +245,7 @@ SCRIPT = r"""
   function sourceText(item) {
     const revision = item.kind === 'accepted-work' ? labels.revision.replace('{revision}',item.revision)
       : item.version && labels.version + ' ' + item.version;
-    return [labels.location + ' ' + item.source, labels.line + ' ' + item.line, revision].filter(Boolean).join(' · ');
+    return [labels.location + ' ' + item.source, labels.line.replace('{line}',item.line), revision].filter(Boolean).join(' · ');
   }
 
   function copyText(items) {
@@ -282,13 +282,13 @@ SCRIPT = r"""
     lastPick = pick;
     const id = pick.dataset.continuePick;
     selected = selected.includes(id) ? selected.filter(value => value !== id) : [...selected,id];
-    status.textContent = '';
+    status.textContent = copiedNote.textContent = '';
     save();
     keepFocusVisible(pick);
   });
   clear.addEventListener('click', () => {
     selected = [];
-    status.textContent = '';
+    status.textContent = copiedNote.textContent = '';
     save();
     restorePickFocus();
   });
@@ -317,7 +317,7 @@ SCRIPT = r"""
     const opened = generation;
     busy = true;
     reflect();
-    status.textContent = '';
+    status.textContent = copiedNote.textContent = '';
     dialogStatus.textContent = '';
     confirm.disabled = true;
     retry.hidden = true;
@@ -375,7 +375,7 @@ SCRIPT = r"""
         await navigator.clipboard.writeText(contents);
         if (opened !== generation) return;
         finishBatch();
-        status.textContent = dialogStatus.textContent = labels.copied;
+        dialogStatus.textContent = labels.copied;
       } catch (_) {
         if (opened !== generation) return;
         manual.value = contents;
@@ -421,23 +421,26 @@ SCRIPT = r"""
     manual.hidden = manualLabel.hidden = manualDone.hidden = true;
     manual.value = '';
   }
-  function closePreview() {
+  function closePreview(announceCopy = true) {
+    const copied = dialog.open && dialogStatus.textContent === labels.copied;
     clearPreview();
     if (dialog.open) {
       dialog.close();
       if (bar.hidden) restorePickFocus();
     }
+    if (copied && announceCopy) copiedNote.textContent = labels.copied;
   }
-  cancel.addEventListener('click', closePreview);
+  cancel.addEventListener('click', () => closePreview());
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
     closePreview();
   });
-  window.addEventListener('pagehide', closePreview);
+  window.addEventListener('pagehide', () => closePreview(false));
   document.querySelector('#content').addEventListener('colvia-access-changed', () => {
-    closePreview();
+    closePreview(false);
     selected = [];
     save();
+    copiedNote.textContent = '';
     status.textContent = labels.access;
   });
   document.addEventListener('colvia-reader-match',hydrate);

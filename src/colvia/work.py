@@ -598,12 +598,8 @@ class WorkService:
         return self.view(work)
 
 
-    def result_content(self,work,path,*,revision=None,text_limit=65536,include_before=True):
-        """Explicit historical body lookup; never infer old bytes from current files."""
-        from .bodies import body_bytes
-        from .maps import map_get
-        require(type(text_limit) is int and 0<=text_limit<=1024*1024,'invalid-text-limit')
-        ref,head=self._head(work,same_workspace=False);plan=self._object(link(head,'plan'))
+    def _result_selection(self,work,revision):
+        _,head=self._head(work,same_workspace=False)
         current=link(head,'result');require(current is not None,'work-result-required')
         result=self._object(current)
         if revision is not None:
@@ -615,28 +611,69 @@ class WorkService:
                 check_previous_submission(result, older, self._object(link(result, 'approval')))
                 steps+=1;require(steps<=10000,'history-page-limit');result=older
         plan=self._object(link(result,'plan'))
+        return plan,result
+
+    def _result_body(self, body, *, text_limit, include_before=False, stream=None):
+        from .bodies import body_bytes
+        if body is None:return dict(exists=False)
+        payload=descriptor(body,self.store.load(body)).payload
+        if not include_before and payload['size']>text_limit:
+            if stream is not None:
+                return stream(body,self.store.load)
+            return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=None,display='too-large')
+        data=bytearray();large=False
+        for chunk in body_bytes(body,self.store.load):
+            if len(data)+len(chunk)<=text_limit and not large:data.extend(chunk)
+            else:large=True;data.clear()
+        text_value=None
+        if not large:
+            try:
+                decoded=bytes(data).decode('utf-8')
+                if '\x00' not in decoded:text_value=decoded
+            except UnicodeDecodeError:pass
+        return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=text_value,
+                    display='text' if text_value is not None else ('too-large' if large else 'binary'))
+
+    def result_body_reader(self,work,revision,submission):
+        """Read the exact ordinary submission selected by the acceptance reader."""
+        from .maps import map_get
+        from .scope_addition import history
+
+        plan,result = self._result_selection(work,revision)
+        require(result.ref.sha256==submission,'accepted-result-changed')
+        history(result,self.store.load)
+        scope = frozenset(plan.payload['scope'])
+        after = link(result,'after')
+
+        def read(path, *, read_large=None):
+            require(path in scope,'path-not-in-work-scope')
+            return self._result_body(map_get(after,path,self.store.load),text_limit=1024**2,stream=read_large)
+        return read
+
+    def result_content(self,work,path,*,revision=None,text_limit=65536,include_before=True,
+                       paged=False,cursor=None,acceptance=None,read_large=None):
+        """Explicit historical body lookup; never infer old bytes from current files."""
+        from .bodies import reviewed_text_page
+        from .maps import map_get
+        require(cursor is None or paged,'reviewed-text-selection-changed')
+        require(type(text_limit) is int and 0<=text_limit<=1024*1024,'invalid-text-limit')
+        plan,result = self._result_selection(work,revision)
         require(path in plan.payload['scope'],'path-not-in-work-scope')
-        def value(mapping):
-            body=map_get(mapping,path,self.store.load)
-            if body is None:return dict(exists=False)
-            payload=descriptor(body,self.store.load(body)).payload
-            if not include_before and payload['size']>text_limit:
-                return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=None,display='too-large')
-            data=bytearray();large=False
-            for chunk in body_bytes(body,self.store.load):
-                if len(data)+len(chunk)<=text_limit and not large:data.extend(chunk)
-                else:large=True;data.clear()
-            text_value=None
-            if not large:
-                try:
-                    decoded=bytes(data).decode('utf-8')
-                    if '\x00' not in decoded:text_value=decoded
-                except UnicodeDecodeError:pass
-            return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=text_value,
-                        display='text' if text_value is not None else ('too-large' if large else 'binary'))
+
+        def value(mapping, stream=None):
+            return self._result_body(map_get(mapping,path,self.store.load),text_limit=text_limit,
+                                     include_before=include_before,stream=stream)
+        after_map=link(result,'after')
+        if paged:
+            selection=[self.store.project,self.store.instance,'ordinary',work,
+                       result.payload['revision'],result.ref.sha256,acceptance,path]
+            after=reviewed_text_page(map_get(after_map,path,self.store.load),self.store.load,
+                                     selection=selection,cursor=cursor)
+        else:
+            after=value(after_map,read_large)
         from .scope_addition import history
         created_later = any(path in amendment.payload['create'] for amendment,_ in history(result, self.store.load))
         return dict(work=work,title=plan.payload['title'],path=path,revision=result.payload['revision'],
                     submission=result.ref.sha256,
                     before_basis='absent-at-additional-approval' if created_later else 'original-plan',
-                    before=value(link(plan,'before')) if include_before else None,after=value(link(result,'after')))
+                    before=value(link(plan,'before')) if include_before and cursor is None else None,after=after)

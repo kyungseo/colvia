@@ -23,11 +23,11 @@ from .records import application_registry, link, record, text
 from .scoped_copy_retention import EDITING_COPY_PIN, EditingCopies
 from .scoped_git_interruption import Interruption, claude_failure_step, claude_frame_failure, first_failure, observation
 from .scoped_git_attributes import attribute_evidence, explicit_line_endings, require_line_endings
-from .scoped_git_records import (LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, TARGET_LIMIT, TOTAL_LIMIT,
+from .scoped_git_records import (LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, TOTAL_LIMIT,
                                  CODEX_PROVIDER_POLICY_STATES, NODE_INPUT_ENV, NODE_INPUT_MANIFEST, PSEUDONYM_ADMISSIONS, PSEUDONYM_NEW_TARGET_PLAN, PSEUDONYM_PLANS,
                                  WINDOWS_CLAUDE_FLAT_PLAN, WINDOWS_CLAUDE_EXPANDED_PLAN,
                                  change_intent, check_input_count, check_plan, namespace_only, new_parents, validate_ancestors,
-                                 editable_names, file_record, filename, linked_files, namespace_key, scoped_paths,
+                                 editable_names, file_record, filename, linked_files, namespace_key, scoped_paths, uses_expanded_paths,
                                  installed_claude_tool, pseudonym_receipt, pseudonym_target, revision_goal, validate_claude_launch,
                                  revision_predecessor, digest as require_digest)
 from .storage.sqlite import _token
@@ -361,7 +361,8 @@ class ScopedGitWork:
         if absent:
             require(port.inspect_target(name,ancestors)==(None,None),'scoped-git-add-target-exists')
             return dict(entry=None,native=None,metadata=None,root=port.root_identity),None
-        info, raw = read_input(port, name, retained_original=sys.platform != 'win32',ancestors=ancestors)
+        info, raw = read_input(port, name, retained_original=sys.platform != 'win32',
+                               ancestors=ancestors, size_error='scoped-git-file-bytes')
         return dict(info, root=port.root_identity), raw
 
     def planned_ancestors(self, port, changes, *, allow_missing=False):
@@ -510,11 +511,9 @@ class ScopedGitWork:
             # Existing tracked edits use the legacy plan. Absent tree entries
             # use the established namespace-add validation, including the index.
             new_pseudonym = not self.git('ls-tree','-z','HEAD','--',output,limit=4096)
-        codex_multiple = len(requested) > 1 and getattr(self.runner, 'expands_multiple_edits', False) is True
-        expanded = new_pseudonym or pseudonym_grant is None and bool(add or delete or rename or len(requested)>TARGET_LIMIT or
-                        codex_multiple or
-                        any('/' in name or not name.endswith(('.ts','.js','.cjs','.mjs')) for name in requested) or
-                        any('/' in name for name in inputs))
+        expand_multiple = getattr(self.runner, 'expands_multiple_edits', False) is True
+        expanded = new_pseudonym or (pseudonym_grant is None and
+            uses_expanded_paths(requested, inputs, add, delete, rename, expand_multiple=expand_multiple))
         if expanded:
             if new_pseudonym:
                 present = self.port().inspect_target(output,{}) != (None,None)
@@ -980,8 +979,9 @@ class ScopedGitWork:
 
         def read_input_file(root, name, identity):
             if os.name=='posix':
-                return files.read_under(root,name,LIMIT,root_identity=identity)
-            return files.read(root/name,LIMIT)
+                return files.read_under(root,name,LIMIT,root_identity=identity,
+                                        size_error='scoped-git-file-bytes')
+            return files.read(root/name,LIMIT,size_error='scoped-git-file-bytes')
 
         def edits():
             if codex_expanded:
@@ -1058,7 +1058,12 @@ class ScopedGitWork:
         require(outputs['exit']==0,'scoped-git-check-failed')
         require(all(read_input_file(sealed,name,sealed_identity)==body for name,body in inputs.items()),
                 'scoped-git-check-input-changed')
-        captured=canonical_bytes({'stdout':outputs['stdout'],'stderr':outputs['stderr']})
+        try:
+            captured=canonical_bytes({'stdout':outputs['stdout'],'stderr':outputs['stderr']})
+        except RecordError as error:
+            if error.code != 'metadata-size-limit':
+                raise
+            raise RecordError('scoped-git-check-output-limit') from error
         require(len(captured)<=LIMIT,'scoped-git-check-output-limit')
         attestation={'exit':outputs['exit'],'meaning':'observed-exit-and-output-for-bound-inputs','input':sha256(canonical_bytes(
             {path:sha256(body).hexdigest() for path,body in inputs.items()})).hexdigest(),
@@ -1141,6 +1146,39 @@ class ScopedGitWork:
             result['removed'] = sorted(name for name,action in submitted.payload['changes'].items() if action=='delete')
         return result
 
+    def review_at(self, chain, revision_number):
+        revision = chain.get('revision')
+        number = revision.payload['number'] if revision is not None else 1
+        submitted = chain.get('submission')
+        if revision_number is not None:
+            require(1<=revision_number<=number,'scoped-git-revision-not-found')
+            while number>revision_number:
+                submitted,revision = self.revision_predecessor(revision,chain['approval'])
+                number -= 1
+        require(submitted is not None,'scoped-git-revision-not-found')
+        return number, submitted, revision
+
+    def view_content(self, work, path, *, revision=None, submission=None, cursor=None):
+        from .bodies import reviewed_text_page
+
+        root = self.store.root().ref
+        head, chain = self.get(work)
+        number, selected, _ = self.review_at(chain,revision)
+        require(submission is None or submission == selected.ref.sha256,'accepted-result-changed')
+        plan = chain['plan']
+        reviewed = self.reviewed_refs(plan,selected)
+        # A pseudonym review contains only its proven edited result.
+        require(path in reviewed or path in selected.payload.get('changes',{}),
+                'path-not-in-accepted-result')
+        selection = [self.store.project,self.store.instance,'protected-review',work,number,selected.ref.sha256,path]
+        after = reviewed_text_page(reviewed.get(path),self.store.load,selection=selection,cursor=cursor)
+        require(self.store.root().ref == root,'list-changed')
+        result = dict(work=work,title=plan.payload['title'],path=path,revision=number,
+                      submission=selected.ref.sha256,before=None,after=after)
+        if 'acceptance' in chain and selected is chain.get('submission'):
+            result['decision'] = head.ref.sha256
+        return result
+
     def view(self, work, revision_number=None):
         head,c=self.get(work)
         planned=c['plan']
@@ -1172,11 +1210,7 @@ class ScopedGitWork:
         number = revision.payload['number'] if revision is not None else 1
         submitted = c.get('submission')
         if revision_number is not None:
-            require(1<=revision_number<=number,'scoped-git-revision-not-found')
-            while number>revision_number:
-                submitted,revision = self.revision_predecessor(revision,c['approval'])
-                number -= 1
-            require(submitted is not None,'scoped-git-revision-not-found')
+            number,submitted,revision = self.review_at(c,revision_number)
             result.update(state='submission',revision=number,**self.submission_view(planned,submitted,number))
             if revision is not None:
                 result['revision_request']=revision.payload['statement']

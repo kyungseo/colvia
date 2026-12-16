@@ -108,10 +108,20 @@ def validate_codex_launch(value):
         digest(value['search_identity_sha256'])
 
 
+_LEGACY_EDIT_SUFFIXES = ('.ts', '.js', '.cjs', '.mjs')
+
+
+def uses_expanded_paths(targets, inputs, add, delete, rename, *, expand_multiple=False):
+    return bool(add or delete or rename or len(targets)>TARGET_LIMIT or
+                (expand_multiple and len(targets)>1) or
+                any('/' in name or not name.endswith(_LEGACY_EDIT_SUFFIXES) for name in targets) or
+                any('/' in name for name in inputs))
+
+
 def editable_names(names):
     values = [filename(name) for name in names]
     require(1 <= len(values) <= TARGET_LIMIT, 'scoped-git-target-limit')
-    require(all(name.endswith(('.ts','.js','.cjs','.mjs')) for name in values), 'scoped-git-unsupported-target')
+    require(all(name.endswith(_LEGACY_EDIT_SUFFIXES) for name in values), 'scoped-git-unsupported-target')
     require(len({name.casefold() for name in values}) == len(values), 'scoped-git-overlapping-input')
     return sorted(values)
 

@@ -360,7 +360,9 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
                 params['developerInstructions'] = (
                     'Read the approved editing copy using colvia_read_approved_file with file_id approved-file. '
                     'To edit that copy, call colvia_propose_file_edit with the same ID, the returned SHA-256, '
-                    'and the complete new UTF-8 text. Await each tool result. Do not use other tools.')
+                    'and the complete new UTF-8 text. Await each result. Finish once the requested edit is confirmed. '
+                    'Read the same approved-file again whenever you need to inspect its current contents. For another edit '
+                    'use the latest confirmed SHA-256. Use only these tools.')
             else:
                 params['developerInstructions'] = (
                     'Use only the declared Colvia tools. After obtaining the approved pseudonym copy, '
@@ -383,12 +385,16 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
         first_check = 'First call colvia_run_approved_check with the approved check_id and await the result. '
         if launch.pseudonym:
             params['developerInstructions'] = first_check + params['developerInstructions']
-        else:
+        elif not launch.expanded_file_worker:
+            from .windows_codex_edit_calls import approved_file_read_tool
+
+            params['dynamicTools'].append(approved_file_read_tool())
             params['developerInstructions'] = (
                 first_check +
-                'Then call colvia_propose_file_edit with file_id approved-file, the returned before_sha256, '
-                'and the complete requested replacement as UTF-8 text. Await the result. '
-                'Use these two Colvia tools for this Work; built-in shell and editing calls cannot qualify it.'
+                'Then use colvia_read_approved_file with file_id approved-file. Edit with colvia_propose_file_edit, '
+                'the same file ID, the returned SHA-256 and the complete replacement in UTF-8. Await each result. '
+                'Read approved-file again whenever you need to verify its contents. For another edit use the latest '
+                'confirmed SHA-256. Finish when your edits are confirmed. Use only the declared Colvia tools.'
             )
     require((namespace_plan is not None) is (launch.namespace_plan_sha256 is not None), _ERROR)
     if namespace_plan is not None:
@@ -406,13 +412,19 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
             params['dynamicTools'].append(owned_check_spec(owned_check))
         files = {file_id:target.relative_to(launch.edit).as_posix() for file_id,target in approved.items()}
         params['developerInstructions'] = (
-            ('First call the declared approved check and await its result. ' if owned_check is not None else '') +
+            ('First call colvia_run_approved_check with its declared check_id and await its result. '
+             if owned_check is not None else '') +
             'The editing copy already contains the approved additions and rename destinations. '
             'The approved deletions and old rename paths were omitted. '
-            'Use only the declared Colvia tools. Read a file by its approved ID and use the returned SHA-256 '
-            'for that same ID. On a large file, use the returned byte offsets to read pages, then give '
-            'the unique old_text and replacement new_text. For a small file omit old_text to supply '
-            'the complete new text. Await each result. The approved file IDs are ' + json.dumps(files, ensure_ascii=False) + '.')
+            'Use only the declared Colvia tools. The mapping below uses tool file IDs as keys and project '
+            'paths as values. For each file you edit, first call colvia_read_approved_file with the exact key '
+            'as file_id. Wait for the read, then call colvia_propose_file_edit with the very same file_id and '
+            'copy the read result SHA-256 into before_sha256. Never put a path or a reference ID in an edit. '
+            'On a large file, follow the returned offsets to read pages, then give the unique old_text and '
+            'replacement new_text. For a small file omit old_text and supply the complete new text. '
+            'Await each result. Finish once the requested edits are confirmed. To read the same approved file again, '
+            'start from byte zero and follow the offsets for that snapshot. For another edit use the latest confirmed '
+            'SHA-256. File ID to project path: ' + json.dumps(files, ensure_ascii=False) + '.')
     require((pseudonym_work is not None) == launch.pseudonym,_ERROR)
     if pseudonym_work is not None:
         from .windows_codex_pseudonym_calls import pseudonym_tool_spec
@@ -422,9 +434,10 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
                  (launch.x64_pseudonym_in_place and owned_check is not None)), _ERROR)
         params['dynamicTools'].append(pseudonym_tool_spec(pseudonym_work.grant))
         params['developerInstructions'] += (
-            ' Prepare the authorized pseudonym copy before requesting an edit. '
-            'If local review prevents delivery, finish without editing. After the edit is confirmed, '
-            'finish the turn so Colvia can publish the pseudonym review for the owner.'
+            ' Prepare the authorized pseudonym copy before requesting an edit. Reopen any source part '
+            'with prepare_copy. Inspect the edited result with read_result and the latest edit SHA-256. '
+            'If local review prevents delivery, finish without editing. After verification, finish the turn '
+            'so Colvia can publish the pseudonym review for the owner.'
         )
     if approved_references is not None:
         from .windows_codex_edit_calls import approved_file_read_tool, _READ_TOOL

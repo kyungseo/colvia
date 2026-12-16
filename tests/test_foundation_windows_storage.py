@@ -8,6 +8,16 @@ from colvia.codec import RecordError
 from colvia.storage.windows import API, WindowsFiles, local_path
 
 class WindowsStorageContractTests(unittest.TestCase):
+    def test_pinned_read_rejects_a_replacement_before_reading_any_bytes(self):
+        api = Mock()
+        api.ancestors.return_value = nullcontext()
+        api.opened.return_value = nullcontext(1)
+        api.state.return_value = {'directory': False, 'links': 1, 'size': 7, 'identity': (4, 9)}
+        files = WindowsFiles(api=api)
+        with self.assertRaisesRegex(RecordError, 'lifecycle-file-changed'):
+            files.read(Path('approved-copy'), 32, expected_identity=(4, 8))
+        api.ReadFile.assert_not_called()
+
     def test_portable_path_rejects_remote_devices_ads_aliases_and_normalization(self):
         for path in ('C:relative',r'\\server\share\record',r'\\?\C:\record',r'C:\record:stream',r'C:\NUL.txt',
                      'C:\\trailing.\\record',r'C:\a\..\b',r'C:\a\.\b',r'C:\a\\b','C:\\'+'x'*248):

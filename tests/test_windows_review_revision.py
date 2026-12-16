@@ -98,6 +98,7 @@ class RevisionProjectionTest(TestCase):
                     'tool_sha256':{'checker':'c'*64}}
         files = service.authority.files
         read_actual = files.read
+        edit_identities = {}
 
         def prepare(_service, work, head, plan, decision, _binding, **_opts):
             nonlocal projected
@@ -108,10 +109,24 @@ class RevisionProjectionTest(TestCase):
                 native_inventory_sha256=PORTABLE_DIGEST[arch], host_environment={'SYSTEMROOT':r'C:\Windows'})
             return nullcontext((launch, launch.work_sha256, service.current_binding()[0].sha256))
 
-        def read_path(path, limit=16384):
+        def identity_path(path):
             windows = PureWindowsPath(str(path))
             if windows.is_relative_to(code_scope):
-                path = projected/windows.relative_to(code_scope).as_posix()
+                path = projected / windows.relative_to(code_scope).as_posix()
+                state = path.stat()
+                identity = (state.st_dev, state.st_ino)
+                edit_identities[windows] = identity
+                return identity
+            raise AssertionError('unexpected fixture identity path')
+
+        def read_path(path, limit=16384, *, expected_identity=None):
+            windows = PureWindowsPath(str(path))
+            if windows.is_relative_to(code_scope):
+                path = projected / windows.relative_to(code_scope).as_posix()
+                if windows in edit_identities:
+                    self.assertIsNotNone(expected_identity)
+                    state = path.stat()
+                    self.assertEqual((state.st_dev, state.st_ino), expected_identity)
             return read_actual(path, limit)
 
         def start(directory, payload):
@@ -140,7 +155,8 @@ class RevisionProjectionTest(TestCase):
             if agent=='codex':
                 self.assertTrue(all(not (editing/name).exists() for name in (*remove,'nested/old.js')))
 
-        def send_turn(launch, attempt, _text, *, read_projection, before_turn, expanded_preimages=None, **_):
+        def send_turn(launch, attempt, _text, *, read_projection, before_turn, expanded_preimages=None,
+                      single_preimage_sha256=None, **_):
             # The Windows process and provider are fixture boundaries. The startup
             # plan, App Server handlers, closed projection and receipts are production code.
             check_projection(projected)
@@ -187,15 +203,19 @@ class RevisionProjectionTest(TestCase):
             else:
                 calls = FileEditCalls(channel,THREAD,launch.writes[0],read_projection,editor(launch.writes[0]),
                                       arm64=arch=='arm64',authorize_write=(lambda *_: None) if arch=='x64' else None,
-                                      namespace='colvia')
+                                      namespace='colvia',preimage_sha256=single_preimage_sha256)
+                self.assertEqual(single_preimage_sha256, digest(expected['value.ts']))
             for number, (name, body) in enumerate(edits[current].items()):
                 ident = ids[name]
                 before = digest(expected[name])
-                if expanded or arch=='arm64':
-                    items=exchange(READ,f'read-{number}',{'file_id':ident})
+                for repetition in range(2):
+                    items=exchange(READ,f'read-{number}-{repetition}',{'file_id':ident})
                     self.assertEqual(items[-1]['text'].encode(),expected[name])
                     self.assertTrue(items[0]['text'].endswith(before))
                 exchange(EDIT_TOOL,f'edit-{number}',{'file_id':ident,'before_sha256':before,'new_text':body.decode()})
+                items = exchange(READ,f'verify-{number}',{'file_id':ident})
+                self.assertEqual(items[-1]['text'].encode(), body)
+                self.assertTrue(items[0]['text'].endswith(digest(body)))
             if expanded and current==1:
                 untouched = projected/'value.ts'
                 prior = untouched.read_bytes()
@@ -233,6 +253,7 @@ class RevisionProjectionTest(TestCase):
               patch.object(managed,'_prepared_scope',side_effect=prepare),
               patch.object(managed,'WindowsCodexNativeStartup'),
               patch.object(managed,'run_approved_first_work',side_effect=send_turn),
+              patch.object(files,'identity',side_effect=identity_path,create=True),
               patch.object(files,'read',side_effect=read_path)):
             plan=service.plan('plan','review',['value.ts',*selected[1:]],'Edit only approved files',
                               ['check.ts'],['check.ts'],agent='agent',mxc='mxc',checker='checker',

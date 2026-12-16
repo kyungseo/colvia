@@ -137,6 +137,9 @@ class Uninstall:
         plan = dict(version=1, operation=operation, home=f.directory_identity(self.root),
                     selected=selection, target_sha256=target_hash, trust=receipt, records=states,
                     notice=notice, nodes=nodes)
+        from ..agent_skills import removal_plan
+        if (skills := removal_plan(h)) is not None:
+            plan['agent_skills'] = skills
         self._validate_paths(plan)
         return plan
 
@@ -144,9 +147,15 @@ class Uninstall:
         require(not present(self._area(operation)), 'uninstall-operation-already-used')
         with self.f.exclusion(self.root / 'management.lock'), self.f.exclusion(self.home.slots.root / 'runtime.lock'):
             plan = self._snapshot(operation)
-        return dict(state='uninstall-preview', operation=operation, receipt=_sha(canonical_bytes(plan)),
-                    remove=[row['path'] for row in plan['nodes']], retained=['Work, records, backups, settings, project links and update trust'],
-                    projects=len(plan['records']))
+        from ..agent_skills import removed_paths
+
+        result = dict(state='uninstall-preview', operation=operation, receipt=_sha(canonical_bytes(plan)),
+                      remove=[row['path'] for row in plan['nodes']],
+                      retained=['Work, records, backups, settings, project links and update trust'],
+                      projects=len(plan['records']))
+        if plan.get('agent_skills') is not None:
+            result['remove_agent_skills'] = removed_paths(plan['agent_skills'])
+        return result
 
     def _validate_paths(self, plan):
         from .notice_app import APP, PARTS
@@ -250,6 +259,9 @@ class Uninstall:
                     checkpoint('uninstall-after-move')
             require(not any(self._position(area, node, index) is not None
                             for index, node in enumerate(plan['nodes'])), 'uninstall-not-complete')
+            from ..agent_skills import remove_reviewed
+
+            retained_skills = remove_reviewed(self.home, plan.get('agent_skills'))
             done = canonical_bytes(dict(version=1, intent_sha256=_sha(marker)))
             path = area / 'uninstall-complete.json'
             if present(path):
@@ -257,7 +269,10 @@ class Uninstall:
             else:
                 self.f.create(path, done)
             remove_registration(self.root, approved_registration)
-            return dict(state='removed', operation=operation, records_preserved=True)
+            result = dict(state='removed', operation=operation, records_preserved=True)
+            if retained_skills:
+                result['retained_agent_skills'] = retained_skills
+            return result
 
     def restore(self, operation, receipt, *, checkpoint=lambda _: None):
         area = self._area(operation)
@@ -302,6 +317,9 @@ class Uninstall:
             from .windows_package import synchronize_after_activation
             if status := synchronize_after_activation(self.home, restore=True):
                 result['registration'] = status
+            from ..agent_skills import after_activation
+
+            after_activation(self.home, result, locked=True)
             return result
 
     def check_reinstall(self):

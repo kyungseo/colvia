@@ -20,6 +20,10 @@ _READINESS_REASONS = {
         '전용 로그인 상태 조회가 끝나지 않았습니다. 에이전트 업데이트나 보안 검사가 끝난 뒤 다시 미리보세요.',
         'The dedicated sign-in check did not finish. Preview again after the agent update or security scan completes.',
     ),
+    'scoped-git-unsupported-target': (
+        '선택한 파일 형식을 이 보호 Work 경로에서 처리할 수 없어 작업을 시작하지 않았습니다. 기존 계획과 선택한 대상 파일을 확인한 뒤 다시 미리보세요.',
+        'This protected Work path cannot process the selected file type. No Work was started. Check the existing plan and selected targets, then preview again.',
+    ),
     'scoped-git-first-commit-required': (
         '보호 Work의 기준 커밋이 필요합니다. 첫 커밋에 넣을 파일을 확인하고 별도로 승인한 뒤 다시 미리보세요.',
         'Protected Work needs a base commit. Review the files for the first commit, approve it separately, then preview again.',
@@ -213,14 +217,14 @@ def _tools_summary(value):
 
 def _profile_readiness(entry, agent, pseudonym, *, codex_observations=None):
     from .managed_scoped_git import qualified_profile
-    from .protected_tools import ProtectedTools
+    from .protected_tools import setup_service
 
     key = entry.home.os_name, entry.home.architecture, agent
     base = {'agent':agent, 'pseudonym':pseudonym}
     try:
         qualified_profile(key, pseudonym=pseudonym)
         _local_policy(entry.home, agent)
-        service = ProtectedTools(entry, agent, pseudonym)
+        service = setup_service(entry, agent, pseudonym)
         preview = service.preview()
         value = dict(base, tools=_tools_summary(preview))
         if preview['state'] in ('download-required', 'local-setup-required', 'space-required'):
@@ -232,6 +236,8 @@ def _profile_readiness(entry, agent, pseudonym, *, codex_observations=None):
             return dict(value, state='login-required', login='home-required', next_command=preview['prepare_command'],
                         login_command=preview['login_command'])
         if preview['state'] == 'ready':
+            if preview.get('authentication') == 'existing-claude-login':
+                return dict(value, state='ready', login='existing-claude-login', next_command='work preview')
             if _dedicated_login(service, agent, codex_observations=codex_observations):
                 return dict(value, state='ready', login='confirmed-locally', next_command='work preview')
             return dict(value, state='login-required', login='required', next_command=preview['login_command'])
@@ -284,7 +290,10 @@ def connection_readiness_lines(info):
         lines.append(agent + ' · ' + ui_text(*_STATES[row['state']]))
         if 'reason' in row:
             lines.append(row['reason']['message'])
-        if row['state'] == 'ready':
+        if row.get('login') == 'existing-claude-login':
+            lines.append(ui_text('평소 Claude Code 로그인을 사용합니다. 이 미리보기에서는 로그인 상태를 조회하지 않습니다.',
+                                 'Colvia uses your regular Claude Code sign-in. This preview does not check the sign-in status.'))
+        elif row['state'] == 'ready':
             lines.append(ui_text('전용 로그인 확인됨. 시작 시 보호 조건을 다시 확인합니다.', 'Dedicated sign-in verified. Colvia checks the protections again when the Work starts.'))
         if row.get('login') == 'home-required':
             lines.append(ui_text('전용 홈을 준비한 뒤 터미널에서 공식 로그인을 확인하세요.', 'Prepare the dedicated home, then verify the official sign-in from the terminal.'))

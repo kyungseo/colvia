@@ -37,7 +37,7 @@ def available():
             and (lib/'pdf_deps'/'pdfplumber'/'__init__.py').is_file())
 
 
-def extract(source, checkpoint):
+def extract(source, checkpoint, *, with_sections=False):
     require(available() and type(source) is bytes and 0 < len(source) <= SOURCE_LIMIT, ERROR)
     lib = _lib()
     environment = {}
@@ -64,7 +64,7 @@ def extract(source, checkpoint):
         raise PdfResourceLimit(_LIMIT_EXIT[code],pages)
     require(code == 0 and pages and pages[0] == pages[1] and 0 < len(output) <= _EXTRACT_LIMIT, ERROR)
     report = decode_canonical(output)
-    require(type(report) is dict and report.keys() == {'text','notes'}
+    require(type(report) is dict and report.keys() == {'text','notes','sections'}
             and type(report['text']) is str and type(report['notes']) is list, ERROR)
     notes = {}
     for entry in report['notes']:
@@ -72,6 +72,12 @@ def extract(source, checkpoint):
                 and type(entry[1]) is int and entry[1] > 0 and type(entry[2]) is str
                 and entry[0] not in notes, ERROR)
         notes[entry[0]] = (entry[1],entry[2])
+    sections = report['sections']
+    require(type(sections) is list and len(sections)==pages[1]
+            and all(type(line) is int and line > 0 for line in sections)
+            and sections==sorted(set(sections)),ERROR)
+    if with_sections:
+        return report['text'],notes,{line:('page',number) for number,line in enumerate(sections,1)}
     return report['text'],notes
 
 
@@ -148,9 +154,10 @@ def _report(source, progress=None):
     for region in regions:
         require(1 <= region.page <= len(pages),ERROR)
         per_page[region.page-1].append(region)
-    lines, notes = [], []
+    lines, notes, sections = [], [], []
     has_text = False
     for number, group in enumerate(per_page,1):
+        sections.append(len(lines)+1)
         lines.append(f'## 원본 {number}쪽')
         labels = set()
         printable = False
@@ -178,7 +185,7 @@ def _report(source, progress=None):
         lines.append('')
     if not has_text:
         raise PdfResourceLimit('pdf-no-text')
-    return {"text":"\n".join(lines),"notes":notes}
+    return {"text":"\n".join(lines),"notes":notes,"sections":sections}
 
 
 def main():

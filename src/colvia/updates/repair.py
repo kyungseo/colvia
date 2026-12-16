@@ -23,5 +23,9 @@ class RecoveryManager:
                     question='기록과 설정을 보존하고 호환되는 이전 실행기로 복구할까요?')
     def apply(self,*,operation,receipt):
         preview=self.preview();require(receipt==preview['receipt'],'recovery-review-changed')
-        return self.home.update(operation=operation,target=self.target,expected_selection=self.expected,recovery=True,
-                                expected_states=preview['review']['states'])
+        from ..agent_skills import after_activation
+
+        result = self.home.update(operation=operation, target=self.target, expected_selection=self.expected,
+                                  recovery=True, expected_states=preview['review']['states'])
+        after_activation(self.home, result)
+        return result

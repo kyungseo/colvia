@@ -14,13 +14,14 @@ from .darwin_claude_startup import (
     DENIAL_FIELDS,
     CLAUDE_STREAM_IMAGE_SHA256, ClaudeJsonLines, ClaudeLifecycle, begin_claude,
 )
+from .darwin_claude_sdk_tools import PSEUDONYM_READ_TOOLS
 from .darwin_scoped_goal import BoundGoal, GoalDelivery
 from .darwin_scoped_git import Launch, _matches_provider, claude_builtin_tools
 from .darwin_scoped_process import AppliedPolicy
 
 _ERROR = 'scoped-git-claude-terminal-unproven'
-# A turn may use up to 256 tool calls. Each call takes an assistant row, a
-# result row and at most one denial row. ClaudeJsonLines drops informational rows.
+# Retain the turn's transport budget. The tool count below applies to
+# non-pseudonym-read actions. ClaudeJsonLines drops informational rows.
 TURN_ROW_LIMIT = 1024
 
 
@@ -105,6 +106,7 @@ class ClaudeOwnedTurn:
         lifecycle.read(self.channel, 'started', self.deadline)
         self.channel.record_progress()
         pending, seen, names = set(), set(), {}
+        non_read_actions = 0
         reinit = False
         extra = frozenset(self.bound.launch.tools)
         allowed = frozenset(claude_builtin_tools(extra)) | extra
@@ -165,7 +167,9 @@ class ClaudeOwnedTurn:
                     require(block == 'tool_use' and part.get('name') in allowed
                             and type(part.get('input')) is dict and type(identity) is str
                             and 0 < len(identity) < 128 and identity not in seen, _ERROR)
-                    require(len(seen) < 256, _ERROR)
+                    if part['name'] not in PSEUDONYM_READ_TOOLS:
+                        require(non_read_actions < 256, _ERROR)
+                        non_read_actions += 1
                     seen.add(identity)
                     pending.add(identity)
                     names[identity] = part['name']

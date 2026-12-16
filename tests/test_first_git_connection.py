@@ -47,6 +47,47 @@ class FirstGitTests(SetupFixture, unittest.TestCase):
                                verified=SimpleNamespace(read_capabilities=caps, write_capabilities=caps,
                                                         slot='first-git-fixture'))
 
+    def test_init_git_text_hides_existing_instructions(self):
+        from base64 import b64encode
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from colvia.manager_entry import main
+        marker = b'private-plain-text-git'
+        (self.root / 'CLAUDE.md').write_bytes(marker)
+        entry = SimpleNamespace(home=self.manager,lease=self.lease(),git=lambda:None)
+        args = ['connect-preview',str(self.root),'--init-git','--git-executable',str(EXECUTABLE)]
+        ready = dict(os='macos', architecture='arm64', git={'message':'ready'}, profiles=[])
+        for flags in ([],['--save-plan']):
+            with (redirect_stdout(StringIO()) as out,
+                  patch('colvia.connect_readiness.preview_connection_readiness',return_value=ready)):
+                self.assertEqual(0,main(args + flags,entry=entry))
+            self.assertIn('main',out.getvalue())
+            self.assertNotIn(marker.decode(),out.getvalue())
+            self.assertNotIn(b64encode(marker).decode()[:24],out.getvalue())
+            self.assertFalse((self.root / '.git').exists())
+
+    def test_init_git_summary_excludes_nested_instruction_bytes(self):
+        from base64 import b64encode
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+        from colvia.manager_entry import main
+        marker = b'private-git-instruction'
+        (self.root / 'AGENTS.md').write_bytes(marker)
+        entry = SimpleNamespace(home=self.manager,lease=self.lease(),git=lambda:None)
+        args = ['--json','connect-preview',str(self.root),'--init-git','--git-executable',str(EXECUTABLE)]
+        for flags in ([],['--save-plan']):
+            out = StringIO()
+            with redirect_stdout(out), patch('colvia.connect_readiness.preview_connection_readiness',return_value={}):
+                self.assertEqual(0,main(args + flags,entry=entry))
+            summary = json.loads(out.getvalue())
+            self.assertNotIn('plan',summary)
+            self.assertNotIn(b64encode(marker).decode()[:24],out.getvalue())
+            self.assertTrue(summary['register_git'])
+            self.assertEqual('main',summary['branch'])
+            self.assertFalse((self.root / '.git').exists())
+        self.assertIn(b64encode(marker),Path(summary['plan_path']).read_bytes())
+
     def test_combined_registration_is_reviewed_before_any_effect(self):
         from colvia.managed_entry import configured_git
         from colvia.git_registration import read_git_registration

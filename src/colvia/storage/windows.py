@@ -16,6 +16,9 @@ def local_path(value):
 
 
 LOCAL_PATH_LIMIT = 247
+_FSCTL_SET_COMPRESSION = 0x0009C040
+_COMPRESSION_FORMAT_DEFAULT = 1
+_CLEANUP_PLAN_COMPRESSION_MIN = 64 * 1024
 
 
 def _admitted_path(s):
@@ -95,6 +98,8 @@ class API:
             ('GetFinalPathNameByHandleW',W.DWORD,(W.HANDLE,W.LPWSTR,W.DWORD,W.DWORD)),
             ('GetVolumeInformationByHandleW',W.BOOL,(W.HANDLE,W.LPWSTR,W.DWORD,C.POINTER(W.DWORD),C.POINTER(W.DWORD),C.POINTER(W.DWORD),W.LPWSTR,W.DWORD)),
             ('GetDriveTypeW',W.UINT,(W.LPCWSTR,)),('FlushFileBuffers',W.BOOL,(W.HANDLE,)),
+            ('DeviceIoControl',W.BOOL,(W.HANDLE,W.DWORD,C.c_void_p,W.DWORD,
+                                     C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p)),
             ('ReadFile',W.BOOL,(W.HANDLE,C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p)),
             ('WriteFile',W.BOOL,(W.HANDLE,C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p)),
             ('RemoveDirectoryW',W.BOOL,(W.LPCWSTR,)),('MoveFileExW',W.BOOL,(W.LPCWSTR,W.LPCWSTR,W.DWORD)),('DeleteFileW',W.BOOL,(W.LPCWSTR,)),
@@ -249,11 +254,13 @@ class WindowsFiles:
         with a.ancestors(path),a.opened(path) as h:
             s=a.state(h,path);require(not s['directory'] and s['links']==1,'unsafe-store-file');a.private(h)
             return s['identity']
-    def read(self,path,limit=16384):
+    def read(self,path,limit=16384,*,expected_identity=None,size_error='invalid-lifecycle-file'):
         a=self.api
         with a.ancestors(path),a.opened(path,access=0x80020000,share=5) as h:
             before=a.state(h,path);a.private(h)
-            require(not before['directory'] and before['links']==1 and 0<=before['size']<=limit,'invalid-lifecycle-file')
+            require(not before['directory'] and before['links']==1 and 0<=before['size'],'invalid-lifecycle-file')
+            require(before['size']<=limit,size_error)
+            require(expected_identity is None or before['identity']==expected_identity,'lifecycle-file-changed')
             parts=[];total=0
             while total<=limit:
                 buf=C.create_string_buffer(min(1024*1024,limit+1-total));count=a.W.DWORD()
@@ -319,10 +326,19 @@ class WindowsFiles:
         # chmod bit. ACLs and the executable format determine native execution.
         self.sync_directory(Path(path).parent)
 
-    def _write_new(self,path,raw):
+    def _write_new(self,path,raw,*,compress=False):
         a=self.api;self.private_directory(Path(path).parent)
-        with a.ancestors(path),a.security() as sd,a.opened(path,access=0x40020080,share=0,disposition=1,security=sd) as h:
+        access = 0xc0020080 if compress else 0x40020080
+        with a.ancestors(path),a.security() as sd,a.opened(path,access=access,share=0,disposition=1,security=sd) as h:
             a.private(h);state=a.state(h,path);require(not state['directory'] and state['links']==1,'unsafe-store-file')
+            if compress:
+                # Request transparent compression on the new empty file only.
+                # A volume can refuse this optional attribute. Publication must
+                # still use the ordinary write, flush and exclusive rename.
+                fmt = a.W.USHORT(_COMPRESSION_FORMAT_DEFAULT)
+                returned = a.W.DWORD()
+                a.DeviceIoControl(h,_FSCTL_SET_COMPRESSION,C.byref(fmt),C.sizeof(fmt),
+                                  None,0,C.byref(returned),None)
             offset=0
             while offset<len(raw):
                 part=raw[offset:offset+1024*1024];buf=C.create_string_buffer(part);count=a.W.DWORD()
@@ -345,9 +361,17 @@ class WindowsFiles:
         local_path(path)
         self._publish_new(path, temporary, raw)
 
-    def _publish_new(self,path,temporary,raw):
+    def create_release_cleanup_plan(self,path,raw):
+        path = Path(path)
+        self._publish_new(path, prepared_path(path, uuid.uuid4().hex), raw,
+                          compress=len(raw) >= _CLEANUP_PLAN_COMPRESSION_MIN)
+
+    def _publish_new(self,path,temporary,raw,*,compress=False):
         a=self.api
-        self._write_new(temporary,raw)
+        if compress:
+            self._write_new(temporary,raw,compress=True)
+        else:
+            self._write_new(temporary,raw)
         with a.ancestors(path):
             # No replacement and no cross-volume copy. Partial bytes never take
             # a final marker name. Preserve prepared files on ambiguous failure.

@@ -267,11 +267,22 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                         for index,name in enumerate(names,1)}
                 reference_paths = {path for path,_ in references.values()}
 
+                approved_file_reads = file_worker and not pseudonym and (owned_scope_check or arm64_file_worker)
+                files = service.authority.files
+                edit_identities = {}
+                if approved_file_reads or pseudonym:
+                    checkpoint()
+                    edit_identities = {path: files.identity(Path(str(path))) for path in launch.writes}
+
                 def read_projection(target):
                     require(target in launch.writes or target in reference_paths, _PROJECTION)
+                    path = Path(str(target))
+                    if target in edit_identities:
+                        checkpoint()
+                        return files.read(path, LIMIT, expected_identity=edit_identities[target])
                     if target in reference_paths:
                         checkpoint()
-                    return service.authority.files.read(Path(str(target)), LIMIT)
+                    return files.read(path, LIMIT)
 
                 edit_option = {'approved_references':references} if references else {}
                 if file_worker:
@@ -304,6 +315,11 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                         edit_option['expanded_preimages'] = {
                             path:postimages[path.relative_to(launch.edit).as_posix()] for path in launch.writes
                         }
+                elif approved_file_reads:
+                    target, = launch.writes
+                    planned = service.start_projection_bytes(plan, approval, revision)
+                    edit_option['single_preimage_sha256'] = sha256(
+                        planned[target.relative_to(launch.edit).as_posix()]).hexdigest()
                 if owned_scope_check:
                     from .windows_codex_owned_check import ApprovedCheck
 

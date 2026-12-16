@@ -18,61 +18,21 @@ Read when needed · [The Git boundary](#git-boundary) · [Installation and updat
 
 ## Overall picture
 
+[Protected execution](#protected-run) · [Pseudonym data](#copy-boundary) · [Portal and chat](#portal-boundary)
+
 Arrows show calls and data flow. They are not import relationships in the source code.
 
 ```mermaid
 flowchart TB
-    User(["You<br/>goal · scope approval · result acceptance"])
-    Agent["External agent<br/>Codex or Claude Code"]
-
-    subgraph Project["Project folder"]
-        Rules["Project rules and the<br/>Colvia guidance block"]
-        Launcher["Project launcher<br/>colvia · colvia.cmd"]
-        Files["Working files<br/>documents · code"]
-        Link["Connection information"]
-    end
-
-    subgraph Home["Colvia installation in the user-data directory"]
-        Native["Native launcher<br/>colvia · colvia-manage"]
-
-        subgraph Runtime["Verified runtime slot · dedicated Python"]
-            CLI["Project CLI"]
-            Manager["Manager CLI and management services"]
-            App["Application services<br/>Work · submission · decisions · applying results"]
-            View["View<br/>human summary · JSON"]
-            Storage["SQLite store adapter"]
-            GitPort["Git adapter<br/>read · approved integration"]
-        end
-
-        DB[("Per-project records<br/>SQLite")]
-        Selection["Runtime selection · installation state"]
-    end
-
-    Git[("Git repository<br/>required for protected Git Work on Windows")]
-
-    User <-->|chat| Agent
-    Agent -->|read| Rules
-    Agent -->|ordinary Work| Files
-    App -->|protected Git Work on Windows| Worker[Verified agent CLI]
-    Worker --> Copy[Separate working copy]
-    Copy -->|apply after review and acceptance| App
-    Agent -->|commands| Launcher
-    Launcher --> Native
-    Native --> CLI
-    Native --> Manager
-    CLI -->|manage| Manager
-    CLI --> App
-    App -->|observe · apply approved results| Files
-    App --> Storage
-    Storage --> DB
-    App --> GitPort
-    GitPort --> Git
-    App --> View
-    Manager --> View
-    View -->|output| Agent
-    Manager --> Selection
-    Manager -->|connect · back up · restore| DB
-    Manager -->|manage connection| Link
+    U["You · approve scope and review results"] --> C["Codex or Claude Code"]
+    C -->|Plan and submit| L["Colvia · check scope and submission"]
+    C -->|Direct edits in ordinary Work| P["Project files"]
+    L -->|Protected Work| W["Separate execution environment"]
+    W -->|Revision for review| L
+    L -->|Apply accepted Git changes| P
+    L --> R[("Project records in your account")]
+    R --> K["Local knowledge portal"]
+    P -->|Selected documents| K
 ```
 
 | Component | What it does | What it does not do |
@@ -87,6 +47,52 @@ flowchart TB
 | Per-project records | Hold immutable records and retained contents. | They do not mix into the project folder or Git history. |
 
 The notification receiver and work window are covered separately under [Notifications and delivery](#notifications).
+
+<a id="protected-run"></a>
+
+## Where edits happen
+
+In ordinary Work your usual agent edits the project directly. In protected Git Work on Windows, Colvia starts a verified CLI in a separate working copy. Microsoft Execution Containers (MXC) isolate execution. Applying accepted changes to the repository and committing to Git are separate decisions.
+
+On Mac, ordinary Work edits project files directly. On Apple silicon, Colvia uses a separate protected environment when Claude Code works with a pseudonymized copy. [Supported features and requirements](reference.md#protected-git-environments)
+
+<a id="copy-boundary"></a>
+
+<a id="pseudonym-copies-and-original-names"></a>
+
+## Pseudonymized copies and original names
+
+```mermaid
+flowchart LR
+    F["Original chosen locally"] --> V["Colvia preview"]
+    V -->|Review and start| C["Approved copy"]
+    C --> A["Protected agent"]
+    A --> R["Pseudonym result"]
+    V --> M[("Local name mapping")]
+    M --> S["Save restored file locally"]
+    R -->|Choose revision| S
+```
+
+On Windows, Codex uses the tools Colvia provides for that assignment. On Mac, Colvia uses your installed Claude Code and existing sign-in. The macOS sandbox (Seatbelt) and Claude Code permissions restrict file access. Claude Code uses MCP tools to obtain the approved copy and edit the result. A separate sandbox runs the checks.
+
+The AI service may process the approved copy. Colvia keeps the original, the name mapping and the restored document out of the working agent’s inputs. It stores local copies under your account without separate encryption. Restoring names reverses only the aliases you registered. Automatic and manual masks remain in place. [Retention and removal](records.md#pseudonym-retention)
+
+<a id="portal-boundary"></a>
+
+## Read in the browser and continue in chat
+
+Plans, reasons for changes and accepted revisions remain searchable when you return to the project. [Compare the accepted text with the current file](knowledge-portal.md#compare-revisions) to check what changed. Searching and reading directly in the browser makes no model calls.
+
+```mermaid
+flowchart TB
+    D["Selected documents and folders"] --> P["Portal on this device"]
+    W["Work history and accepted revisions"] --> P
+    P -->|Recheck source and permission| V["Selected sentences and sources"]
+    V -->|You copy, paste and send| C["Chat"]
+    X["Sources approved for excerpts"] -->|Search and screening| C
+```
+
+The portal serves a local session, keeping the project directory private. It closes after two hours of inactivity. Registering the chat tool records an executable path in the project’s `.codex/config.toml` or `.mcp.json`. Tool registration alone does not grant search access to project content. Chat search excludes accepted pseudonym results. [Try the portal](knowledge-portal.md)
 
 <a id="call-path" name="call-path"></a>
 
@@ -139,57 +145,6 @@ When something goes wrong, the stretch where it stopped tells you what kind of p
 
 The diagram below is a conceptual map of responsibilities in the implementation. The entry assembles services and implementations, and services use storage, observation and external effects. The current code does not follow a strict one-way dependency rule in every module. Connection, backup and update code combines platform implementations directly in places.
 
-```mermaid
-flowchart TB
-    subgraph Entry["Entry"]
-        CLI["Project CLI · manager CLI"]
-        Guide["Agent guide<br/>guide"]
-        Compose["Composition<br/>runtime check · connection check · wiring implementations"]
-    end
-
-    subgraph View["Presentation · View"]
-        Human["Human summary"]
-        Json["Machine JSON"]
-    end
-
-    subgraph App["Application services"]
-        Work["Work<br/>plan · approve · submit · accept · revise"]
-        Plan["Candidates and follow-ups"]
-        Comp["Child Work composition"]
-        Worker["Applying isolated-folder results"]
-        Delivery["Delivery and notices"]
-        GitInt["Git integration"]
-    end
-
-    subgraph Manage["Management services"]
-        Life["Connect · detach · move"]
-        Backup["Backup · restore"]
-        Updates["Install · update · recovery"]
-    end
-
-    subgraph Domain["Domain and record rules"]
-        Records["Record schemas"]
-        Graph["Reference graph validation"]
-        Tree["Content trees · bodies"]
-        Policy["Observation policy · connection identity"]
-        Barrier["External-effect barrier"]
-    end
-
-    subgraph Impl["Storage · observation · effect implementations"]
-        Sqlite[("SQLite store")]
-        GitAd["Git adapter"]
-        Platform["Platform implementations<br/>macOS · Windows"]
-    end
-
-    Entry --> View
-    Entry --> App
-    Entry --> Manage
-    App --> Domain
-    Manage --> Domain
-    App --> Impl
-    Manage --> Impl
-```
-
 | Area | Responsibility | Boundary it aims to keep |
 | --- | --- | --- |
 | Entry | Parses commands, checks the runtime and the project connection, and wires implementations into services. | Never substitutes Python from `PATH` or a source checkout. |
@@ -206,18 +161,6 @@ Source locations are listed under [Finding it in the source](#source-map).
 ## CLI and View
 
 There are two entry points. The project CLI works with the Works of one project; the manager CLI works with the installation and project connections. The project launcher’s `manage` leads to the manager CLI of the same installation.
-
-```mermaid
-flowchart LR
-    PL["Project launcher<br/>./colvia · colvia.cmd"] --> PC["Project CLI<br/>Work · candidates · delivery · Git integration · backup"]
-    NM["colvia-manage"] --> MC["Manager CLI<br/>status · connect · move · Git registration<br/>notices · update · restore"]
-    PC -->|manage| MC
-    PC --> Rec[("Project records")]
-    MC --> Rec
-    MC --> Inst["Installation · connection information · runtime selection"]
-    NR["colvia-manage --repair"] --> RC["Recovery manager<br/>repair-preview · repair-apply"]
-    RC --> Inst
-```
 
 Most state-changing commands are split into two steps, in the order **preview → receipt → apply**. The receipt returned by a preview is bound to what was shown, so applying is refused if the target changed in the meantime. This keeps what you reviewed and what is applied the same.
 
@@ -238,18 +181,6 @@ The main commands are in the [command summary](reference.md#commands).
 
 Colvia installs no plugin into the agent. When you connect a project, it appends a short guidance block to the agent instruction files, and the agent follows that guidance to call the launcher. This is the general flow when the agent is asked for a change.
 
-```mermaid
-flowchart LR
-    I["Colvia guidance block in<br/>the agent instruction files"] -->|once, on first entry| G["colvia guide<br/>work guide bundled with the installation"]
-    G --> O["colvia ordinary list<br/>find the current Work"]
-    O --> Q{"Is there a Work that<br/>matches the request"}
-    Q -->|one| C["Continue within the recorded<br/>scope and approval"]
-    Q -->|several| S["Show the titles and<br/>ask which one"]
-    Q -->|none| N["Propose a plan<br/>ask for scope approval"]
-    PR["Project rules"] -.->|always apply| C
-    PR -.->|always apply| N
-```
-
 - If a Work is waiting for a decision from you, the agent presents that decision first.
 - A lookup, or a small correction you ask for directly, can be handled without a new Work. See [what you can do without a Work](work.md#without-work).
 - **The guidance block** is added when you connect and removed when you disconnect. Your existing project rules continue to apply.
@@ -263,37 +194,17 @@ flowchart LR
 An ordinary Work can move from planning to acceptance, pause and resume, or end with a recorded reason. Each transition adds records and never edits earlier ones.
 
 ```mermaid
-stateDiagram-v2
-    direction LR
-    state "Planned" as planned
-    state "Scope approved" as approved
-    state "In progress" as active
-    state "Under review" as review
-    state "Accepted" as completed
-
-    [*] --> planned: record plan
-    planned --> planned: replace plan
-    planned --> approved: you approve the scope
-    approved --> active: start work
-    active --> review: submit for review
-    review --> completed: you accept the result
-    review --> active: ask for changes
-    completed --> active: reopen to revise
-    active --> paused: pause
-    review --> paused: pause
-    paused --> active: resume active work
-    paused --> review: resume pending review
-    %% Discarding or replacing an unfinished Work leaves its original record discarded.
-    planned --> discarded
-    approved --> discarded
-    active --> discarded
-    review --> discarded
-    paused --> discarded
-    discarded --> [*]
-    state "Discarded" as discarded
-    state "Paused" as paused
-    completed --> [*]
+flowchart TB
+    P["Goal and files"] --> A{"Approve scope?"}
+    A -->|Revise| P
+    A -->|Approve| E["Edit and check"]
+    E --> R["Submission and check results"]
+    R --> D{"Review"}
+    D -->|Revise within scope| E
+    D -->|Accept| H["Accepted revision and decision"]
 ```
+
+If a protected Work cannot resubmit within the same scope, keep the earlier revision and request a new plan. After acceptance, check which changes reached the project.
 
 | Transition | Who decides | What is recorded |
 | --- | --- | --- |
@@ -317,15 +228,6 @@ Discarding or replacing unfinished Work keeps its records readable. The replacem
 ### What needs to happen before drafting the email?
 
 In this example, you linked two tasks so the cover email waits for acceptance of the proposal. Colvia looks up the decision about the specific revision the reviewer read.
-
-```mermaid
-flowchart TD
-    A["The agent submits proposal revision 2"] --> B{"The reviewer reads revision 2"}
-    B -->|Ask the agent for changes| C["Colvia records the change request for revision 2"]
-    C --> D["Email draft still awaits proposal acceptance"]
-    B -->|Accept as submitted| E["Colvia records acceptance of revision 2"]
-    E --> F["Prerequisite for the email draft met"]
-```
 
 Archiving the accepted proposal preserves its acceptance. If the reviewer reopens the accepted proposal for changes, the email draft’s prerequisite is unmet again. If the proposal is discarded or replaced, choose which result the draft should wait for. Unavailable records are reported separately. Starting the draft is a separate decision. [Inspect or change a dependency](work.md#work-dependencies)
 
@@ -356,14 +258,7 @@ The project folder holds only the launcher, connection information and the guida
 
 ### One project, several workspaces, one active generation
 
-```mermaid
-flowchart LR
-    Link["Connection information in the project<br/>project ID · instance"] --> Auth["authorities/project ID"]
-    WT["Worktrees of the same repository<br/>each registered as its own workspace"] --> Link
-    Auth --> Ptr["active.json<br/>active generation pointer"]
-    Ptr --> Gen["stores/generation/state.sqlite3<br/>the only store ordinary commands use"]
-    Auth -.-> Old["Earlier generations<br/>kept · never written again"]
-```
+Multiple workspaces can share one project history. Colvia checks the connected folder and active records before writing.
 
 Ordinary commands use only the one generation the active pointer names. An operation that replaces the whole store, such as a restore, never overwrites the existing database file. It creates a new generation and then moves the pointer. Writes can be blocked while a generation switch is in progress. Earlier generations are kept and are never written again. If the instance named by the connection information differs from the active pointer, Colvia treats the connection as stale or foreign and does not open it.
 
@@ -532,7 +427,7 @@ flowchart TD
 - **Runtime slots are immutable.** Dedicated Python and the Colvia code sit together in a slot, and the native launcher checks the selected slot’s inventory hash on every start.
 - **Reversal and recovery are different procedures.** Reversing installation file changes made before the selection switched is one thing; recovering by selecting a compatible previous runtime is another. Recovery is not an ordinary manager command. You review a preview in the separate recovery mode started with `--repair` and then apply it.
 - **A runtime lease guards the switch.** A lease is a lock on the runtime selection. Each record transaction in an installation takes a shared lease and checks the runtime selection. Switching the selection during an update takes the lease exclusively. Once the selection has changed, further record access from an earlier process is refused.
-- **Records and runtime move independently.** In no case are Work records rewound to an earlier point. Removal and reinstallation likewise leave records, project connections, settings and trust state in place.
+- **Records and runtime move independently.** In no case are Work records rewound to an earlier point. [Removing only the app](maintenance.md#uninstall) leaves records, project connections, settings and trust state in place. Check the deletion list before [full removal](maintenance.md#remove-all).
 
 The procedures are in [Updates, notifications, disconnecting, and removal](maintenance.md).
 
@@ -581,7 +476,7 @@ A notification is only a shortcut back to a result. A notification event is a po
 | It assumes durability on local APFS and local NTFS. | It does not guarantee the safety of records kept on a network share or in a synchronized folder. |
 | It keeps the records and decisions of several Works without one overwriting another. | It does not coordinate several agents editing the same files at once. |
 
-In ordinary Work, the app or CLI controls file and tool permissions. Protected Work adds [environment checks](reference.md#protected-git-environments). Pseudonym copies with Claude Code on Mac use a separate workflow. Your AI service’s data settings apply to material you share in chat.
+In ordinary Work, the app or CLI controls file and tool permissions. Protected Work adds [environment checks](reference.md#protected-git-environments). Pseudonymized copies with Claude Code on Mac use a separate workflow. Your AI service’s data settings apply to material you share in chat.
 
 ### Optional feature · document execution
 

@@ -5,7 +5,7 @@ import re
 from secrets import compare_digest
 from time import monotonic
 
-from .codec import canonical_bytes, require
+from .codec import RecordError, canonical_bytes, require
 from .knowledge import (
     accepted_locator, credential_evidence_refused, evidence_strings, fields,
     load_json, location_pin, managed_lookup, portal_read, read_accepted_locator, read_store, visible,
@@ -35,6 +35,8 @@ def selection_ids(ids):
                     "knowledge-continue-selection-invalid")
         else:
             key,line,query = item,None,""
+        if isinstance(key,str) and key.startswith("text-segment-"):
+            raise RecordError("knowledge-large-local-only")
         require(isinstance(key,str) and len(key)<=4096 and key.startswith(PREFIXES),
                 "knowledge-continue-selection-invalid")
         selections.append((key,line,query))
@@ -165,13 +167,19 @@ def work_excerpt(lookup, identifier, line, query, surroundings):
         work["id"] = passage["work"]
         identifier = accepted_locator(work,passage["path"])
     spec = read_accepted_locator(identifier)
+    require(not spec.get("previous"),"knowledge-work-selection-changed")
     with read_store(lookup.authority) as store:
         require((store.project,store.instance)==lookup.binding,"knowledge-binding-changed")
-        value = accepted_result(WorkService(store,lookup.workspace),work=spec["id"],path=spec["path"],
-                                revision=spec["revision"],submission=spec["submission"],knowledge=True)
-    require(not value.get("pseudonym") and value["decision"]==spec["decision"],"knowledge-work-selection-changed")
+        service = WorkService(store,lookup.workspace)
+        pin = {"work":spec["id"],"revision":spec["revision"],"submission":spec["submission"],"knowledge":True}
+        value = accepted_result(service,**pin)
+        require(value["decision"]==spec["decision"],"knowledge-work-selection-changed")
+        require(not value.get("pseudonym"),"knowledge-pseudonym-local-only")
+        value = accepted_result(service,path=spec["path"],**pin)
+    require(value["decision"]==spec["decision"] and not value.get("pseudonym"),"knowledge-work-selection-changed")
     after = value["content"]["after"]
     raw = after.get("text")
+    require(after.get("display")!="too-large","knowledge-large-local-only")
     require(raw is not None and after.get("exists"),"knowledge-continue-source-unavailable")
     body = raw.encode("utf-8")
     digest = sha256(body).hexdigest()

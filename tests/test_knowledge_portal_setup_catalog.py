@@ -220,6 +220,10 @@ class SetupCatalogTests(unittest.TestCase):
         exact.write_bytes(b"x" * LOCAL_TEXT_LIMIT)
         self.assertEqual(300, self.cli("link", str(record))["documents"])
         exact.write_bytes(b"x" * (LOCAL_TEXT_LIMIT + 1))
+        self.assertEqual(300, self.cli("link", str(record))["documents"])
+        from colvia.knowledge import DOCUMENT_SCAN_BYTES
+        with exact.open("wb") as stream:
+            stream.truncate(DOCUMENT_SCAN_BYTES+1)
         with self.assertRaisesRegex(RecordError, "knowledge-document-too-large"):
             register(self.home, *self.binding[:2], record, self.entry.home.files)
         over = {"version":1,"documents":documents + [

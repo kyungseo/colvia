@@ -17,6 +17,17 @@ from .platforms.windows_process import PROTECTED_MXC_PROCESS_SECONDS, WINDOWS_MX
 MAX_MEMBERS = 8
 WINDOWS_GROUP_VERSION = 3
 WINDOWS_GROUP_PLATFORM = 'windows-x64'
+WINDOWS_ARM64_GROUP_VERSION = 4
+WINDOWS_GROUP_ARCHITECTURES = {WINDOWS_GROUP_VERSION: 'x64', WINDOWS_ARM64_GROUP_VERSION: 'arm64'}
+
+
+def require_plan_host(plan):
+    if architecture := WINDOWS_GROUP_ARCHITECTURES.get(plan.ref.version):
+        from .platforms.windows_architecture import require_group_architecture
+
+        require(plan.payload.get('platform') == 'windows-' + architecture, 'group-platform-unqualified')
+        return require_group_architecture(architecture)
+    return None
 WINDOWS_PATH_RESERVED = re.compile(
     r'(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\..*)?\Z', re.IGNORECASE)
 MEMBER_FIELDS = {'head':'heads', 'approval':'approvals', 'completed':'completed'}
@@ -30,7 +41,7 @@ def pinned_group_version(obj):
 def pinned_decision_version(obj):
     auth=link(obj,'authorization')
     require(auth is not None and auth.kind=='group.authorization' and
-            (obj.ref.version,auth.version) in ((2,1),(3,2),(4,WINDOWS_GROUP_VERSION)), 'group-decision-version-required')
+            (obj.ref.version,auth.version) in ((2,1),(3,2),(4,WINDOWS_GROUP_VERSION),(5,WINDOWS_ARM64_GROUP_VERSION)), 'group-decision-version-required')
 
 
 def member_refs(obj,field,plan,load):
@@ -48,7 +59,7 @@ def member_links(version,field,works,refs=None):
     if version==1:
         require(len(works)==2, 'group-two-distinct-works-required')
         return {field+str(i):('decision',refs[i] if refs is not None else None) for i in range(2)},[]
-    require(version in (2, WINDOWS_GROUP_VERSION) and 2<=len(works)<=MAX_MEMBERS,'group-member-count-unsupported')
+    require(version in (2, *WINDOWS_GROUP_ARCHITECTURES) and 2<=len(works)<=MAX_MEMBERS,'group-member-count-unsupported')
     if refs is None: return {MEMBER_FIELDS[field]:('decision',None)},[]
     require(len(refs)==len(works),'group-member-map-mismatch')
     mapping=build_map(zip(works,refs))
@@ -141,7 +152,7 @@ def windows_definitions(checks):
 
 
 def definition_digest(plan, definition):
-    if plan.ref.version == WINDOWS_GROUP_VERSION:
+    if plan.ref.version in WINDOWS_GROUP_ARCHITECTURES:
         return digest(dict(platform=plan.payload['platform'], definition=definition))
     return digest(definition)
 
@@ -238,9 +249,9 @@ def _plan_v2(p):
     definitions(p['checks'])
 
 
-def _windows_plan(p):
+def _windows_plan(p, platform=WINDOWS_GROUP_PLATFORM):
     fields(p,{'group','works','sources','destination','checks','acknowledgement','platform'})
-    require(p['platform'] == WINDOWS_GROUP_PLATFORM, 'group-platform-unqualified')
+    require(p['platform'] == platform, 'group-platform-unqualified')
     _mapped_plan(p)
     windows_definitions(p['checks'])
 
@@ -294,7 +305,12 @@ def schemas():
                 payload={'group.plan': _windows_plan, 'group.evidence': _windows_evidence}.get(s.kind, s.payload))
         for s in modern
     ]
-    return legacy + modern + windows
+    arm64 = [
+        replace(s, version=WINDOWS_ARM64_GROUP_VERSION,
+                payload=(lambda p: _windows_plan(p, 'windows-arm64')) if s.kind == 'group.plan' else s.payload)
+        for s in windows
+    ]
+    return legacy + modern + windows + arm64
 
 
 
@@ -313,7 +329,7 @@ def validate_plan(ref,load):
     p=get(ref,load); baseline=get(link(p,'baseline'),load); before=read_tree(link(baseline,'tree'),load)
     require(baseline.payload['kind']=='git' and link(baseline,'workspace')==link(p,'destination_registration') and
             get(link(p,'destination_registration'),load).payload['workspace']==p.payload['destination'], 'group-destination-mismatch')
-    if p.ref.version==WINDOWS_GROUP_VERSION:
+    if p.ref.version in WINDOWS_GROUP_ARCHITECTURES:
         for entry in before:
             require(entry['kind']=='regular', 'group-windows-entry-kind-unsupported')
             windows_path(entry['path'])
@@ -404,7 +420,7 @@ def _candidate_parts(ref,load):
     path_namespace(scopes+[e['path'] for e in before]+[e['path'] for e in after])
     changes=transitions(before,after,scopes)
     if plan.ref.version!=1: union_limits(before,after,scopes,changes)
-    if plan.ref.version==WINDOWS_GROUP_VERSION:
+    if plan.ref.version in WINDOWS_GROUP_ARCHITECTURES:
         for entry in after:
             require(entry['kind']=='regular', 'group-windows-entry-kind-unsupported')
             windows_path(entry['path'])

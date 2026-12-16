@@ -124,10 +124,12 @@ def git_context(workspace, target, dependency):
     return digest(canonical_bytes({'files':git_files,'head':head,'policy':policy.digest}))
 
 
-def read_input(port,name, *, retained_original=False, ancestors=None):
+def read_input(port,name, *, retained_original=False, ancestors=None,
+               size_error='managed-regular-input-required'):
     ancestors = {} if ancestors is None else ancestors
     entry,native=port.inspect_target(name,ancestors)
-    require(entry is not None and entry['mode']=='100644' and entry['size']<=4*1024*1024,'managed-regular-input-required')
+    require(entry is not None and entry['mode']=='100644','managed-regular-input-required')
+    require(entry['size']<=4*1024*1024,size_error)
     meta=metadata(port.root/name,port,retained_original=retained_original)
     raw=read_file(port.root/name,4*1024*1024)
     require(digest(raw)==entry['sha256'] and port.inspect_target(name,ancestors)==(entry,native),'managed-input-changed')

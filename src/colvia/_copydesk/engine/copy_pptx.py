@@ -227,6 +227,7 @@ def extract(k, lang, ask=None):
                     for row in tbl.findall(A+"tr"):
                         add_text(" | ".join(paragraphs(cell.find(A+"txBody")) for cell in row.findall(A+"tc")), (x,y,x+w,y+h))
         page = ("슬라이드 " if lang=="ko" else "Slide ")+str(index)+"\n"+"\n".join(t for t in texts if t)
+        k.counts.section_lines[lines_so_far + 1] = ('slide', index)
         pages.append(page)
         lines_so_far += len((page + "\n").splitlines())
         omitted = k.counts["inherited_overlap"] - previous_omissions

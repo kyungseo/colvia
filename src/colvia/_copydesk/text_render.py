@@ -23,7 +23,28 @@ def indices(selection, maximum, *, require_selection=False):
     return result
 
 
-def line_copy(text, selection, lang, names, resolve, slide_notes=None, replacements=None):
+def translated_offset(position, edits):
+    shift = 0
+    for first,last,length in edits:
+        if position <= first:
+            break
+        if position < last:
+            return first+shift
+        shift += length - (last-first)
+    return position+shift
+
+
+def _replacement_edits(replacements):
+    shift = 0
+    for first,last,_,original in replacements:
+        source = first-shift
+        width = last-first
+        yield source,source+len(original),width
+        shift += width-len(original)
+
+
+def line_copy(text, selection, lang, names, resolve, slide_notes=None, replacements=None,
+              *, source_sections=None, display_sections=None):
     lines = text.splitlines(keepends=True)
     omitted = selection if isinstance(selection, set) else indices(selection, len(lines))
     result = []
@@ -60,9 +81,17 @@ def line_copy(text, selection, lang, names, resolve, slide_notes=None, replaceme
                     label = f"{number}행" if lang == "ko" else f"Line {number}"
                 else:
                     label = f"{start}–{number}행" if lang == "ko" else f"Lines {start}–{number}"
-                local = [] if replacements is not None else None
+                local = [] if replacements is not None or display_sections is not None else None
                 revised = names.replace("".join(pending), label, resolve,replacements=local)
-                if local:
+                if display_sections is not None and source_sections:
+                    line_offset = 0
+                    edits = tuple(_replacement_edits(local or ()))
+                    for line_number,part in enumerate(pending,start):
+                        if line_number in source_sections:
+                            section = source_sections[line_number]
+                            display_sections.append((offset+translated_offset(line_offset,edits),*section))
+                        line_offset += len(part)
+                if local and replacements is not None:
                     replacements.extend((offset+first,offset+last,alias,original)
                                         for first,last,alias,original in local)
                 result.append(revised)
@@ -148,7 +177,7 @@ def validate_markdown(text):
 
 
 def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=None, confirm_merge=None, review_residual=None, slide_notes=None, question_required=True, replacements=None,
-           name_limit=64, spelling_limit=128):
+           name_limit=64, spelling_limit=128, source_sections=None, display_sections=None):
     validate_text(text)
     validate_text(question)
     if question_required and not question.strip():
@@ -167,7 +196,8 @@ def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=N
         # Only offer simple, visible Markdown until hidden-content extraction qualifies.
         if kind == "md":
             validate_markdown(text)
-        body, omitted = line_copy(text,selection,lang,names,resolve,slide_notes,replacements)
+        body, omitted = line_copy(text,selection,lang,names,resolve,slide_notes,replacements,
+                                  source_sections=source_sections,display_sections=display_sections)
     else:
         raise PreviewError("지원하지 않는 형식입니다.", "Unsupported format.")
     q = names.replace(question,"질문" if lang=="ko" else "Question",resolve)

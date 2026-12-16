@@ -307,7 +307,9 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
     thread_failed = False
     moderation_target = last_notice = final_item = permission = None
     progress = TurnProgress(channel)
-    for _ in range(2048):
+    remaining_frames = 2048
+    while remaining_frames:
+        remaining_frames -= 1
         watch_work(channel, 'turn-receive')
         frame = _next_frame(channel)
         watch_work(channel, 'turn-method-shape')
@@ -411,8 +413,13 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                         if kind == 'dynamicToolCall':
                             watch_work(channel, 'dynamic-tool-notification')
                             require(edit_calls is not None and started and not completed and opened == closed,_ERROR)
-                            edit_calls.notification(method,item)
-                            progress.item(method, item)
+                            completed_read = edit_calls.notification(method,item)
+                            if completed_read is True:
+                                # A verified read consumed one start, request, and completion.
+                                # It does not spend the allowance for other turn traffic.
+                                remaining_frames += 3
+                            if method == 'item/completed':
+                                channel.note_work_progress()
                             continue
                         watch_work(channel, 'turn-item-type')
                         require(kind in _ITEMS and (edit_calls is None or kind != 'fileChange'), _ERROR)
@@ -567,7 +574,8 @@ def _closed_host_digest(broker):
 
 def run_approved_first_work(launch, native, text, *, qualify, observe, read_projection, before_turn=None,
                             file_editor=None, owned_check=None, write_authorization=None, pseudonym_work=None,
-                            expanded_preimages=None, namespace_plan=None, approved_references=None):
+                            expanded_preimages=None, namespace_plan=None, approved_references=None,
+                            single_preimage_sha256=None):
     """Require real live observation and closure before reporting an exact turn.
 
     The release-owned observer receives read-only handles before the assigned
@@ -611,6 +619,11 @@ def run_approved_first_work(launch, native, text, *, qualify, observe, read_proj
     launched = launch.digest()
     arm64_file_worker = _arm64_file_worker(launch)
     policy_required = owned_check is not None or arm64_file_worker
+    require((single_preimage_sha256 is not None) ==
+            (policy_required and launch.file_worker and not launch.expanded_file_worker and not launch.pseudonym),
+            _ERROR)
+    if single_preimage_sha256 is not None:
+        schema.sha(single_preimage_sha256)
     result = None
     with qualify(launch) as approval:
         require(type(approval) is WorkAuthorization and approval.launch_sha256 == launched and
@@ -707,7 +720,8 @@ def run_approved_first_work(launch, native, text, *, qualify, observe, read_proj
 
                     edit_calls = FileEditCalls(channel,thread,launch.writes[0],read_projection,file_editor(channel),
                                                authorize_write=write_authorization,pseudonym_work=pseudonym_work,
-                                               arm64=arm64_file_worker, namespace=tool_namespace)
+                                               arm64=arm64_file_worker, namespace=tool_namespace,
+                                               preimage_sha256=single_preimage_sha256)
                     if pseudonym_work is not None:
                         from .windows_codex_pseudonym_calls import PseudonymCalls
 

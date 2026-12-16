@@ -99,6 +99,9 @@ class CompleteRemoval:
         plan = dict(version=1, operation=self.operation, installation=fingerprint(self.files, self.root),
                     projects=projects, nodes=nodes, exclude_unavailable=exclude,
                     notice=recorder.current() if recorder else None)
+        from ..agent_skills import removal_plan
+        if (skills := removal_plan(home)) is not None:
+            plan['agent_skills'] = skills
         if (registration := registration_snapshot(self.root)) is not None:
             require('winget/colvia-uninstall.exe' in nodes, 'winget-uninstaller-unverified')
             plan['winget_registration'] = registration
@@ -158,6 +161,10 @@ class CompleteRemoval:
         result = dict(state=state, operation=self.operation, projects=plan['projects'], account_file_counts=groups,
                       retained_preparation_paths=previous_preparations, permanent_account_items=sorted(public_items),
                       receipt=digest(plan) if ready else None)
+        if plan.get('agent_skills') is not None:
+            from ..agent_skills import removed_paths
+
+            result['remove_agent_skills'] = removed_paths(plan['agent_skills'])
         if groups.get('pseudonym_files') or groups.get('knowledge_profiles'):
             copies = groups.get('pseudonym_files', 0)
             profiles = groups.get('knowledge_profiles', 0)
@@ -247,6 +254,7 @@ class CompleteRemoval:
         f = self.files
         marker = canonical_bytes(dict(purge=receipt, operation=self.operation))
         final = self.journal/'final.json'
+        retained_skills = []
         if not present(final) or (not present(self.held) and not present(self.journal/'retired.json')
                                       and present(self.root/MARKER) and read_record(f, self.root/MARKER, receipt) == marker):
             require(fingerprint(f, self.root) == plan['installation'] and not present(self.held),
@@ -295,6 +303,9 @@ class CompleteRemoval:
                 else:
                     publish(f, final, raw, pending_path(self.journal, receipt, 'inventory'), checkpoint, 'inventory', receipt)
                     checkpoint('inventory-saved')
+                from ..agent_skills import remove_reviewed
+
+                retained_skills = remove_reviewed(home, plan.get('agent_skills'))
                 publish(f, fence, canonical_bytes(dict(purge=receipt, inventory=digest(decode_canonical(raw)))),
                         pending_path(self.journal, receipt, 'seal'), checkpoint, 'seal', receipt, replace=marker)
         saved = decode_canonical(read_record(f, final, receipt))
@@ -397,7 +408,10 @@ class CompleteRemoval:
                         checkpoint('after-db')
             self.held.rmdir()
             f.sync_directory(self.held.parent)
-        return dict(state='account-removed', excluded=[p for p in plan['projects'] if p['state']=='excluded'])
+        result = dict(state='account-removed', excluded=[p for p in plan['projects'] if p['state']=='excluded'])
+        if retained_skills:
+            result['retained_agent_skills'] = retained_skills
+        return result
 
     def _close(self, done, receipt):
         f, journal = self.files, self.journal

@@ -100,8 +100,8 @@ def guide_sources(source):
             **{f'manual/{language}/{page}.md':source/'manual'/language/f'{page}.md'
                for language in ('en','ko') for page in GUIDE_PAGES},
             **{f'manual/assets/gallery/{name}':source/'manual/assets/gallery'/name
-               for name in ('portal-source-scope-preview.jpg','portal-source-scope-exclusion.jpg',
-                            'portal-source-scope-preview-en.jpg','portal-source-scope-exclusion-en.jpg')}}
+               for name in ('guide-copy-ko.png','guide-copy-en.png',
+                            'guide-portal-ko.png','guide-portal-en.png')}}
 
 
 def wrapper(module):
@@ -190,7 +190,7 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
              release,sequence,os_name,architecture,python_entry,python_version,sqlite_version,notice_app=None,
              document_assets=False,windows_notice_entry=None,windows_group_runner=None,windows_group_runner_license=None,
              windows_protected_mxc=None,windows_protected_node=None,windows_codex_archive=None,
-             windows_codex_verification_archive=None,pdf_wheels=None):
+             windows_codex_verification_archive=None,pdf_wheels=None,windows_arm64_group=False):
     source,runtime,verifier,native_entry,anchor,output=map(Path,(source,runtime,verifier,native_entry,anchor,output))
     _token(release);require(type(sequence) is int and sequence>0,'bundle-sequence-invalid')
     require((os_name,architecture) in (('macos','arm64'),('windows','arm64'),('windows','x64')),'bundle-platform-unavailable')
@@ -202,6 +202,9 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
     from colvia.updates.trust import _url,_target
     _token(configuration['channel']);_target(configuration['target'])
     require(all(_url(configuration[k])==configuration[k] for k in ('metadata_url','target_url')),'bundle-update-origin')
+    require(type(windows_arm64_group) is bool and (
+        not windows_arm64_group or (os_name,architecture)==('windows','arm64')
+        and windows_protected_mxc is not None), 'bundle-group-runner-platform')
     require(type(document_assets) is bool,'bundle-document-option')
     require(not document_assets or (os_name,architecture)==('macos','arm64'),'bundle-document-platform')
     if os_name == 'windows':
@@ -272,6 +275,13 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
         require(not generated.keys() & pdf_members.keys(),'bundle-path-collision')
         generated.update(pdf_members)
     tree(runtime,'runtime');tree(verifier,'lib')
+    if (source/'src/colvia/agent_skills.py').is_file():
+        from colvia.agent_skills import ASSET, LIMIT
+
+        skill = source/'distribution'/ASSET
+        add(ASSET, skill)
+        require(not skill.stat().st_mode & 0o111 and len(skill.read_bytes()) <= LIMIT,
+                'bundle-agent-skill-invalid')
     for filename in GUIDE_FILES.values():
         add('adapters/colvia-work/'+filename, source/'adapters/foundation-work'/filename)
     if (source/'src/colvia/updates/local_removal.py').is_file():
@@ -428,6 +438,14 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
                 'bundle-protected-mxc-identity')
         require(indexed_inputs[BUNDLED_MXC_LICENSE]['sha256'] == BUNDLED_MXC_LICENSE_SHA256,
                 'bundle-protected-mxc-license-identity')
+    if windows_arm64_group:
+        from colvia.platforms.windows_architecture import pe_architecture
+
+        for name in sorted(set(inputs)):
+            if (name == BUNDLED_MXC_PATH or name.startswith('runtime/') and
+                    Path(name).suffix.casefold() in ('.exe', '.dll', '.pyd')):
+                with inputs[name].open('rb') as stream:
+                    require(pe_architecture(stream) == 'arm64', 'bundle-group-runtime-machine-mismatch')
     if bundled_node_path is not None:
         stored = indexed_inputs[bundled_node_path]
         expected = windows_node_image(architecture)
@@ -439,7 +457,7 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
     for name,(path,digest) in captured.items():require(_identity(path)==identities[name] and hashlib.sha256(path.read_bytes()).hexdigest()==digest,'bundle-input-changed')
     caps=sorted(runtime_capabilities());manifest=canonical_bytes(dict(version=1,release=release,sequence=sequence,os=os_name,architecture=architecture,
         python='runtime/'+python_entry,python_version=python_version,sqlite_version=sqlite_version,
-        manager='manager.py',product='product.py',read_capabilities=caps,write_capabilities=caps,features=sorted(['official-execution','managed-uninstall']+(['native-notices'] if notice_app is not None or os_name=='windows' else [])+(['winget-uninstall-v1'] if os_name=='windows' else [])),inventory=canonical_entries(inventory)))
+        manager='manager.py',product='product.py',read_capabilities=caps,write_capabilities=caps,features=sorted(['official-execution','managed-uninstall']+(['native-notices'] if notice_app is not None or os_name=='windows' else [])+(['winget-uninstall-v1'] if os_name=='windows' else [])+(['windows-arm64-group-v1'] if windows_arm64_group else [])),inventory=canonical_entries(inventory)))
     require(len(manifest)<=4*1024**2,'bundle-manifest-limit')
     generated['manifest.json']=manifest;indexed={e['path']:e for e in inventory}
     # Preserve incomplete output on any failure for diagnosis; never publish an

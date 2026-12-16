@@ -147,6 +147,8 @@ macOS can hide banners when you share or mirror your display, or when another ap
 
 ## Disconnect a project
 
+Colvia removes only the instructions it added to `AGENTS.md` and `CLAUDE.md`. Surrounding team rules stay in place. If a changed or duplicated [Colvia section](install.md#connect) blocks disconnection, save your current files first. Restore just that section yourself using a verified copy made after connection or Git history, then preview again. If you cannot verify the original section, stop and keep both instruction files intact.
+
 Ask the agent in that project, “Show me how Colvia would disconnect this folder while keeping my files and records.” Review the managed connection and guidance changes before approving them. Your files and Work records remain. If you separately enabled the knowledge portal in Codex or Claude Code, its project setting can remain after disconnecting. If the old tool still appears, review the chat tool’s project configuration and remove only the Colvia knowledge tool entry. Keep your other tools and settings.
 
 If you plan to resume the Work later, [back up the records](records.md#backup) before disconnecting. Check that you have the intended folder and review the proposed changes when connecting restored records to a folder. To remove the installation, use [the record-preserving removal procedure](#uninstall) below.
@@ -154,6 +156,8 @@ If you plan to resume the Work later, [back up the records](records.md#backup) b
 <a id="uninstall" name="uninstall"></a>
 
 ## Remove Colvia and keep your records
+
+Disconnecting a project keeps the skill available for other projects. Both uninstall options remove only unchanged skill files registered by Colvia. Files you edited stay in place. [Skill locations](install.md#chat-setup)
 
 Ask your agent, “Remove Colvia.” The default is to remove the app and keep your project files, Work records, approvals, submissions, connections, settings and update trust. For account records too, see [complete removal](#remove-all).
 

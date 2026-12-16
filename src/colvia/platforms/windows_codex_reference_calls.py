@@ -57,11 +57,12 @@ class ReferenceReadCalls:
             self.active = route, ident
         else:
             require(self.active == (route,ident), _ERROR)
-            route.notification(method,item)
+            completed_read = route.notification(method,item)
             self.active = None
             if route.read_next is None:
                 self.read.add(route.file_id)
                 mark_work(self.channel,approved_reference_reads=len(self.read))
+            return completed_read
 
     def request(self, frame, turn):
         params, ident = frame.get('params'), frame.get('id')

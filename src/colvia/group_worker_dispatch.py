@@ -4,7 +4,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from .codec import RecordError, canonical_bytes, decode_canonical, decode_envelope, require
-from .group_records import WINDOWS_GROUP_VERSION, digest, key as group_key, windows_path
+from .group_records import (WINDOWS_GROUP_ARCHITECTURES, WINDOWS_ARM64_GROUP_VERSION,
+                            digest, key as group_key, plan_for, require_plan_host, windows_path)
 from .maps import map_get
 from .records import link, text
 from .work import work_key
@@ -29,8 +30,9 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
     route(coordinator, assignments)
     require(set(paths)==set(assignments.values()),'group-worker-executable-set-invalid')
     current=grouped._selected(name)
-    require(current.ref.kind=='group.plan' and current.ref.version==WINDOWS_GROUP_VERSION,
+    require(current.ref.kind=='group.plan' and current.ref.version in WINDOWS_GROUP_ARCHITECTURES,
             'group-workers-require-windows-plan')
+    require_plan_host(current)
     view=grouped.view(name)
     require(view['head']==current.ref.sha256,'group-view-changed')
     require({member['work'] for member in view['members']}==set(assignments),'group-worker-members-changed')
@@ -48,8 +50,6 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
         grouped._source(item['workspace']).workspace.verify()
         for name_in_scope in item['scope']:
             windows_path(name_in_scope)
-            require(all(all(c.isalnum() or c in ' ._-' for c in part)
-                        for part in name_in_scope.split('/')), 'group-worker-scope-unqualified')
             approved=root/name_in_scope
             require(approved==approved.resolve(strict=True) and approved.is_file()
                     and not approved.is_symlink() and approved.stat().st_nlink==1,'group-worker-scope-unqualified')
@@ -61,6 +61,8 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
                          for p in [*roots,grouped.authority]),'group-worker-journal-overlap')
     plan=dict(group=name,destination=view['destination'],target=str(target),coordinator=coordinator,journal=str(journal),
               group_head=view['head'],group_receipt=view['receipt'],members=members,executables=paths)
+    if current.ref.version == WINDOWS_ARM64_GROUP_VERSION:
+        plan['platform'] = current.payload['platform']
     return plan | {'dispatch_receipt':digest(plan)}
 
 
@@ -86,6 +88,16 @@ class Dispatch:
 
     def _head(self):
         return self.grouped._selected(self.name).ref.sha256
+
+    def _require_dispatch_host(self, saved=None):
+        selected = self.grouped._selected(self.name)
+        planned = plan_for(selected.ref, self.grouped.store.load)
+        require_plan_host(planned)
+        if saved is None:
+            return
+        expected = planned.payload['platform'] if planned.ref.version == WINDOWS_ARM64_GROUP_VERSION else None
+        require(saved.get('platform') == expected, 'group-plan-host-mismatch')
+        require(saved.get('group_head') == planned.ref.sha256, 'group-worker-dispatch-stale')
 
     def _lock(self):
         self.files.private_directory(self.area)
@@ -134,6 +146,7 @@ class Dispatch:
         require(plan['group']==self.name and plan['journal']==str(self.journal)
                 and receipt==plan['dispatch_receipt'],'group-worker-dispatch-stale')
         text(statement)
+        self._require_dispatch_host(plan)
         try:
             self.files.create_directory(self.area)
         except FileExistsError:
@@ -248,10 +261,12 @@ class Dispatch:
                                              else ClaudeWorkerFailure(code,None,'job-exit','unknown')).diagnostics
 
     def resume(self):
+        self._require_dispatch_host()
         with self._lock():
             raw=self.files.read(self.path,256*1024)
             state=decode_canonical(raw)
             plan = state['plan']
+            self._require_dispatch_host(plan)
             require(plan['group'] == self.name and plan['journal'] == str(self.journal),
                     'group-worker-dispatch-stale')
             for item in plan['members']:

@@ -8,6 +8,10 @@ startup and turn readers see are unchanged; any other control request fails.
 from ..codec import canonical_bytes, require
 from ..execution.guards import wire_bytes
 from .darwin_scoped_git import CLAUDE_SDK_SERVER
+from .windows_pseudonym_work import READ_RESULT
+
+PSEUDONYM_READS = frozenset(('prepare_copy', READ_RESULT))
+PSEUDONYM_READ_TOOLS = frozenset('mcp__colvia__'+name for name in PSEUDONYM_READS)
 
 _ERROR = 'scoped-git-claude-host-tool-unproven'
 _LIMIT = 256
@@ -20,7 +24,8 @@ class ClaudeToolChannel:
         require(callable(getattr(handler, 'tools', None)) and callable(getattr(handler, 'invoke', None)), _ERROR)
         self.channel, self.handler = channel, handler
         self.lines = channel.lines
-        self.served = 0
+        self.control_count = 0
+        self.requests = set()
 
     @property
     def deadline(self):
@@ -40,20 +45,27 @@ class ClaudeToolChannel:
             row = self.channel.read(deadline)
             if type(row) is not dict or row.get('type') != 'control_request':
                 return row
-            self.served += 1
-            request = row.get('request')
-            require(self.served <= _LIMIT and type(row.get('request_id')) is str
+            request, request_id = row.get('request'), row.get('request_id')
+            require(type(request_id) is str and 0 < len(request_id) <= 128 and request_id not in self.requests
                     and type(request) is dict and request.get('subtype') == 'mcp_message'
                     and request.get('server_name') == CLAUDE_SDK_SERVER
                     and type(request.get('message')) is dict, _ERROR)
+            self.requests.add(request_id)
+            message = request['message']
+            params = message.get('params')
+            is_read = (message.get('method') == 'tools/call' and type(params) is dict
+                       and type(params.get('name')) is str and params['name'] in PSEUDONYM_READS)
+            if not is_read:
+                self.control_count += 1
+                require(self.control_count <= _LIMIT, _ERROR)
             receipt = []
-            answer = self._answer(request['message'], receipt)
+            answer = self._answer(message, receipt)
             frame = {'type': 'control_response', 'response': {
                 'subtype': 'success', 'request_id': row['request_id'], 'response': {'mcp_response': answer}}}
             self.channel.write_tool_response(wire_bytes(frame) + b'\n', deadline)
             if receipt:
                 self.handler.response_sent(*receipt)
-                if receipt[1]['status'] in ('ready', 'edited', 'pending_review'):
+                if receipt[1]['status'] in ('ready', 'edited', 'pending_review', 'section', 'result'):
                     self.record_progress()
 
     def _answer(self, message, receipt):

@@ -178,7 +178,7 @@ def _outside(path, service, topology, *, error=INTAKE_ERROR):
     return real
 
 
-def verify_source(service, root, grant):
+def verify_source(service, root, grant, *, previous_stamp=None, with_stamp=False):
     """Check the selected original for new grants. Legacy grants pin their local snapshot."""
     if 'source_locator_sha256' not in grant:
         return None
@@ -189,7 +189,15 @@ def verify_source(service, root, grant):
         _, topology = service.current_binding()
         require(path.is_absolute() and path.suffix.lower() == grant.get('source_type','.pptx'), SOURCE_CHANGED)
         selected = _outside(path, service, topology)
+        if with_stamp:
+            from .platforms.observation_port import file_stamp
+
+            observed = file_stamp(selected)
+            require(previous_stamp is None or observed == previous_stamp, SOURCE_CHANGED)
         require(_sha(read_file(selected,SOURCE_LIMIT)) == grant['source_sha256'], SOURCE_CHANGED)
+        if with_stamp:
+            require(observed == file_stamp(selected), SOURCE_CHANGED)
+            return observed
         return locator
     except (OSError, ValueError, TypeError):
         raise RecordError(SOURCE_CHANGED) from None

@@ -21,7 +21,8 @@ ACTIVATION_V2='group-activation-v2'
 CURRENT_VERSION=2
 
 def activation_key(version):
-    return {1: ACTIVATION, 2: ACTIVATION_V2, gr.WINDOWS_GROUP_VERSION: 'group-activation-v3'}[version]
+    return {1: ACTIVATION, 2: ACTIVATION_V2, gr.WINDOWS_GROUP_VERSION: 'group-activation-v3',
+            gr.WINDOWS_ARM64_GROUP_VERSION: 'group-activation-arm64-v4'}[version]
 
 
 class GroupService:
@@ -43,10 +44,10 @@ class GroupService:
                            locator_reader=lambda:read_locator(root,self.destination.git)))
 
     def _port(self, *, version=CURRENT_VERSION):
-        if version == gr.WINDOWS_GROUP_VERSION:
+        if version in gr.WINDOWS_GROUP_ARCHITECTURES:
             from .platforms.effects_port import effects
-            from .platforms.windows_architecture import native_x64
-            require(native_x64(), 'group-platform-unqualified')
+            from .platforms.windows_architecture import require_group_architecture
+            require_group_architecture(gr.WINDOWS_GROUP_ARCHITECTURES[version])
             if self.native.port_factory is effects:
                 return effects(self.destination.root,self.authority,grouped=True)
         else:
@@ -61,6 +62,7 @@ class GroupService:
         return self._object(ref)
 
     def _live_plan(self,plan,view):
+        gr.require_plan_host(plan)
         require(plan.payload['destination']==self.destination.workspace,'group-wrong-destination')
         baseline=self._object(link(plan,'baseline'),view)
         require(view.head(workspace_key(self.destination.workspace))==link(plan,'destination_registration'),'group-connection-changed')
@@ -130,9 +132,13 @@ class GroupService:
         _token(operation); _token(group); text(acknowledgement)
         version=CURRENT_VERSION
         platform={}
-        if sys.platform == 'win32' and self.windows_runner is not None:
-            version=gr.WINDOWS_GROUP_VERSION
-            platform={'platform': gr.WINDOWS_GROUP_PLATFORM}
+        if sys.platform == 'win32':
+            from .platforms.windows_architecture import require_group_architecture
+
+            architecture = require_group_architecture()
+            require(self.windows_runner is not None, 'group-check-environment-unavailable')
+            version = (gr.WINDOWS_ARM64_GROUP_VERSION if architecture == 'arm64' else gr.WINDOWS_GROUP_VERSION)
+            platform = {'platform': 'windows-' + architecture}
             gr.windows_definitions(checks)
         else:
             require(sys.platform != 'win32', 'group-platform-unqualified')
@@ -263,6 +269,7 @@ class GroupService:
     @reuse_operation_reads
     def dissolve(self,*,operation,group,receipt,statement):
         text(statement); selected=self._selected(group); plan=gr.plan_for(selected.ref,self.store.load)
+        gr.require_plan_host(plan)
         require(selected.ref.kind!='group.effect','group-application-already-started')
         require(receipt==self._receipt('dissolve',group,selected.ref),'group-stale-receipt')
         dissolution=record('group.dissolution',dict(group=group,statement=statement),dict(plan=('decision',plan.ref),selection=('decision',selected.ref)),version=plan.ref.version)

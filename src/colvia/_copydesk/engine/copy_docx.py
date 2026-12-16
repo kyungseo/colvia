@@ -126,6 +126,16 @@ def extract(k, lang, accept=False, ask=None):
     printed_notes=set()
     note_cache={}
     output = []
+    output_line = 1
+
+    def append_output(text, location=None):
+        nonlocal output_line
+        if text:
+            if location is not None:
+                k.counts.section_lines[output_line] = location
+            output_line += text.count('\n') + 2
+        output.append(text)
+
     # A speculative read gathers details for the preview. If the user leaves
     # the entire container out, keep the parent omission in place of its details.
     def omission_checkpoint():
@@ -278,6 +288,22 @@ def extract(k, lang, accept=False, ask=None):
                     k.omit("unknown_item",paragraph_location())
                 return ""
             parts = [read(c,hide) for c in node]
+            if node is root and path == k.start:
+                line = output_line
+                paragraphs = tables = blocks = 0
+                for child, part in zip(node, parts):
+                    if child.tag == W+"p":
+                        paragraphs += 1
+                        location = 'word-paragraph', paragraphs
+                    elif child.tag == W+"tbl":
+                        tables += 1
+                        location = 'table', tables
+                    else:
+                        blocks += 1
+                        location = 'block', blocks
+                    if part:
+                        k.counts.section_lines[line] = location
+                        line += part.count('\n') + 1
             block_story = tag in (W+"sdtContent", W+"txbxContent", W+"footnote", W+"endnote")
             if tag in (W+"body",W+"hdr",W+"ftr",W+"tbl",W+"tc") or (
                 block_story and any(child.tag in (W+"p", W+"tbl") for child in node)
@@ -309,7 +335,7 @@ def extract(k, lang, accept=False, ask=None):
                 k.omit("page_story", page_location)
                 referenced_notes.clear()
                 continue
-        output.append(story_text)
+        append_output(story_text)
         while referenced_notes:
             kind,ident=referenced_notes.pop(0)
             note_path=related.get(RT+kind+"s")
@@ -325,6 +351,6 @@ def extract(k, lang, accept=False, ask=None):
             if not ident or not ident.isascii() or not ident.isdigit(): raise unsupported()
             story_location = f'{title} {ident} '
             paragraph_number = 0
-            output.append(f"[{title} {ident}] "+read(note,default_hidden))
+            append_output(f"[{title} {ident}] "+read(note,default_hidden), (kind,int(ident)))
             if field_results: raise unsupported()
     return "\n\n".join(t for t in output if t)+"\n"

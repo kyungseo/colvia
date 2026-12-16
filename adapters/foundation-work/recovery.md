@@ -9,6 +9,12 @@ Use only the relevant additional read.
 - Protected preparation: `--json manage protected-tools-preview codex` or
   `claude-code` for the current provider. Add `--pseudonym` only for that
   route. Report readiness, the blocking stage and the returned next action.
+  On Apple Silicon Macs with Claude, the pseudonym preview reuses verified
+  installed tools. If the user gives a custom path for the official Node.js
+  24.23.0 macOS ARM64 executable, add `--in-place-node PATH` to that preview.
+  Use its verified `selected_tools` paths as the matching `--agent`,
+  `--checker` and `--mxc` for the same Work preview and plan. If preparation
+  is blocked, report the required tool. Keep the original local.
 - Notifications: `--json manage notice-check` checks the receiver connection. To check why a Mac banner or Notification Center entry is missing, use `manage notice-registration-status`. Keep the current Work and show its review in the project chat when app launch or display is unavailable.
 - Interrupted update: use the existing operation and update status below.
 - A specific failure or “내 파일은 괜찮아?”: open that Work or its known operation.

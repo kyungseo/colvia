@@ -7,13 +7,15 @@ class WindowsDetach(ManagedFiles):
     def __init__(self,authority,locations,*,files=None,effects=WindowsEffects):
         super().__init__(authority,locations,files=files or WindowsFiles(),effects=effects)
 
+    def _step_port(self, step):
+        return self._port(step['root'], connection_entry=(
+            step['root']=='project' and step['role']=='entry'
+            and step['path'] in ('AGENTS.md', 'CLAUDE.md')))
+
+
 class WindowsConnect(ManagedConnect,WindowsDetach):
-    def _step_port(self,step):
-        if (not self.replace_locator and step['root']=='project' and step['role']=='entry'
-                and self.locations.get('locator')==self.locations['project']
-                and step['path']=='AGENTS.md' and step['native']['items'][0]['pre_native'] is not None):
-            return self._port('project',connect_agents=True)
-        return super()._step_port(step)
+    pass
+
 
 class WindowsRebind(WindowsConnect):
     replace_locator=True

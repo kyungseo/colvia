@@ -4,9 +4,10 @@ import re
 from time import monotonic
 
 from .codec import RecordError, require
+from .credentials import GitContentRefusal, inspect_chunks
 from .knowledge_match import passage_excerpt
 from .maps import scan_map
-from .project_status import accepted_result, project_status
+from .project_status import accepted_knowledge, project_status
 from .records import application_registry, head_summary, link
 from .scoped_git_records import PREFIX
 from .work import WorkService
@@ -16,6 +17,7 @@ WORK_COUNT = 100
 WORK_FILES = 384
 WORK_BYTES = 16 * 1024**2
 WORK_SECONDS = 3
+AGENT_WORK_SECONDS = 20
 WORK_FILE_POSITION = 1 << 20
 QUANTITY = re.compile(r"(?<![0-9A-Za-z.])([0-9]{1,6})(?![0-9.]|[A-Za-z])")
 COUNT = re.compile(r"(?<![0-9A-Za-z.])([0-9]{1,6})\s*(?:회|번|attempts?\b|times?\b|retr(?:y|ies)\b)",re.I)
@@ -56,6 +58,54 @@ class WorkSearch:
         from .knowledge import read_checkpoint
         read_checkpoint()
         return monotonic() >= self.deadline or self.bytes >= WORK_BYTES or self.file_count >= WORK_FILES
+
+    def start_batch(self, now):
+        from .knowledge import scan_deadline
+
+        self.bytes = self.file_count = 0
+        self.deadline = scan_deadline(min(self.request_deadline, now + WORK_SECONDS))
+
+    def resume_agent_batch(self):
+        now = monotonic()
+        if not self.snapshot.agent or now >= self.request_deadline:
+            return False
+        self.start_batch(now)
+        return True
+
+    def screen_large_agent_body(self, ref, load, path):
+        from .bodies import body_bytes
+        from .knowledge import read_checkpoint, scan_deadline
+        from .knowledge_segments import Verification
+
+        location = self.lookup.workspace.root/path
+        self.boundary.check(location)
+        deadline = scan_deadline(min(self.request_deadline,monotonic()+WORK_SECONDS))
+        verified = Verification(self.boundary,location,deadline=deadline,checkpoint=read_checkpoint)
+
+        def normalized_chunks():
+            # Check the path and body with the same scanner as small excerpts.
+            # Keep a trailing CR across chunks so CRLF becomes exactly one newline.
+            pending_cr = False
+            for raw in body_bytes(ref,load):
+                verified.update(raw)
+                if pending_cr:
+                    raw = b"\r" + raw
+                pending_cr = raw.endswith(b"\r")
+                if pending_cr:
+                    raw = raw[:-1]
+                yield raw.replace(b"\r\n",b"\n").replace(b"\r",b"\n")
+            verified.decoder.decode(b"",final=True)
+            if pending_cr:
+                yield b"\n"
+
+        try:
+            inspect_chunks([path.encode("utf-8")],path)
+            inspect_chunks(normalized_chunks(),path)
+        except UnicodeError as error:
+            raise GitContentRefusal("uninspectable",path,None) from error
+        verified.finish()
+        # The complete body was screened for this Work. It stays local.
+        return {"display":"too-large","size":verified.size}
 
     def snapshot_guard(self,store):
         require((store.project,store.instance)==self.lookup.binding,"knowledge-binding-changed")
@@ -101,6 +151,8 @@ class WorkSearch:
                            "next_action":item["next_action"],"basis":"work-dependency"})
         if chosen and chosen["work"] in self.active and all(row["work"] != chosen["work"] for row in result):
             result.append(dict(chosen,next_action=self.active[chosen["work"]]["next_action"]))
+        if self.snapshot.agent:
+            result = [row for row in result if not self.details(store,row["work"])[2]]
         partial = self.status_partial or partial_followup or bool(following.get("more") or following.get("error"))
         return result, partial
 
@@ -219,7 +271,7 @@ class WorkSearch:
         return matches
 
     def search(self,query,*,question=''):
-        from .knowledge import confirmed_work,location_id,visible,read_store,scan_deadline
+        from .knowledge import AGENT_CREDENTIAL_WITHHELD,location_id,readable_acceptance,visible,read_store,scan_deadline
 
         rows = []
         escaped = self.boundary.scrub
@@ -236,7 +288,9 @@ class WorkSearch:
             start = self.snapshot.scan_from if self.snapshot.selected_scope == "work" else 0
             if not start and not self.snapshot.agent:
                 rows.extend(self.search_candidates(store,root,query,scan_deadline(monotonic()+.25)))
-            self.deadline = scan_deadline(monotonic() + WORK_SECONDS)
+            now = monotonic()
+            self.request_deadline = scan_deadline(now + (AGENT_WORK_SECONDS if self.snapshot.agent else WORK_SECONDS))
+            self.start_batch(now)
             count = 0
             ordinal = -1
             first_work, first_file = divmod(start, WORK_FILE_POSITION)
@@ -247,16 +301,21 @@ class WorkSearch:
                 if ordinal < first_work:
                     continue
                 if count >= WORK_COUNT or self.spent():
-                    self.snapshot.search_incomplete.add("work-scan-limit")
-                    position = ordinal * WORK_FILE_POSITION
-                    if position > start and not self.snapshot.agent and self.snapshot.work_scan_next is None:
-                        self.snapshot.work_scan_next = position
-                    break
+                    if self.resume_agent_batch():
+                        count = 0
+                    else:
+                        self.snapshot.search_incomplete.add("work-scan-limit")
+                        position = ordinal * WORK_FILE_POSITION
+                        if position > start and not self.snapshot.agent and self.snapshot.work_scan_next is None:
+                            self.snapshot.work_scan_next = position
+                        break
                 count += 1
                 name = key.split(":",1)[-1] if not key.startswith(PREFIX) else key.removeprefix(PREFIX)
                 try:
                     selected = knowledge_journey.selection(store,name)
                     title,state,private = selected["title"],selected["state"],selected["private"]
+                    if private and self.snapshot.agent:
+                        continue
                     goal = selected["plan"].payload.get("goal")
                     facts = [goal] if goal and not private else []
                     direct = []
@@ -269,9 +328,18 @@ class WorkSearch:
                                 terms.extend(line for values in row["facts"].values() for line in values)
                     if self.snapshot.agent and not self.snapshot.allows_evidence_text("\n".join((name,title,*facts)),work=name):
                         continue
-                    current = (accepted_result(service,work=name,knowledge=True)
-                               if state in ("completed","acceptance") else None)
-                    work = dict(confirmed_work(current),state="verified",source=None) if current else {"id":name,"state":"record"}
+                    acceptance = None
+                    if state in ("completed","acceptance") or not selected["scoped"] and selected["result"]:
+                        try:
+                            acceptance,read_accepted = accepted_knowledge(service,name,root)
+                        except RecordError as error:
+                            if error.code!="work-not-currently-accepted":
+                                raise
+                    work = dict(readable_acceptance(acceptance),source=None) if acceptance else {"id":name,"state":"record"}
+                    earlier = work["state"]=="previously-accepted"
+                    current = None if earlier else acceptance
+                    if private and current:
+                        work["pseudonym"] = True
                     choices = []
                     pages = self.history_pages(store,name) if not private else [{"items":[]}]
                     if pages[-1].get("next") or any(page.get("unavailable") for page in pages):
@@ -320,28 +388,68 @@ class WorkSearch:
                                 seen.add(identity)
                     if name in self.snapshot.credential_withheld_work:
                         continue
-                    if current:
+                    if acceptance:
+                        label_prefix = "이전 " if earlier else ""
+                        pins = work
                         begin = first_file if ordinal == first_work else 0
-                        for index_file, path in enumerate(current["files"][begin:],begin):
+                        unfinished = False
+                        for index_file, path in enumerate(acceptance["files"][begin:],begin):
                             if self.spent():
-                                self.snapshot.search_incomplete.add("work-scan-limit")
-                                position = ordinal * WORK_FILE_POSITION + index_file
-                                if position > start and not self.snapshot.agent:
-                                    self.snapshot.work_scan_next = position
-                                break
+                                if self.resume_agent_batch():
+                                    count = 1
+                                else:
+                                    self.snapshot.search_incomplete.add("work-scan-limit")
+                                    position = ordinal * WORK_FILE_POSITION + index_file
+                                    if position > start and not self.snapshot.agent:
+                                        self.snapshot.work_scan_next = position
+                                    unfinished = True
+                                    break
                             self.file_count += 1
-                            value = accepted_result(service,work=name,path=path,revision=current["revision"],
-                                                    submission=current["submission"],knowledge=True)
-                            body = value["content"]["after"]
+                            if self.snapshot.agent:
+                                reader = lambda ref,load:self.screen_large_agent_body(ref,load,path)
+                            else:
+                                reader = lambda ref,load:self.snapshot.segmented_work(
+                                    ref,load,path,search=query,deadline=self.deadline)
+                            try:
+                                body = read_accepted(path,read_large=reader)
+                            except (RecordError,OSError) as error:
+                                if self.snapshot.agent:
+                                    if isinstance(error,GitContentRefusal):
+                                        self.snapshot.credential_withheld_work.add(name)
+                                        reason = AGENT_CREDENTIAL_WITHHELD
+                                    else:
+                                        self.snapshot.incomplete_agent_work.add(name)
+                                        reason = "agent-work-body-unverified"
+                                    self.snapshot.search_incomplete.add(reason)
+                                    break
+                                if not isinstance(error,RecordError) or error.code!="knowledge-protected-path":
+                                    raise
+                                continue
                             self.bytes += body.get("size",0)
+                            if body.get("segmented"):
+                                if body["matches"] and body["matches"][0]["score"][0]>=2:
+                                    spec = {key:pins[key] for key in ("id","revision","decision","submission")}
+                                    spec["path"] = path
+                                    if earlier:
+                                        spec["previous"] = True
+                                    sources = self.snapshot.segment_matches(body,{"accepted":spec},visible(path))
+                                    best = body["matches"][0]["score"]
+                                    choices.append(((best[0],*best[2:4]),{"role":"document","label":f'{label_prefix}{pins["revision"]}판 수락 본문',
+                                                  "text":sources[0]["excerpt"],"sources":sources,"match_count":body["match_count"]}))
+                                continue
                             content = body.get("text")
                             if content is None:
                                 if body.get("display")=="too-large":
                                     self.snapshot.search_incomplete.add("accepted-text-limit")
                                 continue
-                            digest = sha256(content.encode("utf-8")).hexdigest()
+                            data = content.encode("utf-8")
+                            digest = sha256(data).hexdigest()
                             require(digest==body["sha256"],"knowledge-work-content-mismatch")
-                            if digest in self.boundary.digests:
+                            try:
+                                self.boundary.check_contents(self.lookup.workspace.root/path,data,digest)
+                            except RecordError as exc:
+                                if exc.code!="knowledge-protected-path":
+                                    raise
                                 continue
                             if self.snapshot.agent and not self.snapshot.allows_evidence_text(
                                     "\n".join((path,content)),path,work=name):
@@ -353,40 +461,49 @@ class WorkSearch:
                             lines = content.splitlines()
                             for passage in passages:
                                 excerpt,context = passage_excerpt(lines,passage.line,passage.start,passage.end)
-                                pin = {"work":name,"revision":current["revision"],"decision":current["decision"],
-                                       "submission":current["submission"],"path":path,"sha256":digest,"line":passage.line,
+                                pin = {"work":name,"revision":pins["revision"],"decision":pins["decision"],
+                                       "submission":pins["submission"],"path":path,"sha256":digest,"line":passage.line,
                                        "start":passage.start,"end":passage.end,"heading":passage.heading}
+                                if earlier:
+                                    pin["previous"] = True
                                 sources.append({"id":location_id(self.lookup.binding,"work-body",pin),
                                                 "title":visible(path),"line":passage.line,
                                                 "heading":visible(passage.heading),"excerpt":visible(escaped(excerpt)),
                                                 "method":passage.mode,
                                                 "context":{k:visible(escaped(v)) if isinstance(v,str) else v for k,v in context.items()}})
-                            choices.append(((passages[0].score[0],*passages[0].score[2:4]),{"role":"document","label":f'{current["revision"]}판 수락 본문',
+                            choices.append(((passages[0].score[0],*passages[0].score[2:4]),{"role":"document","label":f'{label_prefix}{pins["revision"]}판 수락 본문',
                                             "text":sources[0]["excerpt"],"sources":sources,"match_count":total}))
-                        if name in self.snapshot.credential_withheld_work:
+                        if unfinished and self.snapshot.agent:
+                            # No excerpts from this Work before all eligible files are screened.
+                            self.snapshot.incomplete_agent_work.add(name)
+                            break
+                        if name in self.snapshot.credential_withheld_work or name in self.snapshot.incomplete_agent_work:
                             continue
-                        link = current["files"][0] if current["files"] else None
-                        if link and not private:
+                        if acceptance["files"]:
                             from .knowledge import accepted_locator
-                            work["source"] = {"id":accepted_locator(work,link),"title":f'{current["revision"]}판 수락본 열기'}
+                            work["source"] = {"id":accepted_locator(work,acceptance["files"][0]),
+                                              "title":f'{label_prefix}{pins["revision"]}판 수락본 열기'}
                     title_score = max([query.score(title),query.score(name),*[query.score(line) for line in [*facts,*terms]]])
                     choices.sort(key=lambda item:item[0],reverse=True)
                     if not choices and title_score[0]<2:
                         continue
-                    if not choices and not current and facts:
+                    if not choices and not acceptance and facts:
                         label = "계획과 목표"
                         sample = next((event for page in pages for event in page["items"] if event["kind"]=="plan"),None)
                         if sample:
                             pin = {"work":name,"event":sample["source"],"sequence":sample["sequence"]}
                             choices = [(title_score,{"role":"document","label":label,"text":visible(escaped(facts[0][:320])),
                                       "sources":[{"id":location_id(self.lookup.binding,"work-record",pin),"title":label+" 열기"}]})]
-                    if not choices and current:
-                        matched = self.snapshot.accepted_hit({"title":title,"work":name,
-                            "revision":current["revision"],"decision":current["decision"],
-                            "submission":current["submission"],"submitted_paths":[] if private else current["files"][:20]})
+                    if not choices and acceptance:
+                        matched = self.snapshot.accepted_hit(dict(acceptance,pseudonym=private,
+                                                                   submitted_paths=acceptance["files"][:20]))
                     else:
                         matched = {"id":name,"title":visible(escaped(title)),"match":"work-evidence","rows":[row for _,row in choices[:8]],
                                    "work":work}
+                    kinds = {source["id"].startswith("text-segment-") for row in matched["rows"]
+                             for source in row["sources"] if not source["id"].startswith("work-record-")}
+                    if kinds=={True}:
+                        matched["segmented"] = True
                     matched["next_work"],matched["next_partial"] = self.next_work(store,name,current)
                     if journey := self.journey(name,selected,direct,pages):
                         matched["journey"] = journey
@@ -395,7 +512,10 @@ class WorkSearch:
                     matched["work_state"] = state
                     score = max([title_score,*[value for value,_ in choices]])
                     rows.append(((score[0],0,*score[1:],1,1),matched))
-                except (RecordError,OSError):
-                    self.snapshot.search_incomplete.add("work-record-unavailable")
+                except (RecordError,OSError) as error:
+                    if self.snapshot.agent:
+                        self.snapshot.incomplete_agent_work.add(name)
+                    status = "work-scan-limit" if str(error)=="knowledge-segment-read-limit" else "work-record-unavailable"
+                    self.snapshot.search_incomplete.add(status)
             require(store.root().ref == root.ref,"list-changed")
         return rows

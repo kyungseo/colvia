@@ -112,7 +112,8 @@ class RestoredSetupTests(unittest.TestCase):
         saved = Path(shown['plan_path'])
         self.assertTrue(saved.is_relative_to(self.home.root / 'operations'))
         plan = decode_canonical(saved.read_bytes())
-        self.assertEqual(shown['plan'], plan['plan'])
+        self.assertNotIn('plan', shown)
+        self.assertEqual(shown['files'], plan['files'])
         self.assertEqual(shown['receipt'], sha256(canonical_bytes(plan['plan'])).hexdigest())
         self.assertFalse((self.root / '.colvia-link.json').exists())
         self.assertEqual(b'Accepted report\n', (self.root / 'report.md').read_bytes())
@@ -124,6 +125,8 @@ class RestoredSetupTests(unittest.TestCase):
         code, output = self.manager_command(*request, '--receipt', shown['receipt'], '--operation', 'rebind')
         self.assertEqual(0, code, output)
         self.assertEqual('connected', json.loads(output)['state'])
+        self.assertFalse(saved.parent.exists())
+        self.assertNotIn('preview_cleanup_pending',json.loads(output))
         code, output = self.manager_command('--json', 'rebind-resume', 'rebind')
         self.assertEqual(0, code, output)
         self.assertEqual('connected', json.loads(output)['state'])
@@ -133,10 +136,60 @@ class RestoredSetupTests(unittest.TestCase):
             self.assertEqual('completed', WorkService(store, workspace).view('report')['state'])
             self.assertEqual('Accepted report\n', WorkService(store, workspace).result_content('report', 'report.md')['after']['text'])
 
+    def test_rebind_summary_never_contains_restored_rules(self):
+        from base64 import b64encode
+        dst = self.base / 'new-folder'
+        dst.mkdir()
+        marker = b'private-restored-lines'
+        for name in ('AGENTS.md','CLAUDE.md'):
+            (dst / name).write_bytes(marker)
+        for flags in ([], ['--save-plan']):
+            code, raw = self.manager_command('--json', 'rebind-preview', self.project, str(dst), *flags)
+            self.assertEqual(code, 0)
+            summary = json.loads(raw)
+            self.assertNotIn('plan', summary)
+            self.assertNotIn(marker.decode(), raw)
+            self.assertNotIn(b64encode(marker).decode()[:24], raw)
+        self.assertIn(b64encode(marker)[:24], Path(summary['plan_path']).read_bytes())
+        for flags in ([], ['--save-plan']):
+            text_dst = self.base / ('text-saved' if flags else 'text-only')
+            text_dst.mkdir()
+            (text_dst / 'CLAUDE.md').write_bytes(marker)
+            code, text = self.manager_command('rebind-preview', self.project, str(text_dst), *flags)
+            self.assertEqual(0,code)
+            self.assertIn('CLAUDE.md',text)
+            self.assertNotIn(marker.decode(),text)
+            self.assertNotIn(b64encode(marker).decode()[:24],text)
+        invalid = self.base / 'summary.json'
+        invalid.write_text(raw, encoding='utf-8')
+        code, error = self.manager_command('--json', 'rebind', '--plan', str(invalid), '--receipt',
+                                           summary['receipt'], '--statement', 'Test', '--operation', 'rejected')
+        self.assertEqual((2,'connection-summary-not-plan'), (code,json.loads(error)['error']))
+        self.assertFalse((dst / '.colvia-link.json').exists())
+
+    def test_different_folder_never_inherits_ownership_of_a_shared_block(self):
+        dst=self.base/'other';dst.mkdir()
+        guide=dst/'AGENTS.md'
+        before=b'Team\n\n'+BLOCK
+        guide.write_bytes(before)
+        p=self.rebind.preview(self.project,dst)
+        for items in ('changes','entries'):
+            self.assertNotIn('AGENTS.md',[row['path'] for row in p['plan'][items]])
+        self.finish(p,dst)
+        self.assertEqual(guide.read_bytes(),before)
+
     def test_new_folder_gains_owned_integration_but_not_restored_report_bytes(self):
         root=self.base/'new';root.mkdir();p=self.rebind.preview(self.project,root);self.finish(p,root)
         self.assertFalse((root/'report.md').exists());self.assertEqual(BLOCK,(root/'AGENTS.md').read_bytes())
         self.assertTrue((self.root/'report.md').exists())
+    def test_extra_altered_block_is_ambiguous_even_when_recorded_block_is_intact(self):
+        path = self.root / 'CLAUDE.md'
+        data = path.read_bytes() + BLOCK.replace(b'Colvia',b'Other')
+        path.write_bytes(data)
+        with self.assertRaisesRegex(RecordError,'detach-entry-edited-or-ambiguous'):
+            self.rebind.preview(self.project,self.root)
+        self.assertEqual(data,path.read_bytes())
+
     def test_rule_change_invalidates_preview_before_binding_decision(self):
         p=self.rebind.preview(self.project,self.root);(self.root/'AGENTS.md').write_bytes((self.root/'AGENTS.md').read_bytes()+b'New rule\n')
         with self.assertRaisesRegex(RecordError,'review-changed'):

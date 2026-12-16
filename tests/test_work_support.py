@@ -125,6 +125,26 @@ class SupportDraftTests(unittest.TestCase):
         self.assert_private(value)
         self.assertEqual(value["source_status"], "available")
 
+    def test_draft_dispatches_to_protected_metadata_without_paging_options(self):
+        store = Mock()
+        scoped = Mock()
+        scoped.view.return_value = {"state":"abandoned","work":_WORK}
+        entry = SimpleNamespace(workspace=Mock(return_value=(object(),store,object())),
+                                home=SimpleNamespace(os_name="macos",architecture="arm64"),
+                                lease=SimpleNamespace(hold=nullcontext,verified=SimpleNamespace(sequence=15)))
+        command = ["--json","work","report-draft",_WORK,"--kind","protected",
+                   "--channel","security","--language","en"]
+        output = StringIO()
+        with (
+            patch("colvia.scoped_git.ScopedGitWork",return_value=scoped),
+            patch("colvia.managed_scoped_git.managed_service",return_value=scoped),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(cli.main(command,entry=entry),0)
+        scoped.view.assert_called_once_with(_WORK,None)
+        scoped.view_content.assert_not_called()
+        self.assert_private(json.loads(output.getvalue()))
+
     def test_lookup_failure_never_formats_internal_error(self):
         args = ["--json", "work", "report-draft", _WORK, "--kind", "ordinary", "--channel", "security"]
         for error in (PathRefusal(_CODE, _PATH), RecordError(_CODE), RuntimeError(_LOG)):

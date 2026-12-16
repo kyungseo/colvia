@@ -425,10 +425,15 @@ class RemovalTests(unittest.TestCase):
         preference = self.home.root/'ui-language.json'
         owned[preference.name] = preference.read_bytes()
         command = self.fixture.removal
+        for path in (self.rules,self.root/'CLAUDE.md'):
+            path.write_bytes(path.read_bytes() + b'added after connecting\n')
+        retained = {p:p.read_bytes() for p in (self.rules,self.root/'CLAUDE.md')}
         view = command.preview('keep-tools')
         self.assertFalse(any(name.split('/')[0] in {'protected-tools','claude-home','codex-home'}
                              for name in view['remove']))
         self.assertEqual('removed',command.apply('keep-tools',view['receipt'])['state'])
+        for path, content in retained.items():
+            self.assertEqual(path.read_bytes(),content)
         for name, raw in owned.items():
             self.assertEqual(raw,(self.home.root/name).read_bytes())
         for path, raw in ordinary.items():
@@ -579,10 +584,15 @@ class RemovalTests(unittest.TestCase):
         git.setUp()
         self.addCleanup(git.tearDown)
         setup = ProjectSetup(self.home, git.git)
+        agents, claude = git.root/'AGENTS.md', git.root/'CLAUDE.md'
+        agents.write_bytes(b'original')
+        claude.write_bytes(b'other\r\n')
         plan = setup.preview(git.root)
         setup.start(operation='join-git', plan=plan['plan'], receipt=plan['receipt'], statement='Connect')
         for _ in plan['plan']['changes']:
             setup.resume('join-git')
+        agents.write_bytes(agents.read_bytes()+b'later\n')
+        claude.write_bytes(b'added\r\n'+claude.read_bytes())
         report = git.root/'report.md'
         report.write_text('staged text')
         git.command('add','report.md')
@@ -603,6 +613,8 @@ class RemovalTests(unittest.TestCase):
             sample.write_bytes(b'user replacement')
             self.purge.apply(view['receipt'],resume=True)
         self.assertEqual(b'user replacement',sample.read_bytes())
+        self.assertEqual(b'original\nlater\n',agents.read_bytes())
+        self.assertEqual(b'added\r\nother\r\n',claude.read_bytes())
         self.assertEqual(before,index.read_bytes())
         self.assertEqual('unstaged text',report.read_text())
         self.assertFalse((git.root/'.git/colvia/connection.json').exists())

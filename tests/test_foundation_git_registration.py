@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import shlex
+from pathlib import Path
 import shutil
 import unittest
 from unittest.mock import patch
@@ -116,8 +117,8 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         self.assertEqual(before_state, state())
         connect_path = self.home / 'connection.json'
         for bad_plan, receipt, error in (
-            (b' ' + raw, preview['receipt'], 'noncanonical-json'),
-            (canonical_bytes(preview), 'wrong', 'connect-review-changed'),
+            (b' ' + raw, 'wrong', 'noncanonical-json'),
+            (raw, 'wrong', 'connection-summary-not-plan'),
         ):
             connect_path.write_bytes(bad_plan)
             code, failure = self.manager_command('connect', '--plan', connect_path, '--receipt',
@@ -128,7 +129,16 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         self.assertEqual(before_project, {path: path.read_bytes() for folder in (self.root, linked)
                                           for path in folder.iterdir() if path.is_file()})
         self.assertFalse(self.management.projects())
-        connect_path.write_bytes(raw)
+        self.assertNotIn('plan',preview)
+        self.assertNotIn('receipt',preview)
+        code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+        self.assertEqual(0, code, raw)
+        preview = json.loads(raw)
+        # Existing private full plans remain valid. A mismatched receipt still fails.
+        connect_path.write_bytes(Path(preview['plan_path']).read_bytes())
+        code, error = self.manager_command('connect', '--plan', connect_path, '--receipt',
+                                           'wrong', '--statement', 'Connect test', '--operation', 'refused')
+        self.assertEqual((2,'connect-review-changed'), (code,json.loads(error)['error']))
         code, raw = self.manager_command('connect', '--plan', connect_path, '--receipt',
                                          preview['receipt'], '--statement', 'Connect test', '--operation', 'connect')
         self.assertEqual((0, 'connected'), (code, json.loads(raw).get('state')), raw)

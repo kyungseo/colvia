@@ -114,7 +114,14 @@ def preview_work_start(entry, authority, store, workspace, args):
             reason.update(path=error.path,attribute=error.attribute)
             if error.expected_eol is not None:
                 reason['expected_eol']=error.expected_eol
-        if code.startswith('protected-tool-'):
+        if key == ('macos','arm64','claude-code') and pseudonym:
+            from .platforms.darwin_pptx_in_place import InPlaceSetup, InPlaceSetupRequired
+
+            if isinstance(error, InPlaceSetupRequired):
+                return dict(result,state='protected-tools-setup-required',setup=error.setup,reason=reason)
+            if code.startswith('protected-tool-'):
+                return dict(result,state='protected-tools-setup-required',setup=InPlaceSetup(entry).preview(),reason=reason)
+        elif code.startswith('protected-tool-'):
             from .protected_tools import ProtectedTools
 
             setup = ProtectedTools(entry,args.agent_kind,bool(getattr(args,'pseudonym_grant',None))).preview()

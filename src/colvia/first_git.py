@@ -310,6 +310,7 @@ def resume(setup, area, operation, event):
     if not os.path.lexists(journal):
         git_plan = project_plan(setup, basis, operation)
         require(git_plan['topology']['kind'] == 'git' and git_plan['locator_root'] == str(root/'.git')
+                and git_plan.get('shared') == basis.get('shared')
                 and git_plan['changes'][:-1] == basis['changes'][:-1]
                 and git_plan['entry'] == basis['entry'], 'connect-review-changed')
         files.create(journal, canonical_bytes(dict(version=1, operation=operation, plan=git_plan,

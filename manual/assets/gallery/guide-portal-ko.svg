@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-labelledby="guide-portal-ko-title guide-portal-ko-desc">
+<title id="guide-portal-ko-title">결정의 근거를 찾아 채팅에서 이어가기</title><desc id="guide-portal-ko-desc">제안과 결정을 찾아 문장을 고른 뒤 출처와 함께 복사하고 직접 보냅니다.</desc>
+<defs><marker id="guide-portal-ko-tip" markerUnits="userSpaceOnUse" viewBox="0 0 8 8" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#1F5F5B"/></marker></defs>
+<rect width="960" height="390" fill="#FAFBF9"/>
+<g font-family="Pretendard, -apple-system, 'Segoe UI', sans-serif">
+<rect x="26" y="24" width="576" height="340" rx="16" fill="#FFFFFF" stroke="#C6D8D3"/>
+<rect x="48" y="46" width="532" height="54" rx="12" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(64 61)">
+<path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="104" y="81" font-size="22" fill="#1F5F5B" font-weight="700" text-anchor="start">재시도</text>
+<g transform="translate(60 117)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="98" y="138" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="start">Plan.md</text>
+<text x="98" y="171" font-size="22" fill="#1E2A28" font-weight="700" text-anchor="start">제안 · 최대 5회</text>
+<text x="98" y="200" font-size="18" fill="#475E59" font-weight="400" text-anchor="start">고객 대기 시간을 검토한 뒤 확정</text>
+<path d="M54 221H574" stroke="#C6D8D3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<g transform="translate(60 236)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="98" y="257" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="start">Decision.md</text>
+<text x="98" y="290" font-size="22" fill="#1E2A28" font-weight="700" text-anchor="start">결정 · 최대 3회</text>
+<text x="98" y="319" font-size="18" fill="#475E59" font-weight="400" text-anchor="start">고객의 대기 시간을 줄이기 위해 변경</text>
+<path d="M610 197L650 197" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-portal-ko-tip)"/>
+<rect x="662" y="24" width="272" height="340" rx="16" fill="#1F5F5B" stroke="#1F5F5B"/>
+<g transform="translate(684 44)">
+<path d="M8 8h13v13H8z M4 16H3V3h13v1" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="722" y="63" font-size="19" fill="#FFFFFF" font-weight="700" text-anchor="start">문장과 출처 복사</text>
+<g transform="translate(684 95)">
+<path d="M4 3h16q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 1-2 M8 9h9 M8 13h5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="722" y="114" font-size="19" fill="#FFFFFF" font-weight="700" text-anchor="start">채팅에 붙여넣기</text>
+<g transform="translate(684 146)">
+<path d="M5 21v-2q0-5 7-5t7 5v2 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="722" y="165" font-size="19" fill="#FFFFFF" font-weight="700" text-anchor="start">확인 후 직접 전송</text>
+<path d="M686 198H910" stroke="#74A09B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text x="686" y="241" font-size="23" fill="#FFFFFF" font-weight="700" text-anchor="start">“재시도 횟수를</text>
+<text x="686" y="277" font-size="23" fill="#FFFFFF" font-weight="700" text-anchor="start">왜 줄였지?”</text>
+<text x="686" y="328" font-size="17" fill="#D7EDE7" font-weight="400" text-anchor="start">선택한 내용만 공유</text></g></svg>

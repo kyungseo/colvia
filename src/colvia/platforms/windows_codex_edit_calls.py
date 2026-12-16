@@ -126,38 +126,54 @@ class FileEditCalls:
         self.size_error = EDIT_SIZE_ERROR if pseudonym_work is not None else _ERROR
         self.read_args = None
         self.read_next = 0
-        self.bound_worker = arm64 or pseudonym_work is not None or preimage_sha256 is not None
-        self.approved_read = self.bound_worker and pseudonym_work is None
+        require(not arm64 or pseudonym_work is not None or preimage_sha256 is not None, _ERROR)
+        self.bound_worker = arm64 or pseudonym_work is not None or partial
+        self.approved_read = preimage_sha256 is not None
         self.seen, self.requests, self.receipts = set(), set(), []
         self.pending = self.read_call = self.read_reply = self.read_sha256 = None
         self.read_completed = False
+        self.read_version = None
+        self.read_seen = set()
 
     def _read_notification(self, method, item):
+        watch_work(self.channel, 'approved-read-identity')
         ident = _call_id(item.get('id'))
         args = item.get('arguments')
         require(self.approved_read and item.get('namespace') == self.namespace and type(args) is dict
                 and args.get('file_id') == self.file_id, _ERROR)
         if method == 'item/started':
+            watch_work(self.channel, 'approved-read-order')
+            # Editable copies may restart at byte zero. Only the current version can continue.
+            current_version = self.read_version == len(self.receipts)
+            restart = self.editor is not None or not current_version
             keys = {'file_id'}
-            allowed = args.keys() == keys and self.read_call is None
+            allowed = args.keys() == keys and restart
             if self.partial and args.keys() == keys | {'offset_bytes'}:
                 offset = args['offset_bytes']
-                allowed = (type(offset) is int and offset == self.read_next and
-                           (self.read_call is None or self.read_completed))
-            require(allowed and self.pending is None and not self.seen and
-                    item.get('status') == 'inProgress' and item.get('success') is None, _ERROR)
+                allowed = type(offset) is int and ((offset == 0 and restart) or
+                                                   (current_version and offset == self.read_next))
+            require(allowed and self.pending is None and len(self.receipts) == len(self.seen) and
+                    (self.read_call is None or self.read_completed) and ident not in self.read_seen and
+                    ident not in self.seen and item.get('status') == 'inProgress' and
+                    item.get('success') is None, _ERROR)
+            self.read_seen.add(ident)
             self.read_call, self.read_args, self.read_completed = ident, args, False
             return
-        require(not self.read_completed and self.read_call == ident and args == self.read_args
-                and self.read_reply is not None and item.get('status') == 'completed'
-                and item.get('success') is True and item.get('contentItems') == self.read_reply, _ERROR)
+        watch_work(self.channel, 'approved-read-completion')
+        require(method == 'item/completed' and not self.read_completed and self.read_call == ident
+                and args == self.read_args and self.read_reply is not None
+                and item.get('status') == 'completed' and item.get('success') is True
+                and item.get('contentItems') == self.read_reply, _ERROR)
         self.read_reply = None
         self.read_completed = True
+        return True
 
     def _read_request(self, params, request):
+        watch_work(self.channel, 'approved-read-request')
         require(self.approved_read and not self.read_completed and self.read_reply is None
-                and self.pending is None and not self.seen and self.read_call is not None
+                and self.pending is None and len(self.receipts) == len(self.seen) and self.read_call is not None
                 and params.get('callId') == self.read_call and params.get('arguments') == self.read_args, _ERROR)
+        watch_work(self.channel, 'approved-read-digest')
         raw = self.read_projection(self.target)
         limit = EXPANDED_EDIT_BYTES if self.partial else EDIT_BYTES
         require(type(raw) is bytes and len(raw) <= limit and b'\0' not in raw, _ERROR)
@@ -166,7 +182,9 @@ class FileEditCalls:
         except UnicodeError as error:
             raise RecordError(_ERROR) from error
         read_sha = sha256(raw).hexdigest()
-        require(self.preimage_sha256 is None or read_sha == self.preimage_sha256, _ERROR)
+        version = len(self.receipts)
+        expected = self.receipts[-1][1].after if self.receipts else self.preimage_sha256
+        require(read_sha == expected, _ERROR)
         header = {'type':'inputText','text':'Approved copy SHA-256 ' + read_sha}
 
         def reply_for(items):
@@ -191,7 +209,7 @@ class FileEditCalls:
         require(_reply_bytes(reply) < 16384, _ERROR)
         self.requests.add(request)
         self.channel._send(reply)
-        self.read_reply, self.read_sha256 = items, read_sha
+        self.read_reply, self.read_sha256, self.read_version = items, read_sha, version
 
     def notification(self, method, item):
         if item.get('tool') == _READ_TOOL:
@@ -210,7 +228,7 @@ class FileEditCalls:
         binding = (ident,before,anchor,replacement)
         if method=='item/started':
             watch_work(self.channel, 'edit-notification-start-binding')
-            require(self.pending is None and ident != self.read_call and
+            require(self.pending is None and ident not in self.read_seen and
                     ident not in self.seen and len(self.seen)<_MAX_CALLS and
                     item.get('status')=='inProgress' and item.get('success') is None,_ERROR)
             self.pending = binding
@@ -299,7 +317,8 @@ class FileEditCalls:
             {'type':'inputText','text':'Edit applied to approved copy. SHA-256 '+after}]}})
 
     def postimages(self):
-        require(self.pending is None and self.receipts and len(self.receipts)==len(self.seen),_ERROR)
+        require(self.pending is None and (self.read_call is None or self.read_completed)
+                and self.receipts and len(self.receipts) == len(self.seen), _ERROR)
         after = self.receipts[-1][1].after
         require(sha256(self.read_projection(self.target)).hexdigest()==after,_ERROR)
         return {str(self.target):after}
@@ -319,6 +338,7 @@ class PlannedFileEdits:
     """Route exact file IDs from one approved projection, with one active call."""
 
     def __init__(self, channel, thread, targets, read_projection, editor, *, namespace=None):
+        self.channel = channel
         self.routes = {
             file_id: FileEditCalls(channel, thread, target, read_projection, editor(target),
                                    file_id=file_id, preimage_sha256=before, namespace=namespace, partial=True)
@@ -335,8 +355,11 @@ class PlannedFileEdits:
         return self.routes[arguments['file_id']]
 
     def notification(self, method, item):
+        watch_work(self.channel, 'planned-file-notification-route')
         route = self._route(item.get('arguments'))
+        watch_work(self.channel, 'planned-file-notification-id')
         ident = _call_id(item.get('id'))
+        watch_work(self.channel, 'planned-file-notification-order')
         if method == 'item/started':
             is_edit = item.get('tool') == EDIT_TOOL
             require(self.pending is None and ident not in self.seen and
@@ -348,13 +371,16 @@ class PlannedFileEdits:
                 self.edit_count += 1
         else:
             require(method == 'item/completed' and self.pending == (route, ident), _ERROR)
-            route.notification(method, item)
+            completed_read = route.notification(method, item)
             self.pending = None
+            return completed_read
 
     def request(self, frame, turn):
         params, ident = frame.get('params'), frame.get('id')
         require(type(params) is dict and type(ident) in (int, str) and ident not in self.requests, _ERROR)
+        watch_work(self.channel, 'planned-file-request-route')
         route = self._route(params.get('arguments'))
+        watch_work(self.channel, 'planned-file-request-order')
         require(self.pending == (route, params.get('callId')), _ERROR)
         self.requests.add(ident)
         return route.request(frame, turn)

@@ -73,7 +73,8 @@ class PosixFiles:
             return raw
         finally: os.close(fd)
 
-    def read_under(self,root,relative,limit=16384,*,root_identity=None):
+    def read_under(self,root,relative,limit=16384,*,root_identity=None,
+                   size_error='invalid-lifecycle-file'):
         """Read a regular file under a pinned private directory without following links."""
         from ..platforms.posix import open_directory
         from ..tree import logical_path
@@ -115,7 +116,8 @@ class PosixFiles:
             held.callback(os.close,fd)
             before=os.fstat(fd)
             require(stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and
-                    before.st_nlink==1 and before.st_size<=limit,'invalid-lifecycle-file')
+                    before.st_nlink==1,'invalid-lifecycle-file')
+            require(before.st_size<=limit,size_error)
             raw=os.read(fd,limit+1)
             current=os.stat(leaf,dir_fd=parent,follow_symlinks=False)
             require(len(raw)<=limit and len(raw)==before.st_size and

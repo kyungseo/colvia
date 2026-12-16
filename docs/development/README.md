@@ -6,6 +6,8 @@ Use the [document language guide](document-ownership.md#document-language) when 
 
 - [First contribution and source map](first-contribution.md) · [Contributor onboarding and follow-up decisions](CHORE-20261212-001-contributor-onboarding.md)
 
+- [Product principles](product-principles.md) — Decide when to use an agent’s own features, connect them to project records or build a capability in Colvia.
+
 - [Interface guidelines](interface-guidelines.md) — Design and verify notifications, Work details, pseudonymous copy review and local knowledge search.
 
 - [0.7 design and verification](preview-070-design-and-verification.md) — Current Work, protection, knowledge, installation and maintenance boundaries.

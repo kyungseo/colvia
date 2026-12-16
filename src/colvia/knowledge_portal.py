@@ -244,6 +244,11 @@ def scope_url(query="", *, exclusions=False):
     return url + ("#scope-exclusions" if exclusions else "")
 
 
+def pseudonym_local_only():
+    return text("가명 상태의 수락본은 이 포털에서 직접 읽을 수 있어요. 가명 자료를 보호하기 위해 채팅 조회와 출처 포함 복사에서는 제외합니다. 필요하면 공유할 수 있는 요지만 채팅에 적으세요.",
+                "Read the accepted pseudonymous text here in the local portal. To protect pseudonym material, it is excluded from chat search and Copy with sources. If needed, write a summary you are allowed to share.")
+
+
 def search_guidance(result, *, scope_manager, selected_scope, has_work=False, route_query=None):
     route_query = result["query"] if route_query is None else route_query
     reasons = set(result.get("incomplete", ()))
@@ -262,17 +267,23 @@ def search_guidance(result, *, scope_manager, selected_scope, has_work=False, ro
             else:
                 notes.append(text("문서 목록을 모두 확인하지 못했습니다. ", "Could not check the complete document list. ") + next_step)
         if "document-scan-limit" in reasons:
-            notes.append(text("본문을 한 번에 읽는 한도에 도달했습니다. 검색창 위에서 관련 출처를 하나 골라 다시 검색하세요.", "The search reached its reading limit. Choose one relevant source above the search box and search again.")
+            notes.append(text("본문을 한 번에 읽는 한도에 도달했습니다. 검색창 아래에서 관련 출처를 하나 골라 다시 검색하세요.", "The search reached its reading limit. Choose one relevant source below the search box and search again.")
                          if scope_manager else
                          text("본문을 한 번에 읽는 한도에 도달했습니다. 검색할 문서 범위를 좁혀 다시 검색하세요.", "The search reached its reading limit. Narrow the document scope and search again."))
         if "document-invalid-text" in reasons:
             notes.append(encoding_help())
+        if "document-line-review" in reasons:
+            notes.append(text("자동 등록에서 확인하기 어려운 매우 긴 한 줄이 있습니다. 필요한 경우 파일을 개별 등록해 로컬에서 검색하세요.",
+                              "A very long single line could not be checked for automatic inclusion. If you need it, select the file explicitly for local search."))
         if reasons & {"document-folder-unavailable", "document-unavailable"}:
             notes.append(text(f"일부 문서나 폴더를 열 수 없습니다. {manage}에서 파일 위치와 접근 권한을 확인하세요.", f"Some documents or folders could not be opened. In {manage}, check the file location and permissions."))
         if any(reason.startswith("candidate-") for reason in reasons):
             notes.append(text("일부 미착수 후보를 확인하지 못했습니다. 후보 목록에서 제목과 이유를 확인하세요.",
                               "Some unstarted candidates could not be checked. Open the candidate list for their titles and reasons."))
-        if any(reason.startswith(("work-", "accepted-")) for reason in reasons):
+        if "accepted-text-limit" in reasons:
+            notes.append(text("일부 수락 파일이 포털 본문 검색 범위보다 큽니다. Work 제목으로 수락판을 찾고 Work 상세에서 검증된 결과를 확인하세요.",
+                              "Some accepted files exceed the portal’s text search limit. Search by Work title, then check the verified result in Work details."))
+        if any(reason.startswith(("work-", "accepted-")) for reason in reasons-{"accepted-text-limit"}):
             notes.append(text("일부 Work 기록이나 수락판을 확인하지 못했습니다. 기억나는 문구로 다시 검색하거나 해당 Work의 상세와 수락 이력을 확인하세요.", "Some Work records or accepted revisions could not be checked. Try a phrase you remember or open the Work’s acceptance history.") + browse)
         if not notes:
             notes.append(text(f"{manage}에서 출처를 확인한 뒤 다시 검색하세요.", f"{manage} lists the sources. Check them and search again."))
@@ -312,13 +323,11 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
     if result.get("accepted_cursor"):
         selection["accepted_after"] = result["accepted_cursor"]
     content = [
-        '<header><div>' + brand() + text('<h1>Colvia 프로젝트 지식</h1>'
-        '<p class="lead">연결된 프로젝트 · ', "<h1>Colvia project knowledge</h1><p class=\"lead\">Connected project · ") + escape(project_name) + '</p></div>',
-        text('<form method="post" action="/stop"><button>포털 종료</button></form></header>', "<form method=\"post\" action=\"/stop\"><button>Close portal</button></form></header>"),
-        scope_strip(scope_rows,selected_scope,route_query,manage=scope_manager),
-        text('<p class="lead">선택한 문서의 본문과 프로젝트 Work·수락판에서 근거를 찾을 수 있습니다. '
-             '직접 검색하고 읽을 때는 AI 토큰이 들지 않습니다.</p>',
-             '<p class="lead">Find evidence in your selected documents, Work records, and accepted revisions. '
+        '<header><div>' + brand() + '<h1>' + escape(project_name) + '</h1></div>',
+        text('<form method="post" action="/stop"><button>포털 종료</button></form></header>', '<form method="post" action="/stop"><button>Close portal</button></form></header>'),
+        text('<p class="lead">프로젝트 문서와 그동안의 작업 기록을 검색해 보세요.<br>'
+             '여기서 검색하고 읽을 때는 AI 토큰이 들지 않아요.</p>',
+             '<p class="lead">Search your project documents and Work records.<br>'
              'Searching and reading here uses no AI tokens.</p>'),
         '<form method="post" action="/search">' + (f'<input type="hidden" name="scope" value="{escape(selected_scope,quote=True)}">' if selected_scope else '')
         + text('<label for="query">검색</label><div class="search">', "<label for=\"query\">Search</label><div class=\"search\">"),
@@ -327,6 +336,7 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
         + text('placeholder="질문이나 문서에 나온 문장을 붙여넣으세요">', 'placeholder="Paste a question or a sentence from a document">')
         + "\n" + query + '</textarea>',
         text('<button class="primary">검색</button></div></form>', "<button class=\"primary\">Search</button></div></form>"),
+        scope_strip(scope_rows,selected_scope,route_query,manage=scope_manager),
     ]
     content.append('<div class="search-progress" aria-live="polite">')
     if query:
@@ -364,19 +374,27 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
     if back_anchor and not any(result_anchor(hit)==back_anchor for hit in result["results"]):
         content.append(text('<p class="state-note" role="status">이전에 보던 결과가 현재 페이지에 없습니다. 남아 있는 결과를 보거나 다시 검색하세요.</p>', "<p class=\"state-note\" role=\"status\">The result you were reading is no longer on this page. Check the other results or search again.</p>"))
     content.append(f'<div class="knowledge-split"><div class="search-results" data-access="{access}">')
-    if continuation and query and result["results"]:
-        content.append(knowledge_continue_view.selection_hint())
     def evidence_link(identifier,*,line=False):
         href = link_to("/source",dict(selection,id=identifier))
         return href + ("#passage" if line else "")
     content.append(knowledge_decisions.decision_panel(
         result.get("decision_view"),evidence_link,
         work_link=lambda work:link_to("/",{"q":work,"scope":"work"})))
+    if result.get("decision_view"):
+        content.append(text('<h2 id="knowledge-results">검색 결과의 문서와 Work</h2>',
+                            '<h2 id="knowledge-results">Documents and Work in search results</h2>'))
+    if continuation and query and any(not hit["work"].get("pseudonym") and not hit.get("segmented")
+                                        and hit["work"]["state"] != "previously-accepted" for hit in result["results"]):
+        content.append(knowledge_continue_view.selection_hint())
     for hit in result["results"]:
         anchor = result_anchor(hit)
         selected = dict(selection, back=anchor)
         content.append(f'<article id="{anchor}" tabindex="-1">')
-        if hit["match"] == "candidate":
+        historical = hit["work"]["state"]=="previously-accepted"
+        if historical:
+            content.append(text('<span class="tag">이전에 수락한 결과</span>',
+                                '<span class="tag">Previously accepted result</span>'))
+        elif hit["match"] == "candidate":
             content.append(text('<span class="tag">미착수 후보</span>','<span class="tag">Unstarted candidate</span>'))
         elif hit.get("work",{}).get("state") == "verified":
             content.append(text('<span class="tag">수락판 확인됨</span>', "<span class=\"tag\">Accepted revision verified</span>"))
@@ -389,6 +407,14 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
         elif hit["match"] == "work-evidence" and hit.get("work",{}).get("state") != "verified":
             content.append(text('<span class="tag">프로젝트 기록</span>', '<span class="tag">Project record</span>'))
         content.append("<h2>" + escape(hit["title"]) + "</h2>")
+        local_only = hit["work"].get("pseudonym",False)
+        if local_only:
+            content.append('<p class="state-note">'+pseudonym_local_only()+'</p>')
+        elif historical:
+            content.append('<p class="state-note">'+historical_note(hit["work"])+'</p>')
+        elif hit.get("segmented"):
+            content.append('<p class="state-note">'+text("이 큰 파일은 포털에서 구간별로 읽을 수 있어요. 채팅에 가져가려면 공유할 수 있는 요지만 직접 적으세요.",
+                           "Read this large file in sections in the portal. To use it in chat, write a summary you are allowed to share.")+'</p>')
         if hit.get("journey"):
             content.append(knowledge_journey_view.render(
                 hit,lambda identifier:link_to("/source",dict(selected,id=identifier)),
@@ -415,7 +441,8 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
                     if source.get("heading"):
                         where += text(" · 문서 절 ‘", " · section “") + escape(source["heading"]) + text("’","”")
                     match = source.get("context",{})
-                    content.append(text(f'<p><a href="{href}">원문 {where} 열기</a></p>', f'<p><a href="{href}">Open source at {where}</a></p>'))
+                    flag = " data-no-continue" if local_only or historical else ""
+                    content.append(text(f'<p><a href="{href}"{flag}>원문 {where} 열기</a></p>', f'<p><a href="{href}"{flag}>Open source at {where}</a></p>'))
                     if match:
                         content.append(text('<details><summary>앞뒤 문맥</summary><pre>', "<details><summary>Surrounding text</summary><pre>") + escape(display_work_references(match["before"])) +
                                        '\n<mark>' + escape(display_work_references(source["excerpt"])) + '</mark>\n' +
@@ -467,7 +494,7 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
                 content.append("<li>" + title + "</li>")
             content.append("</ul></details>")
         work = hit["work"]
-        if work["state"] == "verified" and hit["match"] != "accepted-work" and not hit.get("journey"):
+        if (historical or work["state"] == "verified" and not hit.get("journey")) and hit["match"] != "accepted-work":
             if source := work["source"]:
                 href = link_to("/source", dict(selected, id=source["id"]))
                 content.append(f'<a href="{href}">' + escape(record_label(source["title"]) if hit["match"] in ("keyword","work-evidence","accepted-work","document-context") else source["title"]) + "</a>")
@@ -540,6 +567,14 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
     return shell("".join(content),reader=True,continuation=continuation)
 
 
+def historical_note(work):
+    state = {"active":("진행 중","In progress"), "review":("검토 중","In review"),
+             "paused":("일시정지","Paused"), "discarded":("폐기됨","Discarded"),
+             "completed":("수락됨","Accepted")}.get(work["current_state"],("확인 필요","Check status"))
+    return text(f"현재 Work 상태 · {state[0]}. 이 판은 당시 수락한 결과입니다. 현재 적용 여부는 Work 기록을 확인하세요.",
+                f"Current Work status · {state[1]}. This revision records an earlier acceptance. Check the Work record before relying on it.")
+
+
 def source_page(source, query, document_page=1, accepted_cursor=None, anchor=None, selected_scope="", scan_from=0, *,
                 continuation="", route_query=None, access=""):
     selection = {"q": query if route_query is None else route_query, "page": document_page}
@@ -552,14 +587,16 @@ def source_page(source, query, document_page=1, accepted_cursor=None, anchor=Non
     if anchor:
         selection["back"] = anchor
     back = link_to("/", selection) + ("#" + anchor if anchor else "")
-    label = text("검증된 수락판", "Verified accepted revision") if source.get("accepted_body") and "excerpt" in source else text("원문","Source")
+    label = text("검증된 수락판", "Verified accepted revision") if source.get("accepted_body") else text("원문","Source")
     back_controls = (f'<a class="button split-back" data-reader-back hidden href="{back}">'
                      + text("이전 열람으로 돌아가기", "Back to previous view") + '</a>'
                      + f'<a class="button" data-search-back href="{back}">'
                      + text("검색 결과로 돌아가기", "Back to search results") + '</a>')
     unavailable = ' data-source-unavailable' if "excerpt" not in source else ""
     reopen = text("포털을 다시 열어 현재 원문을 확인하세요.", "Reopen the portal to check the current source.")
-    lines = [f'<section id="source-reader"{unavailable} data-access="{access}" data-reopen="{reopen}" '
+    historical = source.get("work",{}).get("state")=="previously-accepted"
+    local_only = " data-no-continue" if historical or source.get("pseudonym") or source.get("segmented") else ""
+    lines = [f'<section id="source-reader"{unavailable}{local_only} data-access="{access}" data-reopen="{reopen}" '
              f'data-window-line="{source.get("window_line",1)}"><header class="reader-header"><div>{brand(label)}'
              f'<h1 tabindex="-1">{escape(source_title(source))}</h1></div>'
              f'<nav class="reader-actions">{back_controls}</nav>']
@@ -570,7 +607,13 @@ def source_page(source, query, document_page=1, accepted_cursor=None, anchor=Non
             "knowledge-passage-changed": text("검색 뒤 문서 내용이 바뀌었습니다. 돌아가서 새 문장을 다시 검색하세요.", "The document changed after you searched. Go back and search for the updated text."),
             "knowledge-work-selection-changed": text("이 수락판을 확인할 수 없습니다. Work 상세에서 판 번호와 수락 기록을 다시 대조하세요.", "This accepted revision could not be verified. Check the revision and acceptance record in the Work details."),
             "knowledge-protected-path": text("이 자료는 포털에서 열 수 없습니다. 검색 결과로 돌아가 확인할 수 있는 근거를 선택하세요.", "This material cannot be opened here. Go back and choose evidence you can verify."),
+            "knowledge-accepted-body-too-large": text("이 파일은 포털에서 읽을 수 있는 크기를 넘습니다. Work 상세에서 같은 판의 제출 참조와 파일 정보를 확인하세요.", "This file exceeds the portal’s reading limit. Open Work details to check the submission reference and file for the same accepted revision."),
+            "knowledge-accepted-body-binary": text("이 수락 파일은 UTF-8 텍스트로 읽을 수 없습니다. Work 상세에서 수락한 판과 파일을 확인하세요.", "This accepted file cannot be read as UTF-8 text. Check the accepted revision and file in Work details."),
+            "knowledge-accepted-body-unavailable": text("이 수락판에는 열 수 있는 본문이 없습니다. Work 상세에서 해당 파일의 변경 내용을 확인하세요.", "There is no text to open for this accepted file. Check the file change in Work details."),
             "knowledge-document-invalid-text": encoding_help(),
+            "knowledge-document-line-review": text("자동 등록에서 확인하기 어려운 긴 한 줄이 있습니다. 파일을 개별 등록한 뒤 다시 검색하세요.", "Automatic checks could not cover a very long line. Select the file explicitly and search again."),
+            "knowledge-segment-read-limit": text("이번 조회에서 전체 근거를 확인하지 못했습니다. 필요한 출처로 범위를 좁혀 다시 검색하세요.", "This lookup could not verify the entire source. Narrow the scope to the source you need and search again."),
+
             "knowledge-document-unavailable": text("이 문서에 접근할 수 없습니다. 파일 위치와 권한을 확인한 뒤 다시 검색하세요.", "This document is inaccessible. Check its location and permissions, then search again."),
             "knowledge-document-replaced": text("같은 위치에서 파일이 교체됐습니다. 검색 범위 관리에서 새 파일을 확인하세요.", "The file was replaced at the same location. Check the new file under Manage search scope."),
         }
@@ -586,7 +629,15 @@ def source_page(source, query, document_page=1, accepted_cursor=None, anchor=Non
             lines.append(text("<p>연결한 뒤 같은 파일이 갱신됐습니다.</p>", "<p>The file changed after it was linked.</p>"))
         if source.get("current_file") == "different":
             lines.append(text('<p class="state-note">현재 작업 파일의 본문은 이 수락판과 다릅니다. 수락 당시의 판단은 아래 본문에서 확인하세요.</p>', "<p class=\"state-note\">The current working file differs from this accepted revision. Read the accepted text below to see what was approved.</p>"))
-        if "decision" in source:
+        if source.get("pseudonym"):
+            lines.append('<p class="state-note">'+pseudonym_local_only()+'</p>')
+        elif historical:
+            lines.append('<p class="state-note">'+historical_note(source["work"])+'</p>')
+        elif source.get("segmented"):
+            lines.append('<p class="state-note">'+text(
+                "큰 파일은 이 포털에서 구간별로 읽을 수 있어요. 채팅 발췌 검사 범위를 넘는 파일은 로컬에서 읽고, 필요한 경우 공유할 수 있는 요지만 적으세요.",
+                "Read this large file in sections here. Files beyond the chat excerpt checks stay local. If needed, write a summary you are allowed to share.")+'</p>')
+        if source.get("decision"):
             lines.append("<p>" + escape(source["decision"]) + "</p>")
         lines.append(knowledge_decisions.comparison_panel(source.get("comparison")))
         work = source.get("work")
@@ -617,8 +668,12 @@ def source_page(source, query, document_page=1, accepted_cursor=None, anchor=Non
                 if navigation:
                     first = source["window_line"]
                     hint = text(f"긴 문서를 {first}행 부근부터 표시합니다.",f"Long document shown from around line {first}.")
+                    if source.get("segmented"):
+                        number,total = source["segment"],source["segments"]
+                        hint = text(f"전체 {total}개 구간 중 {number}번째 · {first}행부터",f"Section {number} of {total} · from line {first}")
                     moves += '<nav class="match-nav document-windows">'+''.join(navigation)+'<span>'+hint+'</span></nav>'
-            lines.append('<div class="document-body">' + knowledge_reader.document_view(body, marks, current) + '</div>')
+            plain = bool(source.get("accepted_body") or source.get("segmented")) and Path(source["path"]).suffix.lower() not in {".md",".markdown"}
+            lines.append('<div class="document-body">' + knowledge_reader.document_view(body, marks, current, plain=plain) + '</div>')
         elif context and (context["before"] or context["after"]):
             lines.append(text(f'<p class="secondary">앞뒤 문맥 포함 · {context["start"]}행부터</p>', f'<p class="secondary">Surrounding text included · from line {context["start"]}</p>'))
             before = (escape(display_work_references(context["before"])) + "\n") if context["before"] else ""
@@ -1214,6 +1269,11 @@ class Handler(BaseHTTPRequestHandler):
             body = {"status":status}
             if isinstance(error,RecordError) and error.code == PROTECTION_UNAVAILABLE:
                 body["message"] = protection_message(text)
+            elif isinstance(error,RecordError) and error.code == "knowledge-pseudonym-local-only":
+                body["message"] = pseudonym_local_only()
+            elif isinstance(error,RecordError) and error.code == "knowledge-large-local-only":
+                body["message"] = text("이 파일은 채팅 발췌 검사 범위를 넘습니다. 포털에서 전체를 읽고 공유할 수 있는 요지만 정리하세요.",
+                                       "This file exceeds the chat excerpt checks. Read the full source in the portal and summarize only what you can share.")
             return self.respond(409,json.dumps(body),"application/json")
 
     def unsupported(self):

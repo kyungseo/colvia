@@ -8,7 +8,7 @@ from .managed_entry import current_platform
 from .release_protected_tools import CLAUDE_STREAM_IMAGE_SHA256, WINDOWS_CLAUDE_MINIMUM, WINDOWS_CLAUDE_SIGNER
 from .scoped_git import ScopedGitWork
 from .scoped_git_records import (WINDOWS_CLAUDE_INSTALLED, WINDOWS_EXPANDED_AUDITED_PROFILES,
-                                editable_names, filename, installed_claude_tool)
+                                editable_names, filename, installed_claude_tool, uses_expanded_paths)
 
 
 # The signed payload owns this table. A product entry is added after native
@@ -111,6 +111,10 @@ def managed_plan_tools(entry,args):
 
     pseudonym = bool(getattr(args,'pseudonym_grant',None))
     _, pins = qualified_profile(key,pseudonym=pseudonym)
+    if key == ('macos','arm64','claude-code') and pseudonym:
+        from .platforms.darwin_pptx_in_place import InPlaceSetup
+
+        return InPlaceSetup(entry).plan_paths()
     provisioned = ProtectedTools(entry,args.agent_kind,pseudonym)
     if key in WINDOWS_CODEX:
         selected = provisioned.select(pins,codex_engines=qualified_codex_engines(key,pins['agent']))
@@ -222,23 +226,21 @@ def require_codex_plan_scope(args):
     grant = getattr(args,'pseudonym_grant',None)
     if grant is not None or key[1] == 'arm64':
         _qualified_codex(pseudonym=grant is not None)
-    expanded = bool(args.add or args.delete or args.rename or
-                    any('/' in path for path in (*args.target,*args.input)))
-    if expanded:
+    if grant is not None:
+        from .scoped_git_records import digest, pseudonym_target
+
+        require(len(args.target)==1 and not (args.add or args.delete or args.rename) and
+                all('/' not in path for path in (*args.target,*args.input)), _UNQUALIFIED)
+        digest(grant)
+        pseudonym_target(args.target)
+    elif uses_expanded_paths(args.target,args.input,args.add,args.delete,args.rename,expand_multiple=True):
         from .scoped_git_records import change_intent, scoped_paths
 
-        require(grant is None, _UNQUALIFIED)
         changes, _ = change_intent(args.target,args.add,args.delete,args.rename)
         scoped_paths([*changes,*args.input])
         return
-    require(len(args.target)==1, _UNQUALIFIED)
-    if grant is None:
-        editable_names(args.target)
     else:
-        from .scoped_git_records import digest, pseudonym_target
-
-        digest(grant)
-        pseudonym_target(args.target)
+        editable_names(args.target)
     for path in args.input:
         filename(path)
 

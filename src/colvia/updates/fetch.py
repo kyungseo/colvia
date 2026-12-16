@@ -50,11 +50,14 @@ def https_fetcher(*,metadata_url,target_url,seconds=120,requests=128,bytes_limit
         def _fetch(self, url):
             remaining = self.deadline - time.monotonic()
             require(remaining > 0, 'update-fetch-deadline')
-            with self._response(url, origins=origins, timeout=min(5, remaining)) as response:
-                for chunk in response.stream(64 * 1024, decode_content=False):
-                    require(time.monotonic() < self.deadline, 'update-fetch-deadline')
-                    self._count(chunk)
-                    yield chunk
+            try:
+                with self._response(url, origins=origins, timeout=min(5, remaining)) as response:
+                    for chunk in response.stream(64 * 1024, decode_content=False):
+                        require(time.monotonic() < self.deadline, 'update-fetch-deadline')
+                        self._count(chunk)
+                        yield chunk
+            except urllib3.exceptions.HTTPError as error:
+                raise DownloadError('Update metadata unavailable') from error
 
         def fetch_target(self, url, *, length, cancelled):
             # Trust.stage supplies the target length from verified metadata.

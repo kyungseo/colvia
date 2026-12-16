@@ -85,6 +85,57 @@ def notice_revision_line(original, current=None):
     return line + ui_text(f' · 현재 {shown}판', f' · Current revision {shown}')
 
 
+_LIMIT_GUIDANCE = {
+    'managed-regular-input-required': (
+        '입력 파일을 확인할 수 없습니다. 파일이 있는지, 실행 권한이 없는 일반 파일인지, 4 MiB 이하인지 확인하세요.',
+        'Check that the input exists and is a regular, non-executable file no larger than 4 MiB.'),
+    'scoped-git-file-bytes': (
+        '보호 Work의 파일 하나가 4 MiB를 넘습니다. 편집한 사본이 있다면 보관하고 큰 파일을 나눌 수 있는지 확인하세요.',
+        'A file in this protected Work exceeds 4 MiB. Keep any edited copy and check whether you can split the file.'),
+    'scoped-git-total-bytes': (
+        '보호 Work에서 함께 처리할 파일이 총 32 MiB를 넘습니다. 검사에 필요한 입력은 남기고 변경할 파일을 여러 Work로 나누세요.',
+        'The files in this protected Work exceed 32 MiB in total. Keep the required check inputs and split the changes across Works.'),
+    'scoped-git-target-limit': (
+        '보호 Work의 변경 대상 수를 확인하세요. 일반 편집은 1~8개, 확장 편집은 1~64개 경로를 지정하세요. 이름 변경은 두 경로로 셉니다.',
+        'Check the number of paths in this protected Work. Select 1–8 paths for basic edits or 1–64 for expanded edits. A rename counts as two paths.'),
+    'scoped-git-check-output-limit': (
+        '검사 결과가 너무 길어 검사를 끝내지 못했습니다. 필수 검사는 유지하고 출력 분량을 줄인 뒤 다시 검사하세요.',
+        'The check produced too much output. Keep all required checks, reduce their output and run them again.'),
+    'scoped-git-mac-pptx-live-boundary-unproven': (
+        '이 Mac에서 가명 사본을 안전하게 처리할 실행 환경을 확인하지 못했습니다. 원본을 채팅에 올리지 마세요. Colvia에서 가명 사본에 필요한 도구와 연결 상태를 확인하세요.',
+        'Colvia could not verify the environment for the pseudonym copy on this Mac. Keep the original out of chat. Check the required tools and connection in Colvia.'),
+    'body-size-limit': (
+        '본문 하나의 크기를 확인하세요. 파일 하나당 256 MiB까지 처리할 수 있습니다. 큰 파일을 나눠 주세요.',
+        'Check the size of each file. Split any file larger than 256 MiB.'),
+    'submission-body-limit': (
+        '제출할 본문 합계가 1 GiB를 넘습니다. 파일을 여러 Work로 나눠 주세요.',
+        'The submission exceeds 1 GiB. Split the files across Works.'),
+    'knowledge-selection-limit': (
+        '검색할 자료나 공유 설정을 확인하세요. 검색 대상에서 문서 또는 폴더를 선택하거나 공유 설정을 다시 확인하세요.',
+        'Check the search sources or sharing settings. Select a document or folder, or review the sharing choice.'),
+    'knowledge-document-too-large': (
+        '이 문서는 현재 검색 범위에서 한 번에 읽기엔 너무 큽니다. 포털에서 문서의 검색 상태를 확인하세요. 필요하면 문서를 나눠서 다시 등록하세요.',
+        'This document is too large to read in one pass in this search. Check its status in the portal. If needed, split it and register the parts.'),
+    'git-selection-limit': (
+        '커밋할 변경 파일 수를 확인하세요. 수락한 변경이 있는지 확인하고 100,000개가 넘으면 작업을 나누세요.',
+        'Check for accepted changes to commit. Split the work if it includes more than 100,000 paths.'),
+    'git-index-size-limit': (
+        'Git 인덱스가 너무 커서 확인할 수 없습니다. 인덱스를 삭제하지 마세요. 저장소 상태와 준비된 변경을 먼저 확인하세요.',
+        'The Git index is too large to verify. Keep the index and check the repository status and staged changes.'),
+    'export-object-count': (
+        '내보낸 항목 수가 검사한 수와 다릅니다. 원본을 보관하고 새로 내보낸 뒤 검증을 마칠 때까지 복구에 사용하지 마세요.',
+        'The export count differs from the verified count. Keep the original. Export again and verify the new copy before restoring it.'),
+    'manager-project-count-limit': (
+        '연결된 프로젝트 목록을 한 번에 확인할 수 없습니다. 기록 폴더는 그대로 두고 관리 도구에서 연결 상태를 확인하세요.',
+        'Colvia could not check the entire project list. Keep the records and check project connections in the manager.'),
+    'group-member-count-unsupported': (
+        '묶어서 처리할 Work 수와 중복을 확인하세요. 서로 다른 Work를 2~8개 선택하세요.',
+        'Check the number of Works and remove duplicates. Choose 2–8 distinct Works.'),
+    'worktree-count-limit': (
+        'Git 작업트리 목록이 너무 커서 확인하지 못했습니다. 저장소의 등록 목록과 사용 중인 작업트리를 먼저 확인하세요.',
+        'The Git worktree list is too large to verify. Check the registered worktrees and which ones are in use.'),
+}
+
 _FAILURE_GUIDANCE = {
     'scoped-git-claude-shutdown-incomplete': ('Claude 종료 뒤 소유한 프로세스와 통신의 정리를 확인하지 못했습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
     'scoped-git-claude-transport-timeout': ('Claude와의 시작 또는 도구 통신을 정해진 시간 안에 마치지 못했습니다.', '현재 Work 상태와 기존 검토판을 확인하세요.'),
@@ -150,6 +201,8 @@ def interruption_message(stopped):
         reason = stopped.get('first_failure')
         guidance = _FAILURE_GUIDANCE.get(reason)
         if reason == 'check-report-mismatch':
+            lines.append(failure(reason))
+        elif reason in _LIMIT_GUIDANCE:
             lines.append(failure(reason))
         elif guidance:
             lines.append(guidance[0] if ui_language() == 'ko' else failure(stopped['first_failure']))
@@ -226,7 +279,9 @@ def protected_interruption_message(stopped):
     prior = stopped.get('previous_review')
     action = stopped['next_action']
     guidance = _FAILURE_GUIDANCE.get(stopped.get('first_failure'))
-    if guidance:
+    if stopped.get('first_failure') in _LIMIT_GUIDANCE:
+        lines.append(failure(stopped['first_failure']))
+    elif guidance:
         lines.append(guidance[0] if ui_language() == 'ko' else failure(stopped['first_failure']))
     if applied=='not-applied' and review=='none' and action=='start-new-work':
         lines.append(ui_text('보호 Work가 검토판 생성 전에 중단됐습니다. 이번 실행의 변경은 원래 프로젝트에 반영하지 않았고, 새 검토판도 생성되지 않았습니다. 이 Work는 종료됐습니다.', 'This protected Work stopped before review and is closed. The project files were preserved and no new review was created.'))
@@ -720,14 +775,19 @@ def human(value):
         return '\n'.join(lines)
     if value.get('kind') == 'accepted-work':
         if 'content' in value:
-            return '수락한 제출본\n' + human(value['content'])
+            return ui_text('수락한 제출본\n', 'Accepted submission\n') + human(value['content'])
         title = _printable(value['title'])
         work = _printable(value['work'])
         revision = value['revision']
-        lines = [f'{title} ({work}) · 수락한 제출본 {revision}판']
+        lines = [ui_text(f'{title} ({work}) · 수락한 제출본 {revision}판',
+                         f'{title} ({work}) · Accepted revision {revision}')]
         if value['files']:
             lines.extend('  '+display_path(path) for path in value['files'])
-            lines.append(f'본문 열기 · ordinary accepted {work} --revision {revision} --path 파일')
+            lines.append(ui_text(f'본문 열기 · ordinary accepted {work} --revision {revision} --path 파일',
+                                 f'Open file · ordinary accepted {work} --revision {revision} --path FILE'))
+        elif value.get('view_command'):
+            lines.append(ui_text(f'보호 검토판 열기 · scoped-git view {work} --revision {revision}',
+                                 f'Open protected review · scoped-git view {work} --revision {revision}'))
         return '\n'.join(lines)
     if value.get('lifecycle_preview') or 'lifecycle_action' in value:
         names={'pause':'일시정지','resume':'재개','discard':'폐기','replace':'대체'}
@@ -923,11 +983,30 @@ def human(value):
         return '\n'.join(lines)
     if 'operation' in value and 'recorded' in value:return value['message']
     if 'before' in value and 'after' in value:
-        lines=[f"{value['title']} — 제출본 {value['revision']}판 · {value['path']}"]
-        before_label = '추가 승인 시점' if value.get('before_basis') == 'absent-at-additional-approval' else '작업 전'
-        for key,label in (('before',before_label),('after','제출한 내용')):
-            body=value[key];lines.append(label+':')
-            lines.append('파일 없음' if not body['exists'] else body['text'] if body['text'] is not None else '본문을 보존했습니다. 이 화면에서는 크기 또는 파일 형식 때문에 표시하지 않습니다.')
+        revision = value['revision']
+        label = ui_text(f'제출본 {revision}판', f'Submission {revision}')
+        lines = [f"{value['title']} — {label} · {value['path']}"]
+        before_label = (ui_text('추가 승인 시점', 'When the additional scope was approved')
+                        if value.get('before_basis') == 'absent-at-additional-approval'
+                        else ui_text('작업 전', 'Before the Work'))
+        for key,label in (('before',before_label),('after',ui_text('제출한 내용', 'Submitted content'))):
+            body=value[key]
+            if body is None:
+                continue
+            lines.append(label+':')
+            if not body['exists']:
+                lines.append(ui_text('파일 없음', 'File not present'))
+            elif body['text'] is None:
+                lines.append(ui_text('본문을 보존했습니다. 이 화면에서는 크기 또는 파일 형식 때문에 표시하지 않습니다.',
+                                     'The contents were saved. This view cannot display this size or file type.'))
+            else:
+                lines.append(body['text'])
+            if 'offset' in body:
+                span = f"{body['offset']}–{body['end']} / {body['size']}"
+                lines.append(ui_text('표시한 바이트 범위 '+span,'Displayed byte range '+span))
+                if body['next'] is not None:
+                    lines.append(ui_text('같은 명령에 다음 구간을 붙이세요 · ', 'Continue with the same command and ') +
+                                 "--cursor " + body['next'])
         return '\n'.join(lines)
     if 'items' in value:
         lines=[]
@@ -1436,7 +1515,111 @@ _ENVIRONMENT_FAILURE = {
 }
 
 
+_MAC_PPTX_SETUP_FAILURES = {
+    'protected-tool-mac-pptx-claude-missing': (
+        '이 Mac에서 공식 Claude Code를 찾지 못했습니다. Anthropic 공식 설치와 평소 로그인을 확인한 뒤 가명 Work를 다시 미리보세요. Colvia는 도구를 내려받지 않았습니다.',
+        'Colvia could not find the official Claude Code installation on this Mac. Check the official Anthropic installation and your usual sign-in, then preview the pseudonym Work again. Colvia did not download any tools.'),
+    'protected-tool-mac-pptx-node-missing': (
+        '이 Mac에서 가명 Work에 필요한 Node.js를 찾지 못했습니다. 공식 Node.js 24.23.0 macOS ARM64를 준비한 뒤 다시 미리보세요. Colvia는 도구를 내려받지 않았습니다.',
+        'Colvia could not find Node.js for pseudonym Work on this Mac. Prepare official Node.js 24.23.0 for macOS ARM64, then preview again. Colvia did not download any tools.'),
+    'protected-tool-mac-pptx-node-unverified': (
+        '찾은 Node.js가 이 판에서 확인한 공식 Node.js 24.23.0 macOS ARM64 실행 파일과 일치하지 않습니다. 확인 가능한 설치를 사용해 가명 Work를 다시 미리보세요. Colvia는 도구를 내려받지 않았습니다.',
+        'The Node.js executable found does not match the official Node.js 24.23.0 macOS ARM64 executable qualified for this release. Use a matching installation and preview again. Colvia did not download any tools.'),
+}
+
+
+GUIDE_ERRORS = {
+    'entry-already-managed-or-ambiguous': (
+        'AGENTS.md 또는 CLAUDE.md의 Colvia 안내가 바뀌었거나 중복됐습니다. 팀 규칙을 보존하고 원래 안내와 두 표시를 확인하세요.',
+        'Check AGENTS.md and CLAUDE.md for edited or duplicate Colvia sections. Preserve team rules and compare both markers with the original.'),
+    'project-launcher-already-present': (
+        '폴더에 같은 이름의 실행 파일이 있습니다. 복사된 파일을 실행하거나 덮어쓰지 말고 이 계정에 설치된 Colvia로 기존 연결을 확인하세요.',
+        'A launcher is already present. Do not run or overwrite a copied file. Use the installed Colvia manager to check the existing connection.'),
+    'project-already-connected-or-repair-required': (
+        '기존 연결 정보가 있습니다. 원래 폴더와 계정을 확인하세요. 폴더를 옮겼다면 연결 이전을 요청하세요.',
+        'Connection data already exists. Check the original folder and account. If the project moved, request a connection move.'),
+    'guide-needs-regular-file': (
+        'AGENTS.md와 CLAUDE.md에 링크나 특수 파일이 있는지 확인하세요. 연결하려면 각각 독립된 일반 파일이어야 합니다.',
+        'Check AGENTS.md and CLAUDE.md for links or special files. Each must be a separate regular file.'),
+    'unsafe-metadata-file': (
+        '파일 형식이나 크기를 확인할 수 없습니다. 링크, 공유된 파일 또는 크기 제한을 확인하세요.',
+        'Check for linked, shared, oversized or non-regular files.'),
+    'guide-size-limit': (
+        '안내를 포함한 AGENTS.md 또는 CLAUDE.md가 1 MiB를 넘습니다. 긴 참고 자료를 별도 문서로 옮긴 뒤 다시 미리 보세요.',
+        'AGENTS.md or CLAUDE.md would exceed 1 MiB including the guide. Move long reference material to a separate document and preview again.'),
+    'guide-encoding': (
+        'AGENTS.md와 CLAUDE.md의 인코딩을 확인하세요. 내용을 보존한 뒤 UTF-8로 저장하고 다시 미리 보세요.',
+        'Check the encoding of AGENTS.md and CLAUDE.md. Preserve the contents and save as UTF-8 before previewing again.'),
+    'agent-skills-ownership-unverified': (
+        '기존 연결 Skill을 확인할 수 없습니다. .agents와 .claude 폴더의 링크와 권한을 확인하세요. Skill 없이 설치한 Colvia로도 연결할 수 있습니다.',
+        'Check links and permissions on .agents and .claude. You can also connect using the installed manager without a Skill.'),
+}
+
+
+_GROUP_WORKER_FAILURES = {
+    'group-plan-host-mismatch': (
+        '이 병렬 Work는 다른 Windows 아키텍처에서 계획했습니다. 원래 아키텍처의 Colvia에서 이어가세요.',
+        'This parallel Work was planned for a different Windows architecture. Resume it in Colvia on the original architecture.'),
+    'group-worker-process-architecture-unverified': (
+        '병렬 실행 파일이 현재 Windows 아키텍처와 일치하는지 확인할 수 없습니다. 지원되는 공식 도구를 확인한 뒤 다시 미리 보세요.',
+        'Colvia could not verify that the parallel executable matches this Windows architecture. Check the supported official tools and preview again.'),
+    'group-windows-arm64-unavailable': (
+        'Windows ARM64에서는 병렬 Work를 시작할 수 없습니다. 같은 작업은 각각 개별 보호 Work로 계획하고 진행하세요.',
+        'Parallel Work is unavailable on Windows ARM64. Plan and run the tasks as individual protected Works.'),
+    'group-worker-platform-unavailable': (
+        '이 환경에서 Windows 병렬 Work를 시작할 수 없습니다. 지원 환경을 확인하거나 개별 Work로 진행하세요.',
+        'Windows parallel Work cannot start in this environment. Check the supported environments or run individual Works.'),
+    'group-check-environment-unavailable': (
+        '설치판에서 병렬 결과의 검사기를 확인하지 못했습니다. 기존 검토 결과를 보존하고 지원 환경과 설치 상태를 확인하세요.',
+        'Colvia could not verify the group checker in this installation. Keep existing reviews and check the installation and supported environment.'),
+    'group-worker-isolated-login-required': (
+        '병렬 Codex는 Colvia 보호 Work용 로그인을 사용합니다. 보호 Work 도구의 로그인 상태를 확인하고 계획을 다시 미리 보세요.',
+        'Parallel Codex uses the Colvia protected Work sign-in. Check that sign-in and preview the plans again.'),
+    'group-worker-login-changed': (
+        '확인한 뒤 보호 Work용 Codex 로그인이 바뀌었거나 같은 로그인인지 확인할 수 없습니다. 병렬 상태를 먼저 확인하고 새 미리보기를 승인하세요.',
+        'The protected Work Codex sign-in changed or could not be matched. Check the group status before approving a fresh preview.'),
+    'group-worker-managed-instruction-unverified': (
+        '병렬 Work의 Colvia 안내를 확인할 수 없습니다. 팀 규칙을 보존하고 AGENTS.md의 바뀌거나 중복된 안내를 확인하세요.',
+        'Colvia could not verify its guide for parallel Work. Keep your team rules and check AGENTS.md for a changed or duplicate Colvia section.'),
+    'group-worker-instruction-in-write-scope': (
+        '지침 또는 도구 설정 파일이 병렬 Work의 승인 범위에 포함돼 있습니다. 해당 파일을 빼고 계획을 다시 확인하세요.',
+        'The parallel scope includes an instruction or tool configuration file. Remove it from the scope and review the plan again.'),
+    'group-worker-codex-project-config-unverified': (
+        '작업 폴더 또는 상위 폴더의 Codex 프로젝트 설정을 확인할 수 없습니다. 원래 설정을 보존하고 승인된 개별 Work로 진행할 수 있습니다.',
+        'Colvia could not verify Codex project settings for the Work folder or a parent. Keep the settings and use an approved individual Work where supported.'),
+    'group-worker-scope-unqualified': (
+        '병렬 Work의 수정 범위를 확인할 수 없습니다. 등록된 폴더의 기존 일반 파일을 선택하고, 링크와 중복 경로, 파일 크기와 개수를 확인한 뒤 다시 미리 보세요.',
+        'Colvia could not verify the parallel edit scope. Select existing regular files in the registered folder and check links, duplicate paths, size and count before previewing again.'),
+    'group-invalid-windows-path': (
+        '병렬 Work에 사용할 Windows 경로를 확인할 수 없습니다. 예약된 이름, 끝의 점이나 공백, 별칭 없이 실제 파일 경로를 선택하세요.',
+        'Colvia could not verify a Windows path for parallel Work. Select the actual file path without reserved names, trailing dots or spaces, or aliases.'),
+    'group-worker-dispatch-stale': (
+        '승인 대상 또는 실행 준비가 바뀌어 병렬 Work를 시작할 수 없습니다. 최신 작업과 실행 환경을 미리 보고 다시 승인하세요.',
+        'The approved scope or launch details changed. Preview the current Works and launch settings before approving again.'),
+    'group-worker-codex-sandbox-unavailable': (
+        '병렬 Codex의 파일 보호를 확인하지 못했습니다. 작업별 상태와 검토판을 확인한 뒤 지원 환경에서 다시 미리 보세요.',
+        'Colvia could not verify the parallel Codex file protections. Check each Work and any review before previewing again in a supported environment.'),
+}
+
+
 def failure(code):
+    if code in GUIDE_ERRORS:
+        return ui_text(*GUIDE_ERRORS[code])
+    if code == 'detach-entry-edited-or-ambiguous':
+        return ui_text(
+            'AGENTS.md 또는 CLAUDE.md에서 Colvia 안내 구간을 확인할 수 없습니다. 팀 규칙은 그대로 두세요. '
+            '파일 이력에서 Colvia 안내와 시작·끝 표시가 바뀌거나 중복됐는지 확인한 뒤 다시 미리 보세요.',
+            'Colvia could not verify its section in AGENTS.md or CLAUDE.md. Keep your team rules. '
+            'Check file history for changes or duplicates in the Colvia section and its markers, then preview again.')
+    if code in _GROUP_WORKER_FAILURES:
+        return ui_text(*_GROUP_WORKER_FAILURES[code])
+    if code in _MAC_PPTX_SETUP_FAILURES:
+        return ui_text(*_MAC_PPTX_SETUP_FAILURES[code])
+    if code in _LIMIT_GUIDANCE:
+        return ui_text(*_LIMIT_GUIDANCE[code])
+    if code == 'reviewed-text-selection-changed':
+        return ui_text('같은 Work·판·파일의 다음 구간 값이 필요합니다. 그 판의 첫 구간을 다시 열어 주세요.',
+                       'Use a cursor from the same Work, revision and file. Reopen the first page of that revision.')
     if code=='git-line-ending-conversion-required':
         return ui_text('줄바꿈이 바뀔 수 있어 커밋하지 않았습니다. 대상 파일의 줄바꿈과 Git 규칙을 확인하세요. 파일을 바꿨다면 다시 제출·수락한 뒤 새 미리보기를 만드세요.',
                        'No commit was made. Check line endings and Git rules. Resubmit and accept any changed files before creating a fresh preview.')

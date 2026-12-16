@@ -148,7 +148,7 @@ def check_results(grouped, name, expected_checks, console, *, build):
 
 
 def inspect_or_run(entry, grouped, name, console):
-    from .platforms.windows_group_workers import check_instruction_inputs, open_workers
+    from .platforms.windows_group_workers import bind_worker_logins, check_instruction_inputs, open_workers
     observed_root = grouped.store.root().ref
     view = grouped.view(name)
     require(view['member_count'] == 2, 'group-worker-members-changed')
@@ -172,9 +172,16 @@ def inspect_or_run(entry, grouped, name, console):
                 return check_results(grouped, name, view['required_checks'], console, build=state == 'approved')
         console.show('Existing group state retained. Inspect its recorded operation before explicit recovery.')
         return dict(state=state, accepted=view['accepted'])
+    from .group_records import require_plan_host
+
+    selected = grouped._selected(name)
+    require(selected.ref.kind == 'group.plan' and selected.ref.sha256 == view['head'], 'group-view-changed')
+    require_plan_host(selected)
     with open_workers(entry, {'codex'}) as workers:
         paths = workers.executables
         plan, proposal = prepare_plan(grouped, name, paths, journal)
+        check_instruction_inputs(plan['members'])
+        bind_worker_logins(plan, entry, proposal)
         if not confirmed(console, 'START', proposal):
             return dict(state='planned', accepted=0)
         try:
@@ -185,8 +192,9 @@ def inspect_or_run(entry, grouped, name, console):
 
         def validate():
             current, displayed = prepare_plan(grouped, name, paths, journal)
-            require(current == plan and displayed == proposal, 'group-worker-dispatch-stale')
             check_instruction_inputs(current['members'])
+            bind_worker_logins(current, entry, displayed)
+            require(current == plan and displayed == proposal, 'group-worker-dispatch-stale')
 
         result = dispatch.run(plan, receipt=plan['dispatch_receipt'],
                               statement='Approve both displayed Work scopes and launch their Codex workers.',

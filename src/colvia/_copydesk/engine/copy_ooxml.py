@@ -50,6 +50,7 @@ class OmissionCounts(Counter):
         self.locations = {}
         # Extracted line number -> (original slide number, note to append after selection).
         self.slide_notes = {}
+        self.section_lines = {}
 
 
 class Package:

@@ -19,10 +19,10 @@ from .darwin_scoped_native import NativePolicy
 from .darwin_work_processes import DarwinCommandlessProcesses
 from .pptx_pseudonym_driver import PagedReview, PptxDriver
 from ..pseudonym_limits import NAMES_LIMIT
-from .windows_pseudonym_work import ERROR, PSEUDONYM_RESULT_LIMIT, SOURCE_LIMIT, inspect_grant, open_pseudonym_work
+from .windows_pseudonym_work import ERROR, PSEUDONYM_RESULT_LIMIT, READ_RESULT, SOURCE_LIMIT, inspect_grant, open_pseudonym_work
 
 PROFILE='colvia-mac-claude-pptx'
-HOST_TOOLS=('mcp__colvia__prepare_copy','mcp__colvia__edit_copy')
+HOST_TOOLS=('mcp__colvia__prepare_copy','mcp__colvia__edit_copy','mcp__colvia__'+READ_RESULT)
 READ_DENY=('/Users','/Volumes')
 _EDITOR=canonical_bytes({'profile':PROFILE,'provider':'claude-code','builtins':['Read'],
                          'host_tools':list(HOST_TOOLS),'deny_read':list(READ_DENY)})
@@ -102,16 +102,17 @@ class PptxPort(DarwinClaudeInstalledPort):
             try:
                 safe_path='../editing/'+target
                 instructions=(goal.text+'\n가명 사본은 prepare_copy로 받으세요. '
-                              'pending_review이면 작업을 종료하세요. ready에 parts가 있으면 part=2부터 마지막까지 '
-                              '같은 사본으로 요청하세요. ready 응답을 받은 뒤에만 edit_copy로 '
+                              'pending_review이면 작업을 종료하세요. ready 뒤에는 prepare_copy의 part로 원본 쪽이나 '
+                              '슬라이드가 속한 승인 구간을 다시 확인할 수 있습니다. ready 뒤에만 edit_copy로 '
                               f'승인된 사본 {safe_path}를 편집하세요. 긴 문서는 첫 구간 뒤에 유일한 이어쓰기 표지를 넣고 '
                               '다음 호출부터 old_text에 그 표지와 before_sha256에 직전 응답의 after_sha256을 사용하세요. '
                               '구간당 UTF-8 20 KiB 이내로 보내고 마지막 교체에서는 표지를 제거하세요. '
-                              f'완성 Markdown의 한도는 {PSEUDONYM_RESULT_LIMIT // 1024} KiB이며 해당 파일은 읽기 전용으로 열 수 있습니다. '
-                              '편집이 확인되면 Colvia가 검토판을 발행할 수 있게 턴을 종료하세요. '
+                              f'완성 Markdown의 한도는 {PSEUDONYM_RESULT_LIMIT // 1024} KiB입니다. '
+                              '작성 결과는 편집 응답의 최신 after_sha256을 read_result의 sha256으로 전달해 검토하세요. '
+                              '검토가 끝나면 Colvia가 검토판을 발행할 수 있게 턴을 종료하세요. '
                               '가림 창이 닫히거나 취소되면 편집하지 마세요.')
                 require(owner.driver.safe_for_agent(instructions),ERROR)
-                yield {'tools':HOST_TOOLS,'deny_read':READ_DENY,'allow_read':(path.parent,scratch),'in_place':in_place}, ApprovedGoal(
+                yield {'tools':HOST_TOOLS,'deny_read':(*READ_DENY,path.parent),'allow_read':(scratch,),'in_place':in_place}, ApprovedGoal(
                         goal.plan_sha256,goal.approval_sha256,goal.revision_sha256,instructions)
             finally:
                 self.backend.close()

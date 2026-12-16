@@ -21,11 +21,11 @@ NATIVE_ALIASES=frozenset(('colvia.exe','colvia-manage.exe'))
 class WindowsEffects:
     exact_names=False
 
-    def __init__(self,root,authority,*,files=None,observer=None,mover=None,native_entries=False,grouped=False,connect_agents=False):
+    def __init__(self,root,authority,*,files=None,observer=None,mover=None,native_entries=False,grouped=False,connection_entry=False):
         self.root=Path(root);self.authority=Path(authority);self.locked=False
         self.native_entries=native_entries
         self.grouped=grouped
-        self.connect_agents=connect_agents
+        self.connection_entry=connection_entry
         self.files=files or WindowsFiles(api=RenameAPI());self.api=self.files.api
         self.observer=observer or Observer(files=self.files);self.mover=mover or ExactMove(api=self.api,files=self.files)
         self.files.private_directory(self.authority)
@@ -151,11 +151,10 @@ class WindowsEffects:
         self.files.sync_directory(stage)
         return dict(application=application,root=self.root_identity,authority=self.authority_identity,stage=native,ancestors=ancestors,items=items)
     def inherited_creation(self,item):
-        # NTFS can carry the original name's creation time across a rename.
-        # A reviewed AGENTS.md replacement during first connect may inherit
-        # the retained original's creation time as well. Evacuation stays exact.
+        # NTFS can reuse the old leaf name's creation time on publication.
+        # The stage and retained-original identities remain exact.
         allow=(self.grouped or self.native_entries and item['path'] in NATIVE_ALIASES
-               or self.connect_agents and item['path']=='AGENTS.md')
+               or self.connection_entry and item['path'] in ('AGENTS.md', 'CLAUDE.md'))
         if allow and item['pre_native'] is not None:
             return item['pre_native'][2]
         return None

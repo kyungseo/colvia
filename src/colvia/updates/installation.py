@@ -282,9 +282,12 @@ class FirstInstall:
 
 
 def _retire_install_archive(home, operation, result):
+    from ..agent_skills import after_activation
     from .release_cleanup import ReleaseCleanup
 
     result["cleanup"] = ReleaseCleanup(home).after_install(operation)
+    if result['state'] in ('installed', 'updated', 'current'):
+        after_activation(home, result)
     return result
 
 

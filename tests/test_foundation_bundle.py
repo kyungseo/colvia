@@ -281,6 +281,20 @@ class BundleTests(unittest.TestCase):
                            'among the records checked', 'A high rank grants no permission to start'):
                 self.assertIn(phrase, work_guide)
             short = entry.guide()
+            # Check the actual installed guides, including the ordinary one-line path.
+            for topic, phrases in (
+                (None, ('even for one line', 'accepted results from pending edits', '깃에 반영',
+                        'explicit human acceptance', 'permitted states and IDs', 'separate authority')),
+                ('management', ('outside the Colvia markers', 'AGENTS.md', 'CLAUDE.md')),
+                ('plan', ('how the result will be checked', 'when the project files will change')),
+                ('revision', ('checks rerun from earlier results',)),
+                ('work', ('ordinary or protected submission', 'exact revision', 'material gaps',
+                          'was not compared', 'partial or unknown outcomes',
+                          'accept it or request changes', 'only allowed masking'))):
+                with self.subTest(topic=topic):
+                    guide = short if topic is None else work_guide if topic == "work" else entry.guide(topic)
+                    for phrase in phrases:
+                        self.assertIn(phrase, guide)
             for wording in ('커밋하자', '커밋해 줘', 'commit this', 'guide git',
                             'git-integration prepare', 'Never fall back to `git commit`'):
                 self.assertIn(wording, short)
@@ -371,6 +385,8 @@ class BundleTests(unittest.TestCase):
             'https://colvia.github.io/downloads/preview/windows-arm64/install.ps1',
             'https://code.claude.com/docs/en/setup#install-a-specific-version',
             'https://learn.chatgpt.com/docs/codex/cli',
+            'https://support.apple.com/en-us/guide/mac-help/mh40583/mac',
+            'https://support.apple.com/ko-kr/guide/mac-help/mh40583/mac',
             'https://github.com/kyungseo/colvia/issues',
             'https://github.com/kyungseo/colvia/security/advisories/new',
         }
@@ -393,7 +409,10 @@ class BundleTests(unittest.TestCase):
                 # Only inspect prose links, not examples inside fenced blocks.
                 body=re.sub(r'^```[^\n]*\n.*?^```[^\n]*$', '', raw.decode('utf-8'), flags=re.M|re.S)
                 self.assertNotIn('docs/README.md',raw.decode('utf-8'))
-                for link in re.findall(r'\[[^\]]*\]\(([^)]+)\)|href="([^"]+)"',body):
+                references = re.findall(
+                    r'!?\[[^\]]*\]\(([^)]+)\)|href="([^"]+)"|<img\b[^>]*\bsrc="([^"]+)"', body
+                )
+                for link in references:
                     link=next(value for value in link if value)
                     url=urlsplit(link)
                     if url.scheme or url.netloc:
@@ -401,8 +420,10 @@ class BundleTests(unittest.TestCase):
                         continue
                     self.assertFalse(url.path.startswith('/'), (name, link))
                     target=posixpath.normpath(posixpath.join(posixpath.dirname(name),unquote(url.path))) if url.path else name
-                    self.assertIn(target,names,(name,link))
-                    if url.fragment:
+                    with self.subTest(guide=name, reference=link):
+                        self.assertIn(target, names)
+                        self.assertIn(target, inventory)
+                    if url.fragment and target in names:
                         target_body=archive.read(target).decode('utf-8')
                         target_body=re.sub(r'^```[^\n]*\n.*?^```[^\n]*$', '', target_body, flags=re.M|re.S)
                         explicit=set(re.findall(r'<a\s+(?:id|name)="([^"]+)"',target_body))

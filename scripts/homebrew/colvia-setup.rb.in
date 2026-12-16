@@ -16,9 +16,13 @@ class ColviaSetup < Formula
   def caveats
     <<~EOS
       Run colvia-setup to install or update Colvia for your macOS account.
+      The first-connection guide is optional. After an unattended installation, choose it with:
+        "$HOME/Library/Application Support/Colvia/bin/colvia-manage" agent-skills offer
+      The guide lets Codex and Claude Code start a local project connection from a short request.
+      It uses ~/.agents/skills/colvia-connect and ~/.claude/skills/colvia-connect.
       In a Colvia session, check for updates and approve the update separately.
       brew upgrade and brew uninstall manage only the colvia-setup command.
-      Use Colvia's uninstall instructions to remove Colvia and keep your records.
+      Use Colvia's uninstall instructions to preview removal of the product and its owned guide files, while keeping your records.
       To erase Colvia records, export what you need and follow Colvia's complete-removal instructions first.
       Keep this helper until removal finishes so you can resume an interrupted removal.
       Then run brew uninstall colvia/tap/colvia-setup to remove the helper.

@@ -160,7 +160,7 @@ def run_checks(service,candidate,parts,operation):
     # The native lock excludes other original-folder effects while copying the baseline.
     with port.exclusion():
         for definition in plan.payload['checks']:
-            if plan.ref.version == gr.WINDOWS_GROUP_VERSION:
+            if plan.ref.version in gr.WINDOWS_GROUP_ARCHITECTURES:
                 outcome,stdout,stderr,same=_windows_check(service,port,parts,definition)
             else:
                 root=_directory(service.authority)

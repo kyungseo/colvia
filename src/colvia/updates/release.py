@@ -134,8 +134,13 @@ class ReleaseUpdate:
         from .rollback import ReleaseRollback
         return ReleaseRollback(self).preview(operation=operation,receipt=receipt)
     def rollback(self,*,operation,receipt,rollback_receipt,checkpoint=lambda _:None):
+        from ..agent_skills import after_activation
         from .rollback import ReleaseRollback
-        return ReleaseRollback(self).apply(operation=operation,receipt=receipt,rollback_receipt=rollback_receipt,checkpoint=checkpoint)
+
+        result = ReleaseRollback(self).apply(operation=operation, receipt=receipt,
+                                             rollback_receipt=rollback_receipt, checkpoint=checkpoint)
+        after_activation(self.home, result)
+        return result
 
     def refresh(self,*,operation,receipt,renewal,cancelled=lambda:False):
         with self.home.files.exclusion(self.home.root/'management.lock'):

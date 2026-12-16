@@ -21,22 +21,26 @@ def cells(line):
     return [value.strip() for value in line.strip().strip("|").split("|")]
 
 
-def document_view(body, marks, current):
+def document_view(body, marks, current, *, plain=False):
     rendered = []
     lines = body.splitlines()
+    format_text = escape if plain else inline
 
     def decorate(line, number, *, document=True):
         if document and (note := acceptance_note(line)):
             line = line[:note.start()].rstrip()
         if number not in marks:
-            return inline(line)
+            return format_text(line)
         match = marks[number]
         start = line.find(match) if match else -1
         anchor = ' id="passage"' if number == current else f' id="line-{number}"'
         if start >= 0:
-            return (inline(line[:start]) + f'<mark{anchor} tabindex="-1">' + escape(match)
-                    + '</mark>' + inline(line[start + len(match):]))
-        return f'<mark{anchor} tabindex="-1">' + inline(line) + "</mark>"
+            return (format_text(line[:start]) + f'<mark{anchor} tabindex="-1">' + escape(match)
+                    + '</mark>' + format_text(line[start + len(match):]))
+        return f'<mark{anchor} tabindex="-1">' + format_text(line) + "</mark>"
+
+    if plain:
+        return "<pre>"+"\n".join(decorate(line,number,document=False) for number,line in enumerate(lines,1))+"</pre>"
 
     i = 0
     while i < len(lines):

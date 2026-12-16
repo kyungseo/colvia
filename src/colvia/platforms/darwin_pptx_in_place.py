@@ -6,15 +6,24 @@ import ctypes
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
 from subprocess import DEVNULL, PIPE, TimeoutExpired, run
 
 from ..codec import RecordError, canonical_bytes, require
+from ..presentation import failure
+from ..ui_language import ui_text
 from ..release_protected_tools import (
     APPLE_SANDBOX_PATH, MAC_PPTX_CLAUDE_MINIMUM, MAC_PPTX_INSTALLED_NODE, _ANTHROPIC, _NODE,
 )
 
 ERROR = 'scoped-git-mac-pptx-live-boundary-unproven'
+CLAUDE_MISSING = 'protected-tool-mac-pptx-claude-missing'
+NODE_MISSING = 'protected-tool-mac-pptx-node-missing'
+NODE_UNVERIFIED = 'protected-tool-mac-pptx-node-unverified'
+_SETUP_COMMAND = 'manage protected-tools-preview claude-code --pseudonym'
+_EXISTING_LOGIN = 'existing-claude-login'
 _NODE_CDHASH = '1380c4248683e8de46753c3ae456e01d7635d022'
 _READ = 'file-read-data'
 _WRITE = 'file-write-data'
@@ -111,7 +120,7 @@ def sandbox_argv(argv, env, *, owner, project, editing, offline=False):
     require(helper.resolve(strict=True) == helper and info.st_uid == 0
             and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022, ERROR)
     _mac_sign(helper, 'anchor apple and identifier "com.apple.security"')
-    private = (owner, project, home/'.claude', home/'.claude.json', database.parent,
+    private = (owner, project, editing, home/'.claude', home/'.claude.json', database.parent,
                Path('/Library/Keychains'), Path('/System/Library/Keychains'))
 
     def paths_rule(name, paths):
@@ -123,7 +132,7 @@ def sandbox_argv(argv, env, *, owner, project, editing, offline=False):
         '(allow process-exec (literal '+json.dumps(argv[0], ensure_ascii=False)+') (literal "/usr/bin/security"))',
         '(deny file-write*)', paths_rule('allow file-write*',(scratch,)),
         '(allow file-write-data (literal "/dev/null"))',
-        paths_rule('deny file-read*',private), paths_rule('deny file-write*',(*private,editing)),
+        paths_rule('deny file-read*',private), paths_rule('deny file-write*',private),
         '(deny file-read* '+_KEYCHAIN_DATABASE+')', '(deny file-write* '+_KEYCHAIN_DATABASE+')',
         '(allow file-read* (literal '+json.dumps(str(database), ensure_ascii=False)+'))',
         _OTHER_KEYCHAIN_SERVICES,
@@ -180,7 +189,7 @@ def observe_claude(process, tool, profile, approved, owner, policy, launch_sha25
     other_database = database.parent / '.colvia-other.keychain-db'
     checks = {
         (_READ, profile): 1, (_READ, profile.parent/'.claude.json'): 1,
-        (_READ, approved): 0, (_WRITE, approved): 1,
+        (_READ, approved): 1, (_WRITE, approved): 1,
         (_READ, memory): 1, (_WRITE, memory): 1,
         (_READ, database): 0, (_WRITE, database): 1,
         (_READ, other_database): 1,
@@ -195,10 +204,50 @@ def observe_claude(process, tool, profile, approved, owner, policy, launch_sha25
 
 
 
+class InPlaceSetupRequired(RecordError):
+    def __init__(self, setup):
+        super().__init__(setup['error'])
+        self.setup = setup
+
+
+def _node_candidates(home):
+    # The installed launcher deliberately clears the caller's PATH.
+    return (Path('/opt/homebrew/bin/node'), Path('/opt/homebrew/opt/node@24/bin/node'),
+            Path('/usr/local/bin/node'), home/'.nvm/versions/node/v24.23.0/bin/node',
+            home/'.local/bin/node')
+
+
+def _select_node(home, explicit):
+    from .darwin_scoped_git import inspect_darwin_tool
+
+    found = False
+    inspected = set()
+    for candidate in (explicit,) if explicit is not None else _node_candidates(home):
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            found = True
+            continue
+        found = True
+        try:
+            path = candidate if explicit is not None else candidate.resolve(strict=True)
+            if path in inspected:
+                continue
+            inspected.add(path)
+            tool = inspect_darwin_tool(str(path), role='checker')
+        except (OSError, RecordError, RuntimeError):
+            continue
+        if tool['sha256'] == MAC_PPTX_INSTALLED_NODE:
+            return tool
+    raise RecordError(NODE_UNVERIFIED if found else NODE_MISSING)
+
+
 class InPlaceSetup:
     """Validate the installed tools and the local login database without provisioning them."""
 
-    def __init__(self, entry, node):
+    def __init__(self, entry, node=None):
         self.entry, self.node = entry, node
         self.home, self.files = entry.home, entry.home.files
 
@@ -206,37 +255,67 @@ class InPlaceSetup:
         from ..protected_tools import ProtectedTools
         from .darwin_scoped_git import inspect_darwin_tool
 
-        ProtectedTools(self.entry,'claude-code',True)._release_catalog()
-        agent = (Path.home()/'.local/bin/claude').resolve(strict=True)
-        tools = {role:inspect_darwin_tool(str(path),role=role) for role,path in (
-                 ('agent',agent), ('checker',self.node), ('mxc',APPLE_SANDBOX_PATH))}
+        ProtectedTools(self.entry, 'claude-code', True)._release_catalog()
+        home = Path.home()
+        try:
+            agent = (home/'.local/bin/claude').resolve(strict=True)
+        except FileNotFoundError:
+            raise RecordError(CLAUDE_MISSING) from None
+        except (OSError, RuntimeError):
+            raise RecordError('scoped-git-mac-claude-install-layout-unsupported') from None
+        node = _select_node(home, self.node)
+        tools = {'agent':inspect_darwin_tool(str(agent), role='agent'), 'checker':node,
+                 'mxc':inspect_darwin_tool(APPLE_SANDBOX_PATH, role='mxc')}
         return tools, verify_tools(tools)
 
     def preview(self):
-        import shlex
-        import shutil
-
         with self.entry.lease.hold():
-            tools, version = self._tools()
-            database = login_keychain(Path.home())
+            result = {'kind':'protected-tools','os':'macos','architecture':'arm64','agent':'claude-code',
+                      'pseudonym':True,'authentication':_EXISTING_LOGIN,
+                      'download_bytes':0,'local_copy_bytes':0,'required_bytes':0,
+                      'available_bytes':shutil.disk_usage(self.home.root).free,
+                      'recovery_command':_SETUP_COMMAND}
+            try:
+                tools, version = self._tools()
+                database = login_keychain(Path.home())
+            except (OSError, RecordError) as error:
+                code = error.code if isinstance(error, RecordError) else ERROR
+                return dict(result, state='verification-required', error=code, message=failure(code))
             statement = {'manifest':self.entry.pointer['manifest_sha256'],'keychain':str(database),
                          'tools':tools}
-            suffix = shlex.join(('claude-code','--pseudonym','--in-place-node',str(self.node)))
-            return {'kind':'protected-tools','os':'macos','architecture':'arm64','agent':'claude-code',
-                    'pseudonym':True,'state':'ready','authentication':'existing-claude-login',
-                    'tools':[{'name':'claude','version':version,
-                              'source':'installed','download_bytes':0,'local_copy_bytes':0},
-                             {'name':'node','version':'24.23.0','source':'installed','download_bytes':0,'local_copy_bytes':0}],
-                    'selected_tools':tools,'download_bytes':0,'local_copy_bytes':0,'required_bytes':0,
-                    'available_bytes':shutil.disk_usage(self.home.root).free,
-                    'receipt':sha256(canonical_bytes(statement)).hexdigest(),
-                    'prepare_command':'manage protected-tools-prepare '+suffix}
+            suffix = shlex.join(('claude-code','--pseudonym','--in-place-node',tools['checker']['path']))
+            return dict(result, state='ready',
+                        tools=[{'name':'claude','version':version,'source':'installed',
+                                'download_bytes':0,'local_copy_bytes':0},
+                               {'name':'node','version':'24.23.0','source':'installed',
+                                'download_bytes':0,'local_copy_bytes':0}],
+                        selected_tools=tools, receipt=sha256(canonical_bytes(statement)).hexdigest(),
+                        prepare_command='manage protected-tools-prepare '+suffix)
+
+    def plan_paths(self):
+        setup = self.preview()
+        if setup['state'] != 'ready':
+            raise InPlaceSetupRequired(setup)
+        return {role:tool['path'] for role,tool in setup['selected_tools'].items()}
 
     def prepare(self, receipt):
         with self.files.exclusion(self.home.root/'management.lock'),self.entry.lease.hold():
             result = self.preview()
-            require(result['receipt']==receipt,'protected-tool-preflight-changed')
+            require('receipt' in result and result['receipt'] == receipt,
+                    result.get('error','protected-tool-preflight-changed'))
             return result
 
     def login(self):
-        return {'kind':'protected-tools','state':'uses-existing-claude-login'}
+        return {'kind':'protected-tools','state':'uses-existing-claude-login','authentication':_EXISTING_LOGIN}
+
+
+def setup_text(value):
+    if value['state'] == 'ready':
+        return ui_text(
+            '기존 Claude Code와 Node.js를 확인했습니다. 다운로드·복사 없이 가명 Work 미리보기에서 이어가세요.',
+            'Colvia verified your installed Claude Code and Node.js. Continue in the Work preview. No download or copy is needed.')
+    if value['state'] == 'uses-existing-claude-login':
+        return ui_text(
+            '평소 Claude Code 로그인을 사용합니다. 인증이 필요하면 평소 Claude Code에서 로그인 상태를 확인한 뒤 다시 시도하세요.',
+            'Colvia uses your regular Claude Code sign-in. If authentication is needed, check it in your usual Claude Code and retry.')
+    return value['message']

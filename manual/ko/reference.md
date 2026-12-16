@@ -25,7 +25,7 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 
 Colvia를 처음 설치할 때는 운영체제에 맞는 공식 설치 명령을 사용하세요. 이미 설치했다면 설치된 관리 도구에서 [업데이트를 확인하세요](maintenance.md#update). 설치나 업데이트가 멈췄다면 [업데이트와 중단 복구](maintenance.md#update-recovery)에서 현재 상태에 맞는 절차를 확인하세요. 격리 폴더의 제출본 반영을 다시 시작할 때는 준비 기록과 대상 폴더의 연결부터 확인하세요.
 
-일반 Work에서는 사용자의 에이전트가 직접 편집하므로 수락 전에도 파일이 바뀔 수 있습니다. 앱이나 CLI가 기록 폴더의 접근을 요청하면 위치를 확인하세요. Windows x64에서 과거에 확인한 Codex CLI 0.167.1은 일반 Work의 사례입니다. 보호 Work에는 아래 조건이 적용됩니다.
+일반 Work에서는 사용자의 에이전트가 직접 편집하므로 수락 전에도 파일이 바뀔 수 있습니다. 앱이나 CLI가 기록 폴더의 접근을 요청하면 위치를 확인하세요.
 
 파일 수와 변경량에 따라 기록·백업에 필요한 공간과 처리 시간이 달라집니다. 기록을 자동으로 삭제하지 않으므로 큰 파일이 있는 프로젝트에서는 저장 공간을 확인하세요. [이전 설치 파일을 안전하게 정리하는 방법](maintenance.md#update-space)
 
@@ -33,19 +33,28 @@ Colvia를 처음 설치할 때는 운영체제에 맞는 공식 설치 명령을
 
 ### 보호 Work 지원 환경
 
+Git 보호 Work를 계획할 때는 파일당 4 MiB, 검사 입력을 포함해 총 32 MiB까지 처리할 수 있습니다. 기본 편집은 최대 8개 경로, 확장 계획은 최대 64개 경로를 변경할 수 있습니다. 이름 변경은 이전 경로와 새 경로를 각각 셉니다. 규모가 크면 필요한 검사 입력을 유지하면서 여러 Work로 나누세요. 편집 도구가 한 번에 처리할 수 있는 양은 이보다 작을 수 있습니다.
+
 설치판의 지원표에서 사용 중인 조합을 확인하세요. 공식 CLI에 개인 구독 계정으로 로그인해야 합니다. Colvia가 전용 로그인을 요청하면 해당 조합에 표시된 공식 로그인 명령을 사용하세요. 조직 관리 계정과 API 키 인증은 이 Preview의 보호 Work 지원 범위 밖입니다.
 
-Windows Git 보호 Work에서는 Colvia가 별도 사본에서 에이전트를 실행하고 수락한 변경만 원래 프로젝트에 반영합니다. Git과 Windows 11 빌드 26300 이상이 필요합니다. Windows 설정 → 시스템 → 정보에서 빌드를 확인하세요. 공식 독립 설치본인 Codex 0.172.0 이상과 동반 파일 또는 Claude Code 2.1.333 이상이 필요합니다. 버전이 맞아도 [도구와 보호 검사](work.md#protected-tool-preparation)를 통과해야 합니다. 검사에서 멈추면 미리보기의 안내에 따라 해당 도구와 로그인을 확인하세요.
+Windows에서 일반 Work를 사용할 때는 에이전트가 프로젝트 파일을 직접 편집합니다. Git 보호 Work에서는 Colvia가 별도 사본에서 에이전트를 실행하고 수락한 변경만 원래 프로젝트에 반영합니다. Git과 Windows 11 빌드 26300 이상이 필요합니다. Windows 설정 → 시스템 → 정보에서 빌드를 확인하세요. 공식 독립 설치본인 Codex 0.172.0 이상과 동반 파일 또는 Claude Code 2.1.333 이상이 필요합니다. 버전이 맞아도 [도구와 보호 검사](work.md#protected-tool-preparation)를 통과해야 합니다. 검사에서 멈추면 미리보기의 안내에 따라 해당 도구와 로그인을 확인하세요.
 
-| 운영체제와 아키텍처 | 에이전트 | 미리보기에서 확인할 기능 | 도구와 계정 조건 |
+**Colvia와 운영체제가 제공하는 도구**
+
+- Windows x64·ARM64 설치 파일에는 보호 실행 도구인 Microsoft Execution Containers(MXC)와 Colvia 내부 검사용 Node.js가 포함되어 있습니다. 프로젝트의 npm 검사를 실행하려면 [별도 개발 환경](work.md#protected-tool-preparation)이 필요할 수 있습니다.
+- Mac에서는 macOS가 격리 기능을 제공합니다. 단, 가명 사본에 필요한 공식 Node.js 24.23.0(macOS ARM64)은 Colvia에 포함되어 있지 않습니다.
+
+**사용자가 준비할 도구와 로그인**
+
+| 운영체제와 아키텍처 | 에이전트 | 미리보기에서 확인할 기능 | 사용자 준비 사항 |
 | --- | --- | --- | --- |
-| Windows 11 x64 | Codex CLI | Git 보호 Work | 검증된 Codex와 동반 파일, 검사기와 Microsoft Execution Containers(MXC). 전용 ChatGPT 로그인. |
-| Windows 11 ARM64 | Codex CLI | Git 보호 Work | 검증된 Codex와 동반 파일, 검사기와 MXC. 전용 ChatGPT 로그인. |
-| Windows 11 x64 | Codex CLI | 보호 가명 사본. 설치판의 보호 Work 미리보기에서 사용할 수 있는지 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 검증된 Codex와 동반 파일, 동봉 검사기와 MXC, 전용 ChatGPT 로그인. |
-| Windows 11 ARM64 | Codex CLI | 보호 가명 사본. 설치판의 보호 Work 미리보기에서 사용할 수 있는지 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 검증된 Codex와 동반 파일, 검사기와 MXC. 전용 ChatGPT 로그인. |
-| Windows 11 x64 | Claude Code | Git 보호 Work | 검증된 Claude Code, 검사기와 MXC. 전용 Claude 개인 구독 로그인. |
-| Windows 11 ARM64 | Claude Code | Git 보호 Work | 검증된 Claude Code, 검사기와 MXC. 전용 Claude 개인 구독 로그인. |
-| macOS Apple Silicon | Claude Code | 보호 가명 사본. 설치판의 보호 Work 미리보기에서 사용할 수 있는지 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 검증된 Claude Code와 검사기, 검증된 시스템 `sandbox-exec`. 요청 시 공식 Claude 개인 구독 로그인. |
+| Windows 11 x64 | Codex CLI | Git 보호 Work | 공식 독립 설치형 Codex CLI 0.172.0 이상과 동반 파일, 전용 ChatGPT 로그인 |
+| Windows 11 ARM64 | Codex CLI | Git 보호 Work | 공식 독립 설치형 Codex CLI 0.172.0 이상과 동반 파일, 전용 ChatGPT 로그인 |
+| Windows 11 x64 | Codex CLI | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 공식 독립 설치형 Codex CLI 0.172.0 이상과 동반 파일, 전용 ChatGPT 로그인 |
+| Windows 11 ARM64 | Codex CLI | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 공식 독립 설치형 Codex CLI 0.172.0 이상과 동반 파일, 전용 ChatGPT 로그인 |
+| Windows 11 x64 | Claude Code | Git 보호 Work | Claude Code 2.1.333 이상, 전용 Claude 개인 구독 로그인 |
+| Windows 11 ARM64 | Claude Code | Git 보호 Work | Claude Code 2.1.333 이상, 전용 Claude 개인 구독 로그인 |
+| macOS Apple Silicon | Claude Code | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | Claude Code 2.1.340 이상, Claude 개인 구독 로그인, 공식 Node.js 24.23.0(macOS ARM64). [준비 확인](pseudonym-copy.md#copy-ready) |
 
 준비와 복구는 [보호 Work 시작하기](work.md#protected-git-work)를 참고하세요. 계획을 승인하기 전에 필요한 파일 작업, 재제출, Prettier 재사용, Work 내부 `localhost` 연결을 쓸 수 있는지 확인하세요. Colvia가 명시적 줄바꿈을 지원한다고 표시하면 제출 파일은 계획의 `eol=lf` 또는 `eol=crlf`와 일치해야 합니다. Colvia는 검토한 바이트를 그대로 반영합니다. 다른 Git 속성으로 계획이 거절되면 안내에 표시된 속성을 확인하세요.
 
@@ -90,7 +99,7 @@ Windows Git 보호 Work에서는 Colvia가 별도 사본에서 에이전트를 �
 | 항목 | 내용 |
 | --- | --- |
 | `colvia` (macOS), `colvia.cmd` (Windows) | 프로젝트 실행기. 설치본의 실행기를 이 프로젝트 경로로 호출합니다. |
-| `AGENTS.md`, `CLAUDE.md` | 파일 끝에 Colvia 안내 블록을 덧붙입니다. 파일이 없으면 새로 만듭니다. 기존 내용은 그대로 둡니다. |
+| `AGENTS.md`, `CLAUDE.md` | 기존 팀 규칙과 확인된 공유 안내를 보존합니다. 안내가 없으면 덧붙이고 파일이 없으면 만듭니다. |
 | 연결 정보 | 일반 폴더에서는 `.colvia-link.json`, Git 저장소에서는 공통 Git 디렉터리의 `colvia/connection.json`. 같은 저장소의 worktree도 이 프로젝트 연결을 기준으로 각각 등록됩니다. |
 
 연결 정보는 어느 프로젝트인지 알려 주는 표시일 뿐 기록 자체가 아닙니다. 이 파일을 다른 폴더에 복사해도 그 폴더가 같은 기록을 쓰게 되지는 않습니다.
@@ -109,9 +118,9 @@ Windows Git 보호 Work에서는 Colvia가 별도 사본에서 에이전트를 �
 | `project status` | 현재 Work에서 내 검토와 다음 행동을 보여 줍니다. `--accepted`로 현재 수락한 제출판과 Work ID를 봅니다. 일부만 표시하면 같은 옵션으로 다음 페이지를 엽니다. |
 | `ordinary list` | 현재 목록에서 보관·폐기 항목을 숨깁니다. `--list-mode current`, `archived`, `all`을 선택할 수 있습니다. `--json`으로 목록 종류를 지정하지 않으면 전체 목록을 반환합니다. |
 | `ordinary lifecycle-preview` · `ordinary lifecycle-apply` | [중단·재개·폐기·대체](work.md#work-lifecycle) |
-| `scoped-git view WORK_ID` | 보호 Work 또는 가명 Work를 엽니다. 반영 중 멈췄다면 Work에 표시된 복구 미리보기에서 파일별 상태를 확인하세요. |
+| `scoped-git view WORK_ID` | 보호 Work 또는 가명 Work를 엽니다. 선택한 보호·가명 판의 파일은 `--revision N --path PATH`로 나눠 읽을 수 있습니다. 반영 중 멈췄다면 복구 미리보기에서 파일별 상태를 확인하세요. |
 | `ordinary view`, `ordinary review`, `ordinary content` | Work의 상태, 검토할 제출본, 보관된 본문을 봅니다. |
-| `ordinary accepted --title "제목"` | 제목으로 현재 수락한 제출판을 엽니다. 같은 제목이 여러 건이면 표시된 Work ID로 다시 엽니다. 현황에서 고른 판은 `ordinary accepted WORK --revision N`으로 열고, 변경 파일의 본문은 `--path PATH`로 봅니다. |
+| `ordinary accepted --title "제목"` | 제목으로 현재 수락한 제출판을 엽니다. 같은 제목이 여러 건이면 표시된 Work ID로 다시 엽니다. 일반·보호 Work에서 고른 판은 `ordinary accepted WORK --revision N`으로 열고, 변경 파일은 `--path PATH`로 봅니다. 본문이 길면 같은 명령에 표시된 `--cursor`를 붙여 끝까지 읽습니다. |
 | `ordinary progress` | 첫 제출 전에 진행 메모를 저장합니다. |
 | `ordinary scope-preview` · `ordinary scope-apply` | [첫 제출 전 또는 수정 요청 후 파일 추가](work.md#scope-change) |
 | `ordinary plan`, `plan-review`, `approve`, `start`, `submit`, `accept`, `revise`, `archive` | 계획 기록부터 범위 승인, 제출, 수락, 수정 요청, 보관까지 Work를 진행합니다. |
@@ -145,7 +154,11 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 
 ### 관리 도구
 
-`colvia-manage` 또는 프로젝트 실행기의 `manage`로 호출합니다. 파일로 저장해 적용에 쓰는 미리보기처럼 JSON을 출력하는 명령도 있습니다.
+`colvia-manage` 또는 프로젝트 실행기의 `manage`로 호출합니다. 미리보기 결과를 적용하는 방법은 명령에 따라 다릅니다.
+
+**첫 연결과 복원 후 재연결**
+
+미리보기에서는 변경할 파일 이름을 확인할 수 있습니다. 기존 안내 파일의 내용은 표시하지 않습니다. 자동화할 때는 `--json connect-preview` 또는 `--json rebind-preview`에 `--save-plan`을 붙이세요. JSON 출력을 파일로 저장해도 연결 계획으로 쓸 수 없습니다. 승인한 뒤에는 `plan_path`에 표시된 파일과 `receipt`를 사용하세요. 저장한 계획에는 기존 안내 파일의 내용이 포함될 수 있으니 채팅에 붙여 넣지 마세요.
 
 | 명령 | 하는 일 |
 | --- | --- |
@@ -163,7 +176,7 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 | `restore-prepare`, `restore-apply`, `rebind-preview`, `rebind` | 백업을 복원하고 복원한 기록을 폴더에 연결합니다. |
 | `repair-preview`, `repair-apply` | 호환되는 이전 런타임으로 복구합니다. `--repair` 옵션으로 실행한 복구 모드에서만 사용합니다(예: `colvia-manage --repair repair-preview`). 현재 기록과 호환되는 복구 대상이 있어야 합니다. |
 
-제거와 재설치는 관리 도구가 아니라 공식 설치 스크립트로 진행합니다. [기록을 보존하면서 Colvia 제거하기](maintenance.md#uninstall)
+Colvia를 제거하려면 에이전트에게 요청하세요. 정상 설치된 0.7에서는 에이전트가 이 기기의 제거 도구를 먼저 사용합니다. 설치본을 확인할 수 없거나 다시 설치하려면 공식 설치 스크립트를 사용하세요. [기록을 보존하면서 Colvia 제거하기](maintenance.md#uninstall)
 
 <a id="glossary" name="glossary"></a>
 
@@ -206,7 +219,7 @@ ordinary progress WORK_ID --receipt RECEIPT --done "…" --checked "…" --remai
 
 에이전트에게 제목으로 같은 Work를 다시 열어 달라고 요청하세요. Work ID가 있으면 일반 Work는 `ordinary view WORK_ID`, 보호 Work와 가명 Work는 `scoped-git view WORK_ID`를 사용하세요. 중단 직후와 다시 열었을 때 모두 Work 제목, 멈춘 단계, 이번 실행의 파일 반영 상태, 새 검토판 유무와 열 수 있는 이전 판, 다음 행동 한 가지를 확인할 수 있습니다.
 
-일반 Work는 실제 작업 폴더에서 확인한 변경과 확인하지 못한 파일을 살펴보세요. 보호 Work는 작업 사본 편집과 원래 프로젝트 반영을 각각 확인하세요. 가명 Work는 로컬 가림 확인, 가명 사본 전달, 로컬 원복본 저장, V4 검토판을 각각 확인하세요. 검토판 생성이 막혀도 로컬 원복본이 저장됐는지 알 수 있습니다. 확인이 필요한 상태면 같은 Work를 조회한 뒤 다시 시작할지 판단하세요. 반영 도중 멈췄다면 Work에 표시된 복구 미리보기에서 파일별 상태를 확인하세요.
+일반 Work는 실제 작업 폴더에서 확인한 변경과 확인하지 못한 파일을 살펴보세요. 보호 Work는 작업 사본 편집과 원래 프로젝트 반영을 각각 확인하세요. 가명 Work는 로컬 가림을 확인하고 승인한 사본을 전달한 뒤, 결과 파일의 검토판을 확인하세요. 원복하려면 해당 파일의 판을 먼저 열고 로컬 확인 창에서 `이 문서만 저장`을 선택하세요. 이미 저장한 원복본의 상태와 새 검토판 생성 상태는 각각 확인할 수 있습니다. 확인이 필요한 상태면 같은 Work를 조회한 뒤 다시 시작할지 판단하세요. 반영 도중 멈췄다면 Work에 표시된 복구 미리보기에서 파일별 상태를 확인하세요.
 
 문제를 제보하려면 같은 프로젝트에서 `work report-draft WORK_ID --kind ordinary --channel bug --language ko`로 초안을 미리 보세요. 보호 Work나 가명 Work는 `--kind protected`, 취약점이 의심되면 `--channel security`를 지정하세요. 입력한 Work ID는 로컬 기록 조회에 사용합니다. 초안에는 Work ID와 제목, 개인 경로, 계정 정보, 자격 증명, 프로젝트 내용이 들어가지 않습니다. 초안을 직접 읽어 본 뒤 일반 버그는 [Colvia Issues](https://github.com/kyungseo/colvia/issues), 취약점은 [비공개 보안 제보](https://github.com/kyungseo/colvia/security/advisories/new)에서 직접 제출하세요.
 

@@ -28,7 +28,8 @@ PSEUDONYM_EDIT_LIMIT = 20 * 1024
 _COPY_PART_LIMIT = 3584
 # A UTF-8 boundary can move the cut back by up to three bytes.
 _COPY_PART_MIN_FILL = _COPY_PART_LIMIT - 3
-COPY_PART_MAXIMUM = (COPY_LIMIT + _COPY_PART_MIN_FILL - 1) // _COPY_PART_MIN_FILL
+COPY_PART_MAXIMUM = (max(COPY_LIMIT, PSEUDONYM_RESULT_LIMIT) + _COPY_PART_MIN_FILL - 1) // _COPY_PART_MIN_FILL
+READ_RESULT = 'read_result'
 _COPY_PAYLOAD_LIMIT = 12288
 _COPY_FRAME_HEADROOM = 320
 _LOCATION = re.compile(r'^(?:슬라이드 [1-9][0-9]*|## 원본 [1-9][0-9]*쪽)$')
@@ -159,8 +160,8 @@ def _wire_safe(response):
             and len(json.dumps(inner, ensure_ascii=False).encode('utf-8')) + _COPY_FRAME_HEADROOM <= 16384)
 
 
-def _copy_parts(candidate, reply=None):
-    require(0 < len(candidate.encode('utf-8')) <= COPY_LIMIT, ERROR)
+def _copy_parts(candidate, reply, *, limit=COPY_LIMIT):
+    require(0 < len(candidate.encode('utf-8')) <= limit, ERROR)
     # Prefer original locations, falling back to packed UTF-8 for a dense copy.
     slides = []
     for line in candidate.splitlines(keepends=True):
@@ -171,21 +172,17 @@ def _copy_parts(candidate, reply=None):
     if len(parts) > COPY_PART_MAXIMUM:
         parts = _pack_copy([[candidate]])
     require(1 <= len(parts) <= COPY_PART_MAXIMUM, ERROR)
-    if reply is not None:
-        # Combine adjacent, validated-size chunks where the actual JSON
-        # encoding fits, so larger copies need fewer round trips. Keep the
-        # conservative split for high-escape text and the same wire ceiling.
-        compact = []
-        for section in parts:
-            merged = compact[-1] + section if compact else section
-            if compact and len(merged.encode('utf-8')) <= _LOCAL_TEXT_LIMIT and _wire_safe({
-                **reply, 'markdown':merged, 'part':COPY_PART_MAXIMUM, 'parts':COPY_PART_MAXIMUM
-            }):
-                compact[-1] = merged
-            else:
-                compact.append(section)
-        parts = compact
-    return tuple(parts)
+    # Combine adjacent chunks only when the actual JSON fits on the wire.
+    compact = []
+    for section in parts:
+        merged = compact[-1] + section if compact else section
+        if compact and len(merged.encode('utf-8')) <= _LOCAL_TEXT_LIMIT and _wire_safe({
+            **reply, 'markdown':merged, 'part':COPY_PART_MAXIMUM, 'parts':COPY_PART_MAXIMUM
+        }):
+            compact[-1] = merged
+        else:
+            compact.append(section)
+    return tuple(compact)
 
 
 def _pack_copy(slides):
@@ -219,7 +216,7 @@ class PseudonymWork:
         self.files, self.checkpoint = service.authority.files, checkpoint
         self.create_output = getattr(self.files, 'create_private_output', self.files.create)
         self.read_edit, self.driver, self.initial = read_edit, provider, initial
-        self.markdown = self.delivered = None
+        self.markdown = self.delivered = self.source_stamp = None
         self.parts = ()
         self.review_observed = False
 
@@ -247,15 +244,21 @@ class PseudonymWork:
         require(len(text.encode('utf-8')) <= PSEUDONYM_RESULT_LIMIT, RESULT_SIZE_ERROR)
         require(self.driver.safe_for_result(text) is True, ERROR)
 
+    def copy_response(self, thread, turn, part=1):
+        if self.delivered is None:
+            require(part == 1, ERROR)
+            return self.prepare()
+        return self.read_part(thread, turn, part)
+
     def prepare(self):
-        self.checkpoint()
         require(self.delivered is None, ERROR)
         self.review_observed = True
-        self.verify_selected_source()
+        self.verify_approval()
         candidate = self.driver.prepare()
         self.record_review()
         if candidate is None:
             return {'status':'pending_review'}
+        self.verify_approval()
         require(self.driver.ready() is True and _sha(self.read_edit()) == self.initial, ERROR)
         response = {'status':'ready', 'copy_id':self.grant['copy_id'],
                     'file_id':SINGLE_EDIT_FILE_ID, 'before_sha256':self.initial,
@@ -263,6 +266,7 @@ class PseudonymWork:
         inline = {**response, 'markdown':candidate}
         if len(candidate.encode('utf-8')) <= _LOCAL_TEXT_LIMIT and _wire_safe(inline):
             require(self.driver.safe_for_agent(candidate) is True, ERROR)
+            self.parts = (candidate,)
             response = inline
         else:
             self.parts = _copy_parts(candidate,response)
@@ -271,21 +275,54 @@ class PseudonymWork:
                 require(self.driver.safe_for_agent(section) is True, ERROR)
                 require(_wire_safe({**response,'markdown':section,'part':part,'parts':count}), ERROR)
             response.update(markdown=self.parts[0], part=1, parts=count)
+        self.checkpoint()
         self.markdown = candidate
         return response
 
     def verify_selected_source(self):
         from ..pseudonym_intake import verify_source
 
-        verify_source(self.service,self.root,self.grant)
+        self.source_stamp = verify_source(self.service,self.root,self.grant,
+                                          previous_stamp=self.source_stamp,with_stamp=True)
+
+    def verify_approval(self):
+        self.checkpoint()
+        root, grant = inspect_grant(self.service,self.commitment,self.grant['work'],self.grant['target'])
+        require((root,grant) == (self.root,self.grant), ERROR)
+        self.verify_selected_source()
+        self.checkpoint()
+
+    def verify_delivery(self, thread, turn):
+        require(self.delivered == (thread,turn) and self.driver.ready() is True, ERROR)
+        self.verify_approval()
+        require(self.driver.ready() is True, ERROR)
 
     def read_part(self, thread, turn, part):
+        self.verify_delivery(thread,turn)
+        require(type(part) is int and 1 <= part <= len(self.parts), ERROR)
+        response = {'status':'section', 'copy_id':self.grant['copy_id'], 'part':part,
+                    'parts':len(self.parts), 'markdown':self.parts[part-1]}
+        require(_wire_safe(response), ERROR)
+        return response
+
+    def read_result(self, thread, turn, expected, latest, part, *, read=None):
+        self.verify_delivery(thread,turn)
+        require(latest is not None and expected == latest, ERROR)
+        raw = (self.read_edit if read is None else read)()
+        require(_sha(raw) == latest, ERROR)
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeError as error:
+            raise RecordError(ERROR) from error
+        self.check_text(text)
+        response = {'status':'result', 'copy_id':self.grant['copy_id'], 'sha256':latest}
+        parts = _copy_parts(text,response,limit=PSEUDONYM_RESULT_LIMIT)
+        require(type(part) is int and 1 <= part <= len(parts), ERROR)
+        response.update(markdown=parts[part-1],part=part,parts=len(parts))
+        require(_wire_safe(response), ERROR)
         self.checkpoint()
-        self.verify_selected_source()
-        require(self.delivered == (thread,turn) and self.driver.ready()
-                and type(part) is int and 2 <= part <= len(self.parts), ERROR)
-        return {'status':'section', 'copy_id':self.grant['copy_id'], 'part':part,
-                'parts':len(self.parts), 'markdown':self.parts[part-1]}
+        require(self.driver.ready() is True, ERROR)
+        return response
 
     def delivered_to(self, thread, turn):
         self.checkpoint()

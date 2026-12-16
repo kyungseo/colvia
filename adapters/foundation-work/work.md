@@ -2,6 +2,28 @@
 
 If the person requested a result notification, read `guide management` before submitting. Its delivery path replaces ordinary submit where supported.
 
+## Present a review in chat
+
+For every ordinary or protected submission, including a one-line edit, use these fields in order. Compact related fields into a few lines. The privacy rules below take priority. For a pseudonym copy, report only allowed masking, delivery, restoration and review states and permitted IDs. For that status use permitted IDs instead of titles or filenames and skip any conflicting fields below. Keep sensitive content local.
+
+For an authorized task in progress, a status update does not end the task. Continue within the current conversation's approval unless paused or blocked. Never infer authority from a new chat or a resume request.
+
+1. Name the Work, exact revision and current state. Distinguish a pending review from acceptance. For a revision, say what changed since the previous submission.
+2. Show the affected file and the actual change or conclusion when safe. Use the exact review, not a link to a mutable file as proof. State which checks ran, their outcomes and any material gaps.
+3. Use the observations already returned for that revision. Say whether the ordinary file matched at that check, differed or was not compared. For protected work report whether the change reached the project, including partial or unknown outcomes. Do not infer current state from an old check or run a second scan for formatting.
+4. If this exact review is ready for a decision, ask whether to accept it or request changes. Respect required warnings and prior instructions to stop at submission. If blocked or ambiguous, explain the next safe step instead. A request for changes is not acceptance.
+5. After verified acceptance, identify the accepted revision and what was actually applied. Mention any separate action still needed. Do not assume a Git commit.
+
+Short ordinary example, only if verified:
+
+> Greeting · Revision 1 · Awaiting review
+>
+> Change — Created hello.md with one line, “Hello, Colvia!”
+>
+> Check — The one-line check passed. The file matched the submission when checked.
+>
+> Accept revision 1 or request changes?
+
 ## Explain a stopped Work
 
 Use the command's `interruption` object or reopen the same Work with `--json ordinary view WORK` or `--json scoped-git view WORK`. Lead with the title, stage, observed file state, review available to open, and the one `next_action`. A file comparison from a failed ordinary submission describes that observation. For an out-of-scope change, identify which Work owns it before suggesting any edits. When files differ from the review, show the difference before submitting an updated review. Preserve unidentified changes and leave acceptance with the user.
@@ -115,11 +137,18 @@ For an ordinary review, use the exact current `ordinary review` receipt with
 Use the plan's links or `--json project status --accepted` to find a current accepted Work.
 Open its submission with `ordinary accepted WORK_ID --revision N`. Include the displayed
 `--submission` hash when carrying a selection between calls. Add `--path PATH` to read a
-submitted file. From a title alone, use `ordinary accepted --title TITLE`. If the command
-lists several matches, ask which Work by its shown title and distinguishing details before
-choosing an ID. For a historical protected review use the recorded `view_command` with the
-exact revision and verify its submission hash. Current acceptance and the portal's accepted
-source must identify the same Work, revision, submission and decision.
+submitted file. If JSON returns `content.after.next`, keep the same Work, revision,
+submission and path and pass that value to `--cursor` until it is null. For a long historical
+ordinary result, use `ordinary content WORK_ID PATH --revision N` and follow `after.next`.
+For a protected or pseudonym review, including an accepted pseudonym result, use the recorded
+`scoped-git view WORK_ID --revision N --submission SHA256 --path PATH` and follow `after.next`.
+A pseudonym review shows only the sealed pseudonym result. The original, name map and local
+restored copy stay outside this route. If a cursor is refused, verify the selection and reopen
+its first page. Never substitute current project files for a stored page.
+From a title alone, use `ordinary accepted --title TITLE`. If the command lists several matches,
+ask which Work by its shown title and distinguishing details before choosing an ID.
+Current acceptance and the portal's accepted source must identify the same Work, revision,
+submission and decision.
 
 Open the selected active Work through its `view_command` when present. For each waiting Work,
 read `dependency show WORK_ID` before continuing. Wait when a prerequisite is pending, returned
@@ -244,6 +273,8 @@ For independent edits, agree which task stays in this folder and which files the
 ### Keep 2–8 plans and the final acceptance together
 
 Use this optional path within the same split-work conversation when the person wants one final decision. Use this flow on macOS or native Windows 11 x64 with 2–8 context-free ordinary Works, one distinct registered source workspace per Work and an additional destination. Use one common Git repository at the same tree/policy/opaque baseline. Scopes must contain disjoint regular-file paths; no nested composition, alias overlap, changed ignore rules or delegated acceptance. Keep the ordinary individual path available when these conditions do not fit. Keep the destination unchanged until the group decision. Later worker applications into group workspaces are refused; a non-member ordinary Work can still start there, and its active state or changed files block group acceptance. Finish or discard that Work as appropriate; if the baseline changed, dissolve and prepare a new group with fresh approval. Do not promise a speedup. On macOS, use an approved restricted CLI worker flow when the host can enforce the scopes and confirm completion. The Claude Code CLI procedure is below. On Windows 11 ARM64, use individual Work.
+
+On Windows x64, if Colvia cannot verify a Codex worker's AGENTS.md, stop before requesting approval. Keep team rules intact. Offer separate Works without silently changing providers or scope.
 
 On native Windows 11 x64, prepare exactly two registered Works for automatic dispatch. Use the signed-in native executables admitted by the installed release. For two Codex workers, leave both plans pending and ask the person to run `.\colvia.cmd parallel` in an ordinary local console in the destination project. The person chooses the pair, approves the displayed scopes with the START code and separately decides on APPLY after review. Never supply either response.
 

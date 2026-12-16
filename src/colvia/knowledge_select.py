@@ -8,7 +8,7 @@ from .codec import RecordError, canonical_bytes, require
 from .knowledge_folders import folder_document, folder_formats, folder_pin, search_window, selected_formats
 from .knowledge_protection import ProtectedSources
 from .knowledge import (DOCUMENT_COUNT, DOCUMENT_LIMIT, DOCUMENT_SCAN_BYTES, PROFILE_LIMIT, allowed_location, decode_text, document_path,
-                        document_bytes, load_json, managed_lookup, profile_path, publish_catalog, validate, visible)
+                        document_read, load_json, managed_lookup, profile_path, publish_catalog, validate, visible)
 
 
 from .knowledge_scope import Scope, automatic_candidate, check_automatic_text
@@ -56,18 +56,20 @@ class Selection:
         limit = DOCUMENT_LIMIT if agent else text_limit(path,DOCUMENT_LIMIT)
         try:
             pinned = document_path(str(path))
-            raw, identity = document_bytes(pinned,min(limit,DOCUMENT_SCAN_BYTES-self.read_bytes))
-            self.read_bytes += len(raw)
-            digest = sha256(raw).hexdigest()
-            boundary.check_contents(pinned,raw,digest)
-            text = decode_text(raw)
-            if automatic:
-                line_iter = lines(text) if len(raw)>DOCUMENT_LIMIT else None
-                check_automatic_text(text,pinned,line_iter=line_iter)
+            selected = document_read(pinned,limit,boundary,budget=DOCUMENT_SCAN_BYTES-self.read_bytes,
+                                     agent=agent,automatic=automatic)
+            self.read_bytes += selected["size"]
+            digest,identity = selected["sha256"],selected["identity"]
+            if not selected.get("segmented"):
+                text = decode_text(selected["raw"])
+                if automatic:
+                    line_iter = lines(text) if selected["long"] else None
+                    check_automatic_text(text,pinned,line_iter=line_iter)
         except (RecordError, OSError) as exc:
             message = exc.code if isinstance(exc, RecordError) else "읽을 수 없거나 경로가 달라졌습니다."
             if message == "knowledge-document-too-large":
-                message += f" · 파일당 {limit // 1024**2} MiB. 필요한 절을 별도 Markdown 문서로 지정하세요."
+                maximum = limit if agent else DOCUMENT_SCAN_BYTES
+                message += f" · 이번 읽기 범위 {maximum // 1024**2} MiB. 필요한 절을 별도 Markdown 문서로 지정하세요."
             self.omitted("[보호 자료]" if message == "knowledge-protected-path" else path,message)
             return
         item = folder_document(pinned)
@@ -167,10 +169,15 @@ def select(entry, project_root, folders, files, *, receipt=None, agent=False, ag
         for other in new_folders:
             if other is not pin and path.is_relative_to(root/other["path"]):
                 formats.update(folder_formats(other))
-        if path.suffix.lower() in formats and (len(follow.documents)>=DOCUMENT_COUNT or
-                follow.read_bytes+text_limit(path,DOCUMENT_LIMIT)>DOCUMENT_SCAN_BYTES):
-            following = offset
-            break
+        if path.suffix.lower() in formats:
+            try:
+                size = path.stat(follow_symlinks=False).st_size
+            except OSError:
+                size = 0  # The actual read below reports the unavailable file.
+            if (len(follow.documents)>=DOCUMENT_COUNT or follow.read_bytes>=DOCUMENT_SCAN_BYTES or
+                    size<=DOCUMENT_SCAN_BYTES<follow.read_bytes+size):
+                following = offset
+                break
         follow.add(path,entry.home.root,boundary,automatic=True,formats=formats)
     for problem in sorted(problems):
         follow.omitted("[폴더]",problem)

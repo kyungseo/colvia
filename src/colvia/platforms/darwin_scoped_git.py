@@ -135,7 +135,11 @@ def _literal_permission(path):
 
 
 def _claude_settings(reads,writes,scratch,tools=(),deny_read=(),allow_read=()):
-    allow = [f'Read({_literal_permission(path)})' for path in reads]
+    readable = (scratch/'.colvia-read-approved.txt',) if tools else reads
+    allow = [f'Read({_literal_permission(path)})' for path in readable]
+    deny = ['Cd']
+    if tools:
+        deny.extend(f'Read({_literal_permission(path)})' for path in reads)
     # Claude uses the Edit path rule for both Edit and Write.
     allow += [f'Edit({_literal_permission(path)})' for path in writes]
     allow += list(tools)
@@ -149,7 +153,7 @@ def _claude_settings(reads,writes,scratch,tools=(),deny_read=(),allow_read=()):
         'disableAllHooks':True, 'disableClaudeAiConnectors':True,
         'syncClaudeAiPlugins':False, 'syncClaudeAiSkills':False, 'autoMemoryEnabled':False,
         'enabledPlugins':{name + '@builtin': False for name in _CLAUDE_BUILTINS},
-        'permissions':{'defaultMode':'dontAsk','allow':allow,'deny':['Cd']},
+        'permissions':{'defaultMode':'dontAsk','allow':allow,'deny':deny},
         'sandbox':{'enabled':True,'failIfUnavailable':True,'allowUnsandboxedCommands':False,
                    'autoAllowBashIfSandboxed':True,'excludedCommands':[],
                    'filesystem':filesystem,

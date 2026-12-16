@@ -1,45 +1,43 @@
-# Using Colvia
+# Colvia user guide
 
-[한국어](../ko/README.md) · English · [Check the installed version](install.md#check-installed-version)
+[한국어](../ko/README.md) · English
 
-Colvia is a local workflow tool for working with AI agents. Approve the scope proposed by Codex or Claude Code, then review the result and decide whether to accept it. Colvia keeps approvals and submissions on your device. Open the same project to pick up the work in a new chat or with another agent.
+## If you are new
 
-[Draft requirements from a pseudonym copy](pseudonym-copy.md) · [Find a decision and its sources](knowledge-portal.md)
+[Install and connect a folder](install.md) → [Draft an inquiry report](tutorial.md) → [Review the result](work.md#review)
 
-1. [Install and connect the folder](install.md). Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. In your usual chat, ask, “Connect this folder to Colvia.”
+[Set up chat or connect without a skill](install.md#chat-setup)
 
-   For new file Work on supported Windows setups, the agent proposes Git and protected Work first. Review the preview before deciding. If you are connecting a Git repository, start at its root. If Git is not registered yet, the connection preview stops and asks you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview.
+The same setup helps your agent find Colvia when you connect a folder, register Git, move a project or restore a backup.
 
-   Review the folder, the files Colvia will add, and where it will store records before approving the connection. When the first-connection preview offers Git, choose whether to keep the folder plain or start using Git. Both choices work with empty folders and existing files. Once you have finished any open Work, you can [adopt Git and keep your Work](git.md#adopt-git).
-2. [Say what you want to do in the current chat](work.md#start). In an empty folder, a sentence such as “I want to summarize the meeting in one page” is enough to start. You can also connect a project you already work in. The agent uses any goal you’ve shared and the existing project material to propose a plan. Saving a plan keeps the existing contents of the files it lists. These contents and later submissions are kept in records and backups.
-3. [Review the result](work.md#review) and [see the recorded follow-up](work.md#follow-up). Open the same project in a new chat to continue. The agent needs access to both the connected folder and the record folder.
+> Summarize this week’s customer inquiries on one page.
 
-[Switch Work, pause and resume](work.md#work-lifecycle)
+The agent proposes which files to create and how to check the report. Approve the scope if it matches your request. Read the report, then request changes or accept the revision you want. Colvia calls each assignment a Work.
 
-[Approve a table edit and a new appendix together](work.md#scope-change)
+For file edits on Windows, Colvia suggests protected Git Work first. You may be asked to initialize Git, approve a first commit or sign in separately for protected Work. [Ordinary and protected Work](work.md#protected-git-work)
 
-[Accept and apply 2–8 submissions together on macOS or Windows x64](work.md#grouped-acceptance)
+| Goal | Start here |
+| --- | --- |
+| Draft requirements from a sensitive document | [Review a pseudonymized copy and restore names](pseudonym-copy.md) |
+| Find out why a decision changed | [Search the knowledge portal and take evidence back to chat](knowledge-portal.md) |
+| Record an accepted change in Git | [Check and commit](git.md#git-integration) |
 
 ## Returning to a project
 
-- Before proposing a longer project, read `guide plan`. If the first result is unclear, ask one question that would change the plan. Mark unresolved conditions in the draft.
-- For a request to continue, read `guide work` and check the project overview first. Open the identified ordinary or protected Work and read the recorded state. For an accepted version, check the acceptance and its submission.
-- For a project with several stages, ask the agent to save the first plan in an existing project document. Keep the goal, completion conditions, current milestone and first Work together. When the plan changes, record which stages and Works it affects.
-- Open the same folder in a new chat and say “Pick up where we left off.” The agent checks the project plan and Work records for accepted results, work in progress and what is waiting.
-- To hand the project to someone else, use [a handoff in the project’s own files](work.md#project-handoff). Keep the reason, evidence and next action readable after disconnecting.
-- Before stepping away, [leave a progress note](work.md#progress-note) if you haven’t submitted the work yet. When you return, compare the note with your current files.
-- Ask “What needs my attention?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
+> Let’s pick up where we left off. Show me the last accepted revision and what’s next.
 
-For short questions and small corrections you request directly, check [when you can skip creating a Work](work.md#without-work). Continue edits that belong to an existing Work using its records.
+Start a new chat in the same folder. Find pending reviews in [project status](work.md#project-status) and look up [decisions and reasons](work.md#decision-history). For a teammate, [leave a handoff in the project](work.md#project-handoff).
 
-After installation, see [updates and recovery](maintenance.md#update), [disconnecting a project](maintenance.md#disconnect), [removing Colvia while keeping records](maintenance.md#uninstall), and [permanently removing account records](maintenance.md#remove-all).
+If these features are new to you, check [how to open the portal](knowledge-portal.md#open-portal) and [requirements for pseudonymized copies](pseudonym-copy.md#copy-ready).
 
-If you moved the project folder, [ask your agent to reconnect the existing records at its new location](records.md#move) before starting new work.
+## If something goes wrong
 
-See the [platform and agent access requirements](reference.md#environments) for your setup.
+[Access](install.md#access) · [Blocked submission](work.md#review) · [Interrupted copy](pseudonym-copy.md#copy-help) · [Setup or update recovery](maintenance.md#update-recovery) · [Backup and restore](records.md#backup)
 
-If something goes wrong · [If access is blocked](install.md#access) · [If setup or an update stops](maintenance.md#update-recovery) · [Find help by situation](reference.md#problems)
+## Learn more
 
-Learn more · [Colvia at a glance](overview.md) · [Follow along](tutorial.md) · [Working with Git](git.md) · [Records and backups](records.md) · [Architecture](architecture.md) · [Commands and glossary](reference.md)
+[Overview](overview.md) · [Environments and commands](reference.md) · [Architecture](architecture.md) · [Accept several results together](work.md#grouped-acceptance) · [Notifications](maintenance.md#notifications)
+
+[Update](maintenance.md#update) · [Disconnect](maintenance.md#disconnect) · [Keep records when uninstalling](maintenance.md#uninstall) · [Remove everything](maintenance.md#remove-all)
 
 [Colvia](../../README.md)

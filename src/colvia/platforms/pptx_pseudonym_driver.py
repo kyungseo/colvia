@@ -104,6 +104,7 @@ class PptxDriver:
         self.manual_review = manual_review
         self.csv_headings = csv_headings
         self.office_notices = ()
+        self.source_sections = ()
         self.replacements = ()
         self.replacement_origins = ()
         self.forbidden = tuple(key(value) for value in (*mapping.values(), *_RESTRICTED_TERMS))
@@ -112,7 +113,7 @@ class PptxDriver:
         self._extracted = None
 
     def _extract_source(self):
-        slide_notes, omissions, notices = None, False, ()
+        slide_notes, omissions, notices, structure = None, False, (), None
         if self.source_type in ('.pptx','.docx','.xlsx'):
             # Decline transformations requiring interpretation or additional source reads.
             try:
@@ -127,6 +128,7 @@ class PptxDriver:
                 raise ReviewLimit(reason='office-unreadable') from None
             omissions = any(counts[name] for name in VISIBLE_OMISSIONS)
             slide_notes = counts.slide_notes
+            structure = counts.section_lines
             categories = dict.fromkeys((*_LOCAL_OFFICE_NOTICES, *sorted(VISIBLE_OMISSIONS), *sorted(READING_NOTES)))
             notices = tuple((key,counts[key],tuple(counts.locations.get(key,()))) for key in categories if counts[key])
             kind = 'txt'
@@ -134,7 +136,7 @@ class PptxDriver:
             from .pdf_owner_text import PdfResourceLimit, extract
 
             try:
-                text, slide_notes = extract(self.source,self.checkpoint)
+                text, slide_notes, structure = extract(self.source,self.checkpoint,with_sections=True)
             except PdfResourceLimit as limit:
                 raise ReviewLimit(reason=limit.code,pages=limit.pages) from None
             kind = 'txt'
@@ -143,7 +145,7 @@ class PptxDriver:
             text, kind = self.source.decode('utf-8-sig'), self.source_type[1:]
         if len(text.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
             raise ReviewLimit()
-        return text, kind, slide_notes, omissions, notices
+        return text, kind, slide_notes, omissions, notices, structure
 
     def reconfigure(self, mapping):
         candidate = PptxDriver(self.source,mapping,self.checkpoint,
@@ -157,13 +159,14 @@ class PptxDriver:
         try:
             if self._extracted is None:
                 self._extracted = self._extract_source()
-            text, kind, slide_notes, omissions, self.office_notices = self._extracted
+            text, kind, slide_notes, omissions, self.office_notices, structure = self._extracted
             replacements = [Name(value, label) for label, value in self.mapping.items()]
             selection = ('*','*') if kind == 'csv' else set()
-            spans = []
+            spans, display_sections = [], []
             _, body, _, omitted = render(text, '', replacements, selection, kind=kind, lang='ko',
                                          slide_notes=slide_notes, question_required=False,replacements=spans,
-                                         name_limit=NAMES_COUNT, spelling_limit=NAME_CHARACTERS)
+                                         name_limit=NAMES_COUNT, spelling_limit=NAME_CHARACTERS,
+                                         source_sections=structure,display_sections=display_sections)
             require(not (any(omitted) if kind == 'csv' else omitted), ERROR)
             require(all(body[first:last] == label for first,last,label,_ in spans), ERROR)
             used = {label:self.mapping[label] for _,_,label,_ in spans}
@@ -201,6 +204,7 @@ class PptxDriver:
         except (BadZipFile, PreviewError, OSError, ValueError, LookupError, RecursionError):
             raise RecordError(ERROR) from None
         self.names_in_copy = used
+        self.source_sections = tuple(display_sections)
         self.replacements = tuple((first,last,label) for first,last,label,_ in spans)
         self.replacement_origins = tuple((first,last,original) for first,last,_,original in spans)
         self.hits, self.document = tuple(sorted(hits,key=lambda hit:hit.start)), document

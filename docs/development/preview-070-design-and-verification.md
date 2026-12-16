@@ -55,6 +55,12 @@ On Windows x64, use a synthetic repository with 100,000 tracked files and edit o
 
 The ordinary path spent 3,312.06 seconds in submission alone. The protected path limits the editable projection and verifies the accepted change against the original. These trials have different timing boundaries. They establish neither typical user latency nor a speed guarantee for other providers, architectures or repository shapes. Recheck affected intervals when the copy, observation, checking or application path changes.
 
+## Connecting a folder that already has team rules
+
+A local connection owns its recorded additions only. A recognized section from a clone stays outside the write and detach manifests. Check that a change after preview invalidates approval. Exercise a different restore location, current and older sections, CRLF, an editor removing the final newline, duplicate markers, links, file size boundaries and a changed home. Verify that team text stays out of preview output and survives disconnection.
+
+Exercise both interactive and unattended installation. Check the optional Skill command, first connection without a Skill, overrides and a copied launcher. Check Git staging before a manual commit. A private preview can be discarded by its exact receipt. After successful connection verify cleanup without losing pending operations, other previews or recovery data. On each Windows architecture verify the native file identity and permissions, and test actual worker admission separately from fixture results.
+
 ## Evidence and remaining qualification
 
 - Candidate assembly on macOS ARM64, Windows ARM64 and Windows x64 included review, notification and portal regressions. The preceding builds passed seven masking checks and thirty notice and portal checks per archive. The subsequent image-only update changed one manual image and its manifest. This evidence covers the unchanged programs and the tested fixtures.

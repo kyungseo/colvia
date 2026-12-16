@@ -6,6 +6,16 @@ Colvia is a local workflow tool for working with AI agents. Approve the scope pr
 
 [Who does what](#roles) · [Three decisions](#decisions) · [The flow of one Work](#work) · [What is kept where](#where) · [What Colvia does not do](#not)
 
+For file tasks on Windows, Colvia checks whether protected Git Work is available first. You may need a separate sign-in. [Setup requirements](work.md#protected-tool-preparation)
+
+| Goal | Start here |
+| --- | --- |
+| Draft requirements from a sensitive file | [Review a copy locally before sharing](pseudonym-copy.md) |
+| Find the reason behind a change | [Compare the proposal with the decision](knowledge-portal.md) |
+| Commit your work | [Review the accepted revision and credential check](git.md#git-integration) |
+
+Use the portal to search locally in your browser. If you know a Work by title, you can ask for its history in chat. When searching across the project, the agent can quote only the documents and Work records you’ve allowed for chat excerpts. Read accepted revisions of pseudonymized work in the portal.
+
 <a id="roles" name="roles"></a>
 
 ## Who does what

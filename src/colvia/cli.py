@@ -185,6 +185,7 @@ def parser(*,managed=False):
     accepted.add_argument('--revision', type=int)
     accepted.add_argument('--submission')
     accepted.add_argument('--path')
+    accepted.add_argument('--cursor', help='Continue the same reviewed file from its returned cursor')
     plan=ordinary.add_parser('plan');plan.add_argument('work')
     for name in ('title','goal'):plan.add_argument('--'+name,required=True)
     for name in ('path','check'):plan.add_argument('--'+name,action='append',required=True)
@@ -221,6 +222,7 @@ def parser(*,managed=False):
     submit=ordinary.add_parser('submit');submit.add_argument('work');submit.add_argument('--summary',required=True)
     for name in ('passed','failed','unavailable'):submit.add_argument('--'+name,action='append',default=[],metavar='CHECK::DETAIL')
     content=ordinary.add_parser('content');content.add_argument('work');content.add_argument('path');content.add_argument('--revision',type=int)
+    content.add_argument('--cursor', help='Continue the same reviewed file from its returned cursor')
     archive=ordinary.add_parser('archive',help='Archive or restore a completed Work and keep its history.');archive.add_argument('work');archive.add_argument('--restore',action='store_true')
     listed=ordinary.add_parser('list');listed.add_argument('--limit',type=int,default=20);listed.add_argument('--cursor')
     listed.add_argument('--list-mode',choices=('current','archived','all'))
@@ -278,6 +280,9 @@ def parser(*,managed=False):
             command.add_argument('--statement',required=True)
         if name=='view':
             command.add_argument('--revision',type=int,metavar='NUMBER')
+            command.add_argument('--path', help='Read only the selected submitted file')
+            command.add_argument('--submission', help='Require the exact selected submission')
+            command.add_argument('--cursor', help='Continue the same reviewed file from its returned cursor')
     managed_work=sub.add_parser('managed').add_subparsers(dest='action',required=True)
     managed_work.add_parser('notice')
     for name in ('enable','approve','apply','restore'):
@@ -438,7 +443,7 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         if action == 'accepted':
             from .project_status import accepted_result
             return accepted_result(service, work=args.work, title=args.title, path=args.path,
-                                   revision=args.revision, submission=args.submission)
+                                   revision=args.revision, submission=args.submission, cursor=args.cursor, include_previous=True)
         if action == 'history':
             from .work_history import history
             return history(store, args.work, limit=args.limit, cursor=parse_cursor(args.cursor))
@@ -479,7 +484,8 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
             include_ordinary_status(service,authority,value)
             return value
         if action=='plan-review':return service.plan_review(args.work)
-        if action=='content':return service.result_content(args.work,args.path,revision=args.revision)
+        if action=='content':
+            return service.result_content(args.work,args.path,revision=args.revision,paged=True,cursor=args.cursor)
         if action=='archive':return service.archive(operation=operation,work=args.work,archived=not args.restore)
         if action=='submit':
             checks=[]
@@ -576,7 +582,7 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         target=LocalWorkspace(store,target_root,args.destination,git=workspace.git,
             locator_reader=lambda:read_locator(target_root,workspace.git))
         runner=None
-        if sys.platform=='win32' and entry is not None and args.action in ('create','check'):
+        if sys.platform=='win32' and entry is not None and args.action in ('create','check','accept'):
             from .group_windows_runner import ManagedFileCheck
             candidate_runner=ManagedFileCheck(entry)
             if candidate_runner.available():
@@ -584,12 +590,18 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         grouped=GroupService(store,target,authority=effect_authority(args,authority),lifecycle_authority=authority,windows_runner=runner)
         if args.action in ('workers-plan','workers-run','workers-resume'):
             from .group_worker_dispatch import Dispatch, dispatch_plan, route
-            from .platforms.windows_group_workers import check_instruction_inputs, native_required, open_workers
+            from .platforms.windows_group_workers import bind_worker_logins, check_instruction_inputs, native_required, open_workers
             native_required()
             require(entry is not None,'managed-entry-required')
             dispatch=Dispatch(grouped,args.group_name,args.journal_root)
             if args.action=='workers-resume':
                 return dispatch.resume()
+            from .group_records import WINDOWS_GROUP_ARCHITECTURES, require_plan_host
+
+            selected = grouped._selected(args.group_name)
+            require(selected.ref.kind == 'group.plan' and selected.ref.version in WINDOWS_GROUP_ARCHITECTURES,
+                    'group-workers-require-windows-plan')
+            require_plan_host(selected)
             pairs=[value.partition('=') for value in args.worker]
             assignments={work:provider for work,_,provider in pairs}
             require(len(pairs)==len(assignments)==2 and all(separator for _,separator,_ in pairs),
@@ -600,10 +612,11 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
             with open_workers(entry,set(assignments.values()),requested) as workers:
                 plan=dispatch_plan(grouped,args.group_name,args.coordinator,assignments,
                                    workers.executables,args.journal_root)
+                check_instruction_inputs(plan['members'])
+                bind_worker_logins(plan, entry)
                 if args.action=='workers-plan':
                     return plan
                 require(args.receipt == plan['dispatch_receipt'], 'group-worker-dispatch-stale')
-                check_instruction_inputs(plan['members'])
                 return dispatch.run(plan,receipt=args.receipt,statement=args.statement,native=workers)
         if args.action=='view':
             value=grouped.view(args.group_name);value['destination_path_retained']=retained_path
@@ -691,6 +704,13 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
                                pseudonym_grant=getattr(args,'pseudonym_grant',None),
                                automatic_agent=not any(getattr(args,role) for role in ('agent','checker','mxc')))
         if args.action=='view':
+            path = getattr(args,'path',None)
+            submission = getattr(args,'submission',None)
+            cursor = getattr(args,'cursor',None)
+            if path is not None:
+                return scoped.view_content(args.work,path,revision=args.revision,
+                                           submission=submission,cursor=cursor)
+            require(cursor is None and submission is None,'reviewed-text-selection-changed')
             return scoped.view(args.work,args.revision)
         if args.action=='resolve-start':
             return scoped.resolve_start(operation,args.work)
@@ -978,8 +998,14 @@ def main(argv=None,*,entry=None):
             print(json.dumps(value, ensure_ascii=False) if args.json else human_knowledge(value))
             return 0
         if args.group == 'parallel':
+            from .platforms.windows_architecture import require_group_architecture
             from .platforms.windows_owner_console import OwnerConsole
+            architecture = require_group_architecture(error='group-worker-platform-unavailable')
             require(entry is not None and not args.json, 'parallel-interactive-console-required')
+            if architecture == 'arm64':
+                from .group_windows_runner import ManagedFileCheck
+
+                require(ManagedFileCheck(entry).available(), 'group-windows-arm64-unavailable')
             console = OwnerConsole()
         readonly=command_readonly(args)
         if entry is None:
@@ -1167,6 +1193,17 @@ def main(argv=None,*,entry=None):
                 return 0
             if value.get('reason'):
                 value['message'] = message
+        if isinstance(value, dict) and value.get('kind') == 'accepted-work-history' and not args.json:
+            from .presentation import _printable
+            from .project_status import previous_acceptance_label
+
+            revision = value['last_accepted']['revision']
+            print(_printable(value['title']) + ' · ' + previous_acceptance_label(revision, value['current_state']))
+            if 'content' in value:
+                print(human(value['content']))
+            else:
+                print(f"  ordinary accepted {value['work']} --revision {revision} --path PATH")
+            return 0
         print(json.dumps(value,ensure_ascii=False,sort_keys=True) if args.json else human(value))
         _notify_after(entry, store, workspace, args, value)
         return 0

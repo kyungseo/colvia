@@ -105,7 +105,7 @@ class X64PseudonymRuntime(TestCase):
         (request,) = captured
         (namespace,) = request['dynamicTools']
         self.assertEqual(namespace['name'],'colvia')
-        self.assertEqual([tool['name'] for tool in namespace['tools']],[EDIT_TOOL,TOOL,'prepare_copy'])
+        self.assertEqual([tool['name'] for tool in namespace['tools']],[EDIT_TOOL,TOOL,'prepare_copy','read_result'])
         check_schema = namespace['tools'][1]['inputSchema']
         self.assertFalse(check_schema['additionalProperties'])
         self.assertEqual(check_schema['properties'],{'check_id':{'type':'string','enum':['fixed-check']}})
@@ -189,6 +189,12 @@ class X64PseudonymRuntime(TestCase):
             self.assertEqual(ready['markdown'],COPY)
             yield from rpc_tool(EDIT_TOOL,'edit',{'file_id':ready['file_id'],'before_sha256':ready['before_sha256'],
                                                'new_text':fixture.CHANGED.decode()})
+            for index in range(18):
+                yield from rpc_tool('prepare_copy',f'copy-again-{index}',dict(GRANT_IDS,part=1))
+                self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],COPY)
+                yield from rpc_tool('read_result',f'result-again-{index}',dict(GRANT_IDS,sha256=fixture.digest(fixture.CHANGED)))
+                self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],
+                                 fixture.CHANGED.decode())
             answer = {'id':'final','type':'agentMessage','phase':'final_answer',
                       'text':'The approved edit is complete.','moderation':None}
             yield fixture.notice('item/completed',item=answer)
@@ -215,7 +221,9 @@ class X64PseudonymRuntime(TestCase):
                 self.assertEqual(result,(fixture.TURN,calls.claims(),{},{TARGET:fixture.digest(fixture.CHANGED)}))
                 self.assertEqual(editor.binding.grant_sha256,commitment)
                 self.assertEqual(work.finish(fixture.digest(fixture.CHANGED))['copy_sha256'],fixture.digest(COPY.encode()))
-                self.assertEqual([reply['id'] for reply in replies],['check-request','copy-request','edit-request'])
+                self.assertEqual(len(replies),39)
+                self.assertEqual([reply['id'] for reply in replies[:3]],['check-request','copy-request','edit-request'])
+                self.assertEqual(replies[-1]['id'],'result-again-17-request')
                 check.execute.assert_called_once()
                 driver.prepare.assert_called_once()
                 with self.assertRaises(RecordError):

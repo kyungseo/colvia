@@ -385,6 +385,35 @@ class HostTransportTests(TestCase):
             identify.assert_called_once_with(child.api,child.process,child.job,'codex.exe')
         sock.recv.assert_not_called()
 
+    def test_x64_flat_worker_exposes_reading_only_for_the_approved_editing_copy(self):
+        from colvia.platforms.windows_codex_edit_calls import _READ_TOOL
+        from colvia.platforms.windows_codex_file_editor import EDIT_TOOL
+        from colvia.platforms.windows_codex_owned_check import TOOL
+
+        launch = replace(configured_scope(), code_mode_host=True, file_worker=True)
+        captures = []
+        responses = {
+            'initialize': {'platformOs': 'windows', 'platformFamily': 'windows', 'codexHome': str(launch.home)},
+            'account/read': {'account': {'type': 'chatgpt'}}, 'config/read': {},
+            'windowsSandbox/readiness': {'status': 'ready'}, 'mcpServerStatus/list': {},
+        }
+
+        def call(method, params):
+            if method == 'thread/start':
+                captures.append(params)
+                raise RecordError('fixture-thread-start')
+            return responses[method]
+
+        channel = SimpleNamespace(call=call, notify=Mock(), protected_host=object())
+        with (patch.object(scope, 'read_requirements'), patch.object(scope, '_config_admitted'),
+              patch.object(scope, '_empty_mcp'), self.assertRaisesRegex(RecordError, 'fixture-thread-start')):
+            scope.inspect_startup(channel, launch, owned_check=SimpleNamespace(check_id='fixture-check'))
+        (params,) = captures
+        tools = {tool['name']:tool['inputSchema']['properties'] for tool in params['dynamicTools']}
+        self.assertEqual(set(tools), {_READ_TOOL, EDIT_TOOL, TOOL})
+        self.assertEqual(tools[_READ_TOOL], {'file_id': {'type': 'string', 'enum': ['approved-file']}})
+        self.assertEqual(tools[EDIT_TOOL]['file_id']['enum'], ['approved-file'])
+
     def test_reference_registration_is_separate_from_edit_permission(self):
         from colvia.platforms.windows_codex_edit_calls import _READ_TOOL
         from colvia.platforms.windows_codex_file_editor import EDIT_TOOL
@@ -462,6 +491,8 @@ class HostTransportTests(TestCase):
             calls.notification('item/completed',dict(item,status='completed',success=True,contentItems=reply))
         self.assertEqual(channel.work_progress['approved_reference_reads'],20)
         self.assertEqual(calls.postimages(),{'approved-edit':'a'*64})
+        with self.assertRaises(RecordError):
+            calls.notification('item/started', event('approved-reference-1', 'restart-reference'))
         self.assertEqual(channel._send.call_count,20)
         self.assertEqual(read.call_count,20)
         for item in (event('approved-reference-1','edit-scope',EDIT_TOOL),

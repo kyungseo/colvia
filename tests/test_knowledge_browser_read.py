@@ -30,13 +30,13 @@ class BrowserReadTests(unittest.TestCase):
         reads = []
         original = Snapshot.file
 
-        def counted(snapshot, key):
+        def counted(snapshot, key, **read):
             reads.append(key)
             if len(reads)==1:
                 entered.set()
                 if closed.wait(5):
                     sleep(.04)
-            return original(snapshot,key)
+            return original(snapshot,key,**read)
 
         host,port = client.url.hostname,client.url.port
         with patch.object(Snapshot,"file",counted):

@@ -1,5 +1,7 @@
 ## Revising an already submitted result
 
+Identify the revision being changed, summarize the requested difference and flag any new scope before editing. Use the applicable rework procedure below. When resubmitting, use the review format in `guide work` and distinguish checks rerun from earlier results.
+
 When a substantive review changes the result or leaves something open, use the
 existing review, decision or handoff document if the project needs the result
 to carry forward. Record whether each material point was adopted, adjusted,

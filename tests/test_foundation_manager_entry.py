@@ -110,10 +110,13 @@ class ManagerEntryTests(unittest.TestCase):
         result=self.call('status');self.assertEqual(1,result['projects']);self.assertEqual('ready',result['state'])
     def test_connect_and_detach_complete_distinct_steps_under_single_decision(self):
         self.entry_binary();root=self.base/'new';root.mkdir();(root/'AGENTS.md').write_bytes(b'User rules\n')
-        preview=self.call('connect-preview',str(root));plan=self.base/'plan.json';plan.write_bytes(canonical_bytes(preview))
+        preview=self.call('connect-preview',str(root),'--save-plan');plan=Path(preview['plan_path'])
         result=self.call('connect','--plan',str(plan),'--receipt',preview['receipt'],'--statement','적용','--operation','add')
         self.assertEqual('connected',result['state']);self.assertTrue((root/'.colvia-link.json').exists())
-        project=preview['plan']['project'];preview=self.call('detach-preview',project,str(root))
+        from colvia.cli import read_locator
+        self.assertFalse(plan.parent.exists())
+        project=read_locator(root,None).project
+        preview=self.call('detach-preview',project,str(root))
         result=self.call('detach',project,str(root),'--receipt',preview['receipt'],'--statement','해제','--operation','remove')
         self.assertEqual('detached',result['state']);self.assertEqual(b'User rules\n',(root/'AGENTS.md').read_bytes())
         self.assertFalse((root/'colvia').exists());self.assertFalse((root/'.colvia-link.json').exists())

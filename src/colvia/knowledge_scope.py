@@ -93,8 +93,7 @@ class Scope:
 
 
 def has_document(folder, root):
-    from .knowledge import DOCUMENT_LIMIT
-    from .knowledge_longtext import text_limit
+    from .bodies import BODY_LIMIT
     queue = [(folder,0)]
     remaining = 192
     while queue and remaining:
@@ -110,7 +109,7 @@ def has_document(folder, root):
                         continue
                     if item.is_file(follow_symlinks=False) and path.suffix.lower() == ".md":
                         info=item.stat(follow_symlinks=False)
-                        if info.st_nlink==1 and info.st_size<=text_limit(path,DOCUMENT_LIMIT) and info.st_mode&0o444:
+                        if info.st_nlink==1 and info.st_size<=BODY_LIMIT and info.st_mode&0o444:
                             return True
                     elif depth < 2 and item.is_dir(follow_symlinks=False):
                         queue.append((path,depth+1))
@@ -136,23 +135,40 @@ def candidate_sources(home, root):
     from .knowledge import allowed_location
     boundary = ProtectedSources(home.root,home.files)
     choices = []
-    with os.scandir(root) as items:
+    readmes = {"readme.md","readme.txt","readme.ko.md"}
+    def candidates(items):
+        seen = set()
         for number,item in enumerate(items):
             if number >= 2048:
+                # Probe the remaining known names without enumerating an unbounded root.
+                usual = ('README.md','README.ko.md','README.txt','docs','Docs','DOCS')
+                for name in (*usual, *sorted(DEFAULT_FOLDERS | readmes)):
+                    if name.casefold() in seen:
+                        continue
+                    path = root/name
+                    try:
+                        path.lstat()
+                        if path.resolve(strict=True) == path:
+                            seen.add(name.casefold())
+                            yield path
+                    except (OSError, RuntimeError):
+                        continue
                 break
-            path = Path(item.path)
+            seen.add(item.name.casefold())
+            yield Path(item.path)
+    with os.scandir(root) as items:
+        for path in candidates(items):
             try:
-                relative_name(item.name)
+                relative_name(path.name)
                 if not automatic_candidate(path,root) or path.resolve(strict=True) != path:
                     continue
                 boundary.check(path)
                 allowed_location(path,home.root)
-                directory = item.is_dir(follow_symlinks=False)
-                default = (item.name.casefold() == "docs" or item.name.casefold() in DEFAULT_FOLDERS and has_document(path,root)) if directory else item.name.casefold() in {
-                    "readme.md","readme.txt","readme.ko.md"}
-                if directory or default and item.is_file(follow_symlinks=False):
-                    choices.append(dict(path=item.name, kind="folder" if directory else "file", suggested=default))
-            except (OSError,RecordError):
+                directory = path.is_dir(follow_symlinks=False)
+                default = (path.name.casefold() == "docs" or path.name.casefold() in DEFAULT_FOLDERS and has_document(path,root)) if directory else path.name.casefold() in readmes
+                if directory or default and path.is_file(follow_symlinks=False):
+                    choices.append(dict(path=path.name, kind="folder" if directory else "file", suggested=default))
+            except (OSError,RecordError,RuntimeError):
                 continue
     return sorted(choices,key=lambda row:(not row["suggested"],row["path"].casefold(),row["path"]))
 
