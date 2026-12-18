@@ -67,7 +67,7 @@ def _observation_v1(payload):
 
 
 def observation_identity(obj):
-    return link(obj,'identity') if obj.ref.version==2 else None
+    return link(obj,'identity') if obj.ref.version in (2,4,6,8,10) else None
 
 
 def _observation_v2(payload):
@@ -75,10 +75,84 @@ def _observation_v2(payload):
     one(payload,'identity')
 
 
+def _changing(payload, validate):
+    paths=payload.get('changing')
+    require(type(paths) is list and 0<len(paths)<=1000000 and
+            all(type(p) is str and logical_path(p)==p for p in paths)
+            and paths==sorted(set(paths)), 'invalid-observation')
+    validate({k:v for k,v in payload.items() if k!='changing'})
+
+
+def _changing_v1(payload):
+    _changing(payload,_observation_v1)
+
+
+def _changing_v2(payload):
+    _changing(payload,_observation_v2)
+
+
+def _identified(payload, validate):
+    import re
+    field = 'source_ids' if 'source_ids' in payload else 'target_ids'
+    proof = payload.get(field)
+    require(type(proof) is dict and 0 < len(proof) <= 1000000 and all(
+            type(p) is str and logical_path(p) == p and type(token) is str and
+            re.fullmatch('[0-9a-f]{64}', token) for p,token in proof.items()), 'invalid-observation')
+    rest = {k:v for k,v in payload.items() if k != field}
+    if 'changing' in rest:
+        _changing(rest, validate)
+    else:
+        validate(rest)
+    if field == 'source_ids':
+        require(sorted(proof) == rest.get('changing'), 'invalid-observation')
+
+
+def _identified_v1(payload):
+    _identified(payload, _observation_v1)
+
+
+def _identified_v2(payload):
+    _identified(payload, _observation_v2)
+
+
+def _tracked(payload,validate):
+    require(0 < len(payload['links']['files']) <= 128 and 'target_ids' not in payload,
+            'invalid-observation')
+    if 'source_ids' in payload:
+        _identified(payload,validate)
+    else:
+        validate(payload)
+
+
+def _tracked_v1(payload):
+    _tracked(payload,_observation_v1)
+
+
+def _tracked_v2(payload):
+    _tracked(payload,_observation_v2)
+
+
+def _complete(payload, validate):
+    # v9/v10 cover both sides, even when the inventory is empty.
+    require(len(payload['links']['files']) <= 128, 'invalid-observation')
+    if 'changing' in payload:
+        _changing(payload, validate)
+    else:
+        validate(payload)
+
+
+def _complete_v1(payload):
+    _complete(payload, _observation_v1)
+
+
+def _complete_v2(payload):
+    _complete(payload, _observation_v2)
+
+
 def _observation_identity_content(ref,load):
     from .connection_identity import evidence,ROLES
     obj=decode_envelope(ref,load(ref))
-    _observation_v2(obj.payload)
+    {2:_observation_v2, 4:_changing_v2, 6:_identified_v2, 8:_tracked_v2, 10:_complete_v2}[ref.version](obj.payload)
     _,workspace,binding,_,_,locations=evidence(observation_identity(obj),load)
     require(workspace==link(obj,'workspace') and obj.payload['kind']==binding.kind and
             all(obj.payload[k]==(asdict(locations[k]) if locations[k] is not None else None) for k in ROLES),
@@ -96,6 +170,37 @@ def _plan(payload):
         for item in payload[key]:text(item,2048)
     require(payload['checks'] and len(set(payload['checks']))==len(payload['checks']),'invalid-plan-criteria')
     for name in ('baseline','before'):one(payload,name)
+
+
+def _plan_impact(payload):
+    digest = payload.get('managed_guides')
+    require(type(digest) is str and len(digest)==64 and
+            all(c in '0123456789abcdef' for c in digest), 'invalid-typed-payload')
+    original = {k:v for k,v in payload.items() if k != 'managed_guides'}
+    (_plan_git if 'git_basis' in original else _plan)(original)
+
+
+def _plan_settings(payload):
+    from .configuration_evidence import validate
+    validate(payload.get('settings_evidence'))
+    original = {k:v for k,v in payload.items() if k != 'settings_evidence'}
+    (_plan_git if 'git_basis' in original else _plan)(original)
+
+
+def _plan_git(payload):
+    _plan({k:v for k,v in payload.items() if k not in ('git_origin','git_basis')})
+    origin = payload.get('git_origin')
+    require('git_origin' in payload and (origin is None or type(origin) is str and len(origin) == 64 and
+            all(c in '0123456789abcdef' for c in origin)), 'invalid-git-basis')
+    digest = payload.get('git_basis')
+    require(type(digest) is str and len(digest) == 64 and
+            all(c in '0123456789abcdef' for c in digest), 'invalid-git-basis')
+
+
+def _submission_excluded(payload):
+    _submission({k:v for k,v in payload.items() if k != 'outside_count'})
+    require(type(payload.get('outside_count')) is int and payload['outside_count'] >= 0,
+            'invalid-excluded-count')
 
 
 def _approval(payload):
@@ -171,7 +276,8 @@ def application_registry():
     from .work_lifecycle import schema as lifecycle_head_schema
     head_schema = Schema('work.head',1,{'plan':'decision','approval':'decision','result':'decision','decision':'decision','previous':'provenance','context':'decision'},_head,
                {'plan':frozenset({'work.plan'}),'approval':frozenset({'work.approval'}),'result':frozenset({'work.submission'}),'decision':frozenset({'work.decision'}),'previous':frozenset({'work.head'}),'context':frozenset({'composition.binding','composition.membership'})}, content=validate_active_link)
-    return foundation_registry([rework_schema(),scope_schema(),progress_schema(),*git_schemas(),*lifecycle_schemas(),*configuration_schemas(),*delivery_schemas(),*connection_schemas(),*planning_schemas(),*composition_schemas(),*worker_schemas(),*managed_schemas(),*scoped_git_schemas(),*group_schemas(),*execution_schemas(),
+    from .outside_observation import page_schema
+    return foundation_registry([page_schema(),rework_schema(),scope_schema(),progress_schema(),*git_schemas(),*lifecycle_schemas(),*configuration_schemas(),*delivery_schemas(),*connection_schemas(),*planning_schemas(),*composition_schemas(),*worker_schemas(),*managed_schemas(),*scoped_git_schemas(),*group_schemas(),*execution_schemas(),
         Schema('observation.policy',1,{'sources':'integrity'},_policy,{'sources':frozenset({'body.complete'})}),
         Schema('observation.snapshot',1,{'tree':'integrity','policy':'integrity','workspace':'decision'},_observation_v1,
                {'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),'workspace':frozenset({'workspace.registration'})}),
@@ -179,12 +285,47 @@ def application_registry():
                _observation_v2,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
                 'workspace':frozenset({'workspace.registration'}),'identity':frozenset({'connection.identity'})},
                content=_observation_identity_content),
+        Schema('observation.snapshot',3,{'tree':'integrity','policy':'integrity','workspace':'decision'},_changing_v1,
+               {'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),'workspace':frozenset({'workspace.registration'})}),
+        Schema('observation.snapshot',4,{'tree':'integrity','policy':'integrity','workspace':'decision','identity':'decision'},
+               _changing_v2,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
+                'workspace':frozenset({'workspace.registration'}),'identity':frozenset({'connection.identity'})},
+               content=_observation_identity_content),
+        Schema('observation.snapshot',5,{'tree':'integrity','policy':'integrity','workspace':'decision'},_identified_v1,
+               {'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),'workspace':frozenset({'workspace.registration'})}),
+        Schema('observation.snapshot',6,{'tree':'integrity','policy':'integrity','workspace':'decision','identity':'decision'},
+               _identified_v2,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
+                'workspace':frozenset({'workspace.registration'}),'identity':frozenset({'connection.identity'})},
+               content=_observation_identity_content),
+        Schema('observation.snapshot',7,{'tree':'integrity','policy':'integrity','workspace':'decision','files':'integrity'},
+               _tracked_v1,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
+               'workspace':frozenset({'workspace.registration'}),'files':frozenset({'observation.files'})}),
+        Schema('observation.snapshot',8,{'tree':'integrity','policy':'integrity','workspace':'decision','files':'integrity','identity':'decision'},
+               _tracked_v2,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
+               'workspace':frozenset({'workspace.registration'}),'files':frozenset({'observation.files'}),
+               'identity':frozenset({'connection.identity'})}, content=_observation_identity_content),
+        Schema('observation.snapshot',9,{'tree':'integrity','policy':'integrity','workspace':'decision','files':'integrity'},
+               _complete_v1,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
+               'workspace':frozenset({'workspace.registration'}),'files':frozenset({'observation.files'})}),
+        Schema('observation.snapshot',10,{'tree':'integrity','policy':'integrity','workspace':'decision','files':'integrity','identity':'decision'},
+               _complete_v2,{'tree':TREE_KINDS,'policy':frozenset({'observation.policy'}),
+               'workspace':frozenset({'workspace.registration'}),'files':frozenset({'observation.files'}),
+               'identity':frozenset({'connection.identity'})}, content=_observation_identity_content),
         Schema('work.plan',1,{'baseline':'integrity','before':'integrity'},_plan,
+               {'baseline':frozenset({'observation.snapshot'}),'before':MAP_KINDS}),
+        Schema('work.plan',2,{'baseline':'integrity','before':'integrity'},_plan_git,
+               {'baseline':frozenset({'observation.snapshot'}),'before':MAP_KINDS}),
+        Schema('work.plan',3,{'baseline':'integrity','before':'integrity'},_plan_settings,
+               {'baseline':frozenset({'observation.snapshot'}),'before':MAP_KINDS}),
+        Schema('work.plan',4,{'baseline':'integrity','before':'integrity'},_plan_impact,
                {'baseline':frozenset({'observation.snapshot'}),'before':MAP_KINDS}),
         Schema('work.approval',1,{'plan':'decision'},_approval,{'plan':frozenset({'work.plan'})}),
         Schema('work.submission',1,{'plan':'decision','approval':'decision','observation':'integrity','after':'integrity','previous':'provenance'},_submission,
                {'plan':frozenset({'work.plan'}),'approval':frozenset({'work.approval'}),'observation':frozenset({'observation.snapshot'}),'after':MAP_KINDS,'previous':frozenset({'work.submission'})},
-               local=lambda obj:require(link(obj,'previous') is None or link(obj,'previous').version==1,'attribution-protection-removed')),
+               local=lambda obj:require(link(obj,'previous') is None or link(obj,'previous').version in (1,3),'attribution-protection-removed')),
+        Schema('work.submission',3,{'plan':'decision','approval':'decision','observation':'integrity','after':'integrity','previous':'provenance'},_submission_excluded,
+               {'plan':frozenset({'work.plan'}),'approval':frozenset({'work.approval'}),'observation':frozenset({'observation.snapshot'}),'after':MAP_KINDS,'previous':frozenset({'work.submission'})},
+               content=_submission_content,local=lambda obj:require(link(obj,'previous') is None or link(obj,'previous').version in (1,3),'attribution-protection-removed')),
         Schema('work.submission',2,{'plan':'decision','approval':'decision','observation':'integrity','after':'integrity','previous':'provenance','attribution':'decision'},_submission_v2,
                {'plan':frozenset({'work.plan'}),'approval':frozenset({'work.approval'}),'observation':frozenset({'observation.snapshot'}),'after':MAP_KINDS,'previous':frozenset({'work.submission'}),'attribution':MAP_KINDS},content=_submission_content),
         Schema('work.decision',1,{'result':'decision','authorization':'decision'},_decision,{'result':frozenset({'work.submission'}),'authorization':frozenset({'worker.authorization'})}),
@@ -209,12 +350,16 @@ def link(obj,name):
 def record(kind,payload,links,*,version=1):
     edges=[];indices={}
     for name,(role,ref) in links.items():
+        if kind == 'observation.snapshot' and name == 'files':
+            indices[name] = list(range(len(edges),len(edges)+len(ref)))
+            edges.extend(Edge(role,item) for item in ref)
+            continue
         indices[name]=[] if ref is None else [len(edges)]
         if ref is not None:edges.append(Edge(role,ref))
     return encode_envelope(kind,version,{**payload,'links':indices},tuple(edges))
 
 
-def encode_observation(observed,workspace_ref,store,import_id,*,tree=None):
+def encode_observation(observed,workspace_ref,store,import_id,*,tree=None,evidence=None,pages=(),complete=False):
     from .tree import build_tree
     if tree is None:
         tree=build_tree(observed.snapshot.entries)
@@ -233,10 +378,19 @@ def encode_observation(observed,workspace_ref,store,import_id,*,tree=None):
     if (anchor is not None and anchor.version == 2) or any(persistent(v) for v in (top.root,top.common,top.gitdir)):
         require(anchor is not None,'connection-identity-required')
         links['identity']=('decision',anchor)
-    ref,raw=record('observation.snapshot',dict(root=asdict(top.root),kind=top.kind,
+    changing = observed.snapshot.changing
+    extra = {'changing':list(changing)} if changing else {}
+    if evidence:
+        extra.update(evidence)
+    if complete or pages:
+        start = len(objects)
+        for page in pages:
+            objects.append(record('observation.files',dict(ids=base64.b64encode(page).decode()),{}))
+        links['files'] = ('integrity',[ref for ref,_ in objects[start:]])
+    ref,raw=record('observation.snapshot',dict(**extra,root=asdict(top.root),kind=top.kind,
         common=asdict(top.common) if top.common else None,gitdir=asdict(top.gitdir) if top.gitdir else None,
         containers=sorted(observed.structural.containers),nested=sorted(observed.structural.nested),opaque=[[p,list(value)] for p,value in observed.opaque]),
-        links,version=2 if 'identity' in links else 1)
+        links,version=(2 if 'identity' in links else 1)+(8 if complete else 6 if pages else 4 if evidence else 2 if changing else 0))
     objects.append((ref,raw));return ref,objects
 
 

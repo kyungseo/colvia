@@ -2,7 +2,7 @@
 import re
 from time import monotonic
 
-from .knowledge_decisions import CANDIDATE, DECIDED, HEADING, UNRESOLVED
+from .knowledge_decisions import DECIDED, HEADING, UNRESOLVED
 from .knowledge_match import SENTENCE_END, term_pattern, terms
 from .knowledge_relations import LINK
 
@@ -22,7 +22,14 @@ VERSION_RANGE = re.compile(r"^\s*\x60?\s*(?:이후|이상|이전|이하)")
 KOREAN_TARGET = re.compile(r"^\x60?\s*(?:에|으로|로)\s*(?:(?:함께|같이|정식으로|우선)\s*)?(?:출시|배포|포함|편입|넣)")
 KOREAN_OBJECT = re.compile(r"[가-힣]+(?:을|를)(?=\s|[,.:])")
 ENGLISH_TARGET = re.compile(r"\b(?:in|for|with)\s+(?:the\s+)?(?:(?:release|version)\s+)?\x60?$", re.I)
-ENGLISH_CANDIDATE = re.compile(r"\d+(?:\.\d+)+\s+as (?:a |the )?candidate\b", re.I)
+CANDIDATE_AFTER = re.compile(
+    r"^\x60?\s*(?:(?:출시\s*|릴리스\s*)?후보"
+    r"(?:(?:로|였(?:다|고|지만)|이었(?:다|고|지만)|이다|입니다|가|는|를)(?=\s|[.,;!?。！？]|$)"
+    r"|(?=\s*(?:[.,;:!?。！？)\]]|$)))"
+    r"|(?:as\s+(?:a\s+|the\s+)?)?(?:release\s+)?candidate\b"
+    r"(?=\s*(?:[.,;:!?)\]]|$)|\s+(?:because|pending|until|due|while|was|would)\b))", re.I)
+CANDIDATE_BEFORE = re.compile(
+    r"\b(?:release\s+)?candidate\s+for\s+(?:version\s+)?\x60?$", re.I)
 WHY = re.compile(r"왜|이유|배경|때문|어쩌다|\b(?:why|reason|rationale)\b", re.I)
 MOTIVE = re.compile(r"근거|이유|때문|중복|쉬워|수록|비용|늘어|줄이|어렵|위해|"
                     r"\b(?:because|since|reason|easier|cost|delay|duplicat\w*|so that|avoid\w*)\b", re.I)
@@ -38,6 +45,14 @@ QUERY_FILLER = frozenset(
 )
 def version_key(match):
     return tuple(match[1].split(".")), match[2] or "", match[3] or ""
+
+
+def release_candidate(line):
+    # Navigation and benchmark links do not state that a release was a candidate.
+    prose = LINK.sub(" ",line)
+    return any(CANDIDATE_AFTER.match(prose[match.end():]) or
+               CANDIDATE_BEFORE.search(prose[:match.start()])
+               for match in VERSION.finditer(prose))
 
 
 STAGES = ("separation", "integration", "candidate", "release")
@@ -151,7 +166,7 @@ class DecisionQuestion:
                 if in_section or (local_topic and causal_line and INTEGRATE.search(line)):
                     self.add("integration", key, title, number, row, section,
                              (bool(in_section), bool(join_title), len(motives)))
-            if "candidate" in self.entries and (CANDIDATE.search(line) or ENGLISH_CANDIDATE.search(line)):
+            if "candidate" in self.entries and release_candidate(line):
                 self.add("candidate", key, title, number, row, section, (bool(motives), bool(join_title), len(motives)))
             if ("release" in self.entries and state not in {"draft","superseded","in review","초안","대체됨","검토 중"}
                     and local_topic):

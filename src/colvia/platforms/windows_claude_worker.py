@@ -1,12 +1,13 @@
 """Restricted Claude file tools over a bounded, owned Windows pipe session."""
+from hashlib import sha256
 import json
 import os
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 import threading
 import time
 
 from ..codec import RecordError, require
-from .windows_claude_events import check_rate_notice, same_session
+from .windows_claude_events import check_rate_notice, failed_turn, same_session, verify_init
 from .provider_wait import ProviderWait
 
 
@@ -51,14 +52,11 @@ class ClaudeWorkerFailure(RecordError):
 def provider_failure(event, session):
     if not same_session(event,session):
         return None
-    kind = event.get('type')
-    assistant_error = kind=='assistant' and (event.get('isApiErrorMessage') is True or
-                                              event.get('is_api_error_message') is True)
-    result_error = kind=='result' and event.get('is_error') is True
-    if not (assistant_error or result_error):
+    if not failed_turn(event):
         return None
+    kind = event.get('type')
     status = event.get('api_error_status')
-    if type(status) is int and status==401 and (result_error or event.get('error')=='authentication_failed'):
+    if type(status) is int and status==401 and (kind=='result' or event.get('error')=='authentication_failed'):
         return LOGIN_REQUIRED
     return PROVIDER_ERROR
 
@@ -66,6 +64,11 @@ def provider_failure(event, session):
 def path_key(path):
     require(type(path) is str and 0<len(path)<=1024 and os.path.isabs(path),'group-worker-path-invalid')
     return os.path.normcase(os.path.normpath(path))
+
+
+def _correlation(value):
+    require(type(value) is str and bool(value), 'group-worker-turn-incomplete')
+    return sha256(value.encode('utf-8')).digest()
 
 
 class Conversation:
@@ -106,9 +109,10 @@ class Conversation:
             return dict(type='user',session_id=self.session,parent_tool_use_id=None,
                         message=dict(role='user',content=self.prompt))
         if kind=='system' and event.get('subtype')=='init':
-            require(not self.started and set(event.get('tools',()))==TOOLS and event.get('mcp_servers')==[]
-                    and event.get('permissionMode') in ('manual','default') and event.get('session_id')==self.session
-                    and path_key(event.get('cwd'))==self.root,'group-worker-claude-inventory-mismatch')
+            error = 'group-worker-claude-inventory-mismatch'
+            require(not self.started and event.get('session_id')==self.session,error)
+            verify_init(event,cwd_matches=path_key(event.get('cwd'))==self.root,tools=TOOLS,
+                        permissions=('manual','default'),error=error)
             self.started=True
         elif kind=='control_request':
             req=event['request']; payload=req.get('input')
@@ -127,15 +131,19 @@ class Conversation:
             if not isinstance(content,list):
                 return None
             for part in content:
+                if self.result and part.get('type') in ('tool_use', 'tool_result'):
+                    raise RecordError('group-worker-output-after-completion')
                 if part.get('type')=='tool_use':
                     require(self.started and part.get('name') in TOOLS,'group-worker-claude-inventory-mismatch')
                     payload=part.get('input',{})
                     name=part['name']
                     given=payload.get('file_path')
                     key=path_key(given) if type(given) is str and os.path.isabs(given) else None
-                    self.calls[part['id']]=(name,key)
+                    self.calls[_correlation(part['id'])]=(name,key if key in self.allowed else None)
                 elif part.get('type')=='tool_result' and not part.get('is_error'):
-                    name,key=self.calls.get(part.get('tool_use_id'),(None,None))
+                    call_id=part.get('tool_use_id')
+                    require(type(call_id) is str and bool(call_id),'group-worker-tool-result-outside-scope')
+                    name,key=self.calls.get(_correlation(call_id),(None,None))
                     require(self.started and key in self.allowed,'group-worker-tool-result-outside-scope')
                     if name in {'Edit','Write'}:
                         self.edits.add(key)
@@ -149,35 +157,54 @@ class Conversation:
 
 def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, architecture=None):
     from .windows_job import JobAPI
+    from .windows_process import parallel_lines
     convo=Conversation(root,paths,session,prompt)
     argv=[str(cli),*OPTIONS,'--settings',json.dumps(PERMISSION,separators=(',',':')),
           '--session-id',session]
-    a=JobAPI(); handles=set(); threads=[]; queue=Queue(); job=None; complete=False
+    a=JobAPI(); handles=set(); threads=[]; queue=Queue(maxsize=1); job=None; complete=False
+    stopping=threading.Event()
+    close_failed=threading.Event()
     def pipe():
         pair=a.pipe(); handles.update(pair); return pair
     def close(handle):
-        a.close(handle); handles.remove(handle)
-    def drain(handle, label):
-        data=bytearray(); total=0
+        handles.remove(handle)
         try:
-            while piece:=a.read_pipe(handle,16384):
-                total+=len(piece)
-                require(total<=1024*1024,'group-worker-output-limit')
+            a.close(handle)
+        except OSError as exc:
+            close_failed.set()
+            raise RecordError('windows-pipe-closure-unknown') from exc
+    def publish(item):
+        while not stopping.is_set():
+            try:
+                queue.put(item, timeout=.05)
+                return True
+            except Full:
+                continue
+        return False
+
+    def drain(handle, label):
+        pending=bytearray()
+        try:
+            while not stopping.is_set() and (piece:=a.read_pipe(handle,16384)):
                 if label=='stdout':
-                    data.extend(piece)
-                    while (end:=data.find(b'\n'))>=0:
-                        line=bytes(data[:end]);del data[:end+1]
-                        queue.put(('line',line))
-            require(label!='stdout' or not data.strip(),'group-worker-output-truncated')
+                    for line in parallel_lines(pending, piece):
+                        if not publish(('line',line)):
+                            return
+                        del line
+                # Diagnostic bytes on stderr are never retained or counted as progress.
+            require(not pending.strip(),'group-worker-output-truncated')
         except (OSError,ValueError) as exc:
-            queue.put(('error',exc))
+            publish(('error',exc))
         finally:
             try:
                 a.close(handle)
-            except OSError as exc:
-                queue.put(('error',exc))
+            except OSError:
+                # Cancellation can stop queue consumption before this close.
+                close_failed.set()
+                publish(('error',RecordError('windows-pipe-closure-unknown')))
             finally:
-                queue.put(('eof',label))
+                publish(('eof',label))
+
     def send(handle,event):
         raw=json.dumps(event,ensure_ascii=True,separators=(',',':')).encode()+b'\n'
         require(len(raw)<=32768,'group-worker-input-limit')
@@ -201,7 +228,14 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, a
             close(handle)
         for handle,label in ((out[0],'stdout'),(err[0],'stderr')):
             thread=threading.Thread(target=drain,args=(handle,label),daemon=True)
-            thread.start();threads.append(thread);handles.remove(handle)
+            # Only the reader closes its pipe after a successful transfer.
+            handles.remove(handle)
+            try:
+                thread.start()
+            except RuntimeError as error:
+                handles.add(handle)
+                raise RecordError('windows-pipe-closure-unknown') from error
+            threads.append(thread)
         send(inp[1],convo.request('startup','initialize'))
         startup_deadline = time.monotonic() + startup_seconds
         exit_deadline = None
@@ -236,16 +270,17 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, a
                 message = event.get('message')
                 message_id = message.get('id') if type(message) is dict else None
                 fresh_message = (event.get('type') == 'assistant' and same_session(event, session)
-                                 and type(message_id) is str and message_id not in seen_messages)
+                                 and type(message_id) is str and message_id and _correlation(message_id) not in seen_messages)
                 content = message.get('content') if type(message) is dict else None
                 fresh_message = fresh_message and type(content) is list and bool(content)
                 if fresh_message:
-                    seen_messages.add(message_id)
+                    seen_messages.add(_correlation(message_id))
                 control = event.get('response') if event.get('type') == 'control_response' else event
                 request_id = control.get('request_id') if type(control) is dict else None
-                fresh_request = reply is not None and type(request_id) is str and request_id not in seen_requests
+                fresh_request = (reply is not None and type(request_id) is str and request_id
+                                 and _correlation(request_id) not in seen_requests)
                 if fresh_request:
-                    seen_requests.add(request_id)
+                    seen_requests.add(_correlation(request_id))
                 if not had_result and (fresh_request or fresh_message or convo.started != was_started or convo.result):
                     waiting.note()
                 if convo.started and not was_started:
@@ -263,6 +298,8 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, a
                 if convo.result and inp[1] in handles:
                     last_passed,stage = 'provider-response','job-exit'
                     close(inp[1])
+                # Release decoded payloads before waiting for another large response.
+                del event, value, message, content, control, reply, message_id, request_id
         require(convo.result, RESPONSE_INCOMPLETE)
         require(job.code()==0,'group-worker-turn-incomplete')
         last_passed,stage = 'job-exit','edit-proof'
@@ -271,6 +308,7 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, a
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         first_failure = error
     finally:
+        stopping.set()
         try:
             try:
                 if job is not None:
@@ -285,10 +323,15 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, a
                         job.close()
             finally:
                 for handle in handles:
-                    a.close(handle)
+                    try:
+                        a.close(handle)
+                    except OSError:
+                        close_failed.set()
+                end=time.monotonic()+5
                 for thread in threads:
-                    thread.join(5)
+                    thread.join(max(0,end-time.monotonic()))
                 require(not any(thread.is_alive() for thread in threads),'windows-pipe-closure-unknown')
+                require(not close_failed.is_set(),'windows-pipe-closure-unknown')
             if job is not None:
                 execution = 'closed'
         except (OSError, ValueError) as error:

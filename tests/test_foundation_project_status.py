@@ -19,7 +19,8 @@ from test_foundation_work import WorkFixture
 
 class ProjectStatusTests(WorkFixture, unittest.TestCase):
     def output(self, *args):
-        def open_workspace(path, *, readonly):
+        def open_workspace(path, *, readonly, observe_git):
+            self.assertTrue(observe_git)
             self.assertTrue(readonly)
             db = GenerationStore(self.store.path, project=P, instance=I, generation='g',
                                  readonly=True, active_check=lambda: None)

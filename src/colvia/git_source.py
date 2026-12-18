@@ -1,6 +1,7 @@
-"""Source continuity for installed Git before a new managed Work."""
+"""Source continuity and executable guards for registered Git."""
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from subprocess import TimeoutExpired
 import os
@@ -15,7 +16,32 @@ _APPLE_GIT = {
 }
 _WINDOWS_PUBLISHER = 'CN=Johannes Schindelin, O=Johannes Schindelin, L=Bruehl, C=DE'
 _SOURCE_ERROR = 'managed-git-source-unverified'
+_SIGNATURE_ERROR = 'managed-git-signature-invalid'
 GIT_PROVIDERS = frozenset((*_APPLE_GIT.values(), 'git-for-windows'))
+
+
+@dataclass(frozen=True)
+class GitSource:
+    provider: str
+    native: Path | None = None
+    native_pin: tuple | None = None
+
+    @contextmanager
+    def guard(self):
+        if self.native is None:
+            yield
+            return
+        from .platforms.windows_observation import Observer
+
+        with Observer().opened_git_executable(self.native) as observed:
+            require(observed == self.native_pin, 'git-executable-changed')
+            yield
+
+def _signed_details(check, *args, **kwargs):
+    try:
+        return check(*args, **kwargs)
+    except (OSError, RecordError, TimeoutExpired) as error:
+        raise RecordError(_SIGNATURE_ERROR) from error
 
 
 def _windows_source(stack, path, stamp, sha256):
@@ -34,33 +60,36 @@ def _windows_source(stack, path, stamp, sha256):
         require(len(native) == 1, _SOURCE_ERROR)
         observer = Observer()
         observed = stack.enter_context(observer.opened_git_executable(path))
-        require(observed == (stamp, sha256), _SOURCE_ERROR)
-        native_stamp, native_sha256 = stack.enter_context(observer.opened_git_executable(native[0]))
-        require(native_stamp.size > 0 and native_sha256 != sha256, _SOURCE_ERROR)
-        versions = [_windows_sign_details(image, None, version=True, publisher=_WINDOWS_PUBLISHER)
+        require(observed == (stamp, sha256), 'git-executable-changed')
+        native_pin = stack.enter_context(observer.opened_git_executable(native[0]))
+        require(native_pin[0].size > 0 and native_pin[1] != sha256, _SOURCE_ERROR)
+        versions = [_signed_details(_windows_sign_details, image, None, version=True,
+                                    publisher=_WINDOWS_PUBLISHER)
                     for image in (path, native[0])]
-        require(versions[0] and versions[0] == versions[1], _SOURCE_ERROR)
-        return 'git-for-windows'
+        require(versions[0] and versions[0] == versions[1], 'managed-git-version-unsupported')
+        return GitSource('git-for-windows', native[0], native_pin)
     return None
 
 
 @contextmanager
-def observe_git_source(path, stamp, sha256):
-    """Hold a recognized source while the caller validates and publishes Git."""
+def observe_git_source(path, stamp, sha256, *, strict=False):
+    """Hold a recognized source while the caller validates Git."""
     with ExitStack() as stack:
-        provider = None
+        source = None
         try:
             if sys.platform == 'win32':
-                provider = _windows_source(stack, path, stamp, sha256)
+                source = _windows_source(stack, path, stamp, sha256)
             elif sys.platform == 'darwin' and path in _APPLE_GIT:
                 from .protected_tools import _mac_sign
 
-                _mac_sign(path, 'anchor apple and identifier "com.apple.git"')
-                provider = _APPLE_GIT[path]
-            if provider is not None:
-                require(inspect_executable(path) == (path, stamp, sha256), _SOURCE_ERROR)
+                _signed_details(_mac_sign, path, 'anchor apple and identifier "com.apple.git"')
+                source = GitSource(_APPLE_GIT[path])
+            if source is not None and source.native is None:
+                require(inspect_executable(path) == (path, stamp, sha256), 'git-executable-changed')
         except (OSError, RecordError, TimeoutExpired):
-            provider = None
-        yield provider
-        if provider is not None:
-            require(inspect_executable(path) == (path, stamp, sha256), _SOURCE_ERROR)
+            if strict:
+                raise
+            source = None
+        yield source
+        if source is not None and source.native is None:
+            require(inspect_executable(path) == (path, stamp, sha256), 'git-executable-changed')

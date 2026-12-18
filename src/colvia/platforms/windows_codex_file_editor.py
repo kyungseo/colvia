@@ -274,6 +274,7 @@ class WindowsFileEditor:
         if binding_sha is not None:
             require(retained is not None and retained.identity == member and
                     retained.observed_token == token and retained.exit_code() == 0, _ERROR)
+            monitor.release_edit_worker(retained)
         receipt_type = NamespacePlanReceipt if self.namespace_proof else FileEditReceipt
         return receipt_type(before,sha256(written).hexdigest(),policy,member,token,binding_sha)
 

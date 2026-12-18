@@ -217,9 +217,12 @@ class WorkerAdapterTests(unittest.TestCase):
                 self.assertIn('--skip-git-repo-check',cmd)
                 self.assertNotIn(b'PRIVATE-TEAM-RULE',kw['input_bytes'])
                 kw['started'](1)
-                return ProcessResult(0,b'{"type":"thread.started","thread_id":"test"}\n'
-                                     b'{"type":"item.completed","item":{"type":"command_execution"}}\n'
-                                     b'{"type":"turn.completed"}\n',b'')
+                self.assertFalse(kw['retain_stdout'])
+                kw['stderr_size'](53)
+                kw['progress'](b'{"type":"thread.started","thread_id":"test"}\n'
+                               b'{"type":"item.completed","item":{"type":"command_execution"}}\n'
+                               b'{"type":"turn.completed"}\n')
+                return ProcessResult(0,b'',b'')
             def run():
                 return w._codex(Path('codex'),root,[owned],scratch,env,'goal',guide,time.monotonic()+160,lambda:None)
             with (patch('colvia.platforms.windows_process.run',side_effect=probe),
@@ -721,6 +724,207 @@ class WorkerAdapterTests(unittest.TestCase):
             self.assertEqual(observed.diagnostics['controller_stop'], stop)
             with self.assertRaisesRegex(RecordError, 'group-worker-codex-diagnostics-invalid'):
                 verify_codex_diagnostics(dict(observed.diagnostics, untrusted='do-not-record'))
+
+
+class ParallelStreamTests(unittest.TestCase):
+    mib = 1024 * 1024
+    opened = b'{"type":"thread.started","thread_id":"test"}\n'
+    edited = b'{"type":"item.completed","item":{"type":"file_change","id":"a"}}\n'
+    done = b'{"type":"turn.completed"}\n'
+
+    @staticmethod
+    def fill(head, tail, size):
+        notice = b'{"type":"assistant","session_id":"s","message":{"content":[]}}\n'
+        count, rest = divmod(size - len(head) - len(tail), 8192)
+        return head + (notice[:-1].ljust(8191) + b'\n') * count + b' ' * rest + tail
+
+    def test_codex_stream_does_not_charge_stdout_or_stderr_to_turn(self):
+        from test_foundation_windows_process import Pipes
+        from colvia.platforms.windows_group_workers import CodexProgress
+        from colvia.platforms.windows_process import run_provider
+
+        for size in (self.mib-1, self.mib, self.mib+1, 17*self.mib):
+            with self.subTest(size=size):
+                raw = self.fill(self.opened, self.edited + self.done, size)
+                api = Pipes(out=raw, err=b'e' * (self.mib+1))
+                stream = CodexProgress()
+                result = run_provider(['fixture'], cwd='.', env={}, input_bytes=b'', api=api,
+                                      output_limit=self.mib, progress=stream, retain_stdout=False,
+                                      stderr_size=stream.stderr_bytes, cancelled=lambda: False)
+                self.assertEqual(codex_exec_identity(result, 1, stream), 'test')
+                self.assertEqual((result.stdout, result.stderr), (b'', b''))
+                self.assertEqual((stream.size, stream.err_size), (size, self.mib+1))
+                self.assertFalse(stream.pending)
+                self.assertTrue(api.job.closed)
+                self.assertEqual((len(api.closed), len(set(api.closed))), (6, 6))
+
+    def test_single_frame_at_transport_boundary_and_failed_reader_cleanup(self):
+        from test_foundation_windows_process import Pipes
+        from colvia.platforms.windows_group_workers import CodexProgress
+        from colvia.platforms.windows_process import PARALLEL_FRAME_LIMIT, run_provider
+
+        for delta in (-1, 0, 1):
+            for truncated in (False, True):
+                with self.subTest(delta=delta, truncated=truncated):
+                    size = PARALLEL_FRAME_LIMIT + delta
+                    terminal = self.done.rstrip() if not truncated else b'{'
+                    raw = self.opened + self.edited + terminal.ljust(size)
+                    api = Pipes(out=raw)
+                    stream = CodexProgress()
+                    def drive():
+                        return run_provider(['fixture'], cwd='.', env={}, input_bytes=b'', api=api,
+                                            output_limit=self.mib, progress=stream, retain_stdout=False,
+                                            stderr_size=stream.stderr_bytes, cancelled=lambda: False)
+                    if delta > 0:
+                        with self.assertRaisesRegex(RecordError, 'group-worker-output-limit'):
+                            drive()
+                        self.assertTrue(api.job.stopped)
+                    elif truncated:
+                        result = drive()
+                        with self.assertRaisesRegex(CodexExecFailure, 'group-worker-turn-incomplete'):
+                            codex_exec_identity(result, 1, stream)
+                    else:
+                        self.assertEqual(codex_exec_identity(drive(), 1, stream), 'test')
+                    self.assertTrue(api.job.closed)
+                    self.assertEqual((len(api.closed),len(set(api.closed))), (6,6))
+
+    def test_codex_late_failure_and_duplicate_progress(self):
+        from colvia.platforms.windows_group_workers import CodexProgress
+        for end in (b'{"type":"error"}', b'{', self.done, b'{"type":"turn.failed"}\n'):
+            stream = CodexProgress()
+            self.assertFalse(stream(self.opened + self.edited[:5]))
+            self.assertTrue(stream(self.edited[5:]))
+            self.assertFalse(stream(self.edited))
+            self.assertTrue(stream(self.done))
+            self.assertFalse(stream(end))
+            with self.assertRaises(CodexExecFailure):
+                codex_exec_identity(ProcessResult(0, b'', b''), 1, stream)
+
+    def test_worker_response_guidance_in_both_languages(self):
+        from colvia.presentation import failure
+        for code, ko, en in (
+            ('windows-pipe-closure-unknown', '연결이', 'connection closed'),
+            ('group-worker-output-limit', '한 건', 'One worker response'),
+            ('group-worker-output-truncated', '끝나기 전에', 'ended early'),
+            ('group-worker-output-after-completion', '완료 뒤', 'after completion'),
+            ('group-worker-turn-incomplete', '검토판', 'review'),
+        ):
+            for language, fragment in [('ko', ko), ('en', en)]:
+                with patch('colvia.ui_language.ui_language', return_value=language):
+                    self.assertIn(fragment, failure(code))
+
+    def test_retained_oversize_diagnostics_still_have_an_exit(self):
+        with self.assertRaises(CodexExecFailure) as raised:
+            codex_exec_identity(ProcessResult(0, b'x'*(16*self.mib+1), b''), 1)
+        self.assertEqual(raised.exception.diagnostics['stage'], 'returned')
+        self.assertEqual(raised.exception.diagnostics['stdout_size'], 'over-64k')
+
+    def test_frame_limit_is_local_to_one_pending_line(self):
+        from colvia.platforms.windows_process import parallel_lines, PARALLEL_FRAME_LIMIT
+        pending = bytearray()
+        block = b'x' * (PARALLEL_FRAME_LIMIT // 2)
+        self.assertEqual(list(parallel_lines(pending, block)), [])
+        self.assertEqual([len(s) for s in parallel_lines(pending, block+b'\nnext\n')],
+                         [PARALLEL_FRAME_LIMIT, 4])
+        self.assertEqual(list(parallel_lines(pending, block+block)), [])
+        with self.assertRaisesRegex(RecordError, 'group-worker-output-limit'):
+            list(parallel_lines(pending, b'!\n'))
+
+    def claude(self, size, suffix=b'', *, cancel=False, failure=None, close_failure=False, slow=False):
+        from test_foundation_windows_process import Pipes
+
+        root = Path.cwd()
+        approved = root/'approved.txt'
+        frames = [
+            {'type':'control_response','response':{'subtype':'success','request_id':'startup',
+                                                   'response':{'current_permission_mode':'manual'}}},
+            {'type':'control_response','response':{'subtype':'success','request_id':'mcp',
+                                                   'response':{'mcpServers':[]}}},
+            {'type':'system','subtype':'init','session_id':'s','cwd':str(root),
+             'tools':['Read','Edit','Write'],'mcp_servers':[],'permissionMode':'manual'},
+            {'type':'assistant','session_id':'s','message':{'content':[
+                {'type':'tool_use','name':'Edit','id':'a','input':{'file_path':str(approved)}}]}},
+            {'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'a'}]}},
+            {'type':'result','session_id':'s','subtype':'success','is_error':False},
+        ]
+        lines = [json.dumps(e).encode()+b'\n' for e in frames]
+        data = self.fill(b''.join(lines[:3]), b''.join(lines[3:]), size) + suffix
+        class CheckedPipes(Pipes):
+            def close(self, handle):
+                if handle in self.closed:
+                    raise OSError('double close')
+                super().close(handle)
+                if close_failure and handle == self.outputs[0]:
+                    raise OSError('reader close failed')
+        api = CheckedPipes(out=data, err=b'x'*(self.mib+1))
+        cancelled = threading.Event()
+        from queue import Queue
+        blocked = threading.Event()
+
+        class PausedConsumer(Queue):
+            def put(self, item, *args, **kwargs):
+                if self.full():
+                    blocked.set()
+                return super().put(item, *args, **kwargs)
+
+            def get(self, *args, **kwargs):
+                if not blocked.wait(2):
+                    raise AssertionError('producer never filled the queue')
+                if cancel:
+                    cancelled.set()
+                return super().get(*args, **kwargs)
+
+        with (patch('colvia.platforms.windows_job.JobAPI',return_value=api),
+              patch('colvia.platforms.windows_claude_worker.Queue', PausedConsumer if slow or cancel else Queue)):
+            def start():
+                return run_claude_worker(root/'unused.exe',root,[approved],'s',{},'test',
+                                         cancelled=cancelled,startup_seconds=10)
+            if failure:
+                with self.assertRaisesRegex(ClaudeWorkerFailure, failure) as caught:
+                    start()
+                self.assertEqual(caught.exception.diagnostics['execution'], 'unknown' if close_failure else 'closed')
+                self.assertTrue(api.job.stopped)
+            else:
+                self.assertEqual(start()['writes'], ['approved.txt'])
+        self.assertTrue(api.job.closed)
+        self.assertEqual((len(api.closed), len(set(api.closed))), (6, 6))
+
+    def test_two_concurrent_streams_are_independent(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from colvia.platforms.windows_group_workers import CodexProgress
+
+        barrier = threading.Barrier(2, timeout=5)
+        def reduce_stream(identity, end):
+            stream = CodexProgress()
+            stream(self.opened.replace(b'test', identity) + self.edited)
+            barrier.wait()
+            stream(self.done + end)
+            return codex_exec_identity(ProcessResult(0, b'', b''), 1, stream)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(reduce_stream, b'one', b'')
+            second = pool.submit(reduce_stream, b'two', b'{"type":"error"}')
+            self.assertEqual(first.result(), 'one')
+            with self.assertRaises(CodexExecFailure):
+                second.result()
+
+    def test_claude_full_queue_and_reader_close_failures(self):
+        self.claude(self.mib, slow=True)
+        self.claude(self.mib, close_failure=True, failure='windows-pipe-closure-unknown')
+        self.claude(self.mib, cancel=True, close_failure=True, failure='process-cancelled')
+
+    def test_claude_backpressure_and_large_stderr(self):
+        for size in (self.mib-1, self.mib, self.mib+1, 17*self.mib):
+            with self.subTest(size=size):
+                self.claude(size)
+
+    def test_claude_stream_refuses_truncation_late_result_and_cancel(self):
+        self.claude(self.mib+1, b'{', failure='group-worker-output-truncated')
+        self.claude(self.mib+1, b'{"type":"result","session_id":"s","subtype":"success","is_error":false}\n',
+                    failure='group-worker-turn-incomplete')
+        self.claude(self.mib+1, b'{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}\n')
+        self.claude(self.mib+1, b'{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}\n',
+                    failure='group-worker-output-after-completion')
+        self.claude(self.mib+1, cancel=True, failure='process-cancelled')
 
 
 @unittest.skipUnless(sys.platform=='darwin' and available(),'native common group fixture unavailable')

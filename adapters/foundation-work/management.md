@@ -103,9 +103,10 @@ If work must wait for a human decision with no alert from the command itself,
 ask the question in chat and call `work attention WORK_ID --kind ordinary` or
 `--kind protected` once from the connected project. Do not use this for routine progress,
 a pause requested by the person, or a question unrelated to a Work.
-For direct local submissions or decisions from the original conversation only,
-the global launcher option `--notice-client` before the command group accepts the
-same client names and restrictions as `--return-client` below. Omit when unsure.
+When submitting, requesting a decision or checking a combined result directly
+from the original local conversation, put `--notice-client` before the command
+group with the matching client below. Omit it for individual workers, automated
+checks, nested agents, remote sessions, or if the original conversation is uncertain.
 Never infer a conversation or expose private text in a banner.
 
 For a separate explicitly requested result notification, first inspect

@@ -4,6 +4,7 @@ import hashlib,os,tempfile,unittest
 from colvia.codec import RecordError
 from colvia.platforms.exclusive import available
 from colvia.platforms.darwin_effects import DarwinEffects
+from colvia.platforms.effects_port import effects
 
 
 def entry(path,raw,mode='100644'):
@@ -61,6 +62,61 @@ class DarwinEffectTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):self.port.apply_one(manifest,0,event=crash)
             self.assertEqual('post',self.port.state(manifest,0));self.port.apply_one(manifest,0)
             self.assertEqual(b'original',self.originals()[0].read_bytes())
+
+    def test_group_refuses_changed_original_after_evacuation(self):
+        self.port = effects(self.root, self.authority, grouped=True)
+
+        def stop_after_evacuation(event):
+            if event == 'after-evacuate':
+                raise RuntimeError('synthetic interruption after evacuation')
+
+        with self.port.exclusion():
+            manifest = self.prepare()
+            self.assertEqual('pre', self.port.state(manifest, 0))
+            with self.assertRaisesRegex(RuntimeError, 'synthetic interruption'):
+                self.port.apply_one(manifest, 0, event=stop_after_evacuation)
+            self.assertEqual('evacuated', self.port.state(manifest, 0))
+            original = self.originals()[0]
+            original.write_bytes(b'late edit')
+            self.assertEqual(dict(state='evacuated', retained_original_modified=True), self.port.inspect_state(manifest, 0))
+            for check in (self.port.state, self.port.apply_one):
+                with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                    check(manifest, 0)
+            self.assertFalse((self.root/'report.md').exists())
+            self.assertEqual(b'late edit', original.read_bytes())
+            self.assertEqual(b'new\x00\xff', original.with_suffix('.post').read_bytes())
+
+    def test_group_unrecorded_install_recovers_and_final_state_rechecks_original(self):
+        self.port = effects(self.root, self.authority, grouped=True)
+
+        def stop_after_install(event):
+            if event == 'after-install':
+                raise RuntimeError('synthetic interruption after installation')
+
+        with self.port.exclusion():
+            manifest = self.prepare()
+            target = self.root/'report.md'
+            with self.assertRaisesRegex(RuntimeError, 'synthetic interruption'):
+                self.port.apply_one(manifest, 0, event=stop_after_install)
+            self.assertEqual('post', self.port.state(manifest, 0))
+            self.port.apply_one(manifest, 0)
+            self.assertEqual('post', self.port.state(manifest, 0))
+
+            original = self.originals()[0]
+            original.write_bytes(b'lateedit')
+            self.assertEqual(dict(state='post', retained_original_modified=True), self.port.inspect_state(manifest, 0))
+            for check in (self.port.state, self.port.sync):
+                with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                    check(manifest, 0)
+
+            held = original.with_name('original-identity')
+            original.rename(held)
+            original.write_bytes(b'original')
+            with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                self.port.state(manifest, 0)
+            self.assertEqual(b'lateedit', held.read_bytes())
+            self.assertEqual(b'original', original.read_bytes())
+            self.assertEqual(b'new\x00\xff', target.read_bytes())
 
     def test_new_user_occupant_never_overwritten(self):
         with self.port.exclusion():

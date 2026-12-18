@@ -68,7 +68,7 @@ _ACTIONS = {
         "open-review": "기존 Work 조회에서 검토판을 열어 주세요.",
         "check-local-mask": "사용자 전용 로컬 가림 확인 창을 열어 주세요.",
         "compare-and-resubmit": "검토판과 현재 파일의 차이를 확인하세요. 바뀐 내용을 반영하려면 기존 검토판에 수정 요청을 기록한 뒤 다시 제출해 주세요.",
-        "attribute-changes": "범위 밖 파일이 어느 Work에서 바뀌었는지 먼저 확인해 주세요.",
+        "attribute-changes": "승인 범위 밖에서 어떤 파일이 왜 바뀌었는지 확인해 주세요.",
     },
     "en": {
         "check-work-status": "Check the current state in the existing Work view.",
@@ -78,7 +78,7 @@ _ACTIONS = {
         "open-review": "Open the review in the existing Work view.",
         "check-local-mask": "Open the private local masking window.",
         "compare-and-resubmit": "Compare the review with the current files, then record a revision request on that review before resubmitting the changes.",
-        "attribute-changes": "First check which Work changed the files outside the approved scope.",
+        "attribute-changes": "Check which files changed outside the approved scope and why.",
     },
 }
 _LOCAL_LABELS = {

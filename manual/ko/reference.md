@@ -19,7 +19,7 @@ Colvia Preview는 macOS Apple Silicon과 Windows 11 x64·ARM64에서 Codex와 Cl
 | 운영체제 | macOS Apple Silicon, Windows 11 x64·ARM64 |
 | 에이전트 | Codex와 Claude Code의 CLI·데스크톱 앱. Windows에서는 Windows용 앱과 CLI |
 | 파일시스템 | macOS의 로컬 APFS, Windows의 로컬 NTFS |
-| [병렬 Work](work.md#grouped-acceptance) | macOS의 지원 CLI에서는 조정 에이전트가 작업자를 동시에 최대 두 개 실행합니다. Windows 11 x64에서는 Claude 둘 또는 Claude·Codex 한 쌍을 Claude Code CLI에서 승인해 시작합니다. Codex 둘은 Colvia 콘솔에서 승인해 시작합니다. 두 환경 모두 제출본 2~8건을 묶어 수락·반영할 수 있습니다. Windows 11 ARM64에서는 제출본을 한 건씩 수락·반영합니다. |
+| [병렬 Work](work.md#grouped-acceptance) | macOS의 지원 CLI에서는 조정 에이전트가 작업자를 동시에 최대 두 개 실행합니다. Windows 11(x64·ARM64)에서는 Claude 둘 또는 Claude·Codex 한 쌍을 Claude Code CLI에서 승인해 시작합니다. Codex 둘은 Colvia 콘솔에서 승인해 시작합니다. 두 환경 모두 제출본 2~8건을 묶어 수락·반영할 수 있습니다. |
 | 검증하지 않은 환경 | 네트워크 공유, 동기화되는 기록 저장소, 동기화 폴더 안의 프로젝트, Windows ReFS·Dev Drive |
 | 후속 후보 | Linux와 추가 에이전트. WSL은 Linux 지원을 검토할 때 함께 다룹니다. |
 
@@ -42,7 +42,7 @@ Windows에서 일반 Work를 사용할 때는 에이전트가 프로젝트 파�
 **Colvia와 운영체제가 제공하는 도구**
 
 - Windows x64·ARM64 설치 파일에는 보호 실행 도구인 Microsoft Execution Containers(MXC)와 Colvia 내부 검사용 Node.js가 포함되어 있습니다. 프로젝트의 npm 검사를 실행하려면 [별도 개발 환경](work.md#protected-tool-preparation)이 필요할 수 있습니다.
-- Mac에서는 macOS가 격리 기능을 제공합니다. 단, 가명 사본에 필요한 공식 Node.js 24.23.0(macOS ARM64)은 Colvia에 포함되어 있지 않습니다.
+- Mac에서는 macOS가 격리 기능을 제공하고 Colvia가 가명 사본 검사용 Node.js를 포함합니다.
 
 **사용자가 준비할 도구와 로그인**
 
@@ -54,7 +54,7 @@ Windows에서 일반 Work를 사용할 때는 에이전트가 프로젝트 파�
 | Windows 11 ARM64 | Codex CLI | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 공식 독립 설치형 Codex CLI 0.172.0 이상과 동반 파일, 전용 ChatGPT 로그인 |
 | Windows 11 x64 | Claude Code | Git 보호 Work | Claude Code 2.1.333 이상, 전용 Claude 개인 구독 로그인 |
 | Windows 11 ARM64 | Claude Code | Git 보호 Work | Claude Code 2.1.333 이상, 전용 Claude 개인 구독 로그인 |
-| macOS Apple Silicon | Claude Code | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | Claude Code 2.1.340 이상, Claude 개인 구독 로그인, 공식 Node.js 24.23.0(macOS ARM64). [준비 확인](pseudonym-copy.md#copy-ready) |
+| macOS Apple Silicon | Claude Code | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | Claude Code 2.1.340 이상, Claude 개인 구독 로그인. [준비 확인](pseudonym-copy.md#copy-ready) |
 
 준비와 복구는 [보호 Work 시작하기](work.md#protected-git-work)를 참고하세요. 계획을 승인하기 전에 필요한 파일 작업, 재제출, Prettier 재사용, Work 내부 `localhost` 연결을 쓸 수 있는지 확인하세요. Colvia가 명시적 줄바꿈을 지원한다고 표시하면 제출 파일은 계획의 `eol=lf` 또는 `eol=crlf`와 일치해야 합니다. Colvia는 검토한 바이트를 그대로 반영합니다. 다른 Git 속성으로 계획이 거절되면 안내에 표시된 속성을 확인하세요.
 
@@ -234,6 +234,9 @@ Colvia를 제거하려면 에이전트에게 요청하세요. 정상 설치된 0
 | 등록된 Git worktree 때문에 명령이 멈춤 | [worktree 등록 확인하기](git.md#git-worktree-registration) |
 | Git 반영이 중단됨 | [중단된 Git 반영 복구하기](git.md#git-recovery) |
 | 알림이 오지 않거나 결과가 열리지 않음 | [알림 설정하기](maintenance.md#notifications) |
+| 여러 Work를 함께 반영하던 중 응답이 끊김 | [파일 상태별 확인과 재개](work.md#group-recovery) |
+| 같은 이름의 실행 파일이 있어 연결이 멈춤 | [기존 연결과 복제한 파일 구분하기](architecture.md#connection-entry) |
+| Codex가 프로젝트 안내를 읽지 못할 수 있다는 경고 | [프로젝트를 연 위치와 지침 확인하기](architecture.md#connection-entry) |
 | 격리 폴더 결과의 반영이 중단됨 | [하위 Work와 격리 폴더의 결과](work.md#child-works) |
 
 보존된 파일이나 기록을 지워서 오류를 없애려 하지 마세요. 상태를 확인할 수 없을 때는 멈추고 진단을 요청하는 것이 안전합니다.

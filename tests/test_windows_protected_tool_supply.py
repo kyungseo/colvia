@@ -837,9 +837,9 @@ class WindowsProtectedSupplyTests(unittest.TestCase):
 
         def audit(*rows):
             raw = ''.join(json.dumps(row) + '\n' for row in rows).encode()
-            return _trace_calls(raw, session, {'Write': {'approved.txt'}})
+            return list(_trace_calls(raw.splitlines(), session, {'Write': {'approved.txt'}}))
 
-        self.assertEqual(audit(*information, assistant, *information), {'shell': 'approved'})
+        self.assertEqual(audit(*information, assistant, *information), [('shell', 'approved')])
         with self.assertRaisesRegex(RecordError, 'scoped-git-shell-proof-unavailable'):
             audit(*information, {'type': 'result', 'subtype': 'unknown'})
         with self.assertRaisesRegex(RecordError, 'scoped-git-shell-proof-unavailable'):

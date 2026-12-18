@@ -165,6 +165,7 @@ def observe_installed_codex(files, root, version, architecture, signature):
 
 def _candidate_roots(package, architecture):
     roots = {}
+    winget_links = None
     raw_path = os.environ.get('PATH', '')
     entries = (raw_path.split(os.pathsep)
                if len(raw_path.encode('utf-16-le', errors='surrogatepass')) <= _PATH_MAX_UTF16_BYTES else [])
@@ -187,10 +188,20 @@ def _candidate_roots(package, architecture):
         entries += [ntpath.join(value, suffix) for variable, suffix in (
             ('USERPROFILE',r'.local\bin'), ('LOCALAPPDATA',r'Programs\Claude'),
         ) if (value := os.environ.get(variable))]
+        if appdata := os.environ.get('LOCALAPPDATA'):
+            winget = ntpath.join(appdata, 'Microsoft', 'WinGet')
+            try:
+                winget_links = Path(local_path(ntpath.join(winget, 'Links')))
+            except (RecordError, ValueError):
+                pass
+            entries.append(ntpath.join(
+                winget, 'Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe'))
     for entry in entries:
         try:
             path = Path(local_path(entry.strip('"')))
         except (RecordError, ValueError):
+            continue
+        if winget_links is not None and (path == winget_links or path.is_relative_to(winget_links)):
             continue
         if package.name == 'codex' and path.name.casefold() == 'bin':
             roots.setdefault(str(path.parent).casefold(), path.parent)

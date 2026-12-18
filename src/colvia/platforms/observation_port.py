@@ -25,23 +25,24 @@ def snapshot(root,budget,**options):
         return Observer().snapshot(root,budget,**options)
     from .posix import snapshot as native
     options.pop('modes',None)
+    options.pop('remember_inventory', None)
     return native(root,budget,**options)
 
 
-def selected(root,paths,*,byte_limit,modes=None,verify_path=False):
+def selected(root,paths,*,byte_limit,modes=None,verify_path=False,verify_touches=False,stamps=None):
     if sys.platform=='win32':
         from .windows_observation import Observer
-        return Observer().selected(root,paths,byte_limit=byte_limit,modes=modes,verify_path=verify_path)
+        return Observer().selected(root,paths,byte_limit=byte_limit,modes=modes,verify_path=verify_path,stamps=stamps)
     from .selected import selected as native
-    return native(root,paths,byte_limit=byte_limit,verify_path=verify_path)
+    return native(root,paths,byte_limit=byte_limit,verify_path=verify_path,verify_touches=verify_touches,stamps=stamps)
 
 
-def capture(root,path,expected,store,import_id):
+def capture(root,path,expected,store,import_id,*,verify_touches=False):
     if sys.platform=='win32':
         from .windows_observation import Observer
         return Observer().capture(root,path,expected,store,import_id)
     from .selected import capture as native
-    return native(root,path,expected,store,import_id)
+    return native(root,path,expected,store,import_id,verify_touches=verify_touches)
 
 
 def entry_identity(path):

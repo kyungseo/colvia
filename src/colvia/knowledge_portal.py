@@ -5,6 +5,7 @@ from html import escape
 
 from .knowledge_ui import described_state, document_kind, document_work_status, encoding_help, record_label, source_title, text
 from . import knowledge_continue, knowledge_continue_view, knowledge_decisions, knowledge_reader
+from .knowledge import QUERY_RESPONSE_SECONDS as _QUERY_RESPONSE_SECONDS
 from .knowledge_match import QUERY_BYTES, checked_query
 from .knowledge_preview import PreviewTickets
 from .knowledge_relations import display_work_references
@@ -33,9 +34,9 @@ from .codec import RecordError, require
 _REQUEST_INPUT_SECONDS = 12
 _IDLE_SECONDS = 2 * 60 * 60
 _SCOPE_FORM_BYTES = 256 * 1024
+_SEARCH_FORM_BYTES = 3 * QUERY_BYTES + 512
 _QUERY_HISTORY_BYTES = 4 * 1024 * 1024
 _QUERY_REF = re.compile(r"@q-[A-Za-z0-9_-]{24}")
-_QUERY_RESPONSE_SECONDS = 60
 
 # The existing public brand icon, inlined so the installed view has no asset fetch.
 ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" aria-hidden="true"
@@ -126,11 +127,12 @@ header > div { flex: 1 1 14rem; min-width: 0; }
 .brand svg { flex: none; width: 1.5rem; height: 1.5rem; }
 .lead { margin-top: .45rem; color: var(--dim); }
 label { display: block; margin: .75rem 0 .3rem; font-weight: 650; }
-input[type="search"], input:not([type]), select, textarea {
+input[type="search"], input[type="text"], input:not([type]), select, textarea {
     min-width: 0; max-width: 100%; min-height: 2.5rem; font: inherit; color: inherit;
     background: var(--surface); padding: .45rem .7rem; border: 1px solid var(--control); border-radius: .5rem;
 }
 textarea#query { flex: 1 1 12rem; resize: vertical; }
+[aria-invalid="true"] { border-color: var(--pending); }
 input::placeholder, textarea::placeholder { color: var(--dim); opacity: 1; }
 input[type="checkbox"] { width: 1.2rem; height: 1.2rem; flex: none; accent-color: var(--accent); margin: 0; }
 a { color: var(--accent); text-underline-offset: .17em; }
@@ -180,6 +182,16 @@ pre {
 }
 .scope-option { display: flex; align-items: flex-start; gap: .625rem; font-weight: 400; }
 .scope-option span, .scope-actions form { min-width: 0; }
+.scope-panel input[name="path"] { display: block; }
+.scope-file-formats {
+    min-width: 0; margin: .75rem 0; padding: .5rem .75rem .65rem;
+    border: 1px solid var(--line); border-radius: .6rem; background: var(--faint);
+}
+.scope-file-formats legend { padding-inline: .35rem; font-weight: 650; }
+.scope-file-formats small { color: var(--dim); }
+.scope-file-formats label {
+    display: flex; align-items: center; gap: .5rem; margin: .45rem 0 0; font-weight: 500;
+}
 .scope-list > li { padding: .55rem 0; border-bottom: 1px solid var(--line); }
 .scope-actions { margin-top: .5rem; }
 .scope-actions form { margin: 0; }
@@ -307,6 +319,37 @@ def result_anchor(hit):
     return "result-" + sha256(identity).hexdigest()[:24]
 
 
+def search_problem(code):
+    messages = {
+        "knowledge-query-expired": text("보관된 검색어를 다시 열 수 없습니다. 검색창에 질문이나 문장을 다시 붙여넣으세요.",
+                                        "This saved search could not be reopened. Paste the question or passage into Search again."),
+        "knowledge-query-empty": text("검색어를 입력하세요. 문서에서 기억나는 표현이나 작업을 바꾼 이유로도 찾을 수 있습니다.",
+                                      "Enter something to search for. Try a phrase from a document or why a Work was changed."),
+        "knowledge-query-invalid": text("이 검색 요청을 읽을 수 없습니다. 검색창에서 질문이나 문장을 다시 확인해 주세요.",
+                                        "This search request could not be read. Check the question or passage in Search and submit it again."),
+        "knowledge-query-size": text("한 번에 보낼 수 있는 검색 분량을 넘었습니다. 필요한 질문이나 문단만 남겨 다시 검색하세요.",
+                                     "This search is too large for one request. Keep the question or passage you need and search again."),
+    }
+    return messages.get(code,text("검색을 완료하지 못했습니다. 프로젝트 연결과 접근 권한을 확인한 뒤 다시 검색하세요.",
+                                  "Search could not finish. Check the project connection and access permissions, then search again."))
+
+
+def search_form(query, selected_scope="", *, focus=False, problem=""):
+    scope = (f'<input type="hidden" name="scope" value="{escape(selected_scope,quote=True)}">'
+             if selected_scope else "")
+    hidden = "" if problem else " hidden"
+    feedback = f'<p id="search-problem" class="state-note" role="alert"{hidden}>{problem}</p>'
+    invalid = ' aria-invalid="true" aria-describedby="search-problem"' if problem else ""
+    placeholder = text("질문이나 문서에 나온 문장을 붙여넣으세요", "Paste a question or a sentence from a document")
+    overflow = escape(search_problem("knowledge-query-size"),quote=True)
+    return (f'<form method="post" action="/search" data-transport-limit="{_SEARCH_FORM_BYTES}"'
+            f' data-transport-error="{overflow}">' + scope
+            + f'<label for="query">{text("검색", "Search")}</label>' + feedback
+            + f'<div class="search"><textarea id="query" name="q" rows="2"{invalid}'
+            + (' autofocus' if focus else '') + f' placeholder="{placeholder}">\n{escape(query)}</textarea>'
+            + f'<button class="primary">{text("검색", "Search")}</button></div></form>')
+
+
 def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_scope="", back_anchor=None,
          continuation="", route_query=None, access=""):
     from .knowledge_scope_view import notice_text, scope_strip
@@ -329,13 +372,7 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
              '여기서 검색하고 읽을 때는 AI 토큰이 들지 않아요.</p>',
              '<p class="lead">Search your project documents and Work records.<br>'
              'Searching and reading here uses no AI tokens.</p>'),
-        '<form method="post" action="/search">' + (f'<input type="hidden" name="scope" value="{escape(selected_scope,quote=True)}">' if selected_scope else '')
-        + text('<label for="query">검색</label><div class="search">', "<label for=\"query\">Search</label><div class=\"search\">"),
-        '<textarea id="query" name="q" rows="2" required '
-        + ('autofocus ' if not query and not back_anchor else '')
-        + text('placeholder="질문이나 문서에 나온 문장을 붙여넣으세요">', 'placeholder="Paste a question or a sentence from a document">')
-        + "\n" + query + '</textarea>',
-        text('<button class="primary">검색</button></div></form>', "<button class=\"primary\">Search</button></div></form>"),
+        search_form(result["query"], selected_scope, focus=not query and not back_anchor),
         scope_strip(scope_rows,selected_scope,route_query,manage=scope_manager),
     ]
     content.append('<div class="search-progress" aria-live="polite">')
@@ -1107,35 +1144,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(409,json.dumps(body),"application/json")
             return self.respond(409)
 
-    def query_error(self, code):
-        message = (text("보관된 검색어를 다시 열 수 없습니다. 검색창에 질문이나 문장을 다시 붙여넣으세요.",
-                        "This saved search could not be reopened. Paste the question or passage into search again.")
-                   if code=="knowledge-query-expired" else
-                   text("이 요청은 한 번에 보낼 수 있는 분량을 넘었습니다. 찾을 질문이나 문단을 나눠 검색하세요.",
-                        "This input is larger than one search request. Search one question or passage at a time."))
-        return self.respond(400,shell(brand() + f'<p class="state-note" role="alert">{message}</p>'
-                                         + text('<a class="button" href="/">검색으로 돌아가기</a>',
-                                                '<a class="button" href="/">Back to search</a>')),"text/html")
+    def query_error(self, code, *, query="", scope="", status=400):
+        body = (brand() + f'<h1>{escape(self.server.name)}</h1>'
+                + search_form(query,scope,focus=True,problem=search_problem(code)))
+        self.display_route("/")
+        return self.respond(status,shell(body,reader=True),"text/html",**{"Referrer-Policy":"same-origin"})
 
     def query_post(self):
+        query = scope = ""
+        invalid = "knowledge-query-invalid"
         try:
             lengths = self.headers.get_all("Content-Length") or []
-            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0])<=3*QUERY_BYTES+512
+            require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0])
                     and not self.headers.get_all("Transfer-Encoding") and len(str(self.headers))<=8192
-                    and self.headers.get_content_type()=="application/x-www-form-urlencoded",
-                    "knowledge-query-invalid")
-            form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),max_num_fields=2,errors="strict")
-            require("q" in form and set(form)<={"q","scope"} and all(len(values)==1 for values in form.values()),
-                    "knowledge-query-invalid")
-            scope = form.get("scope", [""])[0]
-            require(len(scope)<=128,"knowledge-query-invalid")
-            query = self.server.route_query(form["q"][0].replace("\\r\\n","\\n").replace("\\r","\\n"))
-            state = {"q":query}
-            if scope:
-                state["scope"] = scope
-            return self.respond(303, **{"Location":"/?"+urlencode(state)})
-        except (ValueError,RecordError,UnicodeError):
-            return self.query_error("knowledge-query-invalid")
+                    and self.headers.get_content_type()=="application/x-www-form-urlencoded",invalid)
+            require(int(lengths[0])<=_SEARCH_FORM_BYTES,"knowledge-query-size")
+            form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),max_num_fields=2,
+                            errors="strict",keep_blank_values=True)
+            require("q" in form and set(form)<={"q","scope"} and all(len(values)==1 for values in form.values()),invalid)
+            requested_scope = form.get("scope", [""])[0]
+            require(len(requested_scope)<=128,invalid)
+            scope = requested_scope
+            query = form["q"][0].replace("\r\n","\n").replace("\r","\n")
+            require(query.strip(),"knowledge-query-empty")
+        except (ValueError,OSError) as error:
+            code = error.code if isinstance(error,RecordError) else invalid
+            return self.query_error(code,query=query,scope=scope)
+        try:
+            route = self.server.route_query(query)
+        except RecordError as error:
+            if error.code=="knowledge-query-invalid":
+                return self.query_error("knowledge-query-size",query=query,scope=scope)
+            return self.query_error(error.code,query=query,scope=scope,status=503)
+        except OSError:
+            return self.query_error("knowledge-query-unavailable",query=query,scope=scope,status=503)
+        state = {"q":route}
+        if scope:
+            state["scope"] = scope
+        return self.respond(303, **{"Location":"/?"+urlencode(state)})
 
     def scope_page(self, **state):
         from .knowledge_scope_view import manage_page
@@ -1158,6 +1204,14 @@ class Handler(BaseHTTPRequestHandler):
                                 f'<p class="state-note">{message}</p>'
                                 f'<p class="lead"><a class="button" href="{back}">Back to search</a></p>')),"text/html")
 
+    def scope_retry(self, draft, code):
+        if not draft:
+            return {}
+        path = draft["path"]
+        if not path and draft["operation"]=="exclude" and len(draft["choices"])==1:
+            path = draft["choices"][0]
+        return dict(draft,path=self.server.scope_manager.retry_path(path,code))
+
     def store_scope_preview(self, preview, *, replaces=None):
         size = len(preview["before"] or b"") + len(json.dumps({key:value for key,value in preview.items()
                                                              if key!="before"}))
@@ -1168,13 +1222,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_all("Transfer-Encoding") or len(str(self.headers)) > 8192:
             return self.respond(400)
         query = ""
+        draft = {}
         try:
             lengths = self.headers.get_all("Content-Length") or []
             require(len(lengths)==1 and lengths[0].isdigit() and 0<int(lengths[0]),"knowledge-scope-invalid")
             require(int(lengths[0])<=_SCOPE_FORM_BYTES,"knowledge-scope-form-size")
             require(self.headers.get_content_type()=="application/x-www-form-urlencoded","knowledge-scope-invalid")
             form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8"),
-                            max_num_fields=_SCOPE_FORM_BYTES//4,errors="strict")
+                            max_num_fields=_SCOPE_FORM_BYTES//4,errors="strict",keep_blank_values=True)
             self.allow_query_response()
             queries = form.pop("q",[""])
             require(len(queries)==1,"knowledge-query-invalid")
@@ -1182,28 +1237,41 @@ class Handler(BaseHTTPRequestHandler):
             query = queries[0]
             if self.path == "/scope/preview":
                 formats = form.pop("format",[])
-                require(set(form)=={"operation","choice"} and len(form["operation"])==1
+                paths = form.pop("path",[])
+                choices = form.pop("choice",[])
+                require(set(form)=={"operation"} and len(form["operation"])==1 and len(paths)<=1
                         and len(formats)<=2,"knowledge-scope-invalid")
+                operation = form["operation"][0]
+                typed_path = paths[0] if paths else ""
+                if operation in ("add","add-external","exclude"):
+                    typed = bool(typed_path.strip()) or bool(paths and operation=="exclude") or not choices
+                    draft = dict(operation=operation,path=typed_path,typed=typed,choices=choices,formats=formats)
+                require(not paths or operation in ("add","add-external","exclude"),"knowledge-scope-invalid")
+                selection = [value for value in choices + paths if value.strip()]
+                require(operation=="add" or len(selection)<=1,"knowledge-scope-invalid")
                 with server.lookup_lock:
-                    operation = form["operation"][0]
-                    require(operation=="add" or len(form["choice"])==1,"knowledge-scope-invalid")
-                    preview = server.scope_manager.preview(operation,form["choice"],formats)
+                    preview = server.scope_manager.preview(operation,selection,formats)
                     if preview["operation"]=="later":
                         server.scope_manager.apply(preview)
                         return self.respond(303, **{"Location":"/?" + urlencode({"q":query}) if query else "/"})
                     preview["previous_pages"] = ()
+                    preview["draft"] = draft
                     ticket = self.store_scope_preview(preview)
                 return self.scope_page(preview=preview,ticket=ticket,query=query)
             fields = {"ticket","direction"} if self.path=="/scope/preview-page" else {"ticket"}
             require(set(form)==fields and all(len(values)==1 for values in form.values()),"knowledge-scope-invalid")
+            ticket = form["ticket"][0]
+            if self.path=="/scope/cancel":
+                with server.lookup_lock:
+                    selected = server.scope_previews.take(ticket)
+                if selected is not None:
+                    draft = self.scope_retry(selected.get("draft",{}),"")
+                return self.scope_page(cancelled=True,query=query,draft=draft)
             with server.lookup_lock:
-                ticket = form["ticket"][0]
-                if self.path=="/scope/cancel":
-                    server.scope_previews.take(ticket)
-                    return self.respond(303, **{"Location":"/scope?" + urlencode({"q":query}) if query else "/scope"})
                 if self.path=="/scope/commit":
                     selected = server.scope_previews.take(ticket)
                     require(selected is not None,"knowledge-selection-stale")
+                    draft = dict(selected.get("draft",{}))
                     server.scope_manager.apply(selected)
                 else:
                     current = server.scope_previews.get(ticket)
@@ -1221,15 +1289,21 @@ class Handler(BaseHTTPRequestHandler):
                                                            current["data"]["formats"],preview_from=start)
                     require(preview["before"]==current["before"],"knowledge-selection-stale")
                     preview["previous_pages"] = previous
+                    preview["draft"] = current.get("draft",{})
                     ticket = self.store_scope_preview(preview,replaces=ticket)
             if self.path=="/scope/commit":
-                return self.scope_page(applied=True,query=query)
+                return self.scope_page(applied=selected["operation"],query=query)
             return self.scope_page(preview=preview,ticket=ticket,query=query)
         except (OSError,RecordError,ValueError,UnicodeError) as error:
-            code = error.code if isinstance(error,RecordError) else ""
-            return self.scope_page(error=code if code in ("knowledge-scope-form-size","knowledge-catalog-limit","knowledge-preview-capacity",
-                                                               PROTECTION_UNAVAILABLE)
-                                   else "scope-stale",query=query)
+            if isinstance(error,RecordError):
+                code = error.code
+            elif isinstance(error,PermissionError):
+                code = "knowledge-scope-permission-denied"
+            elif isinstance(error,OSError) and draft:
+                code = "knowledge-selection-folder-unavailable"
+            else:
+                code = "scope-stale"
+            return self.scope_page(error=code,query=query,draft=self.scope_retry(draft,code))
 
     def continue_post(self, action):
         server = self.server
@@ -1271,6 +1345,9 @@ class Handler(BaseHTTPRequestHandler):
                 body["message"] = protection_message(text)
             elif isinstance(error,RecordError) and error.code == "knowledge-pseudonym-local-only":
                 body["message"] = pseudonym_local_only()
+            elif isinstance(error,RecordError) and error.code == "knowledge-continue-selection-invalid":
+                body["message"] = text("복사할 문장 선택을 확인할 수 없습니다. 선택 목록에서 같은 문장을 한 번씩만 골라 다시 확인하세요.",
+                                       "This selection could not be checked. Select each passage once and review it again.")
             elif isinstance(error,RecordError) and error.code == "knowledge-large-local-only":
                 body["message"] = text("이 파일은 채팅 발췌 검사 범위를 넘습니다. 포털에서 전체를 읽고 공유할 수 있는 요지만 정리하세요.",
                                        "This file exceeds the chat excerpt checks. Read the full source in the portal and summarize only what you can share.")

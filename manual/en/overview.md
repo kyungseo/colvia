@@ -123,7 +123,7 @@ As a result:
 
 ## What Colvia does not do
 
-- **Ordinary Work follows the agent’s permissions.** Start work in your usual app or CLI. At submission, Colvia checks the covered changes against the approved scope and stops if it finds changes outside it.
+- **Ordinary Work follows the agent’s permissions.** Start work in your usual app or CLI. At submission, Colvia shows other edits separately. It stops if it cannot verify the approved files or where the result belongs.
 - **Protected Work starts a verified CLI.** In a [supported environment](reference.md#protected-git-environments), Colvia uses a protected session to limit the agent’s direct writes to approved files. In [pseudonym-copy Work](work.md#pseudonym-copy), the agent works on an approved copy and local restoration is tracked separately from the review.
 - **It does not coordinate concurrent editing by several agents.** Keeping several Works is different from letting several agents edit the same files concurrently.
 - **It does not put results into Git automatically.** You review the changes to commit and the staging state, then approve separately.

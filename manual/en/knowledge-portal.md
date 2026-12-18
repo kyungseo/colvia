@@ -59,8 +59,6 @@ This reduces customer wait times. Operations checks recovery after the last fail
 
 ![Compare a proposal for five retries with a decision to allow three, then copy the passages with sources and review before sending.](../assets/gallery/guide-portal-en.png)
 
-![Compare a proposal for five retries with the decision to allow three, then copy the passages with sources and review before sending.](../assets/gallery/guide-portal-en.png)
-
 1. Search for `retries`. Choose `Select sentence` beside the five-retry proposal in `Plan.md` and the three-retry decision in `Decision.md`. Selecting a sentence does not send it to chat.
 2. Choose `Review text to copy` at the bottom. Check both sources. Choose `Include the adjacent lines` to bring in the reason for the decision.
 3. Choose `Copy with sources`. Colvia rechecks the text and permissions. Paste into your conversation and check for names or sensitive values.
@@ -169,6 +167,18 @@ Check that you can share the passages before pasting them into chat. Then try as
 > The accepted revision says three, but today’s file says five. Did we decide to change it again? Leave the files as they are for now.
 
 If you start a new Work, include the reason in the plan or revision request so you can find it next time. [Write a handoff for a teammate](work.md#project-handoff)
+
+#### Check whether a decision made it into an accepted revision
+
+| Portal label | What to check |
+| --- | --- |
+| Accepted revision verified | Open that revision and check whether it implements the decision. |
+| Acceptance reference mismatch · check applicability | Compare the cited revision with the one actually accepted. |
+| Mentions · check whether the document applies | A name alone cannot establish a link. Inspect the submission for that Work. |
+| Work application unverified. No accepted revision is linked. | Check the acceptance history of the relevant Work. |
+| Conflicting replacement records · check applicability | Compare both sources and their scope to see which decision superseded the other. |
+
+If a record won’t open, check the connected project and permissions first. An acceptance record may still exist. Follow up only on work that depends on this decision.
 
 <a id="portal-accepted"></a>
 

@@ -7,7 +7,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path, PureWindowsPath
-from re import sub
 import subprocess
 import sys
 import time
@@ -20,11 +19,11 @@ from ..scoped_git_records import (WINDOWS_AUDITED_PROFILE, WINDOWS_EXPANDED_AUDI
                                   validate_claude_launch)
 from ..storage.windows import WindowsFiles
 from . import windows_scoped_git_audit as audit
-from .provider_wait import ProviderWait
+from .windows_claude_events import (PRINT_FRAME_LIMIT, ProtectedPrint, PRINT_RESULT_ERROR, PRINT_START_ERROR, PRINT_LOGIN_ERROR,
+                                    PRINT_EXIT_TIMEOUT, PRINT_OUTPUT_LIMIT)
 from .windows_architecture import native_windows_architecture, require_windows_protection_build
-from .windows_job import JobAPI
 from .windows_paths import program_files
-from .windows_process import run
+from .windows_process import run, run_provider
 
 _MXC = 'cb8f9253a2288bbb5e980d63216068ea3b640ebaf845ba3fccc0d3fe822f7a0d'
 _ARM64_MXC = 'e4e5039cd660ac50169dba7eff286dde77f0cac79e93b880679f3a6cee743865'
@@ -32,9 +31,6 @@ _NATIVE_MACHINE = {'x64': 0x8664, 'arm64': 0xAA64}
 _CLAUDE_VERSION = '2.1.333 (Claude Code)'
 _CLAUDE_TOOLS = 'Read,Edit,Write,PowerShell'
 _CLAUDE_GUARD = 'scoped-git-claude-permission-mode-unproven'
-_INTERACTIVE_POLL_SECONDS = .25
-_JOB_EXIT_GRACE_SECONDS = 5
-_JOB_STOP_SECONDS = 5
 _CHECK_SECONDS = 25
 _MANAGED_CHECK_SECONDS = 210
 _ROUTE_SECONDS = 45
@@ -184,125 +180,38 @@ def opened_tool(path, role, *, files=None, expected_machine=None):
 
 
 
-_CLAUDE_TRANSCRIPT_TAIL = 256 * 1024
-_CLAUDE_LOGIN_EXPIRED = 'Login expired · Please run /login'
-
-
-class _ClaudeLoginExpiry:
-    """Recognize only the pinned CLI's synthetic auth error in this new session."""
-
-    def __init__(self, files, auth_root, edit, session):
-        self.files, self.edit, self.session = files, edit, session
-        project = sub(r'[^a-zA-Z0-9-]', '-', str(edit))
-        self.path = Path(auth_root)/'projects'/project/(session+'.jsonl')
-        self.available = not os.path.lexists(self.path)
-        self.identity = None
-        self.snapshot = None
-        self.next_poll = 0.0
-
-    def read_tail(self):
-        api = self.files.api
-        # Allow the CLI to append to its own transcript. Keep the pathname and
-        # opened file bound while copying at most one bounded snapshot.
-        spelling = audit.transcript_spelling
-        with (api.ancestors(self.path, spellings=spelling, extended=True),
-              api.opened(self.path, access=0x80000080, share=3,
-                         path_spelling=spelling, extended=True) as handle):
-            state = api.state(handle, self.path, path_spelling=spelling)
-            if state['directory'] or state['links']!=1:
-                return b''
-            if self.identity is None:
-                self.identity = state['identity']
-            elif state['identity']!=self.identity:
-                self.available = False
-                return b''
-            snapshot = (state['size'], state['write'], state['change'])
-            if snapshot == self.snapshot:
-                return b''
-            offset = max(0, state['size']-_CLAUDE_TRANSCRIPT_TAIL)
-            with self.files._stream_handle(handle) as stream:
-                stream.seek(offset)
-                raw = stream.read(state['size']-offset)
-            if len(raw) == state['size']-offset:
-                self.snapshot = snapshot
-        if offset:
-            raw = raw.partition(b'\n')[2]
-        return raw
-
-    def observe(self, now):
-        if not self.available or now<self.next_poll:
-            return None
-        self.next_poll = now+.5
-        try:
-            tail = self.read_tail()
-        except (OSError, RecordError):
-            # Missing, still open, or unsupported logs cannot establish expiry.
-            return None
-        for line in tail.split(b'\n')[:-1]:
-            try:
-                value = json.loads(line)
-            except (UnicodeError, ValueError, RecursionError):
-                continue
-            if not (type(value) is dict and value.get('type')=='assistant' and
-                    value.get('isApiErrorMessage') is True and value.get('error')=='authentication_failed' and
-                    value.get('sessionId')==self.session and type(value.get('cwd')) is str and
-                    Path(value['cwd'])==self.edit):
-                continue
-            message = value.get('message')
-            if (type(message) is dict and message.get('model')=='<synthetic>' and
-                    message.get('content')==[{'type':'text','text':_CLAUDE_LOGIN_EXPIRED}]):
-                return {'event':'claude-assistant-authentication-failed',
-                        'sha256':sha256(line.removesuffix(b'\r')).hexdigest()}
-        return None
-
-
 _CLAUDE_CANCELLED = 'scoped-git-windows-claude-cancelled'
 _CLAUDE_EXITED = 'scoped-git-windows-claude-process-exited'
 _CLAUDE_CHILD_EXIT_TIMEOUT = 'scoped-git-windows-claude-child-exit-timeout'
-_CLAUDE_LOGIN_FAILURE = 'scoped-git-windows-claude-login-expired'
 _CLAUDE_OBSERVATION_FAILURE = 'scoped-git-windows-claude-observation-failed'
 _CLAUDE_CANCEL_CODES = frozenset((130, 0xC000013A))
 _CLOSURE_UNPROVEN = 'scoped-git-session-closure-unproven'
 
 
-def _wait_interactive_claude(child, login_expiry):
-    waiting = ProviderWait('Windows Claude 보호 Work', 'Windows Claude protected Work', clock=time.monotonic)
-    exit_deadline = None
-    while True:
-        now = time.monotonic()
-        if expired := login_expiry.observe(now):
-            return _CLAUDE_LOGIN_FAILURE, expired
-        if child.exited():
-            if child.active() == 0:
-                code = child.code()
-                if code == 0:
-                    return None, None
-                return (_CLAUDE_CANCELLED if code in _CLAUDE_CANCEL_CODES else _CLAUDE_EXITED), None
-            if exit_deadline is None:
-                exit_deadline = now + _JOB_EXIT_GRACE_SECONDS
-            if now >= exit_deadline:
-                return _CLAUDE_CHILD_EXIT_TIMEOUT, None
-        else:
-            waiting.poll()
-        time.sleep(_INTERACTIVE_POLL_SECONDS)
-
-
-def _stop_interactive_claude(child):
-    try:
-        try:
-            drained = child.exited() and child.active() == 0
-        except (OSError, RecordError):
-            drained = False
-        if drained:
-            return
-        child.stop()
-        until = time.monotonic() + _JOB_STOP_SECONDS
-        while not (child.exited() and child.active() == 0):
-            require(time.monotonic() < until, _CLOSURE_UNPROVEN)
-            time.sleep(.05)
-    except (OSError, RecordError, KeyboardInterrupt) as error:
+def _closed_print_failure(error, launched):
+    code = getattr(error, 'code', None)
+    if code and code.endswith('-unknown'):
         raise RecordError(_CLOSURE_UNPROVEN) from error
-
+    diagnosis = {
+        PRINT_EXIT_TIMEOUT: _CLAUDE_CHILD_EXIT_TIMEOUT,
+        'windows-provider-shutdown-timeout': _CLAUDE_CHILD_EXIT_TIMEOUT,
+        'windows-provider-output-closed': PRINT_RESULT_ERROR,
+        'process-output-limit': PRINT_OUTPUT_LIMIT,
+        'process-cancelled': _CLAUDE_CANCELLED,
+        'group-worker-process-architecture-unverified': 'scoped-git-agent-launch-unproven',
+    }
+    if isinstance(error, KeyboardInterrupt):
+        failure = _CLAUDE_CANCELLED
+    elif code in (PRINT_RESULT_ERROR, PRINT_START_ERROR, PRINT_LOGIN_ERROR, PRINT_OUTPUT_LIMIT, _CLAUDE_CANCELLED, _CLAUDE_EXITED):
+        failure = code
+    else:
+        failure = diagnosis.get(code, _CLAUDE_OBSERVATION_FAILURE)
+    outcome = dict(closed=True, protected=False, child='closed' if launched else 'not-launched',
+                   reason='process-error' if launched else 'launch-failed', first_failure=failure,
+                   failure_stage='edit' if launched else 'start')
+    if failure == PRINT_LOGIN_ERROR:
+        outcome['start_issue'] = 'scoped-git-agent-login-required'
+    return outcome
 
 class ScopedRunner:
     # Public managed admission still verifies the exact tools/profile.
@@ -589,18 +498,28 @@ class ScopedRunner:
         paths,shell,auth_root,agent_version = self._claude_preflight(plan['tools'],live_version=live_version)
         request_dir = directory/'requests'
         audit_dir = directory/'shell-audit'
+        file_audit = directory/'file-audit'
         probe,probe_tmp = directory/'probe',directory/'probe-scratch'
         probe_requests = directory/'probe-requests'
-        for folder in (request_dir,audit_dir,probe,probe_tmp,probe_requests):
+        for folder in (request_dir,audit_dir,file_audit,probe,probe_tmp,probe_requests):
             self.files.create_directory(folder)
         config = {'session':str(uuid4()),'tools':plan['tools'],'shell':str(shell),'auth_root':str(auth_root),
                   'edit':str(edit),'scratch':str(scratch),'requests':str(request_dir),
-                  'audit':str(audit_dir),**scope}
+                  'audit':str(audit_dir),'file_audit':str(file_audit),**scope}
         if live_version is not None:
             config['agent_version'] = agent_version
         if additional := self._additional_login_roots(auth_root):
             config['other_login_roots'] = additional
         self.write_paths(config)
+        if 'target' in plan:
+            guidance = ('Use Read and Edit for your approved Work. Edit only '+plan['target']+
+                        '. Use PowerShell for inspection or tests. Verify the result before finishing. Work goal: '+plan['title'])
+        else:
+            names = ', '.join(Path(path).relative_to(edit).as_posix() for path in self.write_paths(config))
+            guidance = ('Projected files you may edit: '+(names or '(none)')+
+                        '. Colvia applies declared deletions and renames after review. '
+                        'Use PowerShell for inspection or tests. Verify the result before finishing. Work goal: '+plan['title'])
+        config['prompt_sha256'] = _prompt_fingerprint(guidance)
         config_raw = canonical_bytes(config)
         require(len(config_raw)<=_CONFIG_LIMIT,'scoped-git-session-policy-unproven')
         allowed,blocked,fresh,script = (probe/name for name in ('approved.txt','outside.txt','new.txt','probe.cjs'))
@@ -624,28 +543,20 @@ class ScopedRunner:
         self.files.create(cfg,config_raw)
         hook = {'type':'command','command':sys.executable,'args':_argv('hook',cfg)[1:],
                 'onFailure':'block','timeout':55}
-        hooks = {'PreToolUse':[{'matcher':'.*','hooks':[hook]}],'SessionStart':[{'hooks':[hook]}]}
-        if live_version is not None:
-            hooks['UserPromptSubmit'] = [{'hooks':[hook]}]
+        hooks = {'PreToolUse':[{'matcher':'.*','hooks':[hook]}],'SessionStart':[{'hooks':[hook]}],
+                 'UserPromptSubmit':[{'hooks':[hook]}]}
         settings_raw = canonical_bytes({'disableClaudeAiConnectors':True,'syncClaudeAiPlugins':False,
-            'syncClaudeAiSkills':False,'permissions':{'defaultMode':'dontAsk','allow':[]},'hooks':hooks})
+            'syncClaudeAiSkills':False,'autoMemoryEnabled':False,'permissions':{'defaultMode':'dontAsk','allow':[]},
+            'hooks':hooks})
         self.files.create(settings,settings_raw)
         mcp_raw = b'{"mcpServers":{}}'
         self.files.create(mcp,mcp_raw)
-        if 'target' in plan:
-            guidance = ('Use Read and Edit for your approved Work. Edit only '+plan['target']+
-                        '. Use PowerShell for inspection or tests. Finish the session when done. Work goal: '+plan['title'])
-        else:
-            names = ', '.join(Path(path).relative_to(edit).as_posix() for path in self.write_paths(config))
-            guidance = ('Projected files you may edit: '+(names or '(none)')+
-                        '. Colvia applies declared deletions and renames after review. '
-                        'Use PowerShell for inspection or tests. Finish the session when done. Work goal: '+plan['title'])
-        args = [str(paths['agent']),'--session-id',config['session'],'--setting-sources','','--settings',str(settings),
+        args = [str(paths['agent']),'--print','--output-format','stream-json','--verbose',
+                '--disable-slash-commands','--permission-prompts','none','--session-id',config['session'],'--setting-sources','','--settings',str(settings),
                 '--tools',_CLAUDE_TOOLS,'--disallowedTools','Bash,Monitor,Agent,Skill',
                 '--permission-mode','dontAsk','--no-chrome','--strict-mcp-config','--mcp-config',str(mcp),'--',guidance]
-        if 'writes' in config:
-            require(len(subprocess.list2cmdline(args).encode('utf-16-le'))<=65520,
-                    'scoped-git-session-policy-unproven')
+        require(len(subprocess.list2cmdline(args).encode('utf-16-le'))<=65520,
+                'scoped-git-session-policy-unproven')
         return config, args, ((settings,settings_raw),(cfg,config_raw),(mcp,mcp_raw)), proof_raw, agent_version
 
     def start(self, directory, plan):
@@ -690,7 +601,7 @@ class ScopedRunner:
             return self._preflight_failure(error)
         edit = Path(config['edit'])
         cfg = directory/'session.json'
-        login_expiry = _ClaudeLoginExpiry(self.files,config['auth_root'],edit,config['session'])
+        observed = ProtectedPrint(config['session'],edit,_CLAUDE_TOOLS.split(','))
         with ExitStack() as stack:
             try:
                 for path,raw in pinned:
@@ -700,56 +611,27 @@ class ScopedRunner:
                     stack.enter_context(self._pin('agent',plan['tools']['agent']))
                 agent_env, auth_root = self._claude_runtime(args[0],live=live)
                 require(str(auth_root)==config['auth_root'],'scoped-git-session-policy-unproven')
-                jobs = JobAPI()
+                agent_env.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS='1',
+                                 CLAUDE_CODE_DISABLE_FILE_MENTIONS='1',
+                                 CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS='1')
             except (OSError,RecordError,ValueError) as error:
                 return self._preflight_failure(error)
-            created = []
-            options = {'created':created.append}
-            if live:
-                def verify_image(child):
-                    try:
-                        require(child.has_image(args[0]),'scoped-git-agent-launch-unproven')
-                    except (OSError,RecordError) as error:
-                        raise RecordError('scoped-git-agent-launch-unproven') from error
-                options['before_resume'] = verify_image
+            started = []
+
+            def launched(pid):
+                started.append(pid)
+                observed.launched(pid)
+
             try:
-                child = jobs.start(args,str(edit),agent_env,None,**options)
-            except KeyboardInterrupt:
-                # A failed suspended launch retains ownership and verifies
-                # process cleanup in JobAPI before rethrowing cancellation.
-                return {'closed':True,'protected':False,'child':'closed' if created else 'not-launched',
-                        'reason':'launch-failed','first_failure':_CLAUDE_CANCELLED}
-            except (OSError,RecordError) as exc:
-                code = getattr(exc,'code','')
-                if live and code == 'scoped-git-agent-launch-unproven':
-                    # JobAPI proved that the suspended process was stopped before rethrowing.
-                    return {'closed':True,'protected':False,'child':'closed',
-                            'reason':'launch-failed','first_failure':first_failure(exc)}
-                if created or code.endswith('-unknown'):
-                    raise
-                return {'closed':True,'protected':False,'child':'not-launched','reason':'launch-failed'}
-            try:
-                try:
-                    failure, expired_login = _wait_interactive_claude(child, login_expiry)
-                except KeyboardInterrupt:
-                    failure, expired_login = _CLAUDE_CANCELLED, None
-                except (OSError, RecordError):
-                    failure, expired_login = _CLAUDE_OBSERVATION_FAILURE, None
-                if failure:
-                    _stop_interactive_claude(child)
-                    reason = 'timeout-or-child-active' if failure == _CLAUDE_CHILD_EXIT_TIMEOUT else 'process-error'
-                    result = {'closed':True,'protected':False,'child':'closed','reason':reason,
-                              'first_failure':failure,'failure_stage':'edit'}
-                    if expired_login:
-                        self.files.create(directory/'auth-failure.json',canonical_bytes(
-                            dict(expired_login,child='closed',job_active=0)))
-                        result['start_issue'] = 'scoped-git-agent-login-required'
-                    return result
-            finally:
-                try:
-                    child.close()
-                except (OSError, RecordError, KeyboardInterrupt) as error:
-                    raise RecordError(_CLOSURE_UNPROVEN) from error
+                result = run_provider(args,cwd=edit,env=agent_env,input_bytes=b'',progress=observed.receive,
+                    health=observed.health,output_limit=PRINT_FRAME_LIMIT,cancelled=lambda:False,
+                    started=launched,architecture=self.architecture(),retain_stdout=False,
+                    provider=('Windows Claude 보호 Work','Windows Claude protected Work'))
+                require(result.code not in _CLAUDE_CANCEL_CODES,_CLAUDE_CANCELLED)
+                require(result.code==0,_CLAUDE_EXITED)
+                terminal = observed.completed()
+            except (OSError,RecordError,ValueError,KeyboardInterrupt) as error:
+                return _closed_print_failure(error,bool(started))
         def wrapped(command, ident, payload_hash):
             prefix = '& '+' '.join(map(_quoted,_argv('route',cfg,ident)))+" '"
             suffix = "'; exit $LASTEXITCODE"
@@ -776,16 +658,19 @@ class ScopedRunner:
                     _ps_command(Path(config['shell']),_SHELL),allowed=self.write_paths(config),
                     variables={'COLVIA_PS_SOURCE':payload,'COLVIA_PS_MARKER':nonce},seconds=_route_seconds(config))
 
-            if live:
-                verify_prompt_guard(self.files,cfg,config)
-            shell_proof = audit.verify(self.files,Path(config['audit']),config,wrapped,matches_policy)
+            verify_prompt_guard(self.files,cfg,config)
+            file_proof = []
+            shell_proof = audit.verify(self.files,Path(config['audit']),config,wrapped,matches_policy,
+                                       file_proof=file_proof)
+            headless_proof = {'result_sha256':terminal,'file_hooks_sha256':file_proof[0]}
+            self.files.create(directory/'headless-result.json',canonical_bytes(headless_proof))
         except (OSError,RecordError,ValueError,KeyError,TypeError) as error:
             return {'closed':True,'protected':False,'child':'closed','reason':'policy-unproven',
                     'first_failure':first_failure(error)}
         receipt = {'session':config['session'],'protected':True,'closed':True,'child':'closed',
                    'profile':config.get('profile',PROFILE),'policy_sha256':sha256(pinned[0][1]).hexdigest(),
                    'probe_sha256':sha256(proof_raw).hexdigest(),'shell_calls':shell_proof,
-                   'agent_version':agent_version,'mxc_sha256':self.mxc_digest}
+                   'agent_version':agent_version,'mxc_sha256':self.mxc_digest,'claude_headless':headless_proof}
         if live:
             agent = config['tools']['agent']
             receipt['claude_launch'] = {'path':agent['path'],'sha256':agent['sha256'],'version':agent_version,
@@ -809,6 +694,10 @@ class ScopedRunner:
         require(sha256(raw).hexdigest()==launch['config_sha256'],'scoped-git-agent-launch-unproven')
         recorded = json.loads(raw)
         verify_prompt_guard(self.files,directory/'session.json',recorded)
+        if 'file_audit' in recorded or 'claude_headless' in session:
+            require('file_audit' in recorded and 'claude_headless' in session and
+                    self.files.read(directory/'headless-result.json',1024)==canonical_bytes(session['claude_headless']),
+                    PRINT_RESULT_ERROR)
         agent = recorded['tools']['agent']
         tools = {role:plan['tools'][role] for role in ('mxc','checker')}
         require(recorded['session']==session.get('session') and
@@ -874,6 +763,10 @@ def _route_seconds(config):
     return _MANAGED_ROUTE_SECONDS if 'agent_version' in config else _ROUTE_SECONDS
 
 
+def _prompt_fingerprint(prompt):
+    return sha256(prompt.replace('\r\n','\n').strip().encode('utf-8')).hexdigest()
+
+
 def _prompt_guard(config):
     return canonical_bytes({'session':config['session'],'permission':'dontAsk','tools':_CLAUDE_TOOLS.split(','),
                             'config_sha256':sha256(canonical_bytes(config)).hexdigest()})
@@ -898,12 +791,18 @@ def _hook(files, cfg, config):
     data = request.get('tool_input',{})
     session = config['session']
     if request.get('session_id')==session and event=='SessionStart':
+        if 'file_audit' in config:
+            require(type(request.get('cwd')) is str and Path(request['cwd'])==Path(config['edit']),_CLAUDE_GUARD)
         audit.capture_transcript(files,Path(config['audit']),config,request['transcript_path'])
         return 0
-    if 'agent_version' in config and event in ('UserPromptSubmit','PreToolUse'):
+    if ('agent_version' in config or 'file_audit' in config) and event in ('UserPromptSubmit','PreToolUse'):
         require(request.get('session_id')==session and request.get('permission_mode')=='dontAsk' and
                 type(request.get('cwd')) is str and Path(request['cwd'])==Path(config['edit']),_CLAUDE_GUARD)
         if event=='UserPromptSubmit':
+            if 'file_audit' in config:
+                prompt = request.get('prompt')
+                require(type(prompt) is str and _prompt_fingerprint(prompt)==config['prompt_sha256'],
+                        _CLAUDE_GUARD)
             require(files.read(Path(config['audit'])/'transcript',16384),_CLAUDE_GUARD)
             path = cfg.parent/'prompt-admission.json'
             expected = _prompt_guard(config)
@@ -945,6 +844,8 @@ def _hook(files, cfg, config):
                         {str(path) for path in ScopedRunner(files).write_paths(config)})
             if path.is_absolute() and str(path) in admitted and path.resolve(strict=True)==path:
                 files.identity(path)
+                if 'file_audit' in config:
+                    audit.record_file_call(files,config,request.get('tool_use_id'),name,str(path))
                 output.update(permissionDecision='allow')
     if output['permissionDecision']!='allow':
         print('Colvia denied a tool outside the approved operation.',file=sys.stderr)

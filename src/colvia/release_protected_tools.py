@@ -47,6 +47,11 @@ APPLE_SANDBOX_REQUIREMENT = 'anchor apple and identifier "com.apple.sandbox-exec
 _ANTHROPIC = 'anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW"'
 _NODE = 'anchor apple generic and identifier "node" and certificate leaf[subject.OU] = "HX7739G8FX"'
 MAC_PPTX_INSTALLED_NODE = '894ae01870116658d6b7e55b0af48100b27f2929cd42a9da3b75be23efa7197e'
+MAC_PPTX_NODE_ARCHIVE_SHA256 = 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6'
+MAC_PPTX_NODE_BYTES = 122786048
+MAC_PPTX_NODE_PATH = 'native/protected-tools/node'
+MAC_PPTX_NODE_LICENSE = 'licenses/nodejs-LICENSE.txt'
+MAC_PPTX_NODE_LICENSE_SHA256 = '0d3371e921ea91519c5fb046f169eb2fb3ac3a9cee53d06a7e87604425dc491b'
 CLAUDE_STREAM_IMAGE_SHA256 = '20acc3551e32efebaca0a3baba9902a3215545fe0b50fa692de593b3fb31b91f'
 MAC_PPTX_CLAUDE_MINIMUM = (2, 1, 340)
 

@@ -411,13 +411,19 @@ def manage(entry, args):
         print(*first_connection_intro(), sep='\n')
         for row in status['locations']:
             print(display_path(row['path']))
-        try:
-            answer = input(ui_text('이 계정에 추가할까요? [y/n, Enter로 나중에 선택] ',
-                                   'Add it for this account? [y/n, Enter to decide later] ')).strip().lower()
-        except EOFError:
-            return dict(status, offered=True)
-        if answer not in ('y', 'n'):
-            return dict(status, offered=True)
+        prompt = ui_text('이 계정에 추가할까요? [y/n, Enter로 나중에 선택] ',
+                         'Add it for this account? [y/n, Enter to decide later] ')
+        while True:
+            try:
+                answer = input(prompt).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                return dict(status, offered=True)
+            if not answer:
+                return dict(status, offered=True)
+            if answer in ('y', 'n'):
+                break
+            print(ui_text('응답을 읽을 수 없습니다. 영문 키보드로 y 또는 n을 입력하세요. Enter를 누르면 나중에 선택합니다.',
+                          'Enter y or n on an English keyboard. Press Enter to decide later.'))
         action = 'enable' if answer == 'y' else 'disable'
     if action == 'status':
         return status

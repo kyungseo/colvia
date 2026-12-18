@@ -332,9 +332,9 @@ class WindowsNotices:
             size=api.GetSystemDirectoryW(buf,len(buf));require(0<size<len(buf),'notice-system-directory-unavailable');system_directory=Path(buf.value)
         executable=Path(system_directory)/'WindowsPowerShell/v1.0/powershell.exe'
         with ui_scope(self.home):
-            title = ui_text("Colvia · 작업 알림", "Colvia · Work update")
-            description = ui_text("확인할 내용이 있습니다. 눌러서 자세히 보세요.",
-                                  "Your Work needs attention. Open this notification for details.")
+            title = ui_text("맡긴 작업을 확인해 주세요", "Review your Work")
+            description = ui_text("알림을 열면 작업 상태와 다음에 할 일을 볼 수 있어요.",
+                                  "Open this notification to see the status and next steps.")
             button = ui_text("보기", "View")
         code=("$ErrorActionPreference='Stop';"
             "$doc=[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]::new();"

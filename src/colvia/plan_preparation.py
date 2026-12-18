@@ -82,7 +82,7 @@ def publication_objects(store, operation, owner, objects, head):
     tree = []
     direct = []
     for pair in objects:
-        (tree if pair[0].kind in ('tree.leaf','tree.branch') else direct).append(pair)
+        (tree if pair[0].kind in sqlite.PLAN_METADATA_KINDS else direct).append(pair)
     require(len(head[1]) + sum(len(raw) for _, raw in direct) <= sqlite.PUBLICATION_METADATA_BYTES,
             'publication-metadata-limit')
     store.stage_plan_tree(operation, owner, tree)

@@ -52,7 +52,7 @@ def ordinary_status(work, head=None, *, revision=None, note=None, changed=None, 
             code = 'reviewed-files-changed'
         state, basis = 'changed-since-review','current-approved-scope'
         next_action = 'compare-and-resubmit'
-    elif note is not None and note.get('outside_scope') is not None:
+    elif note is not None and action == 'submit' and code == 'outside-scope-change':
         state, basis = 'outside-scope-change','at-failed-submission'
         next_action = 'attribute-changes'
     else:
@@ -71,7 +71,7 @@ def ordinary_status(work, head=None, *, revision=None, note=None, changed=None, 
     if changed is not None:
         result['changes'] = changed
     if note is not None:
-        for key in ('outside_scope','changes'):
+        for key in ('outside_scope','changes','boundary_issue','approved_path'):
             if key in note and key not in result:
                 result[key] = note[key]
     if code:
@@ -110,11 +110,26 @@ def error_status(authority, service, work, action, code, diagnostic):
             changed = difference
         else:
             details['changes'] = difference
-    if code == 'outside-scope-change' and diagnostic:
+    from .rework import boundary_guidance
+    issue = diagnostic.get('boundary_issue') if isinstance(diagnostic, dict) else None
+    if code == 'outside-scope-change' and boundary_guidance(issue):
+        details['boundary_issue'] = issue
+        items = diagnostic.get('items')
+        if (observed is not None and isinstance(items,list) and len(items)==1
+                and isinstance(items[0],dict) and isinstance(items[0].get('path'),str)
+                and items[0]['path'] in observed[3]):
+            details['approved_path'] = items[0]['path']
+    elif (code == 'outside-scope-change' and isinstance(diagnostic, dict)
+            and isinstance(diagnostic.get('items'), list) and diagnostic['items']
+            and type(diagnostic.get('omitted')) is int and diagnostic['omitted'] >= 0
+            and type(diagnostic.get('total')) is int
+            and diagnostic['total'] == len(diagnostic['items']) + diagnostic['omitted']
+            and all(isinstance(item, dict) and isinstance(item.get('path'), str)
+                    and isinstance(item.get('change'), str) for item in diagnostic['items'])):
         details['outside_scope'] = {key:diagnostic[key] for key in ('items','total','omitted')}
     phase = head.payload['phase']
     if (action,phase) in (('start','approved'),('submit','active'),('accept','review')):
         remember(authority,ref,details)
     # "Files changed after review" remains live and takes precedence over past notes.
-    return ordinary_status(work,head,revision=revision,note=read_note(authority,ref) or details,
+    return ordinary_status(work,head,revision=revision,note=details if issue else read_note(authority,ref) or details,
                            changed=changed,action=action,code=code)

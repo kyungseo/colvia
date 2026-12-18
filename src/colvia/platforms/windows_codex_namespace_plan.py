@@ -34,7 +34,11 @@ class NamespacePlan:
                 'inputSchema':{'type':'object','additionalProperties':False,'required':['plan_id'],
                                'properties':{'plan_id':{'type':'string','enum':[self.launch.namespace_plan_sha256]}}}}
 
-    def instructions(self):
+    def instructions(self, *, with_references=False):
+        if with_references:
+            return ('Read the approved references and wait for their results before confirming the plan. '
+                    'Call colvia_confirm_file_plan with the declared plan_id and await its result. '
+                    'Do not edit files or run a shell. Use only the declared Colvia tools.')
         return ('The owner approved the file changes declared by this Work. '
                 'Call colvia_confirm_file_plan for the declared plan_id and await the result. '
                 'Do not edit files, run a shell, or call other tools.')
@@ -50,6 +54,13 @@ class NamespacePlanCalls:
         self.arguments = {'plan_id':namespace.launch.namespace_plan_sha256}
         self.pending = self.receipt = self.validated = self.sealed = None
 
+    @property
+    def writing(self):
+        # Native plan confirmation must not overlap a reference read.
+        return self.pending is not None
+
+    active_read_count = 0
+
     def notification(self, method, item):
         ident = _call_id(item.get('id'))
         require(item.get('tool') == NAMESPACE_TOOL and item.get('namespace') == self.tool_namespace and
@@ -64,6 +75,7 @@ class NamespacePlanCalls:
                 item.get('contentItems') == _RESULT,_ERROR)
         self.pending = None
         mark_work(self.channel,stage='approved-namespace-validated')
+        return True
 
     def request(self, frame, turn):
         watch_work(self.channel,'namespace-plan-request')

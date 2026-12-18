@@ -86,14 +86,36 @@ func noticeReadCommand(prefix []string, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(result.Stdout), nil
 }
+func noticeReadReason(err error) string {
+	if err != nil {
+		switch err.Error() {
+		case "notice-timeout":
+			return noticeLabel("작업 기록 조회 시간이 초과됐습니다.", "The Work record lookup timed out.")
+		case "notice-log-unavailable":
+			return noticeLabel("알림 진단 기록을 저장할 수 없습니다.", "Colvia could not save its notification log.")
+		}
+	}
+	return ""
+}
+
 func noticeFailureText(err error) string {
-	if err != nil && err.Error() == "notice-timeout" {
-		return noticeLabel("작업 기록 조회가 제한 시간(60초)을 넘었습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과를 확인하고 알림 진단 기록을 전달해 주세요.", "The Work record took longer than 60 seconds to open. Project files are unchanged. Check the result in chat and share the notification diagnostic log.")
+	reason := noticeReadReason(err)
+	if reason == "" {
+		reason = noticeLabel("알림에 연결된 기록을 읽을 수 없습니다.", "The notification record could not be read.")
 	}
-	if err != nil && err.Error() == "notice-log-unavailable" {
-		return noticeLabel("알림 진단 기록을 저장할 수 없어 조회를 중단했습니다. 프로젝트 채팅에서 관리 홈 접근 상태를 확인해 주세요.", "The lookup stopped because Colvia could not save its diagnostic log. Check access to the Colvia installation in the project chat.")
+	return reason + " " + noticeLabel(
+		"이 조회는 작업 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과를 확인하세요.",
+		"This lookup did not change any Work files. Check the result in the project chat.")
+}
+
+func noticeOriginalOnlyText(err error) string {
+	message := noticeLabel("알림 당시 기록입니다. 현재 상태는 확인하지 못했습니다.",
+		"This is the record from when the notification was sent. The current status could not be verified.")
+	if reason := noticeReadReason(err); reason != "" {
+		message += " " + reason
 	}
-	return noticeLabel("이 알림의 기록을 열 수 없습니다. 조회 중 프로젝트의 파일을 변경하지 않았습니다. 프로젝트 채팅에서 결과와 알림 진단 기록을 확인해 주세요.", "Colvia could not open this notification’s record. Project files are unchanged. Check the result and notification diagnostic log in the project chat.")
+	return message + " " + noticeLabel("프로젝트 채팅에서 현재 결과를 확인하세요.",
+		"Check the current result in the project chat.")
 }
 
 // Same owner-only protected DACL contract as the existing Windows file adapter.

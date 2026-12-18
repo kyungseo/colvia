@@ -26,6 +26,44 @@ def configured_scope():
 
 
 class HostTransportTests(TestCase):
+    def test_protected_stream_crosses_old_total_on_each_direction_with_backpressure(self):
+        from threading import Event, Lock
+        from colvia.platforms import windows_codex_protected_host as transport
+
+        prefix,limit,buffer = transport._H2_PREFACE,transport._STARTUP_DIRECTION_BYTES,transport._BUFFER
+        for direction in ('to_host_bytes','from_host_bytes'):
+            for work, size in ((False,limit),(False,limit+1),(True,limit-1),(True,limit),(True,limit+1)):
+                with self.subTest(direction=direction,work=work,size=size):
+                    broker = object.__new__(transport.ProtectedHost)
+                    broker.work_turn_started = work
+                    broker.expired = lambda:False
+                    broker.worker = lambda *_:None
+                    broker.lock = Lock()
+                    broker.disconnected = Event()
+                    broker.report = {'to_host_bytes':0,'from_host_bytes':0}
+                    forwarded = []
+                    remaining = size - (len(prefix) if direction=='to_host_bytes' else 0)
+                    block = b'x'*buffer
+                    def read(*_):
+                        nonlocal remaining
+                        count = min(buffer,remaining)
+                        remaining -= count
+                        return block[:count]
+                    socket = SimpleNamespace(recv=read,sendall=lambda data:forwarded.append(len(data)),
+                                             settimeout=lambda _:None)
+                    broker.connection = None if direction=='to_host_bytes' else socket
+                    broker.host = SimpleNamespace(write=lambda data:forwarded.append(len(data)),
+                                                  a=SimpleNamespace(read_pipe=read),stdout=1)
+                    transfer = (lambda:broker.handle_stream(socket,prefix)) if direction=='to_host_bytes' else broker.from_host
+                    if work or size<=limit:
+                        transfer()
+                        self.assertEqual((broker.report[direction],sum(forwarded)),(size,size))
+                        self.assertTrue(broker.disconnected.is_set())
+                    else:
+                        with self.assertRaisesRegex(RecordError,'protected-host-unproven'):
+                            transfer()
+                        self.assertLessEqual(sum(forwarded),limit)
+
     def test_pinned_settings_are_bound_without_changing_policy(self):
         standard = configured_scope()
         protected = replace(standard, code_mode_host=True)
@@ -465,7 +503,7 @@ class HostTransportTests(TestCase):
             contents[path] = (f'합성 참고 {n:02d}\\n').encode('utf-8')
             approved[f'approved-reference-{n}'] = path, sha256(contents[path]).hexdigest()
         channel = SimpleNamespace(_send=Mock(),work_progress={})
-        edits = SimpleNamespace(pending=None,postimages=Mock(return_value={'approved-edit':'a'*64}),
+        edits = SimpleNamespace(pending=False,writing=False,active_read_count=0,postimages=Mock(return_value={'approved-edit':'a'*64}),
                                 closed_digest=Mock(return_value='b'*64),
                                 notification=Mock(side_effect=RecordError('unregistered-tool')))
         read = Mock(side_effect=contents.__getitem__)
@@ -480,27 +518,38 @@ class HostTransportTests(TestCase):
                 'threadId':'work-thread','turnId':turn,'callId':item['id'],'tool':item['tool'],
                 'namespace':item['namespace'],'arguments':item['arguments']}}
 
-        for n,file_id in enumerate(approved,1):
-            item = event(file_id,f'call-{n}')
+        items = [event(file_id,f'call-{n}') for n,file_id in enumerate(approved,1)]
+        for item in items:
             calls.notification('item/started',item)
+        for n,item in enumerate(reversed(items),1):
             calls.request(request(item,n),'work-turn')
             reply = channel._send.call_args.args[0]['result']['contentItems']
-            path, expected = approved[file_id]
+            path, expected = approved[item['arguments']['file_id']]
             self.assertIn(expected,reply[0]['text'])
             self.assertEqual(reply[-1]['text'].encode('utf-8'),contents[path])
             calls.notification('item/completed',dict(item,status='completed',success=True,contentItems=reply))
         self.assertEqual(channel.work_progress['approved_reference_reads'],20)
         self.assertEqual(calls.postimages(),{'approved-edit':'a'*64})
-        with self.assertRaises(RecordError):
-            calls.notification('item/started', event('approved-reference-1', 'restart-reference'))
-        self.assertEqual(channel._send.call_count,20)
-        self.assertEqual(read.call_count,20)
+        restarts = [event('approved-reference-1', name) for name in ('restart-reference','parallel-reference')]
+        for item in restarts:
+            calls.notification('item/started',item)
+        repeated = []
+        for n,item in enumerate(restarts,21):
+            calls.request(request(item,n),'work-turn')
+            reply = channel._send.call_args.args[0]['result']['contentItems']
+            path, expected = approved['approved-reference-1']
+            self.assertIn(expected,reply[0]['text'])
+            self.assertEqual(reply[-1]['text'].encode('utf-8'),contents[path])
+            repeated.append(dict(item,status='completed',success=True,contentItems=reply))
+        for item in reversed(repeated):
+            calls.notification('item/completed',item)
+        self.assertEqual(channel.work_progress['approved_reference_reads'],20)
         for item in (event('approved-reference-1','edit-scope',EDIT_TOOL),
                      event('unapproved-reference','outside')):
             with self.assertRaises(RecordError):
                 calls.notification('item/started',item)
-        self.assertEqual(channel._send.call_count,20)
-        self.assertEqual(read.call_count,20)
+        self.assertEqual(channel._send.call_count,22)
+        self.assertEqual(read.call_count,22)
         for invalid_path in (launch.writes[0], launch.edit.parent/'outside.md'):
             with self.assertRaises(RecordError):
                 reference_labels(launch,{'approved-reference-1':(invalid_path,'a'*64)})
@@ -516,8 +565,74 @@ class HostTransportTests(TestCase):
             limited.notification('item/started',item)
             turn = 'other-turn' if raw == contents[file] else 'work-turn'
             with self.assertRaises(RecordError):
-                limited.request(request(item,21,turn),'work-turn')
-            self.assertEqual(channel._send.call_count,20)
+                limited.request(request(item,23,turn),'work-turn')
+            self.assertEqual(channel._send.call_count,22)
+
+    def test_reference_offsets_survive_restarts_and_eof_is_bound_to_the_completed_call(self):
+        from hashlib import sha256
+        from colvia.platforms.windows_codex_edit_calls import _READ_TOOL
+        from colvia.platforms.windows_codex_file_editor import EDIT_TOOL
+        from colvia.platforms.windows_codex_reference_calls import ReferenceReadCalls
+
+        launch = replace(configured_scope(),architecture='arm64',code_mode_host=True,file_worker=True)
+        path = launch.edit / '동시 참고.md'
+        file_id = 'approved-reference-1'
+        raw = b'a'*2048 + b'b'*2048 + b'c'*2047 + '가 끝'.encode()
+        pinned = sha256(raw).hexdigest()
+        channel = SimpleNamespace(_send=Mock(),work_progress={})
+        edits = SimpleNamespace(pending=True,writing=True,active_read_count=0,
+                                request=Mock(),notification=Mock())
+        read = Mock(return_value=raw)
+        calls = ReferenceReadCalls(channel,'thread',launch,{file_id:(path,pinned)},read,edits)
+
+        def start(call, offset, *, tool=_READ_TOOL, target=file_id):
+            item = {'id':call,'tool':tool,'namespace':'colvia',
+                    'arguments':{'file_id':target,'offset_bytes':offset},
+                    'status':'inProgress','success':None}
+            calls.notification('item/started',item)
+            return item
+
+        def request(item):
+            calls.request({'jsonrpc':'2.0','id':item['id'],'method':'item/tool/call','params':{
+                'threadId':'thread','turnId':'turn','callId':item['id'],'tool':item['tool'],
+                'namespace':item['namespace'],'arguments':item['arguments']}},'turn')
+            return channel._send.call_args.args[0]['result']['contentItems']
+
+        first = start('first',0)
+        first_reply = request(first)
+        with self.assertRaises(RecordError):
+            start('unissued',4096)
+        second = start('second',2048)
+        second_reply = request(second)
+        restart = start('restart',0)
+        restart_reply = request(restart)
+        third = start('third',4096)
+        third_reply = request(third)
+        self.assertEqual([reply[-1]['text'].encode() for reply in
+                          (first_reply,second_reply,restart_reply,third_reply)],
+                         [raw[:2048],raw[2048:4096],raw[:2048],raw[4096:6143]])
+        with self.assertRaises(RecordError):
+            start('inside-utf8',6144)
+        last = start('last',6143)
+        last_reply = request(last)
+        self.assertEqual(last_reply[-1]['text'],'가 끝')
+        start('different-file-edit',0,tool=EDIT_TOOL,target='approved-file')
+        self.assertEqual(edits.notification.call_count,1)
+        repeat = start('repeat',0)
+        repeat_reply = request(repeat)
+        with self.assertRaises(RecordError):
+            calls.notification('item/completed',dict(last,status='completed',success=True,
+                                                     contentItems=repeat_reply))
+        self.assertNotIn('approved_reference_reads',channel.work_progress)
+        for item, reply in ((repeat,repeat_reply),(last,last_reply),(third,third_reply),
+                            (restart,restart_reply),(second,second_reply),(first,first_reply)):
+            self.assertIn(pinned,reply[0]['text'])
+            calls.notification('item/completed',dict(item,status='completed',success=True,contentItems=reply))
+        self.assertEqual(channel.work_progress['approved_reference_reads'],1)
+        read.return_value = raw[:-1] + b'!'
+        tampered = start('tampered',0)
+        with self.assertRaises(RecordError):
+            request(tampered)
 
     def test_long_reference_pages_remain_bounded_and_count_only_after_eof(self):
         from hashlib import sha256
@@ -529,7 +644,7 @@ class HostTransportTests(TestCase):
         ident = 'approved-reference-1'
         path = launch.edit / '한글 참고.md'
         channel = SimpleNamespace(_send=Mock(),work_progress={})
-        edits = SimpleNamespace(pending=None)
+        edits = SimpleNamespace(pending=False,writing=False,active_read_count=0)
         approved = {ident:(path,sha256(raw).hexdigest())}
         references = ReferenceReadCalls(channel,'thread',launch,approved,Mock(return_value=raw),edits)
         seen = bytearray()

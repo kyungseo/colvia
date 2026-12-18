@@ -1,7 +1,7 @@
 """Bind the approved pseudonym copy tool to its App Server thread and turn."""
 
 from ..codec import canonical_bytes, require
-from .windows_codex_edit_calls import COLVIA_TOOL_NAMESPACE, _call_id, callback_fields
+from .windows_codex_edit_calls import COLVIA_TOOL_NAMESPACE, MAX_ACTIVE_READS, _call_id, callback_fields
 from .windows_codex_file_editor import EDIT_TOOL
 from .windows_codex_startup_channel import mark_work
 from .windows_pseudonym_work import COPY_PART_MAXIMUM, ERROR, READ_RESULT
@@ -33,13 +33,13 @@ def pseudonym_tool_spec(grant):
 class PseudonymCalls:
     def __init__(self, channel, thread, work, edits):
         self.channel, self.thread, self.work, self.edits = channel, thread, work, edits
-        self.active = self.answered = None
-        self.delivered_read = False
+        self.active = {}
+        self.copy_ready = False
         self.requests, self.seen = set(), set()
 
     @property
     def pending(self):
-        return self.active is not None or self.edits.pending is not None
+        return bool(self.active) or self.edits.pending
 
     def _arguments(self, name, arguments):
         require(name in (_PREPARE, READ_RESULT) and type(arguments) is dict, ERROR)
@@ -56,26 +56,30 @@ class PseudonymCalls:
 
     def notification(self, method, item):
         if item.get('namespace') != _NAMESPACE or item.get('tool') == EDIT_TOOL:
-            require(self.active is None and item.get('id') not in self.seen, ERROR)
+            require(not self.active and item.get('id') not in self.seen, ERROR)
             return self.edits.notification(method,item)
         call = _call_id(item.get('id'))
         name = item.get('tool')
         arguments = item.get('arguments')
         self._arguments(name,arguments)
         if method == 'item/started':
-            require(not self.pending and call not in self.seen
+            # Preparing the copy can open owner UI. Only already delivered data can overlap.
+            require(not self.edits.pending and (self.copy_ready or not self.active)
+                    and len(self.active) < MAX_ACTIVE_READS and call not in self.seen
                     and call not in self.edits.seen and item.get('status') == 'inProgress'
                     and item.get('success') is None, ERROR)
-            self.active = (call,name,dict(arguments))
+            self.active[call] = (name,dict(arguments),None,None)
             self.seen.add(call)
             return
-        require(method == 'item/completed' and self.active == (call,name,arguments) and self.answered is not None
-                and item.get('status') == 'completed' and item.get('success') is True
-                and item.get('contentItems') == self.answered['contentItems'], ERROR)
-        completed_read = self.delivered_read
-        self.active = self.answered = None
-        self.delivered_read = False
-        return completed_read
+        active = self.active.get(call)
+        require(method == 'item/completed' and active is not None and active[:2] == (name,arguments)
+                and active[2] is not None and item.get('status') == 'completed'
+                and item.get('success') is True and item.get('contentItems') == active[2], ERROR)
+        del self.active[call]
+        status = active[3]
+        if status == 'ready':
+            self.copy_ready = True
+        return status in ('ready', 'section', 'result')
 
     def request(self, frame, turn):
         params, request = frame.get('params'), frame.get('id')
@@ -84,9 +88,9 @@ class PseudonymCalls:
                 type(request) is str and request.isascii() and 0 < len(request) <= 128), ERROR)
         require(request not in self.requests, ERROR)
         if params.get('namespace') != _NAMESPACE or params.get('tool') == EDIT_TOOL:
-            require(self.active is None, ERROR)
+            require(not self.active, ERROR)
             return self.edits.request(frame,turn)
-        require(self.answered is None and request not in self.edits.requests
+        require(request not in self.edits.requests
                 and frame.get('method') == 'item/tool/call'
                 and (frame.keys() == {'id','method','params'} or
                      frame.keys() == {'jsonrpc','id','method','params'} and frame['jsonrpc'] == '2.0')
@@ -94,12 +98,14 @@ class PseudonymCalls:
                 and (params['threadId'],params['turnId']) == (self.thread,turn), ERROR)
         name = params['tool']
         arguments = params['arguments']
-        require(self.active == (params['callId'],name,arguments), ERROR)
+        call = _call_id(params.get('callId'))
+        active = self.active.get(call)
+        require(active is not None and active[:3] == (name,arguments,None), ERROR)
         self._arguments(name,arguments)
         self.requests.add(request)
         part = arguments.get('part',1)
         if name == READ_RESULT:
-            require(self.edits.pending is None and self.edits.receipts and
+            require(not self.edits.pending and self.edits.receipts and
                     len(self.edits.receipts) == len(self.edits.seen), ERROR)
             latest = self.edits.receipts[-1][1].after
             response = self.work.read_result(self.thread,turn,arguments['sha256'],latest,part)
@@ -114,8 +120,7 @@ class PseudonymCalls:
         if response['status'] == 'ready':
             self.work.delivered_to(self.thread,turn)
             mark_work(self.channel, pseudonym_copy_delivered=True)
-        self.answered = result
-        self.delivered_read = response['status'] in ('ready', 'section', 'result')
+        self.active[call] = (name,active[1],result['contentItems'],response['status'])
 
     def postimages(self):
         require(not self.pending, ERROR)

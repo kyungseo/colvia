@@ -73,10 +73,10 @@ class IntegrationTests(IntegrationFixture,unittest.TestCase):
         self.command('commit','-qm','Add merge fixture')
         self.command('switch','-qc','incoming')
         file.write_bytes(b'incoming\n')
-        self.command('commit','-qam','Incoming edit')
+        self.command('commit','-qm','Incoming edit','--','conflict.txt')
         self.command('switch','-q',branch)
         file.write_bytes(b'current\n')
-        self.command('commit','-qam','Current edit')
+        self.command('commit','-qm','Current edit','--','conflict.txt')
         with self.assertRaises(subprocess.CalledProcessError) as conflict:
             self.command('merge','--no-edit','incoming')
         self.assertEqual(conflict.exception.returncode,1)
@@ -137,15 +137,35 @@ class IntegrationTests(IntegrationFixture,unittest.TestCase):
         self.assertEqual((self.root/'.git/config').read_bytes(),config)
 
     def test_active_merge_refuses_preparation_and_preserves_index(self):
+        self._check_active_merge(replace=False)
+
+    def test_active_merge_and_replaced_review_recheck_index_before_preparation(self):
+        self._check_active_merge(replace=True)
+
+    def _check_active_merge(self, *, replace):
         self.accepted()
+        report=self.root/'report.md'
+        before=report.stat()
+        reviewed=report.read_bytes()
         self.conflicting_merge()
+        if replace:
+            fresh=self.root/'fresh.md'
+            fresh.write_bytes(reviewed)
+            fresh.replace(report)
+        self.assertEqual(before.st_ino!=report.stat().st_ino,replace)
         index=self.root/'.git/index'
+        merge=self.root/'.git/MERGE_HEAD'
         original=index.read_bytes()
+        pending_merge=merge.read_bytes()
         with self.assertRaisesRegex(RecordError,'unmerged-index'):
             parse(original)
-        with self.assertRaisesRegex(RecordError,'git-operation-in-progress'):
+        # A newly saved file requires re-observation before candidate preparation.
+        reason='unmerged-index' if replace else 'git-operation-in-progress'
+        with self.assertRaisesRegex(RecordError,'^'+reason+'$'):
             self.integration.prepare(operation='integrate',works=['report'],message='No commit',identity=AUTHOR)
         self.assertEqual(index.read_bytes(),original)
+        self.assertEqual(merge.read_bytes(),pending_merge)
+        self.assertEqual(report.read_bytes(),reviewed)
         self.assertIsNone(self.store.head(PENDING))
 
     def test_missing_checksum_many_files_and_unsupported_index_refuse_read_only(self):

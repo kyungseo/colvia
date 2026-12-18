@@ -9,7 +9,7 @@ People decide scope and acceptance. Follow project rules. Use `./colvia` or Powe
 
 ## In chat, on desktop and CLI
 
-Use the person's language. For status show title, stage, result and next action. Use labels or a table. On resume separate accepted results from pending edits. Use `guide work` at submission, even for one line. For pseudonyms show only permitted states and IDs.
+Use the person's language. For one status fact, give just a sentence naming verified revisions and their states, no table or yes/no. On read gaps give uncertainty and next check. Offer acceptance only after showing the pending review. For summaries and resumes label or tabulate title, stage, result and next action, separating accepted results from pending edits. Use `guide work` at submission, even for one line. For pseudonyms show only permitted states and IDs.
 
 ## Start or resume
 

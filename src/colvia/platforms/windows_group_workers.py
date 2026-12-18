@@ -1,5 +1,6 @@
 """Native external CLI admission and provider-specific direct-edit proof."""
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -256,14 +257,9 @@ def isolated_prefix(cli, approved, launch, scratch, home, instruction, canary):
 
 
 def read_codex_events(stdout):
-    events=[json.loads(line) for line in stdout.splitlines() if line.strip()]
-    sessions=[e.get('thread_id') for e in events if e.get('type')=='thread.started']
-    turns=[e for e in events if e.get('type')=='turn.completed']
-    require(len(sessions)==1 and type(sessions[0]) is str and 0<len(sessions[0])<=128
-            and len(turns)==1 and not any(e.get('type') in ('error','turn.failed') for e in events)
-            and any(e.get('type')=='item.completed' and e.get('item',{}).get('type') in ('file_change','command_execution')
-                    for e in events),'group-worker-turn-incomplete')
-    return sessions[0]
+    stream = CodexProgress()
+    stream(stdout)
+    return stream.finish()
 
 
 _CODEX_EVENTS = frozenset({
@@ -278,48 +274,8 @@ _CODEX_BYTE_BUCKETS = ('empty', 'up-to-1k', 'up-to-64k', 'over-64k')
 _CODEX_COUNT_LIMIT = 255
 
 
-def _byte_bucket(data):
-    size = len(data)
+def _byte_bucket(size):
     return _CODEX_BYTE_BUCKETS[bool(size) + (size > 1024) + (size > 65536)]
-
-
-def _codex_result_diagnostics(result, starts):
-    counts = dict.fromkeys(_CODEX_COUNTS, 0)
-    last = 'none'
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
-        counts['nonempty_lines'] += 1
-        try:
-            event = json.loads(line)
-        except (ValueError, RecursionError):
-            counts['malformed_lines'] += 1
-            continue
-        kind = event.get('type') if type(event) is dict else None
-        if type(kind) is not str:
-            counts['malformed_lines'] += 1
-            continue
-        last = kind if kind in _CODEX_EVENTS else 'other'
-        if last == 'other':
-            counts['unknown_events'] += 1
-        elif kind == 'thread.started':
-            counts['threads'] += 1
-            thread = event.get('thread_id')
-            counts['valid_threads'] += type(thread) is str and 0 < len(thread) <= 128
-        elif kind == 'turn.completed':
-            counts['completed_turns'] += 1
-        elif kind in ('turn.failed', 'error'):
-            counts['failure_events'] += 1
-        elif kind == 'item.completed':
-            item = event.get('item', {})
-            if type(item) is not dict:
-                counts['malformed_lines'] += 1
-            elif item.get('type') in ('file_change', 'command_execution'):
-                counts['activity_events'] += 1
-    return dict(version=1, stage='returned', exit_code=result.code, starts=min(starts, _CODEX_COUNT_LIMIT),
-                controller_stop='none', stdout_size=_byte_bucket(result.stdout), stderr_size=_byte_bucket(result.stderr),
-                last_event=last, unterminated_last_line=bool(result.stdout and not result.stdout.endswith(b'\n')),
-                counts={key: min(count, _CODEX_COUNT_LIMIT) for key, count in counts.items()})
 
 
 def verify_codex_diagnostics(value):
@@ -353,14 +309,20 @@ class CodexExecFailure(RecordError):
         super().__init__(code)
 
 
-def codex_exec_identity(result, starts):
+def codex_exec_identity(result, starts, stream=None):
     try:
+        if stream is None:
+            raw, err = result.stdout, result.stderr
+            stream = CodexProgress()
+            stream.stderr_bytes(len(err))
+            stream(raw)
+        identity = stream.finish()
         require(result.code == 0 and starts == 1, 'group-worker-turn-incomplete')
-        return read_codex_events(result.stdout)
-    except (ValueError, AttributeError, RecursionError) as exc:
+        return identity
+    except (ValueError, AttributeError, TypeError, RecursionError) as exc:
         reason = getattr(exc, 'code', 'group-worker-process-unavailable')
         try:
-            failure = CodexExecFailure(reason, _codex_result_diagnostics(result, starts))
+            failure = CodexExecFailure(reason, stream.diagnostics(result.code, starts))
         except (ValueError, TypeError, AttributeError, RecursionError):
             failure = CodexExecFailure(reason, dict(version=1, stage='result-unavailable', exit_code=None,
                                                     starts=min(starts, _CODEX_COUNT_LIMIT), controller_stop='none'))
@@ -368,43 +330,99 @@ def codex_exec_identity(result, starts):
 
 
 class CodexProgress:
-    """Recognize new turn items, rather than treating arbitrary pipe bytes as activity."""
+    """Reduce each frame once. A terminal event stops progress, not validation."""
 
     def __init__(self):
         self.pending = bytearray()
         self.seen = set()
         self.finished = False
+        self.counts = dict.fromkeys(_CODEX_COUNTS, 0)
+        self.thread = None
+        self.last = 'none'
+        self.size = self.err_size = 0
+        self.unterminated = False
+
+    def stderr_bytes(self, size):
+        self.err_size += size
 
     def __call__(self, chunk):
-        if self.finished:
-            return False
-        self.pending.extend(chunk)
+        from .windows_process import parallel_lines
+
+        self.size += len(chunk)
+        if chunk:
+            self.unterminated = not chunk.endswith(b'\n')
         advanced = False
-        while (index := self.pending.find(b'\n')) >= 0:
-            raw = bytes(self.pending[:index])
-            del self.pending[:index + 1]
-            try:
-                event = json.loads(raw)
-            except (ValueError, RecursionError):
-                continue
-            if type(event) is not dict:
-                continue
-            kind = event.get('type')
-            if kind in ('turn.completed', 'turn.failed'):
-                self.finished = True
-                self.pending.clear()
-                return True
-            if kind not in ('item.started', 'item.completed'):
-                continue
-            item = event.get('item')
-            if (type(item) is not dict or type(item.get('id')) is not str or not 0 < len(item['id']) <= 128
-                    or item.get('type') not in ('agent_message','reasoning','command_execution','file_change','todo_list')):
-                continue
-            identity = kind, item['id']
-            if identity not in self.seen:
-                self.seen.add(identity)
+        for raw in parallel_lines(self.pending, chunk):
+            if self._line(raw):
                 advanced = True
         return advanced
+
+    def _line(self, raw):
+        if not raw.strip():
+            return False
+        counts = self.counts
+        counts['nonempty_lines'] += 1
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            counts['malformed_lines'] += 1
+            return False
+        kind = event.get('type') if type(event) is dict else None
+        if type(kind) is not str:
+            counts['malformed_lines'] += 1
+            return False
+        self.last = kind if kind in _CODEX_EVENTS else 'other'
+        if self.last == 'other':
+            counts['unknown_events'] += 1
+        elif kind == 'thread.started':
+            counts['threads'] += 1
+            thread = event.get('thread_id')
+            if type(thread) is str and 0 < len(thread) <= 128:
+                counts['valid_threads'] += 1
+                self.thread = thread
+        elif kind == 'turn.completed':
+            counts['completed_turns'] += 1
+        elif kind in ('turn.failed', 'error'):
+            counts['failure_events'] += 1
+        elif kind == 'item.completed':
+            item = event.get('item')
+            if type(item) is not dict:
+                counts['malformed_lines'] += 1
+            elif not self.finished and item.get('type') in ('file_change', 'command_execution'):
+                counts['activity_events'] += 1
+        if self.finished:
+            return False
+        if kind in ('turn.completed', 'turn.failed'):
+            self.finished = True
+            self.seen.clear()
+            return True
+        if kind not in ('item.started', 'item.completed'):
+            return False
+        item = event.get('item')
+        if (type(item) is not dict or type(item.get('id')) is not str or not 0 < len(item['id']) <= 128
+                or item.get('type') not in ('agent_message','reasoning','command_execution','file_change','todo_list')):
+            return False
+        identity = kind, sha256(item['id'].encode('utf-8', 'surrogatepass')).digest()
+        if identity in self.seen:
+            return False
+        self.seen.add(identity)
+        return True
+
+    def finish(self):
+        if self.pending:
+            self._line(self.pending)
+            self.pending.clear()
+        counts = self.counts
+        require(counts['threads'] == counts['valid_threads'] == counts['completed_turns'] == 1
+                and not counts['failure_events'] and not counts['malformed_lines']
+                and counts['activity_events'], 'group-worker-turn-incomplete')
+        return self.thread
+
+    def diagnostics(self, code, starts):
+        return dict(version=1, stage='returned', exit_code=code, starts=min(starts, _CODEX_COUNT_LIMIT),
+                    controller_stop='none', stdout_size=_byte_bucket(self.size), stderr_size=_byte_bucket(self.err_size),
+                    last_event=self.last, unterminated_last_line=self.unterminated,
+                    counts={key: min(count, _CODEX_COUNT_LIMIT) for key, count in self.counts.items()})
 
 
 def _codex_transport_failure(exc, starts):
@@ -479,7 +497,7 @@ class _NativeWorkers:
             return self._codex(cli, root, approved, scratch, env, prompt, instruction, deadline, verify_login)
 
     def _codex(self, cli, root, approved, scratch, env, prompt, instruction, deadline, verify_login):
-        from .windows_process import run_provider
+        from .windows_process import PARALLEL_FRAME_LIMIT, run_provider
         canary = scratch.parent / ('protected-' + scratch.name + '.txt')
         write_canary = scratch.parent / ('ungranted-' + scratch.name + '.txt')
         probe_source = scratch / 'probe-source.txt'
@@ -516,17 +534,20 @@ class _NativeWorkers:
         verify_login()
         remaining(20)
         stamps=[]
+        stream = CodexProgress()
         try:
             result=run_provider([*prefix,'-c','default_permissions="colvia_worker"','-c','web_search="disabled"',
                         '-c','mcp_servers={}','-a','never','exec','--ignore-user-config','--ignore-rules',
                         '--ephemeral','--json','--skip-git-repo-check','-'],
                        cwd=launch,env=env,input_bytes=prompt.encode(),
-                       progress=CodexProgress(),output_limit=1024*1024,
+                       progress=stream,retain_stdout=False,stderr_size=stream.stderr_bytes,
+                       # No retained bytes in this mode. parallel_lines enforces the frame limit.
+                       output_limit=PARALLEL_FRAME_LIMIT,
                        started=lambda _pid:stamps.append(time.monotonic_ns()),cancelled=self.cancelled.is_set,
                        architecture=self.architecture)
         except (OSError, RecordError) as exc:
             raise _codex_transport_failure(exc, len(stamps)) from exc
-        thread = codex_exec_identity(result, len(stamps))
+        thread = codex_exec_identity(result, len(stamps), stream)
         verify_login()
         return dict(identity=thread,provider='codex',started_ns=stamps[0],closed_ns=time.monotonic_ns(),
                     job_closed=True,exit=0)

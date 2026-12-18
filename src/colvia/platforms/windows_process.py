@@ -15,6 +15,25 @@ WINDOWS_MXC_SHUTDOWN_SECONDS = 5
 PROTECTED_MXC_PROCESS_SECONDS = 215
 
 
+PARALLEL_FRAME_LIMIT = 16 * 1024 * 1024
+
+
+def parallel_lines(pending, chunk):
+    """Bound one JSON frame, including an unfinished one. Never rescan old chunks."""
+    start = 0
+    while start < len(chunk):
+        end = chunk.find(b'\n', start)
+        stop = len(chunk) if end < 0 else end
+        require(len(pending) + stop - start <= PARALLEL_FRAME_LIMIT, 'group-worker-output-limit')
+        pending.extend(chunk[start:stop])
+        if end < 0:
+            break
+        line = bytes(pending)
+        pending.clear()
+        yield line
+        start = end + 1
+
+
 def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,
         api=None,admit_input=None,started=None,cancelled=None,observation=None,parent_job=None,
         protected_mxc=False,health=None,architecture=None):
@@ -26,23 +45,28 @@ def run(args,*,cwd,env,input_bytes=b'',seconds=10,output_limit=64*1024*1024,
                 parent_job=parent_job,health=health,architecture=architecture)
 
 
-def run_provider(args,*,cwd,env,input_bytes,output_limit,progress,cancelled,started=None,api=None,architecture=None):
+def run_provider(args,*,cwd,env,input_bytes,output_limit,progress,cancelled,started=None,api=None,
+                 architecture=None,health=None,provider=('Codex 작업기','Codex worker'),retain_stdout=True,stderr_size=None):
     """An admitted provider turn has no elapsed/silence deadline."""
     require(callable(progress) and callable(cancelled),'invalid-process-budget')
     return _run(args,cwd=cwd,env=env,input_bytes=input_bytes,seconds=None,output_limit=output_limit,
-                api=api,started=started,cancelled=cancelled,progress=progress,architecture=architecture)
+                api=api,started=started,cancelled=cancelled,progress=progress,architecture=architecture,
+                health=health,provider=provider,retain_stdout=retain_stdout,stderr_size=stderr_size)
 
 
 def _run(args,*,cwd,env,input_bytes,seconds,output_limit,api=None,admit_input=None,started=None,
-         cancelled=None,observation=None,parent_job=None,progress=None,health=None,architecture=None):
+         cancelled=None,observation=None,parent_job=None,progress=None,health=None,architecture=None,
+         provider=('Codex 작업기','Codex worker'),retain_stdout=True,stderr_size=None):
     require(type(input_bytes) is bytes and len(input_bytes)<=4*1024*1024,'process-input-limit')
     require(health is None or callable(health),'invalid-process-budget')
+    require(stderr_size is None or (not retain_stdout and callable(stderr_size)), 'invalid-process-budget')
+    require(retain_stdout or (progress is not None and admit_input is None),'invalid-process-budget')
     require(type(output_limit) is int and 0 < output_limit <= 128*1024*1024, 'invalid-process-budget')
     a=api or JobAPI();child=None;owned=set();threads=[];errors=[];lock=threading.Lock();changed=threading.Event()
     output=[bytearray(),bytearray()];count=[0];closed=False
     started_at = time.monotonic()
     deadline = None if seconds is None else started_at + seconds
-    wait = None if progress is None else ProviderWait('Codex 작업기', 'Codex worker', clock=time.monotonic)
+    wait = None if progress is None else ProviderWait(*provider, clock=time.monotonic)
     stdout_eof = threading.Event()
     exit_deadline = None
     def report(error):
@@ -52,8 +76,11 @@ def _run(args,*,cwd,env,input_bytes,seconds,output_limit,api=None,admit_input=No
         try:
             while raw:=a.read_pipe(handle,65536):
                 with lock:
-                    require(count[0]+len(raw)<=output_limit,'process-output-limit')
-                    count[0]+=len(raw);output[index].extend(raw)
+                    if index == 1 and stderr_size is not None:
+                        stderr_size(len(raw))
+                    elif index!=0 or retain_stdout:
+                        require(count[0]+len(raw)<=output_limit,'process-output-limit')
+                        count[0]+=len(raw);output[index].extend(raw)
                     if index == 0 and progress is not None and progress(raw):
                         wait.note()
                         changed.set()

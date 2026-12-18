@@ -17,7 +17,7 @@ Colvia를 설치하거나 업데이트할 때, 또는 보호 Work 도구를 준�
 - 운영체제의 실행 허용, 알림 허용, Codex·Claude 구독 로그인은 사용자가 직접 해야 할 수 있습니다. Colvia 전용 Python은 설치 파일에 들어 있으므로 따로 설치할 필요가 없습니다.
 - Mac에서는 Colvia를 사용할 계정으로 터미널을 여세요. 각 계정의 `~/Library/Application Support/Colvia`에 설치됩니다. `sudo` 없이 설치하세요. 다른 계정의 Colvia 기록과 Codex·Claude 로그인은 각 계정에 남습니다.
 
-Windows 설치 파일에는 보호 실행 도구(MXC)와 내부 검사용 Node.js도 포함되어 있습니다. Mac에서는 일반 Work에 Node.js가 필요하지 않습니다. [Mac에서 가명 사본을 사용하려면](pseudonym-copy.md#copy-ready) 공식 Node.js 24.23.0(macOS ARM64)이 설치되어 있는지 확인하세요.
+Windows 설치 파일에는 보호 실행 도구(MXC)와 내부 검사용 Node.js가 포함되어 있습니다. Apple Silicon Mac 설치 파일에도 가명 사본 내부 검사에 쓰는 Node.js가 포함되어 있습니다.
 
 <a id="install" name="install"></a>
 
@@ -88,7 +88,7 @@ macOS 터미널
 
 Windows PowerShell
 
-WinGet 등으로 설치할 때 등록 질문이 보이지 않았다면 Windows PowerShell에서 다음 명령을 한 번 실행하세요. 같은 계정에서 이미 등록했다면 다시 실행할 필요가 없습니다.
+설치할 때 등록 안내가 나오지 않았다면 Windows PowerShell에서 다음 명령을 한 번 실행하세요. 같은 계정에서 이미 등록했다면 다시 실행할 필요가 없습니다.
 
 ~~~powershell
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
@@ -157,7 +157,7 @@ Colvia는 운영체제의 사용자 데이터 폴더에 있는 SQLite 데이터�
 - **연결이 멈췄다면** 두 파일이 서로 연결된 링크인지 먼저 확인하세요. Colvia는 링크를 따라가서 수정하지 않습니다. 팀과 상의해 각 파일을 독립된 일반 파일로 준비한 뒤 다시 미리 보세요.
 - **연결했는데도 안내를 놓친다면** 프로젝트 최상위에서 새 대화를 열고 “이 폴더의 Colvia 작업을 보여 줘”라고 요청하세요. `AGENTS.override.md`가 있거나 지침이 길면 [설치된 도구로 직접 연결을 확인](#chat-setup)하세요.
 
-Windows x64에서 Codex에 병렬 작업을 맡길 때도 팀 규칙은 그대로 두세요. 작업 폴더의 `AGENTS.md`에 팀 규칙이 있으면 Colvia는 보호 Work용 Codex 로그인을 사용합니다. 작업자에게는 승인한 작업 내용과 파일 경로를 알려 주고, 팀 규칙이 담긴 파일은 읽지 못하도록 차단합니다.
+Windows에서 Codex에 병렬 작업을 맡길 때도 팀 규칙은 그대로 두세요. 작업 폴더의 `AGENTS.md`에 팀 규칙이 있으면 Colvia는 보호 Work용 Codex 로그인을 사용합니다. 작업자에게는 승인한 작업 내용과 파일 경로를 알려 주고, 팀 규칙이 담긴 파일은 읽지 못하도록 차단합니다.
 
 <a id="first-git"></a>
 

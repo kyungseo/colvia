@@ -45,7 +45,9 @@ class ManagedWork:
             return self.notice()
         project=self.store.head(PROJECT_KEY)
         eligible_workspace(self.ws)
-        registration,observed=self.ws.observe(plan_budget=True)
+        # Enrollment binds the workspace, not the bytes of future inputs.
+        # Each target and dependency is selected and verified at planning time.
+        registration,observed=self.ws.observe(plan_budget=True,independent_scope=frozenset())
         require(observed.topology.kind=='git','managed-primary-git-required')
         self.store.begin_import(operation,'managed-enable')
         baseline,objects=encode_observation(observed,registration,self.store,operation)

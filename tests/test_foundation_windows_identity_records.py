@@ -57,8 +57,10 @@ class WindowsPublicationTests(unittest.TestCase):
         def high_volume(*args,**kw):
             state=original(*args,**kw);state['identity']=(2**64-1,*state['identity'][1:]);return state
         self.files.api.state=high_volume;self.mover=Move(self.files.api)
-        self.effects=WindowsEffects(self.root,self.authority.root,files=self.files,observer=Observer(files=self.files),mover=self.mover)
-        self.port=WindowsConnect(self.authority.root,{'project':self.root},files=self.files,effects=lambda *_:self.effects)
+        def effects(root, authority, *, connection_entry=False):
+            return WindowsEffects(root, authority, files=self.files, observer=Observer(files=self.files),
+                                  mover=self.mover, connection_entry=connection_entry)
+        self.port=WindowsConnect(self.authority.root,{'project':self.root},files=self.files,effects=effects)
         self.service=ConnectFiles(self.store,self.port)
         self.changes=[dict(role='entry',root='project',path='AGENTS.md',before=None,after=b'entry',mode='100644'),
                       dict(role='locator',root='project',path='.colvia-link.json',before=None,after=b'locator',mode='100644')]

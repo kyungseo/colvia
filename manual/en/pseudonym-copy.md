@@ -12,7 +12,13 @@ Ask your usual agent in a [connected project](install.md).
 
 Choose the original in Colvia. Colvia masks information it detects, such as email addresses, and shows you a preview. Replace names with aliases or mask anything Colvia missed.
 
-Once you approve the copy and the scope, the agent uses that copy to draft the requirements. When you restore the revision you choose on your device, the original names reappear. Masked contact details still appear as 〔가림〕.
+Check the [requirements](#copy-ready) for Claude Code on Mac or Codex on Windows.
+
+| Where | What is visible? |
+| --- | --- |
+| Your current chat | Colvia reports status and result identifiers. Your usual agent may have permission to read local files under your account. Don’t ask it to open the original, the mapping or a restored document containing real names. Use pseudonyms in follow-up questions. |
+| Separate worker | Once you approve the copy and scope, the worker drafts the requirements from that copy. Colvia withholds the original and name mapping from the worker. An external model may process the approved text. |
+| Local restoration | Choose a reviewed revision and restore the names on your device. Anything you masked, such as a phone number, still appears as 〔가림〕 (masked). Open restored documents yourself on your device. |
 
 **Keep the original, its path, real names and the name mapping out of chat.** Even a folder name can identify a client. Colvia can’t take back information you type directly into chat. Use the aliases from the copy in follow-up questions and revision requests too.
 
@@ -27,14 +33,7 @@ Colvia keeps a copy of the original, the name mapping and restored documents in 
 Ask “Can I use a pseudonymized copy here?” Colvia checks your tools and sign-in. Use a personal subscription. Organization-managed accounts and API keys aren’t supported for this feature. [Requirements by platform](reference.md#protected-git-environments)
 
 - **Windows 11 x64 or ARM64** — Use build 26300 or later and the official standalone Codex CLI 0.172.0 or later with its companion files. If prompted, sign in separately with your personal ChatGPT account. Colvia includes Microsoft Execution Containers (MXC) and Node.js for its internal checks.
-- **Apple silicon Mac** — Use Claude Code 2.1.340 or later with your existing sign-in and the official Node.js 24.23.0 for macOS ARM64. Colvia checks for that version of Node.js first. If it’s missing, follow the preview instructions to install it separately and check again. The macOS sandbox provides isolation without a separate virtual machine.
-
-<details>
-<summary>If you installed Node.js elsewhere</summary>
-
-If your verified Node.js is in a custom location, ask the agent to check that executable. From the connected project, use `./colvia --json manage protected-tools-preview claude-code --pseudonym --in-place-node "/absolute/path/to/node"`. The agent can use the verified executable paths returned by the preview to plan the Work.
-
-</details>
+- **Apple silicon Mac** — Use Claude Code 2.1.340 or later with your existing sign-in. Colvia includes the Node.js checker and uses the macOS sandbox.
 
 If the result file is missing, Colvia shows the scope needed to create it. For an existing file, it starts from the current contents. The project file changes when you accept the reviewed result.
 
@@ -94,14 +93,16 @@ Review the cards for slides, PDF pages, sheets or sections. If `Next section to 
 ### Use aliases for names you’ll want to restore
 
 1. Choose `Change names`. Enter `Blue Island Store` as the real name and `Organization A` as the replacement.
-2. Choose `Add →`. Check the list on the right. Use `×` at the end of a row to remove a mistake.
-3. Select `Apply` to replace all names left in the list. Check that the preview now says “Organization A.”
+2. If you prefer a suggested alias, choose `Use suggestion` below the replacement field. Select `Add →` to add the name to the list. Use `×` at the end of a row to remove a mistake. If you select Apply before adding the name, your input stays in place so you can add it first.
+3. Select `Apply` to replace all names left in the list. Check that the preview shows the alias you chose.
+
+Use a supported alias format, such as Organization A or Department B. If the replacement field shows an error, correct it there. If a real name was not found, correct either field as needed and add the name again. Colvia replaces only the marked entry. Remove it from the list if you do not need it.
 
 ### Mask details you don’t need to restore
 
-1. In `Mask text`, enter `sample.invalid` and choose `Find locations`.
+1. In `Mask text`, enter `sample.invalid` and choose `Find locations`. If there are no matches, check the spelling and spaces in the copy and search again. Earlier results remain visible for reference, and your selections are kept.
 2. For this exercise, select `Mask` only beside the first occurrence, the internal server. Leave the public example visible. Use `Mask all results` when every occurrence needs masking.
-3. You can search for other phrases in the same window. Check **Manual masks** on the right, then choose `Apply`. When you reopen the window, the list still shows the locations you masked.
+3. You can search for other phrases in the same window. Find locations for any new text before applying. To apply only the locations you have already selected, clear the search field. Check **Manual masks** on the right, then choose `Apply`. When you reopen the window, the list still shows the locations you masked.
 
 ### Review what the agent will receive
 

@@ -8,6 +8,7 @@ from .group_records import digest
 from .group_view import content
 from .group_worker_dispatch import Dispatch, dispatch_plan
 from .project_status import project_status
+from .ui_language import ui_text
 
 
 def rendered(value):
@@ -16,6 +17,9 @@ def rendered(value):
 
 
 def confirmed(console, action, record):
+    if action in ('APPLY','RESUME','CHECK','START'):
+        console.show(ui_text('검사는 별도 사본에서 진행합니다. Git이 무시하는 파일과 링크 대상은 제외됩니다.',
+                             'Checks run on a separate copy without Git-ignored files or link targets.'))
     code = action + '-' + digest(record)[:8]
     if action == 'START' and 'members' in record:
         console.show('Approve two Work scopes and start two Codex sessions')
@@ -51,7 +55,14 @@ def confirmed(console, action, record):
         console.show('Required integration checks  ' + rendered(record['checks']))
     else:
         console.show(rendered(record))
-    return console.ask('Type ' + code + ' to confirm. Enter alone leaves the decision open.') == code
+    answer = console.ask(ui_text(
+        f'확인 코드 {code} 입력 후 Enter를 누르세요. Enter만 누르면 결정을 보류합니다.',
+        f'Type {code} to confirm. Enter alone leaves the decision open.'))
+    if answer and answer != code:
+        console.show(ui_text(
+            '확인 코드가 일치하지 않습니다. 병렬 화면을 다시 열고 표시된 범위와 코드를 확인하세요.',
+            'The confirmation code did not match. Reopen the parallel console and review the displayed scope and code.'))
+    return answer == code
 
 
 def select_group(store, workspace, console):
@@ -63,20 +74,28 @@ def select_group(store, workspace, console):
         for index, row in enumerate(groups, 1):
             console.show(str(index) + '. ' + rendered([row['work_group'], row['title'], row['state']]))
         if not groups and not page['next']:
-            console.show('No eligible pair on this page. Prepare two registered Works and a group plan in this project.')
+            console.show(ui_text(
+                '이 페이지에 선택할 작업 쌍이 없습니다. 이 프로젝트에 Work 두 개를 등록하고 묶음 계획을 준비하세요.',
+                'No eligible pair on this page. Prepare two registered Works and a group plan in this project.'))
             return None
-        reply = console.ask('Choose a number on this page, N for the next page, or Enter to close.')
-        if reply.upper() == 'N':
-            if page['next']:
+        prompt = ui_text('이 페이지의 번호를 선택하세요. 다음 페이지는 N, 닫으려면 Enter를 누르세요.',
+                         'Choose a number on this page, N for the next page, or Enter to close.')
+        while True:
+            reply = console.ask(prompt)
+            if not reply:
+                return None
+            if reply.upper() == 'N' and page['next']:
                 cursor = page['next']
+                break
+            if reply.upper() == 'N':
+                console.show(ui_text('마지막 페이지입니다.', 'This is the last page.'))
+            elif (reply.isascii() and reply.isdigit() and len(reply) <= 2
+                    and 1 <= int(reply) <= len(groups)):
+                return groups[int(reply) - 1]['work_group']
             else:
-                console.show('This is the last page.')
-            continue
-        if not reply:
-            return None
-        require(reply.isascii() and reply.isdigit() and len(reply) <= 2
-                and 1 <= int(reply) <= len(groups), 'parallel-selection-unavailable')
-        return groups[int(reply) - 1]['work_group']
+                console.show(ui_text(
+                    '이 페이지에 표시된 번호를 영문 키보드로 입력하세요. 닫으려면 Enter를 누르세요.',
+                    'Enter a number shown on this page using an English keyboard. Press Enter to close.'))
 
 
 def journal_location(home, project):
@@ -106,15 +125,29 @@ def review_record(grouped, name, view):
                 checks=view['checks'], definitions=view['required_checks'])
 
 
+def report_copies(console, result):
+    if isinstance(result,dict) and result.get('retained_check_copies'):
+        from .group_check_cleanup import message
+        console.show(message(result['retained_check_copies']))
+    return result
+
+
 def finish(grouped, name, view, console):
     record = review_record(grouped, name, view)
     if not confirmed(console, 'APPLY', record):
         return dict(state='review', accepted=0)
     # execute verifies the receipt and source state again under the application lock.
     key = digest(dict(group=name, review=view['receipt']))[:32]
-    return grouped.execute(operation='op-'+uuid4().hex, group=name, application='group-local-'+key,
+    result = grouped.execute(operation='op-'+uuid4().hex, group=name, application='group-local-'+key,
                            request='local-'+key, receipt=view['receipt'],
                            statement='Accept both displayed revisions and apply them to the displayed destination.')
+
+    report_copies(console, result)
+    if result.get('rechecked'):
+        console.show(ui_text('반영 전에 폴더가 바뀌어 다시 검사했습니다. 새 결과를 검토하세요.',
+                             'The destination changed. Review the new check results before applying.'))
+        console.show(rendered(result['checks']))
+    return result
 
 
 def prepare_plan(grouped, name, paths, journal):
@@ -137,6 +170,7 @@ def check_results(grouped, name, expected_checks, console, *, build):
     if build:
         grouped.candidate(operation='op-'+uuid4().hex, group=name)
     view = grouped.check(operation='op-'+uuid4().hex, group=name)
+    report_copies(console, view)
     require(view['required_checks'] == expected_checks, 'group-view-changed')
     if getattr(grouped, 'notice_entry', None) is not None:
         from .auto_notice import group_result
@@ -161,8 +195,18 @@ def inspect_or_run(entry, grouped, name, console):
         # Merely opening a partial group must not collect, check, rerun or publish.
         console.show(rendered(dict(group=name, state=state, accepted=view['accepted'],
                                    members=[(m['work'],m['state']) for m in view['members']])))
+        if state == 'pending' and view.get('paths') and not view.get('blocked'):
+            record = dict(action='Resume the same request after verifying the files and any required checks',
+                          group=name, target=view['destination_path'], head=view['head'], paths=view['paths'],
+                          checks=view['required_checks'], request=view['request'], statement=view['statement'])
+            if confirmed(console,'RESUME',record):
+                require(grouped.store.root().ref == observed_root and grouped.view(name) == view, 'group-view-changed')
+                return report_copies(console, grouped.execute(operation='op-'+uuid4().hex,group=name,
+                    **{k:view[k] for k in ('application','request','receipt','statement','actor')}))
+            return dict(state=state,accepted=0)
         resumable = (state == 'approved' and all(m['state'] == 'review' for m in view['members'])
-                     or state == 'checks-required' and not view['checks'] and not view['stale'])
+                     or state == 'checks-required' and not view.get('blocked')
+                     and (view.get('recheck_required') or not view['stale']))
         if resumable:
             record = dict(action='Prepare and check the two submitted revisions', group=name,
                           target=view['destination_path'], head=view['head'], checks=view['required_checks'],

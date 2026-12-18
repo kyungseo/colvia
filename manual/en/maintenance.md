@@ -131,17 +131,31 @@ On a fresh install, Colvia prepares automatic notifications when you connect you
 
 You can also receive an alert when a Work stops or needs your decision. Routine chat and progress updates stay quiet. Click to open the record, then decide whether to accept in the project. Your agent can send its own notifications separately.
 
+If you see “Open original chat” in the notification details, select it to return to the conversation where you requested the work. For a terminal session, select “Resume in terminal.” Opening the conversation sends no message and accepts no result. If the button is missing or the conversation does not open, reopen it yourself or ask “Is anything waiting for my review?” in the same project.
+
 Say “Only notify me when I ask” for requested results only. Updates preserve your settings, including when you never enabled alerts. If you declined, allow notifications in system settings and say “Turn on automatic Colvia notifications.” Say “Turn automatic notifications back on” to receive future review alerts. The choice applies to projects using this Colvia installation on this device.
 
 After a Windows receiver update, reconnect notifications with the current installation before sending another event. If delivery is uncertain, Colvia keeps that event’s record and leaves any resend to a separate decision. If you miss a notification or it doesn’t open the result, ask in the project chat, “Is anything waiting for my review?”
 
 To stop new notifications, ask your agent, “Turn off Colvia notifications for this account.” The installed manager uses `notice-disable`. Existing Work records remain available, and you can still check for results to review in the project chat.
 
-On Mac, if the Colvia notification app is blocked or a banner does not open, open the same project folder in the tool you already use and say “Show the current review.” Your project connection is still there. For ordinary Work, you can request changes or accept the revision you reviewed. For a pseudonymous copy, read the review first and save the selected revision locally. “Open original chat” is in the Colvia notification details. If you cannot open the notification, use the conversation list in Codex or Claude to open the existing chat.
+On Mac, if the Colvia notification app is blocked or a banner does not open, open the same project folder in the tool you already use and say “Show the current review.” Your project connection is still there. For ordinary Work, you can request changes or accept the revision you reviewed. For a pseudonymous copy, read the review first and save the selected revision locally. If you cannot open the notification, use the conversation list in Codex or Claude to open the existing chat.
 
 macOS can allow notifications while banners or Notification Center display are turned off. To choose where Colvia alerts appear, open Colvia in System Settings › Notifications.
 
 macOS can hide banners when you share or mirror your display, or when another app is capturing your screen or a window. If you miss a banner, check Notification Center for the Colvia notification. To test banners, check a new notification after sharing, mirroring, or capture has ended. [Apple’s guide to Mac notification settings](https://support.apple.com/en-us/guide/mac-help/mh40583/mac)
+
+### What to keep before you stop using Colvia
+
+| Your goal | Before you proceed |
+| --- | --- |
+| [Disconnect this folder](#disconnect) | Back up the project record if you plan to resume later. Your documents and Work records remain. |
+| [Remove only the app](#uninstall) | Check which account you’ll use to reinstall. Project connections and records remain. |
+| [Remove Colvia and its records](#remove-all) | Check the other projects under this account too. Export the records you need outside the managed folder and save restored documents separately. |
+
+A [record backup](records.md#backup) excludes private source copies, name mappings and restored documents. Restore any names you need before permanent removal. Open the saved documents to check them. [What happens to private files](records.md#pseudonym-retention)
+
+Disconnecting leaves pre-existing shared instructions in place. Removing the app alone can leave chat connection skills installed. For complete removal, check the preview for the skills installed by Colvia.
 
 <a id="disconnect" name="disconnect"></a>
 

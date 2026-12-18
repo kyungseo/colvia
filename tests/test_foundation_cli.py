@@ -47,6 +47,36 @@ class CLITests(unittest.TestCase):
         self.assertIn('검토를 기다리는 상태가 아닙니다',refused['message'])
         self.assertNotIn('현재 상태를 확인하지 못해',refused['message'])
         self.assertEqual('completed',self.call('ordinary','view','report')['state'])
+    def test_instruction_changes_require_a_separate_confirmation(self):
+        plan=self.plan()
+        self.call('ordinary','approve','report','--receipt',plan['receipt'],'--statement','go','--start')
+        (self.root/'report.md').write_text('inside')
+        (self.root/'AGENTS.md').write_text('private instruction')
+        self.call('ordinary','submit','report','--summary','done','--passed','원본 보존::same','--passed','집계 대조::ok')
+        review=self.call('ordinary','review','report')
+        self.assertNotIn('private instruction',str(review))
+        self.assertEqual(review['excluded_changes']['items'][0]['attention'],'instructions')
+        command=('ordinary','accept','report','--receipt',review['receipt'],'--statement','approved only','--confirm-excluded')
+        self.assertEqual(self.call(*command,code=2)['error'],'confirm-excluded-instructions')
+        self.assertEqual(self.call(*command,'--confirm-instructions')['state'],'completed')
+
+    def test_review_and_accept_only_after_exclusion_confirmation(self):
+        plan=self.plan()
+        self.call('ordinary','approve','report','--receipt',plan['receipt'],'--statement','go','--start')
+        (self.root/'report.md').write_text('inside')
+        (self.root/'~$meeting.xlsx').write_text('fixture contents must stay private')
+        self.call('ordinary','submit','report','--summary','done','--passed','원본 보존::same','--passed','집계 대조::ok')
+        review=self.call('ordinary','review','report')
+        self.assertEqual(review['excluded_changes']['items'],[{'path':'~$meeting.xlsx','change':'addition'}])
+        text=self.call('ordinary','review','report',machine=False)
+        self.assertIn('~$meeting.xlsx',text)
+        self.assertNotIn('fixture contents',text)
+        command=('ordinary','accept','report','--receipt',review['receipt'],'--statement','reviewed exclusions')
+        refusal=self.call(*command,code=2)
+        self.assertEqual(refusal['error'],'confirm-excluded-changes')
+        self.assertIn('제외',refusal['message'])
+        self.assertEqual(self.call(*command,'--confirm-excluded')['state'],'completed')
+
     def test_approve_start_uses_current_receipt_and_records_one_approval(self):
         plan = self.plan()
         self.assertEqual('planned', self.call('ordinary', 'view', 'report')['state'])
@@ -86,7 +116,7 @@ with patch('colvia.platforms.posix.os.open',side_effect=guarded):
         operation='submit-after-file-unlock'
         arguments=['--operation',operation,'ordinary','submit','report','--summary','draft',
                    '--passed','원본 보존::same','--passed','집계 대조::five']
-        for native_error,machine in ((0,True),(5,False),(32,True),(32,False),(33,True)):
+        for native_error,machine in ((0,True),(5,False),(32,True),(32,False),(33,True),(33,False)):
             with self.subTest(winerror=native_error,machine=machine):
                 result=subprocess.run(prefix[:6]+[str(native_error)]+prefix[6:]
                                       +(['--json'] if machine else [])+arguments,
@@ -103,8 +133,8 @@ with patch('colvia.platforms.posix.os.open',side_effect=guarded):
                     message=result.stdout
                 for misleading in ('기록 폴더','허용해 주세요','변경하지 않았','작업이 없습니다',str(self.home),'fixture denied'):
                     self.assertNotIn(misleading,message)
-                self.assertEqual(native_error==32,'다른 프로그램이 파일을 사용 중' in message)
-                self.assertEqual(native_error!=32,'접근 권한' in message)
+                self.assertEqual(native_error in (32,33),'다른 프로그램이 파일을 사용 중' in message)
+                self.assertEqual(native_error not in (32,33),'접근 권한' in message)
                 self.assertIn('현재 상태',message)
                 self.assertIn('멈춘 단계 · 제출',message)
                 current=self.call('ordinary','view','report')

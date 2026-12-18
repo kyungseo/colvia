@@ -9,6 +9,9 @@ import re
 import sys
 
 TIMER = "time-limit"
+BUDGET = "cumulative-limit"
+BOUND = re.compile(r"(?:^|_)(?:max|maxsize|limit|budget|remaining|cap)(?:_|$)", re.I)
+COUNTER = re.compile(r"(?:^|_)(?:total|size|count|calls|bytes|requests|events|frames|rows|lines|members|seen|remaining)(?:_|$)", re.I)
 ERROR = "check-guidance"
 CLIENT = "external-contract"
 POLICY = "policy-set"
@@ -68,6 +71,8 @@ class Audit(ast.NodeVisitor):
     visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
 
     def setting(self, key, value, node):
+        if BOUND.search(key) and numeric(value) and not LIMIT.search(key):
+            self.hit(BUDGET, node, value)
         if LIMIT.search(key) and numeric(value):
             self.hit(TIMER, node, value)
         if ("version" in key.lower() or key.isupper()) and (
@@ -93,6 +98,10 @@ class Audit(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node):
+        if name(node.func) == "range" and node.args:
+            stop = node.args[1 if len(node.args) > 1 else 0]
+            if BOUND.search(name(stop)) or (type(literal(stop)) is int and literal(stop) >= 32):
+                self.hit(BUDGET, node)
         for kw in node.keywords:
             self.setting(kw.arg or "", kw.value, kw)
         index = {"require": 1, "RecordError": 0}.get(name(node.func))
@@ -119,7 +128,17 @@ class Audit(ast.NodeVisitor):
 
     def visit_Compare(self, node):
         left = node.left
+        budget = False
         for op, right in zip(node.ops, node.comparators):
+            if isinstance(op, (ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.Eq)):
+                for measured, bound in ((left, right), (right, left)):
+                    if BOUND.search(name(bound)) and not LIMIT.search(name(bound)):
+                        budget = True
+                    elif numeric(bound) and literal(bound) not in (0, 1) and any(
+                            COUNTER.search(name(part)) or
+                            (isinstance(part, ast.Call) and name(part.func) == "len")
+                            for part in ast.walk(measured)):
+                        budget = True
             if self.path == PRESENTATION and name(left) == "code":
                 if isinstance(op, ast.Eq):
                     self.guidance.add(literal(right))
@@ -134,6 +153,8 @@ class Audit(ast.NodeVisitor):
                        for side in (left, right)):
                     self.hit(CLIENT, node)
             left = right
+        if budget:
+            self.hit(BUDGET, node)
         self.generic_visit(node)
 
 

@@ -25,7 +25,7 @@ flowchart TD
 
 **One Work or several in order.** Stay in the current chat. Once you approve the scope, the agent in that chat can edit, check and revise within it. You can ask it to work through several Works one at a time, each under its own approval. Review each submission and accept that version or ask for changes.
 
-**Two independent Works at once.** On macOS and physical Windows 11 x64 devices, the coordinator can start up to two workers at a time. Ask the agent in your current chat to assign each Work to a worker in a separate working folder. Review and approve both scopes before the workers start. Give each worker a separate set of files. If a stop condition applies, ask the coordinator to tell you which Work needs a decision and why. You can review submissions individually. If you [review them as a group](#grouped-acceptance), you decide whether to accept and apply the entire set after the required checks pass.
+**Two independent Works at once.** On macOS and Windows 11 (x64 or ARM64), the coordinator can start up to two workers at a time. Ask the agent in your current chat to assign each Work to a worker in a separate working folder. Review and approve both scopes before the workers start. Give each worker a separate set of files. If a stop condition applies, ask the coordinator to tell you which Work needs a decision and why. You can review submissions individually. If you [review them as a group](#grouped-acceptance), you decide whether to accept and apply the entire set after the required checks pass.
 
 Choose when to check in, whether you assign one Work or several in parallel.
 
@@ -99,17 +99,36 @@ The agent reuses a check result when it covers the same change under the same co
 
 The app or CLI’s permission prompts control which files the agent can read or write and which tools it can run. Review the Work scope and its submission separately.
 
-### If submission stops
+<a id="outside-changes"></a>
+
+### When other files change or submission stops
 
 > Did anything reach my project folder? Show me the latest revision I can review.
 
 - **Ordinary Work** · The agent edits project files directly. If Colvia blocks a submission because changes fall outside the approved scope, those edits remain in the folder. Inspect the changes and preserve what you need. If the files differ from the submission at acceptance, review the differences and submit again. [How Windows checks changes](#windows-ordinary-checks)
+
+  When several tools share a folder, avoid editing the same file at the same time. The last save may combine or overwrite edits. Compare the result with the original before submitting. For independent work in one Git project, use separate worktrees and connect each folder.
+
+  You can keep working when Colvia can separate your approved files from other edits in the folder. Check the exclusions in the review. Revisit the scope if a file you wanted is missing. To leave the other edits in place, say “Exclude the listed changes and accept only the report.”
+
+  You can edit files accepted by an earlier Work. When two Works edit different files, check the exclusions for each revision. If a pending review blocks submission, review that Work first. Accept it or request changes, then retry the blocked submission.
+
+  Changes to folder names and links appear in the exclusions when Colvia can separate them from the approved files. A link to an approved file or its parent, or an ambiguous destination, can stop a Work. Keep your edits and restore the original layout before retrying. To keep the new layout, plan a new Work with a different name.
+
+  The list shows paths and change types at submission. “Unclassified” means Colvia could not identify a file’s purpose. Make sure the list contains nothing you wanted to submit. Acceptance leaves excluded files in place and grants no permission to run their contents. Untracked files ignored by Git may be absent if they are outside the approved scope.
+
+  Review how changes to instructions or permissions affected the result. Colvia asks separately whether to exclude them. Repeat checks if their inputs changed. You can commit or stage other files on the same branch if the approved files still match their Git baseline. Review a fresh preview before committing.
+
+  If you moved an approved file or switched branches, check the current location and contents. Work can also stop if a managed Colvia section is damaged or an older plan cannot separate your changes. Keep your edits and settings and review a plan based on the current files.
+
+  If a save interrupted a check, wait for it to finish and ask “Is there a revision ready for review?” Check for an existing submission before continuing. Keep your folders and ignore rules intact.
+
 - **Protected Git Work** · The agent edits a separate copy. Colvia only applies those changes to your project after you accept a revision. Check the last review and the current status. If application stopped after acceptance, check which changes reached the project before overwriting anything. [Revisions and application](#protected-git-work)
 - **Pseudonymized copies** · Sending the copy, preparing a review, restoring names locally and applying changes are separate steps. [Find where the task stopped](pseudonym-copy.md#copy-help)
 
 ### If progress goes quiet
 
-During protected Work or grouped execution, the agent may spend several minutes thinking without output. Colvia can show when it last verified progress. You can keep waiting or cancel. Separate startup, approved checks, and process cleanup still have limits. On Windows x64, keep the original journal if background execution stops. The agent can recover recorded reviews from it and tell you what still needs a decision.
+During protected Work or grouped execution, the agent may spend several minutes thinking without output. Colvia can show when it last verified progress. You can keep waiting or cancel. Separate startup, approved checks, and process cleanup still have limits. On Windows, keep the original journal if background execution stops. The agent can recover recorded reviews from it and tell you what still needs a decision.
 
 <a id="archive" name="archive"></a>
 
@@ -122,6 +141,8 @@ You can archive a Work once it is accepted. Archiving does not delete records or
 ### How ordinary Work checks run on Windows
 
 Just before finalizing a submission for review, Colvia rereads the contents of every file covered by the workspace check. The submission you review and accept has passed this final check.
+
+Checking a large project can take time. If many files change together, the change records may be too large to save a revision. Keep your files and ask “Is there a revision ready for review?” If there is no new revision, you can gather the relevant files in a smaller separate folder and plan a new Work there.
 
 On Windows, Colvia reads every covered file when it first establishes a plan. To reduce waiting in large projects, it directly checks files in scope, files that appear to have changed, and files it needs to reopen when it saves the plan, starts the Work, or prepares a submission. The final check still covers every file in the workspace check. In projects with roughly 100,000 files and folders or more, starting and submitting may take as long as before. Long paths or paths containing many multibyte characters can have the same effect in smaller projects.
 
@@ -140,6 +161,8 @@ On macOS, Colvia continues to read the files directly when checking the work fol
 When protected Work is available in your [environment](reference.md#protected-git-environments), ask your agent to start a new protected Work. Before you approve the plan, check which file operations are available in your setup, then review the files and checks in the plan. If an approved file needs a new parent folder, the plan shows the file and the folders it requires.
 
 Approve the plan, then start the Work. Colvia launches the verified CLI in a protected session. The agent edits the approved files in a separate folder, where the session limits direct writes to the approved scope. Colvia runs the approved checks on the inputs and the exact revision it submits. If resubmission is available in your setup, you can ask the agent to revise and resubmit within the same scope. Earlier revisions and their check results remain available. If you cannot resubmit or need to change the scope, keep the existing revision and ask for a new plan.
+
+On Windows x64 and ARM64, an individual Claude Code protected Work uses the prepared Claude subscription. After you approve and start it, the agent edits the approved copy and runs the checks, then submits a review without a folder-trust prompt or a console exit. If it stops, check the Work to see whether a review was submitted and how to continue. Any earlier review remains available.
 
 A Windows Codex review may show “Codex final decision unconfirmed.” Codex did not provide a verifiable final decision for that turn. Colvia verified its protection checks and sealed the changes for review. Inspect the changes before deciding whether to accept the review.
 
@@ -381,24 +404,46 @@ Open that folder yourself in Claude Code and paste the request into a new chat. 
 
 ### Accept and apply 2–8 submissions together
 
-When you have two or three independent tasks, you can choose to keep their plans and final review together, including when you run the Works in parallel. For example: “Split the CSV server and download button between two agents. Let me review the results and their integration checks, then accept and apply them together.” Grouped acceptance of 2–8 submissions is available on macOS and native Windows 11 x64. On Windows 11 ARM64, use [individual Work](#start).
+When you have two or three independent tasks, you can choose to keep their plans and final review together, including when you run the Works in parallel. For example: “Split the CSV server and download button between two agents. Let me review the results and their integration checks, then accept and apply them together.” Grouped acceptance of 2–8 submissions is available on macOS and Windows 11 (x64 or ARM64). If your tools cannot start both workers, run [individual Works](#start).
 
 Use a separate registered working folder per Work and a separate destination in the same Git repository. At the start, the observed file paths and contents, file modes where supported, and Git observation settings must match across the folders. The tasks must change different regular files. Nested groups and overlapping changes need a different plan.
 
 1. Just before switching this project to grouped acceptance for 2–8 submissions, make and verify a new [record backup](records.md#backup) and keep working files separately. You need a fresh backup even if you used two-member groups before. Older versions, including those that support only two-member groups, cannot open the project or later backups after the switch. Until then, you can continue existing two-member records in their original format. A record backup alone does not restore working files. Then review all file scopes and exclusions, the destination and the commands that will check the combined result before approving the plans together.
 2. On macOS, the coordinator in Claude Code CLI or Codex CLI starts restricted workers in the approved Work folders and collects their results. Prepare account sign-in, required tool permissions and first-use folder trust first. The coordinator runs up to two workers at a time and starts further work after collecting an earlier result. Workers edit only their assigned files, and the coordinator confirms successful completion before recording submissions and checks.
 
-   Keep your team rules when running parallel Codex tasks on Windows x64. If a Work folder’s `AGENTS.md` includes team rules, Colvia uses the Codex login for protected Work. The worker receives the approved task and file paths. It cannot read the project’s instruction file.
+   Keep your team rules when running parallel Codex tasks on Windows. If a Work folder’s `AGENTS.md` includes team rules, Colvia uses the Codex login for protected Work. The worker receives the approved task and file paths. It cannot read the project’s instruction file.
 
-   On physical Windows 11 x64 devices, use a standard account and a local NTFS project. For two Claude workers or one Claude and one Codex worker, check the two Work names, providers and assigned files in Claude Code CLI, then allow the Bash request once. For two Codex workers, ask Codex to prepare the group, open PowerShell in the destination project and run `.\colvia.cmd parallel`. Select the group and enter the displayed `START-…` code to approve both scopes. Later, enter the separate `APPLY-…` code only after reviewing both submissions and the file check results. You can leave either decision open by pressing Enter without a code.
+   On Windows 11, open a project on a local NTFS drive with a standard account. Use tools that match your PC’s architecture (x64 or ARM64). For two Claude workers or one Claude and one Codex worker, check the two Work names, providers and assigned files in Claude Code CLI, then allow the Bash request once. For two Codex workers, ask Codex to prepare the group, open PowerShell in the destination project and run `.\colvia.cmd parallel`. Select the group and enter the displayed `START-…` code to approve both scopes. Later, enter the separate `APPLY-…` code only after reviewing both submissions and the file check results. You can leave either decision open by pressing Enter without a code.
 
-   On Windows x64, parallel Codex workers use your verified official standalone installation of Codex 0.172.0 or later. Colvia runs the installed files in place. Claude workers use verified Claude Code 2.1.333 or later from its existing location. Sign in with your personal Claude subscription or ChatGPT account, as appropriate. If the worker’s installed CLI does not qualify, use the [separate-folder workflow](#child-works).
-3. Review every exact submitted version and its changes alongside the required integration check results. Colvia runs checks on a separate copy of the combined files and protects the original folder. On Windows x64, use a file-based check, such as comparing the generated CSV with the expected contents. Windows x64 grouped checks do not support browser execution. On macOS, approved checks can read files your account can read and use local loopback connections. Ordinary writes outside the test copy are blocked. Use trusted check commands, since these checks are scoped to ordinary file effects and do not contain untrusted code or operating-system services. Ignored, non-regular and opaque entries are not copied. Agree on the runtime and environment before approval, and keep secrets out of check output because it is retained in records and backups.
+   On Windows, parallel Codex workers use your verified official standalone installation of Codex 0.172.0 or later. Colvia runs the installed files in place. Claude workers use verified Claude Code 2.1.333 or later from its existing location. Sign in with your personal Claude subscription or ChatGPT account, as appropriate. If the worker’s installed CLI does not qualify, use the [separate-folder workflow](#child-works).
+3. Review every exact submitted version and its changes alongside the required integration check results. Colvia runs checks on a separate copy of the combined files and protects the original folder. On Windows, use a file-based check, such as comparing the generated CSV with the expected contents. Windows grouped checks do not support browser execution. On macOS, approved checks can read files your account can read and use local loopback connections. Ordinary writes outside the test copy are blocked. Use trusted check commands, since these checks are scoped to ordinary file effects and do not contain untrusted code or operating-system services. Ignored, non-regular and opaque entries are not copied. Agree on the runtime and environment before approval, and keep secrets out of check output because it is retained in records and backups.
 4. Decide once whether to accept all results and apply them to the original folder. Colvia verifies the applied files before recording every acceptance together. Failed or unavailable required checks block this step. Commit and push remain separate decisions.
 
 The project overview shows one group; open it to inspect every member. If a result needs changes, request a revision of that member and have the agent rebuild and recheck the combined candidate. Changed submissions or check evidence require a fresh review. Before any file is applied, or after an all-pre cancellation, you can explicitly dissolve the group and return to individual decisions. Dissolution releases the group from records even if a workspace connection changed; it does not repair the project connection. Changing the agreed file scopes requires a new plan; the group does not silently expand them. After grouped acceptance, further changes use a new ordinary Work or a new group name. Completed group members cannot be reopened.
 
-If application stops, some files may already have changed while no submission is accepted. Keep the prepared files and ask the agent to inspect the group and resume the same request. After completion, repeating that request returns the recorded result. If the group status shows that preparation stopped before the application was approved and recorded, the agent checks that state and prepares a fresh attempt while preserving the old preparation. Changed destination or staging files block recovery until the specific discrepancy is resolved; Colvia does not overwrite them with a new guess. Cancellation is available only while every file is still in its original state. Once application has started, preserve the evidence and recover forward. All acceptances stay with the human reviewer; this group flow cannot be delegated.
+<a id="group-recovery"></a>
+
+#### If applying a group stops halfway
+
+If you added notes to the destination or changed only display preferences, leave those files in place. When Colvia can verify the change, it reruns the checks on a copy combining the latest data with the same submissions. Before application starts, review the new results and confirm again. You can keep the existing submissions. The check copy excludes Git-ignored files and link targets. Verify any checks that depend on those inputs separately.
+
+If application has started, ask “Check what was applied and resume the same request.” In the Windows parallel console, review the file states and enter the displayed `RESUME-…` code. Colvia reruns any necessary checks and continues the remaining steps. It stops if a target, a saved original, an execution setting or the Git baseline changed, or if earlier records cannot establish safety.
+
+Colvia removes a temporary check copy only after it confirms that the check process has ended and the copy is unchanged. On Mac, a check that starts another process can leave a copy even when it succeeds. If Colvia reports that it kept a copy, check the result first. A child process may still be using the copy, so leave it in place. Automatic cleanup excludes applied files and the originals saved for recovery.
+
+> Before writing any files again, check which changes were applied and whether acceptance finished.
+
+For [grouped acceptance in a Git repository with separate worktrees](#grouped-acceptance), keep the preparation files. Some files may have changed even though acceptance has yet to finish. Ask the agent to compare the original files, approved submissions, current files and completion record.
+
+| What you find | What to do next |
+| --- | --- |
+| Preparation stopped before approval was recorded | Preserve the earlier preparation and review a fresh attempt. |
+| All files still match their original state | Choose whether to continue the same request or cancel. Cancellation requires every file to be in its original state. |
+| Some files match the submission and the rest are unchanged | Keep those changes and resume the same request for the remaining steps. |
+| All files match the submissions but the completion response is missing | Resume the same request. If completion was recorded, you get the existing result. |
+| A destination or staging file changed unexpectedly, or its state is unknown | Preserve the changes. Resolve the discrepancy or access problem before proceeding. Do not overwrite files. |
+
+Releasing the reservation and keeping the current state won’t restore earlier files. Only you can accept a group. You cannot delegate that decision.
 
 The review lists every member’s title, retained source folder, revision and changed files. Log previews identify any truncation. For large or binary contents, use a suitable viewer only after the file matches the retained submission’s bytes and mode; if you cannot inspect that exact result, resolve the gap before acceptance.
 

@@ -9,7 +9,7 @@ from unicodedata import normalize
 
 from .codec import RecordError, canonical_bytes, require
 from .knowledge_folders import approved_folder, folder_formats, folder_pin
-from .knowledge_protection import ProtectedSources
+from .knowledge_protection import PROTECTION_UNAVAILABLE, ProtectedSources
 
 DEFAULT_FOLDERS = {"doc", "docs", "documentation", "meetings", "minutes", "notes",
                    "회의", "회의록", "문서", "기록", "기획"}
@@ -345,6 +345,31 @@ class ScopeManager:
                     direct=direct, first=not scope.suggested, preferred=tuple(preferred),
                     agent_docs=len(profile.get("agent_docs",[])), agent_work=profile.get("agent_work") is True)
 
+    def retry_path(self, value, code):
+        # A rejected protected location or a link to it must not reappear
+        # in an error page, including in an HTML attribute.
+        if (not value or len(value)>1024 or any(ord(char)<32 or ord(char)==127 for char in value)
+                or code in (PROTECTION_UNAVAILABLE,"knowledge-protected-path","knowledge-document-alias",
+                            "knowledge-selection-folder-hidden")):
+            return ""
+        try:
+            path = Path(value)
+            anchor = Path(path.anchor)
+            parts = path.relative_to(anchor).parts
+            lexical = anchor.joinpath(*(part for part in parts if part!=".."))
+            candidate = self.root / path
+            if os.name=="nt":
+                from .storage.windows import local_path
+
+                local_path(candidate)
+            resolved = candidate.resolve(strict=False)
+            if (not automatic_candidate(lexical,anchor)
+                    or inside(resolved,self.entry.home.root) or not automatic_candidate(resolved,self.root)):
+                return ""
+        except (OSError,ValueError,RuntimeError):
+            return ""
+        return value
+
     def preview(self, operation, choices, formats=(), *, preview_from=0):
         from .knowledge import allowed_location, visible
         from .knowledge_select import select
@@ -383,6 +408,7 @@ class ScopeManager:
         elif operation == "add-external":
             require(len(choices)==1,"knowledge-scope-invalid")
             path = Path(choices[0])
+            require(path.is_absolute(),"knowledge-scope-external-absolute")
             result = select(self.entry,root,[],[],external_folders=[path],folder_choices=formats,preview_from=preview_from)
             include = tuple(Path(item).relative_to(path).as_posix() for item in result["include"])
             omitted = tuple(row["reason"] for row in result["exclude"])

@@ -416,6 +416,23 @@ def preimage(value):
     require(type(value) is dict and set(value)=={'entry','native','metadata','root'}, 'scoped-git-invalid-context')
 
 
+_LEGACY_SHELL_PROOF_COUNT = 128
+
+
+def session_proof_version(session):
+    profile = session.get('profile')
+    if profile in (WINDOWS_AUDITED_PROFILE,*WINDOWS_EXPANDED_AUDITED_PROFILES.values()):
+        calls = session.get('shell_calls')
+        if type(calls) is dict and type(calls.get('count')) is int and calls['count']>_LEGACY_SHELL_PROOF_COUNT:
+            return 2
+    if profile == 'colvia-scoped-windows':
+        job = session.get('codex_job')
+        if type(job) is dict and any(type(job.get(name)) is int and job[name]>128
+                                    for name in ('other_observed_children','unobserved_children')):
+            return 2
+    return 1
+
+
 def schemas():
     def schema(kind, names, edges, check=lambda p: None, *, version=1, many=None, optional=()):
         def validate(payload):
@@ -440,7 +457,7 @@ def schemas():
                 'scoped-git-edit-identity')
         require(isinstance(p['identity'],(dict,list)),'scoped-git-edit-identity')
 
-    def completed(p):
+    def completed(p, version=1):
         require(type(p['session']) is dict and p['session'].get('closed') is True and
                 p['session'].get('protected') is True,
                 'scoped-git-session-closure-unproven')
@@ -455,6 +472,13 @@ def schemas():
             validate_claude_launch(p['session']['claude_launch'])
         if 'pseudonym' in p['session']:
             pseudonym_receipt(p['session']['pseudonym'])
+        if 'claude_headless' in p['session']:
+            proof = p['session']['claude_headless']
+            require(p['session'].get('profile') in (WINDOWS_AUDITED_PROFILE,*WINDOWS_EXPANDED_AUDITED_PROFILES.values())
+                    and type(proof) is dict and set(proof)=={'result_sha256','file_hooks_sha256'},
+                    'scoped-git-windows-claude-print-result-unproven')
+            digest(proof['result_sha256'])
+            digest(proof['file_hooks_sha256'])
         if 'codex_launch' in p['session']:
             require(p['session'].get('profile')=='colvia-scoped-windows','scoped-git-codex-runtime-image-unproven')
             validate_codex_launch(p['session']['codex_launch'])
@@ -464,7 +488,8 @@ def schemas():
             names = observed.get('observed_package_executables') if type(observed) is dict else None
             require(type(names) is list and names and all(type(name) is str for name in names) and
                     set(observed)=={'observed_package_executables','other_observed_children','unobserved_children'} and
-                    all(type(observed[key]) is int and 0<=observed[key]<=128
+                    all(type(observed[key]) is int and 0<=observed[key]<=0xffffffff and
+                        (version==2 or observed[key]<=128)
                         for key in ('other_observed_children','unobserved_children')),
                     'scoped-git-codex-runtime-image-unproven')
             from .platforms.windows_protected_tool_sources import _CODEX_EXECUTABLES, _CODEX_VOICE
@@ -484,9 +509,13 @@ def schemas():
         if 'shell_calls' in p['session']:
             calls = p['session']['shell_calls']
             require(type(calls) is dict and set(calls)=={'count','sha256'} and
-                    type(calls['count']) is int and 0<=calls['count']<=128,
+                    type(calls['count']) is int and 0<=calls['count'],
                     'scoped-git-shell-proof-unavailable')
             digest(calls['sha256'])
+        require(version==session_proof_version(p['session']) and
+                (version!=1 or 'shell_calls' not in p['session'] or
+                 p['session']['shell_calls']['count']<=_LEGACY_SHELL_PROOF_COUNT),
+                'scoped-git-shell-proof-unavailable')
 
     def abandoned(p):
         require(p['reason'] in ('policy-unproven','process-error','timeout-or-child-active',
@@ -581,6 +610,7 @@ def schemas():
         schema('start',('folder','identity'),{'previous':('decision','revision')},started,version=2),
         schema('abandoned',('reason',),{'previous':('decision','start')},abandoned),
         schema('session',('session',),{'previous':('decision','start')},completed),
+        schema('session',('session',),{'previous':('decision','start')},lambda p:completed(p,2),version=2),
         schema('submission',('check',),{'previous':('decision','session'),'body':('integrity','body.complete'),
               'output':('integrity','body.complete')},submitted),
         schema('submission',('check','paths'),{'previous':('decision','session'),'body':('integrity','body.complete'),

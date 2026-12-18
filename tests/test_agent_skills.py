@@ -170,8 +170,10 @@ class InstalledSkillTests(unittest.TestCase):
             self.assertEqual(run(offer, entry)['choice'], 'unset')
         self.assertIn('Connect from chat (recommended)', terminal.getvalue())
         self.assertFalse((item.home.root/RECORD).exists())
-        with patch('sys.stdin', Terminal()), redirect_stdout(Terminal()), patch('builtins.input', return_value='yes'):
+        with patch('sys.stdin', Terminal()), redirect_stdout(Terminal()), patch('builtins.input', side_effect=['yes', '']) as retry:
             self.assertEqual(run(offer, entry)['choice'], 'unset')
+        self.assertEqual(retry.call_count, 2)
+        self.assertFalse((item.home.root/RECORD).exists())
         with patch('sys.stdin', Terminal()), redirect_stdout(Terminal()), patch('builtins.input', return_value='n'):
             self.assertEqual(run(offer, entry)['choice'], 'declined')
         with patch('sys.stdin', Terminal()), redirect_stdout(Terminal()), patch('builtins.input') as unused:

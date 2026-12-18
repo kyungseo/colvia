@@ -101,7 +101,7 @@ class ManagedEntryTests(unittest.TestCase):
                     'colvia.knowledge_portal.serve') as served, contextlib.redirect_stdout(io.StringIO()):
                 with contextlib.ExitStack() as stack:
                     if stage == 'before-store':
-                        stack.enter_context(patch.object(entry, 'git', side_effect=RecordError('test-unavailable')))
+                        stack.enter_context(patch.object(entry, 'observation_git', side_effect=RecordError('test-unavailable')))
                     else:
                         confirm.side_effect = RecordError('slot-file-changed')
                     self.assertNotEqual(0, main(['--root', str(self.root), '--json', 'knowledge', 'open'], entry=entry))
@@ -299,7 +299,8 @@ class ManagedEntryTests(unittest.TestCase):
                     return open_managed_store(authority_for_project(entry, P), entry.home.slots,
                                               expected_pointer=entry.pointer, _entry=entry, readonly=True)
 
-                def workspace(entry, root, *, readonly):
+                def workspace(entry, root, *, readonly, observe_git):
+                    self.assertTrue(observe_git)
                     self.assertTrue(readonly)
                     return self.authority, open_store(entry), object()
 

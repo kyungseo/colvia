@@ -1,9 +1,10 @@
-"""One Work turn's bounded dynamic file-edit calls."""
+"""Dynamic edits of approved files in a single Work turn."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 
-from ..codec import RecordError, require
+from ..codec import RecordError, canonical_list_digest, require
 from ..execution import schema
 from .windows_codex_file_editor import (
     EDIT_ANCHOR_BYTES, EDIT_BYTES, EDIT_TOOL, EXPANDED_EDIT_BYTES, FileEditBinding, FileEditReceipt,
@@ -14,9 +15,9 @@ from .windows_pseudonym_work import (EDIT_SIZE_ERROR, EMPTY_EDIT_SHA256, PSEUDON
 
 _ERROR = 'scoped-git-codex-file-callback-unproven'
 _FIELDS = {'file_id','before_sha256','new_text'}
-_MAX_CALLS = 64
 _READ_TOOL = 'colvia_read_approved_file'
 _READ_PAGE_BYTES = 2048
+MAX_ACTIVE_READS = 64
 COLVIA_TOOL_NAMESPACE = 'colvia'
 _CALLBACK_FIELDS = {'threadId', 'turnId', 'callId', 'tool', 'arguments'}
 
@@ -101,6 +102,20 @@ def _call_id(value):
     return value
 
 
+@dataclass(frozen=True)
+class _ReadReply:
+    version: int
+    items: list
+    eof: bool
+
+
+@dataclass
+class _ReadCall:
+    args: dict
+    continuation_version: int | None
+    reply: _ReadReply | None = None
+
+
 class FileEditCalls:
     def __init__(self, channel, thread, target, read_projection, editor, *, authorize_write=None,
                  pseudonym_work=None, arm64=False, namespace=None, file_id=SINGLE_EDIT_FILE_ID,
@@ -124,55 +139,66 @@ class FileEditCalls:
         self.replacement_limit = PSEUDONYM_EDIT_LIMIT if pseudonym_work is not None else EDIT_BYTES
         self.segment_limit = PSEUDONYM_EDIT_LIMIT if pseudonym_work is not None else EDIT_ANCHOR_BYTES
         self.size_error = EDIT_SIZE_ERROR if pseudonym_work is not None else _ERROR
-        self.read_args = None
-        self.read_next = 0
+        self._read_offsets = set()
         require(not arm64 or pseudonym_work is not None or preimage_sha256 is not None, _ERROR)
         self.bound_worker = arm64 or pseudonym_work is not None or partial
         self.approved_read = preimage_sha256 is not None
         self.seen, self.requests, self.receipts = set(), set(), []
-        self.pending = self.read_call = self.read_reply = self.read_sha256 = None
-        self.read_completed = False
-        self.read_version = None
+        self._edit_pending = None
+        self.read_verified = False
         self.read_seen = set()
+        self._reads = {}
 
-    def _read_notification(self, method, item):
+    @property
+    def writing(self):
+        return self._edit_pending is not None
+
+    @property
+    def active_read_count(self):
+        return len(self._reads)
+
+    @property
+    def pending(self):
+        return self.writing or bool(self._reads)
+
+    def read_notification(self, method, item):
         watch_work(self.channel, 'approved-read-identity')
         ident = _call_id(item.get('id'))
         args = item.get('arguments')
         require(self.approved_read and item.get('namespace') == self.namespace and type(args) is dict
                 and args.get('file_id') == self.file_id, _ERROR)
         if method == 'item/started':
+            watch_work(self.channel, 'approved-read-call-reused')
+            require(ident not in self.read_seen and ident not in self.seen, _ERROR)
             watch_work(self.channel, 'approved-read-order')
-            # Editable copies may restart at byte zero. Only the current version can continue.
-            current_version = self.read_version == len(self.receipts)
-            restart = self.editor is not None or not current_version
-            keys = {'file_id'}
-            allowed = args.keys() == keys and restart
-            if self.partial and args.keys() == keys | {'offset_bytes'}:
-                offset = args['offset_bytes']
-                allowed = type(offset) is int and ((offset == 0 and restart) or
-                                                   (current_version and offset == self.read_next))
-            require(allowed and self.pending is None and len(self.receipts) == len(self.seen) and
-                    (self.read_call is None or self.read_completed) and ident not in self.read_seen and
-                    ident not in self.seen and item.get('status') == 'inProgress' and
-                    item.get('success') is None, _ERROR)
+            offset = args.get('offset_bytes', 0)
+            require(type(offset) is int and (offset == 0 or offset in self._read_offsets)
+                    and (args.keys() == {'file_id'} or
+                         self.partial and args.keys() == {'file_id', 'offset_bytes'})
+                    and item.get('status') == 'inProgress' and item.get('success') is None, _ERROR)
+            watch_work(self.channel, 'approved-read-active-limit')
+            require(self.active_read_count < MAX_ACTIVE_READS, _ERROR)
             self.read_seen.add(ident)
-            self.read_call, self.read_args, self.read_completed = ident, args, False
+            self._reads[ident] = _ReadCall(dict(args), len(self.receipts) if offset else None)
             return
         watch_work(self.channel, 'approved-read-completion')
-        require(method == 'item/completed' and not self.read_completed and self.read_call == ident
-                and args == self.read_args and self.read_reply is not None
-                and item.get('status') == 'completed' and item.get('success') is True
-                and item.get('contentItems') == self.read_reply, _ERROR)
-        self.read_reply = None
-        self.read_completed = True
-        return True
+        call = self._reads.get(ident)
+        require(method == 'item/completed' and call is not None and args == call.args
+                and call.reply is not None and item.get('status') == 'completed'
+                and item.get('success') is True and item.get('contentItems') == call.reply.items
+                and call.continuation_version in (None, call.reply.version), _ERROR)
+        del self._reads[ident]
+        return call.reply
 
     def _read_request(self, params, request):
         watch_work(self.channel, 'approved-read-request')
-        require(self.approved_read and not self.read_completed and self.read_reply is None
-                and self.pending is None and len(self.receipts) == len(self.seen) and self.read_call is not None
-                and params.get('callId') == self.read_call and params.get('arguments') == self.read_args, _ERROR)
+        call = self._reads.get(_call_id(params.get('callId')))
+        require(self.approved_read and call is not None and call.reply is None
+                and params.get('arguments') == call.args, _ERROR)
+        version = len(self.receipts)
+        # A new read sees the verified version at dispatch. A continuation must
+        # still belong to the version that issued its offset.
+        require(call.continuation_version in (None, version), _ERROR)
         watch_work(self.channel, 'approved-read-digest')
         raw = self.read_projection(self.target)
         limit = EXPANDED_EDIT_BYTES if self.partial else EDIT_BYTES
@@ -182,7 +208,6 @@ class FileEditCalls:
         except UnicodeError as error:
             raise RecordError(_ERROR) from error
         read_sha = sha256(raw).hexdigest()
-        version = len(self.receipts)
         expected = self.receipts[-1][1].after if self.receipts else self.preimage_sha256
         require(read_sha == expected, _ERROR)
         header = {'type':'inputText','text':'Approved copy SHA-256 ' + read_sha}
@@ -192,32 +217,37 @@ class FileEditCalls:
 
         items = [header, {'type':'inputText','text':text}]
         reply = reply_for(items)
-        offset = self.read_args.get('offset_bytes')
+        offset = call.args.get('offset_bytes')
+        next_offset = None
         if self.partial and (offset is not None or len(raw) > EDIT_BYTES or _reply_bytes(reply) >= 16384):
             offset = 0 if offset is None else offset
             end = min(offset + _READ_PAGE_BYTES, len(raw))
             while end < len(raw) and raw[end] & 0xc0 == 0x80:
                 end -= 1
-            self.read_next = end if end < len(raw) else None
+            next_offset = end if end < len(raw) else None
             paging = f'Bytes {offset} through {end} (exclusive) of {len(raw)}. '
-            paging += f'Next byte offset: {end}' if self.read_next is not None else 'End of file.'
+            paging += f'Next byte offset: {end}' if next_offset is not None else 'End of file.'
             items = [header, {'type':'inputText','text':paging},
                      {'type':'inputText','text':raw[offset:end].decode('utf-8')}]
             reply = reply_for(items)
-        else:
-            self.read_next = None
         require(_reply_bytes(reply) < 16384, _ERROR)
         self.requests.add(request)
         self.channel._send(reply)
-        self.read_reply, self.read_sha256, self.read_version = items, read_sha, version
+        call.reply = _ReadReply(version, items, next_offset is None)
+        self.read_verified = True
+        if next_offset is not None:
+            self._read_offsets.add(next_offset)
 
     def notification(self, method, item):
         if item.get('tool') == _READ_TOOL:
-            return self._read_notification(method, item)
+            if self.read_notification(method, item) is not None:
+                return True
+            return None
         watch_work(self.channel, 'edit-notification-prerequisite')
-        require(not self.approved_read or self.read_completed, _ERROR)
+        require(not self.approved_read or self.read_verified or self._reads, _ERROR)
         watch_work(self.channel, 'edit-notification-tool')
-        require(item.get('tool')==EDIT_TOOL and item.get('namespace') == self.namespace,_ERROR)
+        require(self.editor is not None and item.get('tool')==EDIT_TOOL
+                and item.get('namespace') == self.namespace,_ERROR)
         watch_work(self.channel, 'edit-notification-id')
         ident = _call_id(item.get('id'))
         before, anchor, replacement = _edit_arguments(
@@ -228,18 +258,19 @@ class FileEditCalls:
         binding = (ident,before,anchor,replacement)
         if method=='item/started':
             watch_work(self.channel, 'edit-notification-start-binding')
-            require(self.pending is None and ident not in self.read_seen and
-                    ident not in self.seen and len(self.seen)<_MAX_CALLS and
+            require(not self.writing and ident not in self.read_seen and
+                    ident not in self.seen and
                     item.get('status')=='inProgress' and item.get('success') is None,_ERROR)
-            self.pending = binding
+            self._edit_pending = binding
             self.seen.add(ident)
             return
         watch_work(self.channel, 'edit-notification-completion-binding')
-        require(method=='item/completed' and self.pending == binding, _ERROR)
+        require(method=='item/completed' and self._edit_pending == binding, _ERROR)
         watch_work(self.channel, 'edit-notification-completion-result')
         require(item.get('status')=='completed' and item.get('success') is True and
                 len(self.receipts)==len(self.seen),_ERROR)
-        self.pending = None
+        self._edit_pending = None
+        return True
 
     def request(self, frame, turn):
         fields={'id','method','params'}
@@ -249,11 +280,15 @@ class FileEditCalls:
         request = frame.get('id')
         require((type(request) is int and 0 <= request < 2**53) or
                 (type(request) is str and request.isascii() and 0 < len(request) <= 128),_ERROR)
-        require(request not in self.requests and callback_fields(params,self.namespace) and
+        watch_work(self.channel, 'approved-file-request-id')
+        require(request not in self.requests, _ERROR)
+        watch_work(self.channel, 'approved-file-request-binding')
+        require(callback_fields(params,self.namespace) and
                 params['threadId']==self.thread and params['turnId']==turn, _ERROR)
         if params['tool'] == _READ_TOOL:
             return self._read_request(params, request)
-        require(params['tool'] == EDIT_TOOL and (not self.approved_read or self.read_completed), _ERROR)
+        require(self.editor is not None and params['tool'] == EDIT_TOOL
+                and (not self.approved_read or self.read_verified), _ERROR)
         watch_work(self.channel, 'edit-arguments')
         ident = _call_id(params['callId'])
         before, anchor, replacement = _edit_arguments(
@@ -261,8 +296,12 @@ class FileEditCalls:
             partial=self.partial_edit, allow_empty_anchor=self.pseudonym_work is not None,
             replacement_limit=self.replacement_limit, segment_limit=self.segment_limit,
             size_error=self.size_error)
-        require(self.pending == (ident,before,anchor,replacement) and len(self.receipts)+1 == len(self.seen), _ERROR)
+        require(self._edit_pending == (ident,before,anchor,replacement)
+                and len(self.receipts)+1 == len(self.seen), _ERROR)
         watch_work(self.channel, 'edit-preimage')
+        if self.approved_read:
+            expected = self.receipts[-1][1].after if self.receipts else self.preimage_sha256
+            require(before == expected, _ERROR)
         current = self.read_projection(self.target)
         require(sha256(current).hexdigest() == before, _ERROR)
         if anchor == b'':
@@ -272,9 +311,6 @@ class FileEditCalls:
             size_error = RESULT_SIZE_ERROR if self.pseudonym_work is not None else _ERROR
             replacement = _anchored_replacement(current, anchor, replacement, limit=limit, size_error=size_error)
         after = sha256(replacement).hexdigest()
-        if self.approved_read:
-            expected = self.receipts[-1][1].after if self.receipts else self.read_sha256
-            require(before == expected, _ERROR)
         require(before != after, _ERROR)
         self.requests.add(request)  # A failed or uncertain write is never retried in this turn.
         watch_work(self.channel, 'edit-native-proof')
@@ -291,7 +327,7 @@ class FileEditCalls:
                     work.authorize_edit(self.thread,turn,self.target)
                     work.check_text(replacement.decode('utf-8'))
                 else:
-                    require(self.read_completed and self.channel.thread_id == self.thread and
+                    require(self.read_verified and self.channel.thread_id == self.thread and
                             self.channel.work_turn_id == turn and
                             sha256(self.read_projection(self.target)).hexdigest() == before, _ERROR)
                     if self.authorize_write is not None:
@@ -312,13 +348,16 @@ class FileEditCalls:
         require(type(receipt) is FileEditReceipt and (receipt.before,receipt.after)==(before,after) and
                 receipt.binding_sha256 == binding_sha and sha256(self.read_projection(self.target)).hexdigest()==after,_ERROR)
         self.receipts.append((ident,receipt))
+        self._read_offsets.clear()
         watch_work(self.channel, 'edit-reply')
         self.channel._send({'jsonrpc':'2.0','id':request,'result':{'success':True,'contentItems':[
             {'type':'inputText','text':'Edit applied to approved copy. SHA-256 '+after}]}})
 
     def postimages(self):
-        require(self.pending is None and (self.read_call is None or self.read_completed)
-                and self.receipts and len(self.receipts) == len(self.seen), _ERROR)
+        watch_work(self.channel, 'approved-file-turn-pending')
+        require(not self.pending, _ERROR)
+        watch_work(self.channel, 'approved-file-postimage')
+        require(self.receipts and len(self.receipts) == len(self.seen), _ERROR)
         after = self.receipts[-1][1].after
         require(sha256(self.read_projection(self.target)).hexdigest()==after,_ERROR)
         return {str(self.target):after}
@@ -330,12 +369,12 @@ class FileEditCalls:
         if self.bound_worker:
             bindings = {receipt.binding_sha256 for _,receipt in self.receipts}
             require(None not in bindings and len(bindings) == len(self.receipts),_ERROR)
-        return schema.digest([{'call_sha256':schema.digest(ident),'native':receipt.record()}
-                              for ident,receipt in self.receipts])
+        return canonical_list_digest({'call_sha256':schema.digest(ident),'native':receipt.record()}
+                                     for ident,receipt in self.receipts)
 
 
 class PlannedFileEdits:
-    """Route exact file IDs from one approved projection, with one active call."""
+    """Bind each call to its approved file; native edits run synchronously at dispatch."""
 
     def __init__(self, channel, thread, targets, read_projection, editor, *, namespace=None):
         self.channel = channel
@@ -344,10 +383,21 @@ class PlannedFileEdits:
                                    file_id=file_id, preimage_sha256=before, namespace=namespace, partial=True)
             for file_id, (target, before) in targets.items()
         }
-        require(self.routes, _ERROR)
-        self.pending = None
+        require(self.routes and len({route.target for route in self.routes.values()}) == len(self.routes), _ERROR)
+        self._active = {}
         self.seen, self.requests = set(), set()
-        self.edit_count = 0
+
+    @property
+    def writing(self):
+        return any(route.writing for route in self.routes.values())
+
+    @property
+    def active_read_count(self):
+        return sum(route.active_read_count for route in self.routes.values())
+
+    @property
+    def pending(self):
+        return bool(self._active)
 
     def _route(self, arguments):
         require(type(arguments) is dict and type(arguments.get('file_id')) is str
@@ -359,34 +409,43 @@ class PlannedFileEdits:
         route = self._route(item.get('arguments'))
         watch_work(self.channel, 'planned-file-notification-id')
         ident = _call_id(item.get('id'))
-        watch_work(self.channel, 'planned-file-notification-order')
+        tool = item.get('tool')
         if method == 'item/started':
-            is_edit = item.get('tool') == EDIT_TOOL
-            require(self.pending is None and ident not in self.seen and
-                    (not is_edit or self.edit_count < _MAX_CALLS), _ERROR)
+            watch_work(self.channel, 'planned-file-call-reused')
+            require(ident not in self.seen, _ERROR)
+            watch_work(self.channel, 'planned-file-call-overlap')
+            if tool == _READ_TOOL:
+                require(self.active_read_count < MAX_ACTIVE_READS, _ERROR)
+            else:
+                require(tool == EDIT_TOOL and not route.writing, _ERROR)
             route.notification(method, item)
-            self.pending = (route, ident)
+            self._active[ident] = (route,tool)
             self.seen.add(ident)
-            if is_edit:
-                self.edit_count += 1
-        else:
-            require(method == 'item/completed' and self.pending == (route, ident), _ERROR)
-            completed_read = route.notification(method, item)
-            self.pending = None
-            return completed_read
+            return
+        watch_work(self.channel, 'planned-file-completion-unmatched')
+        require(method == 'item/completed' and self._active.get(ident) == (route,tool), _ERROR)
+        completed = route.notification(method, item)
+        del self._active[ident]
+        return completed
 
     def request(self, frame, turn):
         params, ident = frame.get('params'), frame.get('id')
-        require(type(params) is dict and type(ident) in (int, str) and ident not in self.requests, _ERROR)
+        watch_work(self.channel, 'planned-file-request-id')
+        require(type(ident) in (int, str) and ident not in self.requests, _ERROR)
         watch_work(self.channel, 'planned-file-request-route')
+        require(type(params) is dict, _ERROR)
         route = self._route(params.get('arguments'))
         watch_work(self.channel, 'planned-file-request-order')
-        require(self.pending == (route, params.get('callId')), _ERROR)
+        call = _call_id(params.get('callId'))
+        require(self._active.get(call) == (route,params.get('tool')), _ERROR)
         self.requests.add(ident)
         return route.request(frame, turn)
 
     def postimages(self):
-        require(self.pending is None and any(route.receipts for route in self.routes.values()), _ERROR)
+        watch_work(self.channel, 'planned-file-turn-pending')
+        require(not self.pending, _ERROR)
+        watch_work(self.channel, 'planned-file-postimages')
+        require(any(route.receipts for route in self.routes.values()), _ERROR)
         output = {}
         for route in self.routes.values():
             if route.receipts:

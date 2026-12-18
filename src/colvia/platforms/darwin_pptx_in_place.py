@@ -11,11 +11,13 @@ import shutil
 import stat
 from subprocess import DEVNULL, PIPE, TimeoutExpired, run
 
-from ..codec import RecordError, canonical_bytes, require
+from ..codec import RecordError, canonical_bytes, decode_canonical, require
 from ..presentation import failure
 from ..ui_language import ui_text
 from ..release_protected_tools import (
-    APPLE_SANDBOX_PATH, MAC_PPTX_CLAUDE_MINIMUM, MAC_PPTX_INSTALLED_NODE, _ANTHROPIC, _NODE,
+    APPLE_SANDBOX_PATH, MAC_PPTX_CLAUDE_MINIMUM, MAC_PPTX_INSTALLED_NODE,
+    MAC_PPTX_NODE_BYTES, MAC_PPTX_NODE_PATH, MAC_PPTX_NODE_LICENSE, MAC_PPTX_NODE_LICENSE_SHA256,
+    _ANTHROPIC, _NODE,
 )
 
 ERROR = 'scoped-git-mac-pptx-live-boundary-unproven'
@@ -29,6 +31,37 @@ _READ = 'file-read-data'
 _WRITE = 'file-write-data'
 
 
+def _installed_claude_layout(home, agent):
+    versions = home / '.local/share/claude/versions'
+    if agent.parent == versions:
+        return agent.name, None
+    error = 'scoped-git-mac-claude-install-layout-unsupported'
+    try:
+        name, *suffix = agent.relative_to(versions / 'bundles').parts
+    except ValueError:
+        raise RecordError(error) from None
+    version = re.fullmatch(r'([0-9]{1,4}(?:\.[0-9]{1,4}){2})@[0-9a-f]+\.[0-9a-f]+', name)
+    require(version is not None and suffix == ['claude.app', 'Contents', 'MacOS', 'claude'], error)
+    return version[1], agent.parents[2]
+
+
+
+def _bundle_install_binding(home, selected, version_link, agent):
+    # These two symlinks are created by the per-user native installer. Compare
+    # their immediate targets before relying on the canonical image.
+    def points_to(link, target):
+        return Path(os.path.abspath(link.parent / link.readlink())) == target
+
+    if not points_to(selected, version_link) or not points_to(version_link, agent):
+        return False
+    owned = {path for path in (agent, *agent.parents, *selected.parents) if path.is_relative_to(home)}
+    for path in owned:
+        info = path.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            return False
+    return True
+
+
 def verify_claude(tool):
     """Return the version and CodeDirectory hash of the approved installed image."""
     from ..protected_tools import _mac_sign
@@ -38,14 +71,21 @@ def verify_claude(tool):
     agent = Path(tool['path'])
     versions = home / '.local/share/claude/versions'
     selected = home / '.local/bin/claude'
-    version_name = re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}', agent.name)
-    require(version_name is not None and agent.parent == versions,
+    version, app = _installed_claude_layout(home, agent)
+    require(re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}', version) is not None,
             'scoped-git-mac-claude-install-layout-unsupported')
-    require(tuple(map(int,agent.name.split('.'))) >= MAC_PPTX_CLAUDE_MINIMUM,
+    require(tuple(map(int, version.split('.'))) >= MAC_PPTX_CLAUDE_MINIMUM,
             'scoped-git-mac-claude-version-unsupported')
+
+    def same_image():
+        return (agent == selected.resolve(strict=True)
+                and (app is None or _bundle_install_binding(home, selected, versions / version, agent))
+                and inspect_darwin_tool(str(agent), role='agent') == tool)
+
     try:
-        require(agent == selected.resolve(strict=True)
-                and inspect_darwin_tool(str(agent), role='agent') == tool, ERROR)
+        require(same_image(), ERROR)
+        if app is not None:
+            _mac_sign(app, _ANTHROPIC)
         _mac_sign(agent, _ANTHROPIC)
         env = {'HOME':str(home),'PATH':'/usr/bin:/bin','LANG':'C','NO_COLOR':'1',
                'DISABLE_AUTOUPDATER':'1','DISABLE_TELEMETRY':'1'}
@@ -58,17 +98,16 @@ def verify_claude(tool):
             '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")'
             ' (global-name "com.apple.securityd.xpc") (global-name "com.apple.secd"))',
         ))
-        version = run([APPLE_SANDBOX_PATH,'-p',policy,str(agent),'--version'],cwd='/',
+        version_probe = run([APPLE_SANDBOX_PATH,'-p',policy,str(agent),'--version'],cwd='/',
                       env=env,stdin=DEVNULL,stdout=PIPE,stderr=DEVNULL,timeout=10)
-        require(version.returncode == 0
-                and version.stdout.strip() == (agent.name+' (Claude Code)').encode('ascii'), ERROR)
+        require(version_probe.returncode == 0
+                and version_probe.stdout.strip() == (version+' (Claude Code)').encode('ascii'), ERROR)
         signature = run(['/usr/bin/codesign','-d','--arch','arm64','--verbose=4',str(agent)],
                         env={'PATH':'/usr/bin:/bin','LANG':'C'},stdin=DEVNULL,stdout=DEVNULL,stderr=PIPE,timeout=10)
         details = re.findall(rb'^CDHash=([0-9a-f]{40})$',signature.stderr,re.MULTILINE)
         require(signature.returncode == 0 and len(details)==1
-                and agent == selected.resolve(strict=True)
-                and inspect_darwin_tool(str(agent), role='agent') == tool, ERROR)
-        return agent.name, details[0].decode('ascii')
+                and same_image(), ERROR)
+        return version, details[0].decode('ascii')
     except (OSError, TimeoutExpired):
         raise RecordError(ERROR) from None
 
@@ -210,38 +249,46 @@ class InPlaceSetupRequired(RecordError):
         self.setup = setup
 
 
-def _node_candidates(home):
-    # The installed launcher deliberately clears the caller's PATH.
-    return (Path('/opt/homebrew/bin/node'), Path('/opt/homebrew/opt/node@24/bin/node'),
-            Path('/usr/local/bin/node'), home/'.nvm/versions/node/v24.23.0/bin/node',
-            home/'.local/bin/node')
+def _bundled_node(entry, slot):
+    from ..tree import validate_entry
+
+    try:
+        manifest = entry.home.files.read(slot/'manifest.json', 4*1024**2)
+        require(sha256(manifest).hexdigest() == entry.pointer['manifest_sha256'], NODE_UNVERIFIED)
+        value = decode_canonical(manifest)
+        require(type(value) is dict and type(value.get('inventory')) is list, NODE_UNVERIFIED)
+        selected = {}
+        for row in value['inventory']:
+            require(type(row) is dict and type(row.get('path')) is str, NODE_UNVERIFIED)
+            name = row['path']
+            if name not in (MAC_PPTX_NODE_PATH, MAC_PPTX_NODE_LICENSE):
+                continue
+            validate_entry(row)
+            require(name not in selected and row['kind'] == 'regular', NODE_UNVERIFIED)
+            selected[name] = row
+    except (OSError, RecordError):
+        raise RecordError(NODE_UNVERIFIED) from None
+    require(selected, NODE_MISSING)
+    require(set(selected) == {MAC_PPTX_NODE_PATH, MAC_PPTX_NODE_LICENSE}, NODE_UNVERIFIED)
+    image, license_row = selected[MAC_PPTX_NODE_PATH], selected[MAC_PPTX_NODE_LICENSE]
+    require((image['sha256'], image['size'], image['mode']) ==
+            (MAC_PPTX_INSTALLED_NODE, MAC_PPTX_NODE_BYTES, '100755')
+            and (license_row['sha256'], license_row['mode']) ==
+            (MAC_PPTX_NODE_LICENSE_SHA256, '100644'), NODE_UNVERIFIED)
+    return slot / MAC_PPTX_NODE_PATH
 
 
-def _select_node(home, explicit):
+def _select_node(path):
     from .darwin_scoped_git import inspect_darwin_tool
 
-    found = False
-    inspected = set()
-    for candidate in (explicit,) if explicit is not None else _node_candidates(home):
-        try:
-            candidate.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            found = True
-            continue
-        found = True
-        try:
-            path = candidate if explicit is not None else candidate.resolve(strict=True)
-            if path in inspected:
-                continue
-            inspected.add(path)
-            tool = inspect_darwin_tool(str(path), role='checker')
-        except (OSError, RecordError, RuntimeError):
-            continue
-        if tool['sha256'] == MAC_PPTX_INSTALLED_NODE:
-            return tool
-    raise RecordError(NODE_UNVERIFIED if found else NODE_MISSING)
+    try:
+        tool = inspect_darwin_tool(str(path), role='checker')
+    except FileNotFoundError:
+        raise RecordError(NODE_MISSING) from None
+    except (OSError, RecordError, RuntimeError):
+        raise RecordError(NODE_UNVERIFIED) from None
+    require(tool['sha256'] == MAC_PPTX_INSTALLED_NODE, NODE_UNVERIFIED)
+    return tool
 
 
 class InPlaceSetup:
@@ -255,7 +302,7 @@ class InPlaceSetup:
         from ..protected_tools import ProtectedTools
         from .darwin_scoped_git import inspect_darwin_tool
 
-        ProtectedTools(self.entry, 'claude-code', True)._release_catalog()
+        slot = ProtectedTools(self.entry, 'claude-code', True)._release_catalog()
         home = Path.home()
         try:
             agent = (home/'.local/bin/claude').resolve(strict=True)
@@ -263,7 +310,8 @@ class InPlaceSetup:
             raise RecordError(CLAUDE_MISSING) from None
         except (OSError, RuntimeError):
             raise RecordError('scoped-git-mac-claude-install-layout-unsupported') from None
-        node = _select_node(home, self.node)
+        node_path = self.node if self.node is not None else _bundled_node(self.entry, slot)
+        node = _select_node(node_path)
         tools = {'agent':inspect_darwin_tool(str(agent), role='agent'), 'checker':node,
                  'mxc':inspect_darwin_tool(APPLE_SANDBOX_PATH, role='mxc')}
         return tools, verify_tools(tools)
@@ -283,11 +331,13 @@ class InPlaceSetup:
                 return dict(result, state='verification-required', error=code, message=failure(code))
             statement = {'manifest':self.entry.pointer['manifest_sha256'],'keychain':str(database),
                          'tools':tools}
-            suffix = shlex.join(('claude-code','--pseudonym','--in-place-node',tools['checker']['path']))
+            suffix = 'claude-code --pseudonym'
+            if self.node is not None:
+                suffix = shlex.join(('claude-code','--pseudonym','--in-place-node',tools['checker']['path']))
             return dict(result, state='ready',
                         tools=[{'name':'claude','version':version,'source':'installed',
                                 'download_bytes':0,'local_copy_bytes':0},
-                               {'name':'node','version':'24.23.0','source':'installed',
+                               {'name':'node','version':'24.23.0','source':'bundled' if self.node is None else 'installed',
                                 'download_bytes':0,'local_copy_bytes':0}],
                         selected_tools=tools, receipt=sha256(canonical_bytes(statement)).hexdigest(),
                         prepare_command='manage protected-tools-prepare '+suffix)
@@ -311,6 +361,10 @@ class InPlaceSetup:
 
 def setup_text(value):
     if value['state'] == 'ready':
+        if any(tool['name']=='node' and tool['source']=='bundled' for tool in value['tools']):
+            return ui_text(
+                '기존 Claude Code와 Colvia에 포함된 Node.js 검사기를 확인했습니다. 가명 Work 미리보기에서 이어가세요.',
+                'Colvia verified your installed Claude Code and its bundled Node.js checker. Continue in the Work preview.')
         return ui_text(
             '기존 Claude Code와 Node.js를 확인했습니다. 다운로드·복사 없이 가명 Work 미리보기에서 이어가세요.',
             'Colvia verified your installed Claude Code and Node.js. Continue in the Work preview. No download or copy is needed.')

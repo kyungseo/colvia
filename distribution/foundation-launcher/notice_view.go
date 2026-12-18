@@ -147,6 +147,40 @@ func windowsNoticeProjectPath(path string) bool {
 	return true
 }
 
+// noticeReadQueue lets only the most recent click display its result.
+type noticeReadQueue struct {
+	active, pending, current string
+}
+
+// A newly opened window needs a checking message even if it can reuse the read.
+func (q *noticeReadQueue) selectKey(key string, opening bool) bool {
+	if q.current == key && (q.active == key || q.pending == key) {
+		return opening
+	}
+	q.current = key
+	q.pending = key
+	if q.active == key {
+		q.pending = ""
+	}
+	return true
+}
+
+func (q *noticeReadQueue) start() string {
+	if q.active != "" || q.pending == "" {
+		return ""
+	}
+	q.active, q.pending = q.pending, ""
+	return q.active
+}
+
+func (q *noticeReadQueue) finish(key string) bool {
+	if key != q.active {
+		return false
+	}
+	q.active = ""
+	return key == q.current
+}
+
 func noticeMessage(title, status, text string) noticePresentation {
 	return noticePresentation{Version: 1, Tone: "neutral", Title: title, Status: status, Result: text}
 }

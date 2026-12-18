@@ -381,11 +381,37 @@ SCRIPT = r"""
     }
   }
 
+  const searchProblem = document.querySelector('#search-problem');
   query?.addEventListener('input', () => {
     stopSearch();
+    if (searchProblem && !searchProblem.hidden) {
+      searchProblem.hidden = true;
+      query.removeAttribute('aria-invalid');
+      query.removeAttribute('aria-describedby');
+    }
     if (query.value === query.defaultValue) scheduleSearch();
   });
-  query?.form.addEventListener('submit', stopSearch);
+  query?.form.addEventListener('submit', event => {
+    stopSearch();
+    const form = event.currentTarget;
+    const limit = Number(form.dataset.transportLimit);
+    if (!searchProblem || !limit) return;
+    // Form submission uses CRLF before percent-encoding. At least one
+    // transport byte is needed per input code unit.
+    if (query.value.length <= limit) {
+      const fields = new URLSearchParams();
+      for (const [name, value] of new FormData(form)) {
+        fields.append(name, value.replace(/\r\n|\r|\n/g, '\r\n'));
+      }
+      if (fields.toString().length <= limit) return;
+    }
+    event.preventDefault();
+    searchProblem.textContent = form.dataset.transportError;
+    searchProblem.hidden = false;
+    query.setAttribute('aria-invalid','true');
+    query.setAttribute('aria-describedby',searchProblem.id);
+    query.focus();
+  });
   function suspendTab() {
     if (suspended) return;
     suspended = true;

@@ -192,6 +192,9 @@ def parser(*,managed=False):
     plan.add_argument('--exclude',action='append',default=[]);plan.add_argument('--replace-receipt')
     for name in ('approve','accept','revise'):
         command=ordinary.add_parser(name);command.add_argument('work');command.add_argument('--receipt',required=True);command.add_argument('--statement',required=True)
+        if name == 'accept':
+            command.add_argument('--confirm-excluded',action='store_true')
+            command.add_argument('--confirm-instructions',action='store_true')
         if name == 'approve':
             command.add_argument('--start', action='store_true',
                                  help='Start only when the user also approved carrying out this exact plan.')
@@ -454,7 +457,11 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         if action == 'approve':
             return service.approve(operation=operation, work=args.work, receipt=args.receipt,
                                    statement=args.statement, start=args.start)
-        if action in ('accept','revise'):return getattr(service,action)(operation=operation,work=args.work,receipt=args.receipt,statement=args.statement)
+        if action == 'accept':
+            return service.accept(operation=operation,work=args.work,receipt=args.receipt,
+                                  statement=args.statement,confirm_excluded=args.confirm_excluded,
+                                  confirm_instructions=args.confirm_instructions)
+        if action == 'revise':return service.revise(operation=operation,work=args.work,receipt=args.receipt,statement=args.statement)
         if action in ('scope-preview','scope-apply'):
             from . import scope_addition
             delta = dict(edit=args.edit, create=args.create, checks=args.check, reason=args.reason)
@@ -1023,15 +1030,27 @@ def main(argv=None,*,entry=None):
                     Path(args.root), readonly=False, _notice_scope=notice_scope)
             elif args.group == 'knowledge' and args.action == 'link':
                 # Linking writes the local profile, not the Work authority.
-                authority,store,workspace=entry.workspace(Path(args.root), readonly=True, allow_registration=False)
+                authority,store,workspace=entry.workspace(Path(args.root), readonly=True, allow_registration=False,
+                                                          observe_git=True)
             elif ((args.group in ('scoped-git', 'ordinary') and args.action == 'plan') or
                   (args.group == 'work' and args.action == 'preview')):
                 authority,store,workspace=entry.workspace(Path(args.root),readonly=readonly,
                                                           allow_registration=False,revalidate_git=True)
-            elif args.group in ('scoped-git','work') or (args.group == 'worker' and args.action == 'recover') or (args.group=='managed' and not readonly):
-                authority,store,workspace=entry.workspace(Path(args.root),readonly=readonly,allow_registration=False)
             else:
-                authority,store,workspace=entry.workspace(Path(args.root),readonly=readonly)
+                options = {}
+                if (args.group in ('scoped-git', 'work') or
+                    (args.group == 'worker' and args.action == 'recover') or
+                    (args.group == 'managed' and not readonly)):
+                    options['allow_registration'] = False
+                if (args.group == 'knowledge' or
+                    (args.group in ('project', 'work') and readonly) or
+                    (args.group == 'delivery' and (readonly or args.action == 'notify')) or
+                    (args.group == 'ordinary' and
+                     (readonly or args.action in ('approve', 'start', 'submit', 'accept', 'revise'))) or
+                    (args.group in ('scoped-git', 'managed') and args.action in ('view', 'submit', 'accept', 'notice')) or
+                    (args.group == 'group' and args.action in ('view', 'content'))):
+                    options['observe_git'] = True
+                authority,store,workspace=entry.workspace(Path(args.root),readonly=readonly,**options)
         if args.group == 'knowledge':
             from .knowledge import Lookup, register
             binding = store.project, store.instance
@@ -1212,11 +1231,35 @@ def main(argv=None,*,entry=None):
             return _emit_work_report(args, entry)
         code=exc.code if isinstance(exc,RecordError) else ('invalid-command-input' if isinstance(exc,(ValueError,TypeError)) else 'access-denied' if isinstance(exc,PermissionError) else 'workspace-access-unavailable')
         if entry is not None and args.group=='execution' and args.action=='readiness' and isinstance(exc,OSError) and not isinstance(exc,PermissionError):code='document-assets-inspection-failed'
-        if not isinstance(exc,(RecordError,PermissionError)) and ((args.group=='execution' and args.action in ('start','resolve')) or (args.group=='delivery' and args.action in ('run','finish-execution'))):code=args.group+'-outcome-unknown'
+        outcome_sensitive = (
+            (args.group == 'execution' and args.action in ('start', 'resolve'))
+            or (args.group == 'delivery' and args.action in ('run', 'finish-execution'))
+        )
+        if outcome_sensitive and not isinstance(exc, (RecordError, PermissionError)):
+            code = args.group+'-outcome-unknown'
         from .presentation import credential_finding_detail, display_path
-        # Win32 ERROR_SHARING_VIOLATION uses the same Python class as access denial.
-        sharing_violation = code == 'access-denied' and isinstance(exc, PermissionError) and getattr(exc, 'winerror', None) == 32
-        guidance = failure('file-in-use' if sharing_violation else code)
+        from .storage.windows import WINDOWS_SYNC_PLACEHOLDER
+
+        file_locked = isinstance(exc, OSError) and getattr(exc, 'winerror', None) in (32, 33)
+        # Buffered Windows reads can lose the native lock code. Never infer
+        # a lock from EACCES alone or recommend retrying a possible write.
+        import errno
+        from .ui_language import ui_text
+        ambiguous_access = (sys.platform == 'win32' and isinstance(exc, PermissionError)
+                            and exc.errno == errno.EACCES and getattr(exc, 'winerror', None) is None)
+        recover_outcome = outcome_sensitive and (file_locked or ambiguous_access or code == WINDOWS_SYNC_PLACEHOLDER)
+        if ambiguous_access:
+            guidance = ui_text(
+                '파일이나 폴더에 접근할 수 없습니다. 다른 앱에서 파일을 열어 두었다면 편집 내용을 저장하고 닫아 주세요. 필요한 접근 권한도 확인해 주세요.',
+                'Colvia could not access the file or folder. If it is open in another app, save your edits and close it. Also check your access permissions.',
+            )
+        else:
+            guidance = failure('file-in-use' if file_locked else code)
+        if recover_outcome:
+            guidance = ui_text(
+                '처리 결과를 확인하지 못했습니다. 같은 명령을 반복하기 전에 현재 상태를 확인해 주세요.',
+                'The outcome is unconfirmed. Check the current status before repeating the command.',
+            ) + ' ' + guidance
         if entry is not None and args.group == 'scoped-git' and args.action == 'request-copy':
             from .pseudonym_intake import PseudonymSourcePathRefused
 
@@ -1326,12 +1369,20 @@ def main(argv=None,*,entry=None):
             value['message']+=' 재실행 전에 적용 현황을 확인하세요: '+value['recovery_command']
         elif args.group=='execution' and getattr(args,'run',None):
             value['recovery_command']='execution view '+args.run
-            value['message']+=' 같은 실행을 반복하지 말고 상태를 확인하세요: '+value['recovery_command']
+            if recover_outcome:
+                value['message'] += ' ' + value['recovery_command']
+            else:
+                value['message']+=' 같은 실행을 반복하지 말고 상태를 확인하세요: '+value['recovery_command']
         elif args.group=='delivery' and args.action in ('run','finish-execution'):
             value['recovery_command']='delivery view '+args.delivery
-            value['message']+=' 전달 상태를 확인하세요: '+value['recovery_command']+'; 아직 진행 중인 전달의 시작 전 종료 또는 닫힌 실행은 delivery finish-execution '+args.delivery+'로 정리할 수 있습니다.'
+            if recover_outcome:
+                value['message'] += ' ' + value['recovery_command']
+            else:
+                value['message']+=' 전달 상태를 확인하세요: '+value['recovery_command']+'; 아직 진행 중인 전달의 시작 전 종료 또는 닫힌 실행은 delivery finish-execution '+args.delivery+'로 정리할 수 있습니다.'
         elif 'unknown' in code and args.operation is not None:
             value['operation']=args.operation;value['message']+=' 확인할 실행: '+args.operation
+        if getattr(exc, 'retained_check_copies', None):
+            value['retained_check_copies'] = exc.retained_check_copies
         work_error(args,value,error=exc)
         if code == 'access-denied' and not value['message'].startswith(guidance):
             value['message'] = guidance + '\n' + value['message']
@@ -1355,6 +1406,8 @@ def main(argv=None,*,entry=None):
                        message='요청이 어디까지 처리됐는지 확인하지 못했습니다. 다시 실행하기 전에 현재 상태와 실행 기록을 확인해 주세요.')
             if args.operation is not None:
                 value['message']+=' 확인할 실행 · '+args.operation
+        if getattr(exc, 'retained_check_copies', None):
+            value['retained_check_copies'] = exc.retained_check_copies
         work_error(args,value,error=exc)
         print(json.dumps(value,ensure_ascii=False) if args.json else human(value))
         _notify_after(entry, store, workspace, args, value)

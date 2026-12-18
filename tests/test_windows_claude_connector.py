@@ -1,18 +1,20 @@
 """Windows Claude local connector checks without a provider turn."""
 
-from contextlib import nullcontext, redirect_stderr
+from contextlib import nullcontext
+from hashlib import sha256
 from io import BytesIO, StringIO
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from types import SimpleNamespace
 import json
 import unittest
 from unittest.mock import Mock, patch
 
-from colvia.codec import RecordError
+from colvia.codec import RecordError, canonical_bytes
 from colvia.platforms import windows_scoped_git as scoped
 from colvia.platforms.process import ProcessResult
 from colvia.platforms.windows_claude_worker import Conversation
-from colvia.platforms.windows_scoped_git_audit import _trace_calls
+from colvia.platforms.windows_scoped_git_audit import _lines, _trace_calls
 
 
 SESSION = 'bbe7ebd2-fb24-4b70-b9a8-ff852ff55de7'
@@ -74,197 +76,202 @@ class WindowsClaudeVersionTests(unittest.TestCase):
     def test_version_refusal_preserves_the_first_failure_without_launching(self):
         code = 'scoped-git-agent-version-unqualified'
         with (patch.object(self.runner, 'prepare_start', side_effect=RecordError(code)),
-              patch.object(scoped, 'JobAPI') as job):
+              patch.object(scoped, 'run_provider') as job):
             receipt = self.runner.start(self.root, {'tools': self.tools})
         self.assertEqual(receipt, {'closed': True, 'protected': False, 'child': 'not-launched',
                                    'reason': 'launch-preflight-failed', 'first_failure': code})
         job.assert_not_called()
 
-    def test_closed_session_reports_the_observed_version(self):
-        directory = self.root/'run'
-        self.runner.files.read_stream.side_effect = lambda path, limit: nullcontext(BytesIO(b'policy'))
-        self.runner.files.read.side_effect = lambda path, limit: b'probe' if path.name=='probe-receipt.json' else b'policy'
-        config = {'session': SESSION, 'edit': str(directory/'editing'), 'auth_root': str(self.home),
-                  'audit': str(directory/'audit')}
-        pinned = ((directory/'settings.json', b'policy'),)
-        job = Mock(**{'exited.return_value': True, 'active.return_value': 0, 'code.return_value': 0})
-        with (patch.object(self.runner, 'prepare_start', return_value=(config, [str(self.agent)], pinned, b'probe', CURRENT)),
-              patch.object(self.runner, '_pin', return_value=nullcontext()),
-              patch.object(self.runner, '_claude_runtime', return_value=({}, self.home)),
-              patch.object(scoped, 'JobAPI', return_value=SimpleNamespace(start=Mock(return_value=job))),
-              patch.object(scoped, '_ClaudeLoginExpiry', return_value=SimpleNamespace(observe=lambda now: None)),
-              patch.object(scoped.audit, 'verify', return_value={'count': 0})):
-            receipt = self.runner.start(directory, {'tools': self.tools})
-        self.assertEqual(receipt['agent_version'], CURRENT)
-        self.assertIs(receipt['protected'], True)
-        self.assertIs(receipt['closed'], True)
-        job.close.assert_called_once()
+def wire(**event):
+    return json.dumps(dict(session_id=SESSION,**event)).encode()+b'\n'
 
 
-class _InteractiveJob:
-    def __init__(self, *, root_exit, descendants_exit=None, code=0, kill_works=True):
-        self.now = 0
-        self.root_exit = root_exit
-        self.descendants_exit = root_exit if descendants_exit is None else descendants_exit
-        self.exit_code = code
-        self.kill_works = kill_works
-        self.stopped_at = None
-        self.handles_closed = False
-        self.interrupt = False
-        self.observation_lost = False
+class WindowsClaudePrintTests(unittest.TestCase):
+    config_dir = Path.cwd()/'synthetic-print'
+    edit = config_dir/'editing'
+    tools = ['Read','Edit','Write','PowerShell']
 
-    def monotonic(self):
-        return self.now
+    def init(self, **changes):
+        return wire(**(dict(type='system',subtype='init',cwd=str(self.edit),tools=self.tools,
+                          permissionMode='dontAsk',mcp_servers=[])|changes))
 
-    def sleep(self, seconds):
-        self.now += seconds
+    def success(self, **changes):
+        return wire(**(dict(type='result',subtype='success',is_error=False,stop_reason='end_turn')|changes))
 
-    def active(self):
-        return 0 if self.now >= self.descendants_exit else 1
+    def observe(self, clock=lambda:0):
+        result = scoped.ProtectedPrint(SESSION,self.edit,self.tools,clock=clock)
+        result.launched(11)
+        return result
 
-    def exited(self):
-        if self.interrupt:
-            self.interrupt = False
-            raise KeyboardInterrupt
-        if self.observation_lost:
-            self.observation_lost = False
-            raise OSError('synthetic observation loss')
-        return self.now >= self.root_exit
+    def test_complete_owned_stream_with_long_quiet_turn(self):
+        for duration in (721,14401):
+            with self.subTest(duration=duration):
+                now = [0]
+                observed = self.observe(lambda:now[0])
+                self.assertFalse(observed.receive(self.init()[:37]))
+                self.assertTrue(observed.receive(self.init()[37:]))
+                now[0] = duration
+                observed.health()
+                self.assertFalse(observed.receive(wire(type='assistant',message={'content':'still working'})))
+                self.assertTrue(observed.receive(self.success()))
+                self.assertEqual(observed.completed(),sha256(self.success().rstrip(b'\n')).hexdigest())
+                now[0] += 5
+                with self.assertRaisesRegex(RecordError,'print-exit-timeout'):
+                    observed.health()
 
-    def stop(self):
-        self.stopped_at = self.now
-        if self.kill_works:
-            self.root_exit = self.descendants_exit = self.now
+    def test_bad_start_is_rejected_before_a_success(self):
+        for data in (self.init(permissionMode='default'), self.init(cwd=str(self.edit.parent)),
+                     self.init(tools=['Read','Edit','Write']), self.init(mcp_servers=[{}]),
+                     self.init(tools=[*self.tools,'Agent']), wire(type='assistant',message={}),
+                     self.success(), wire(type='user'), wire(type='tool_use')):
+            with self.subTest(data=data):
+                with self.assertRaisesRegex(RecordError,'print-start-unproven'):
+                    self.observe().receive(data)
+        now = [0]
+        observed = self.observe(lambda:now[0])
+        now[0] = 91
+        with self.assertRaisesRegex(RecordError,'print-start-unproven'):
+            observed.health()
 
-    def code(self):
-        if not self.exited() or self.active():
-            raise AssertionError('read exit code before native closure')
-        return self.exit_code
+    def test_result_requires_correct_session_no_error_and_complete_framing(self):
+        for data in (self.success(is_error=True),self.success(permission_denials=[{'tool_name':'Read'}]),
+                     self.success(stop_reason='tool_deferred'),self.success()+self.success(),
+                     self.success().replace(SESSION.encode(),b'foreign-session'),
+                     b'not-json\n',wire(type='control_request')):
+            with self.subTest(data=data):
+                with self.assertRaisesRegex(RecordError,'print-result-unproven'):
+                    self.observe().receive(self.init()+data)
+        for data in (b'',self.success()[:-1],self.success()+b'{'):
+            with self.subTest(data=data):
+                observed = self.observe()
+                observed.receive(self.init()+data)
+                with self.assertRaisesRegex(RecordError,'print-result-unproven'):
+                    observed.completed()
+        error = wire(type='assistant',isApiErrorMessage=True,error='authentication_failed',api_error_status=401)
+        with self.assertRaisesRegex(RecordError,'login-expired'):
+            self.observe().receive(error)
 
-    def close(self):
-        self.handles_closed = True
-
-
-class WindowsClaudeInteractiveTests(unittest.TestCase):
-    def session(self, job, *, expires=None):
+    def run_scope(self, *frames, code=0, error=None, architecture='x64'):
         runner = scoped.ScopedRunner(Mock())
-        directory = Path.cwd()/'synthetic-run'
-        authentication = directory/'login'
-        settings = directory/'settings.json'
-        agent = directory/'claude.exe'
-        config = {'session':SESSION,'auth_root':str(authentication),'edit':str(directory/'editing'),
-                  'audit':str(directory/'audit')}
-        runner.files.read_stream.side_effect = lambda _path, _limit: nullcontext(BytesIO(b'policy'))
-        runner.files.read.side_effect = lambda path, _limit: b'probe' if path.name=='probe-receipt.json' else b'policy'
-        prepare = (config,[str(agent)],((settings,b'policy'),),b'probe',CURRENT)
-        output = StringIO()
-        auth = {'event':'claude-assistant-authentication-failed','sha256':'a'*64}
-        with (patch.object(runner,'prepare_start',return_value=prepare),
+        files = runner.files
+        files.read_stream.side_effect = lambda path,limit:nullcontext(BytesIO(b'policy'))
+        files.read.side_effect = lambda path,limit:b'probe' if path.name=='probe-receipt.json' else b'policy'
+        config = {'session':SESSION,'edit':str(self.edit),'auth_root':str(self.config_dir/'login'),
+                  'audit':str(self.config_dir/'shell-audit'), 'file_audit':str(self.config_dir/'file-audit')}
+        settings = self.config_dir/'settings.json'
+        pinned = ((settings,b'policy'),)
+        agent = self.config_dir/'claude.exe'
+        def provider(argv,**options):
+            self.assertEqual(options['architecture'],architecture)
+            self.assertEqual(options['input_bytes'],b'')
+            self.assertFalse(options['retain_stdout'])
+            self.assertEqual(options['env']['CLAUDE_CODE_DISABLE_CLAUDE_MDS'],'1')
+            options['started'](11)
+            for frame in frames:
+                options['progress'](frame)
+            if error is not None:
+                raise error
+            return ProcessResult(code,b'',b'')
+        def audit(*args,file_proof):
+            file_proof.append('a'*64)
+            return {'count':0,'sha256':'b'*64}
+        with (patch.object(runner,'prepare_start',return_value=(config,[str(agent)],pinned,b'probe',CURRENT)),
               patch.object(runner,'_pin',return_value=nullcontext()),
-              patch.object(runner,'_claude_runtime',return_value=({},authentication)),
-              patch.object(scoped,'JobAPI',return_value=SimpleNamespace(start=lambda *a, **k:job)),
-              patch.object(scoped,'_ClaudeLoginExpiry',return_value=SimpleNamespace(
-                  observe=lambda now:auth if expires is not None and now>=expires else None)),
-              patch.object(scoped,'time',SimpleNamespace(monotonic=job.monotonic,sleep=job.sleep)),
-              patch.object(scoped.audit,'verify',return_value={'count':0}) as audit,
-              patch('colvia.platforms.provider_wait.ui_text',side_effect=lambda ko,en:en),
-              redirect_stderr(output)):
-            self.audit, self.files = audit, runner.files
-            outcome = runner.start(directory, {'tools':{'agent':{'path':str(agent)}}})
-        return outcome, output.getvalue()
+              patch.object(runner,'architecture',return_value=architecture),
+              patch.object(runner,'_claude_runtime',return_value=({},Path(config['auth_root']))),
+              patch.object(scoped,'run_provider',side_effect=provider),
+              patch.object(scoped,'verify_prompt_guard'),
+              patch.object(scoped.audit,'verify',side_effect=audit) as proof):
+            self.proof=proof
+            return runner.start(self.config_dir,{'tools':{'agent':{'path':str(agent)}}})
 
-    def test_an_interactive_job_can_run_past_ten_minutes_and_four_hours_without_input(self):
-        for end, reports in ((721,1), (1801,2), (14401,3)):
-            with self.subTest(end=end):
-                job = _InteractiveJob(root_exit=end)
-                outcome, output = self.session(job)
-                self.assertTrue(outcome['protected'])
-                self.assertIsNone(job.stopped_at)
-                self.assertTrue(job.handles_closed)
-                self.assertEqual(len(output.splitlines()), reports)
-                self.assertIn('keep waiting or cancel', output)
-                self.audit.assert_called_once()
+    def test_only_closed_verified_stream_reaches_post_exit_audit(self):
+        for architecture in ('x64','arm64'):
+            with self.subTest(architecture=architecture):
+                result = self.run_scope(self.init(),self.success(),architecture=architecture)
+                self.assertTrue(result['protected'])
+                self.assertEqual(result['child'],'closed')
+                self.assertEqual(result['agent_version'],CURRENT)
+                self.assertEqual(result['claude_headless']['file_hooks_sha256'],'a'*64)
+                self.proof.assert_called_once()
 
-    def test_only_owned_descendant_drain_is_bounded_after_root_exit(self):
-        finishes = _InteractiveJob(root_exit=601, descendants_exit=605)
-        outcome, _ = self.session(finishes)
-        self.assertTrue(outcome['protected'])
-        self.assertIsNone(finishes.stopped_at)
-        hanging = _InteractiveJob(root_exit=601, descendants_exit=2400)
-        outcome, _ = self.session(hanging)
-        self.assertEqual(hanging.stopped_at,606)
-        self.assertEqual(outcome['first_failure'],'scoped-git-windows-claude-child-exit-timeout')
-        self.assertFalse(outcome['protected'])
-        self.assertTrue(outcome['closed'])
-        self.audit.assert_not_called()
+    def test_process_cancel_output_limit_and_unknown_closure_never_become_review(self):
+        for code,error,reason in (
+                (0,KeyboardInterrupt(),'cancelled'),(130,None,'cancelled'),(1,None,'process-exited'),
+                (0,RecordError('process-output-limit'),'print-output-limit'),
+                (0,RecordError('windows-provider-shutdown-timeout'),'child-exit-timeout')):
+            with self.subTest(reason=reason):
+                result = self.run_scope(self.init(),self.success(),code=code,error=error)
+                self.assertFalse(result['protected'])
+                self.assertEqual(result['child'],'closed')
+                self.assertTrue(result['first_failure'].endswith(reason))
+                self.proof.assert_not_called()
+        with self.assertRaisesRegex(RecordError,'session-closure-unproven'):
+            self.run_scope(self.init(),self.success(),error=RecordError('windows-pipe-closure-unknown'))
+        self.proof.assert_not_called()
+        result = self.run_scope(self.init(),self.success(is_error=True,api_error_status=401))
+        self.assertEqual(result['start_issue'],'scoped-git-agent-login-required')
+        self.assertFalse(result['protected'])
 
-    def test_retained_job_with_failed_cleanup_has_no_closure_receipt(self):
-        job = _InteractiveJob(root_exit=1, descendants_exit=120, kill_works=False)
-        with self.assertRaisesRegex(RecordError,'scoped-git-session-closure-unproven'):
-            self.session(job)
-        self.assertEqual(job.stopped_at,6)
-        self.assertTrue(job.handles_closed)
-        self.audit.assert_not_called()
+    def test_prompt_guard_checks_exact_text_and_accepts_line_ending_equivalence(self):
+        files = Mock()
+        config = {'session':SESSION,'edit':str(self.edit),'audit':str(self.config_dir/'shell-audit'),
+                  'file_audit':str(self.config_dir/'file-audit'),
+                  'prompt_sha256':scoped._prompt_fingerprint('Synthetic goal\nsecond line')}
+        base = dict(session_id=SESSION,cwd=str(self.edit),permission_mode='dontAsk',hook_event_name='UserPromptSubmit')
+        cfg = self.config_dir/'session.json'
+        for request in (dict(base,prompt='different request'),dict(base,prompt='Synthetic goal\nsecond line',cwd='/')):
+            with (patch.object(scoped.sys,'stdin',SimpleNamespace(buffer=BytesIO(json.dumps(request).encode()))),
+                  self.assertRaisesRegex(RecordError,'permission-mode-unproven')):
+                scoped._hook(files,cfg,config)
+        files.create.assert_not_called()
+        request = dict(base,prompt=' Synthetic goal\r\nsecond line  ')
+        with patch.object(scoped.sys,'stdin',SimpleNamespace(buffer=BytesIO(json.dumps(request).encode()))):
+            self.assertEqual(scoped._hook(files,cfg,config),0)
+        self.assertEqual(files.create.call_args.args[0].name,'prompt-admission.json')
 
-    def test_cancel_failure_and_unexpected_exit_do_not_run_review_audit(self):
-        for code, reason in ((130,'cancelled'),(0xC000013A,'cancelled'),(1,'process-exited')):
-            with self.subTest(code=code):
-                job = _InteractiveJob(root_exit=2,code=code)
-                outcome, _ = self.session(job)
-                self.assertEqual(outcome['first_failure'],'scoped-git-windows-claude-'+reason)
-                self.assertFalse(outcome['protected'])
-                self.assertTrue(outcome['closed'])
-                self.assertIsNone(job.stopped_at)
-                self.assertTrue(job.handles_closed)
-                self.audit.assert_not_called()
-        for condition, reason in (('interrupt','cancelled'),('observation_lost','observation-failed')):
-            with self.subTest(condition=condition):
-                job = _InteractiveJob(root_exit=100)
-                setattr(job,condition,True)
-                outcome, _ = self.session(job)
-                self.assertEqual(outcome['first_failure'],'scoped-git-windows-claude-'+reason)
-                self.assertEqual(job.stopped_at,0)
-                self.assertTrue(outcome['closed'])
-                self.assertTrue(job.handles_closed)
-                self.audit.assert_not_called()
+    def test_file_receipts_bind_scope_and_exact_transcript_calls(self):
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            shell, calls, requests = (folder/name for name in ('audit','file-audit','requests'))
+            for path in (shell,calls,requests): path.mkdir()
+            path = folder/'approved.js'
+            trace = folder/'projects'/'work'/(SESSION+'.jsonl')
+            config = {'session':SESSION,'edit':str(folder),'auth_root':str(folder),
+                      'file_audit':str(calls),'requests':str(requests),'reads':[str(path)],'target':str(path)}
+            (shell/'transcript').write_bytes(json.dumps(str(trace)).encode())
+            files = Mock()
+            files.read.side_effect = lambda path,limit:path.read_bytes()
+            files.create.side_effect = self.write_once
+            files.create_private_output.side_effect = self.write_once
+            names = ('Read','Edit','Write')
+            tools = [{'type':'tool_use','id':'toolu_'+tool,'name':tool,'input':{'file_path':str(path)}} for tool in names]
+            results = [{'type':'tool_result','tool_use_id':tool['id']} for tool in tools]
+            trace_raw = wire(type='assistant',message={'content':tools})+wire(type='user',message={'content':results})
+            observed = lambda raw: nullcontext((BytesIO(raw),len(raw)))
+            with patch.object(scoped.audit,'_open_transcript',side_effect=lambda *_:observed(trace_raw)) as opening:
+                with self.assertRaisesRegex(RecordError,'shell-proof-unavailable'):
+                    scoped.audit.verify(files,shell,config,Mock(),file_proof=[])
+                for tool in names: scoped.audit.record_file_call(files,config,'toolu_'+tool,tool,str(path))
+                proof = []
+                self.assertEqual(scoped.audit.verify(files,shell,config,Mock(),file_proof=proof)['count'],0)
+                self.assertEqual(len(proof[0]),64)
+                with self.assertRaises(FileExistsError):
+                    scoped.audit.record_file_call(files,config,'toolu_Read','Read',str(path))
+                for bad in (trace_raw+trace_raw,trace_raw[:-1],wire(type='assistant',message={'content':tools}),
+                            trace_raw.replace(b'approved.js',b'outside.js')):
+                    with self.subTest(bad=bad):
+                        opening.side_effect = lambda *_:observed(bad)
+                        with self.assertRaisesRegex(RecordError,'shell-proof-unavailable'):
+                            scoped.audit.verify(files,shell,config,Mock(),file_proof=[])
 
-    def test_confirmed_login_expiry_remains_separate_from_a_silent_session(self):
-        job = _InteractiveJob(root_exit=2400)
-        outcome, output = self.session(job,expires=701)
-        self.assertEqual(job.stopped_at,701)
-        self.assertTrue(job.handles_closed)
-        self.assertEqual(outcome['first_failure'],'scoped-git-windows-claude-login-expired')
-        self.assertEqual(outcome['start_issue'],'scoped-git-agent-login-required')
-        self.assertEqual(outcome['reason'],'process-error')
-        self.assertIn('keep waiting or cancel',output)
-        path, receipt = self.files.create.call_args.args
-        self.assertEqual(path.name,'auth-failure.json')
-        self.assertEqual(json.loads(receipt)['job_active'],0)
-        self.audit.assert_not_called()
+    @staticmethod
+    def write_once(path,content):
+        with path.open('xb') as stream:
+            stream.write(content)
 
 
 class WindowsClaudeTranscriptTests(unittest.TestCase):
-    def test_quiet_login_transcript_reads_only_changed_file_snapshots(self):
-        files = Mock()
-        files.api.ancestors.return_value = nullcontext()
-        files.api.opened.return_value = nullcontext('owned-read')
-        path = Path.cwd()/'synthetic-session'
-        expiry = scoped._ClaudeLoginExpiry(files, path/'login', path/'editing', SESSION)
-        state = {'identity':(1,'a',2),'directory':False,'links':1,'size':6,'write':10,'change':10}
-        files.api.state.side_effect = lambda *_args, **_kw:dict(state)
-        files._stream_handle.side_effect = lambda _handle:nullcontext(BytesIO(b'{}\n{}\n'))
-        self.assertIsNone(expiry.observe(1))
-        self.assertIsNone(expiry.observe(2))
-        self.assertEqual(files._stream_handle.call_count,1)
-        files.api.ancestors.assert_called_with(expiry.path,spellings=scoped.audit.transcript_spelling,extended=True)
-        state['write']=11
-        self.assertIsNone(expiry.observe(3))
-        self.assertEqual(files._stream_handle.call_count,2)
-        state['identity']=(9,'b',8)
-        self.assertIsNone(expiry.observe(4))
-        self.assertFalse(expiry.available)
-        self.assertEqual(files._stream_handle.call_count,2)
-
     def test_only_the_bound_transcript_uses_extended_native_observation(self):
         from colvia.platforms import windows_scoped_git_audit as audit
         from colvia.storage.windows import local_path
@@ -288,19 +295,133 @@ class WindowsClaudeTranscriptTests(unittest.TestCase):
         for rejected in (outside, safe.with_name('foreign.jsonl')):
             with self.subTest(rejected=rejected):
                 files.read.return_value = json.dumps(str(rejected)).encode()
-                with patch.object(audit, '_read_transcript') as reader:
+                with patch.object(audit, '_open_transcript') as reader:
                     with self.assertRaisesRegex(RecordError, 'scoped-git-shell-proof-unavailable'):
                         audit.verify(files, approved / 'audit', config, Mock())
                 reader.assert_not_called()
 
         with (patch.object(audit, 'sys', SimpleNamespace(platform='win32')),
               patch('colvia.platforms.windows_observation.Observer') as observer):
-            observer.return_value.read_file.return_value = b'fixture'
-            self.assertEqual(audit._read_transcript(files, safe), b'fixture')
+            state = {'directory':False,'links':1,'size':7}
+            observer.return_value.opened.return_value = nullcontext(('handle',state))
+            files._stream_handle.return_value = nullcontext(BytesIO(b'fixture'))
+            with audit._open_transcript(files, safe) as (stream,size):
+                self.assertEqual((stream.read(8),size),(b'fixture',7))
             observer.assert_called_once_with(files=files)
-            observer.return_value.read_file.assert_called_once_with(
-                safe, audit._TRACE_LIMIT, spellings=audit.transcript_spelling, extended=True
+            observer.return_value.opened.assert_called_once_with(
+                safe, read=True, spellings=audit.transcript_spelling, extended=True
             )
+            files._stream_handle.assert_called_once_with('handle')
+            for key,invalid in (('links',2),('directory',True)):
+                with self.subTest(key=key):
+                    observer.return_value.opened.return_value = nullcontext(('handle',dict(state,**{key:invalid})))
+                    with self.assertRaisesRegex(RecordError,'shell-proof-unavailable'):
+                        with audit._open_transcript(files,safe):
+                            self.fail('unsafe transcript opened')
+
+
+    def test_audit_streams_large_transcript_and_preserves_legacy_receipt_digest(self):
+        from colvia.platforms import windows_scoped_git_audit as audit
+        from colvia.storage.files import PosixFiles
+
+        files = PosixFiles()
+        with TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            shell, policies, file_audit, projects = (root/name for name in
+                                                   ('audit','requests','file-audit','projects'))
+            for path in (shell,policies,file_audit,projects):
+                path.mkdir()
+            folder = projects/'work'
+            folder.mkdir()
+            trace = folder/(SESSION+'.jsonl')
+            target = str(root/'approved.js')
+            config = dict(session=SESSION,edit=str(root),auth_root=str(root),file_audit=str(file_audit),
+                          requests=str(policies),reads=[target],target=target)
+            audit.capture_transcript(files,shell,config,trace)
+            policy = b'synthetic private policy'
+            command = 'Write-Output "검사"'
+            payload = command.encode('utf-16-le')
+            padding = wire(type='system',text='a'*(512*1024))
+            file_call = dict(type='tool_use',name='Read',id='toolu_Read',input={'file_path':target})
+            file_result = dict(type='tool_result',tool_use_id='toolu_Read',content='확인')
+            audit.record_file_call(files,config,'toolu_Read','Read',target)
+            digest_rows = []
+            with trace.open('xb') as stream:
+                stream.write(wire(type='assistant',message={'content':[file_call]}))
+                stream.write(wire(type='user',message={'content':[file_result]}).replace(b'\n',b'\r\n'))
+                for number in reversed(range(130)):
+                    ident, tool = f'{number:032x}', f'toolu_{number}'
+                    audit.register(files,shell,SESSION,tool,payload,ident)
+                    fingerprint = audit.claim(files,shell,SESSION,ident,payload)
+                    files.create(policies/(ident+'.json'),policy)
+                    audit.complete(files,shell,ident,fingerprint,sha256(policy).hexdigest(),0)
+                    receipt = files.read(shell/(ident+'.receipt'),4096)
+                    digest_rows.append([ident,fingerprint,sha256(receipt).hexdigest()])
+                    stream.write(wire(type='assistant',message={'content':[
+                        dict(type='tool_use',name='PowerShell',id=tool,input={'command':command})]}))
+                    if number%4==0:
+                        stream.write(padding)
+            self.assertGreater(trace.stat().st_size,16*1024**2)
+            allowed = lambda *_:False
+            proof = []
+            receipts = audit.verify(files,shell,config,allowed,file_proof=proof)
+            self.assertEqual(receipts,dict(count=130,sha256=sha256(canonical_bytes(sorted(digest_rows))).hexdigest()))
+            receipt = files.read(next(file_audit.iterdir()),4096)
+            self.assertEqual(proof,[sha256(canonical_bytes([sha256(receipt).hexdigest()])).hexdigest()])
+            with trace.open('ab') as stream:
+                end = stream.tell()
+                stream.write(wire(type='assistant',message={'content':[
+                    dict(type='tool_use',name='PowerShell',id='toolu_1',input={'command':command})]}))
+            untouched = []
+            with self.assertRaisesRegex(RecordError,'shell-proof-unavailable'):
+                audit.verify(files,shell,config,allowed,file_proof=untouched)
+            self.assertEqual(untouched,[])
+            with trace.open('r+b') as stream:
+                stream.truncate(end)
+            self.assertEqual(audit.verify(files,shell,config,allowed,file_proof=[]),receipts)
+
+    def test_transcript_row_and_exact_length_are_checked_during_streaming(self):
+        from colvia.platforms import windows_scoped_git_audit as audit
+
+        with patch.object(audit,'PRINT_FRAME_LIMIT',16):
+            self.assertEqual(list(_lines(BytesIO(b'x'*16+b'\n'),17)),[b'x'*16+b'\n'])
+            with self.assertRaisesRegex(RecordError,'audit-frame-limit'):
+                list(_lines(BytesIO(b'x'*17+b'\n'+b'{}\n'),21))
+        for raw,size in ((b'{}',2),(b'{}\n',4),(b'{}\n',2)):
+            with self.subTest(raw=raw,size=size),self.assertRaisesRegex(RecordError,'shell-proof-unavailable'):
+                list(_lines(BytesIO(raw),size))
+
+    def test_private_file_receipt_avoids_unnecessary_long_temporary_name(self):
+        from pathlib import PureWindowsPath
+        from colvia.platforms import windows_scoped_git_audit as audit
+        from colvia.storage.windows import LOCAL_PATH_LIMIT, local_path, prepared_path
+
+        folder = PureWindowsPath('C:/Users/fixture/AppData/Local', 'x'*28, 'authorities') / ('a'*36)
+        folder = folder / ('scope-'+'b'*32) / 'file-audit'
+        files = Mock()
+        config = dict(session=SESSION,file_audit='fixture')
+        audit.record_file_call(files,config,'toolu_Approved','Read','approved.js')
+        path, payload = files.create_private_output.call_args.args
+        files.create.assert_not_called()
+        with self.assertRaisesRegex(RecordError,'windows-local-path-required'):
+            local_path(prepared_path(folder/path.name,'a'*32))
+        self.assertLessEqual(len(local_path(folder/path.name)),LOCAL_PATH_LIMIT)
+        self.assertLessEqual(len(local_path(folder/('.prepared-'+'a'*32))),LOCAL_PATH_LIMIT)
+        self.assertEqual(json.loads(payload)['id'],'toolu_Approved')
+
+    def test_large_shell_count_uses_explicit_session_schema(self):
+        from colvia.scoped_git_records import WINDOWS_AUDITED_PROFILE, schemas, session_proof_version
+
+        definitions = {schema.version:schema for schema in schemas() if schema.kind=='scoped-git.session'}
+        for count in (0,127,128,129,130,10_000):
+            proof = dict(closed=True,protected=True,child='closed',profile=WINDOWS_AUDITED_PROFILE,
+                         probe_sha256='a'*64,shell_calls=dict(count=count,sha256='b'*64))
+            version = 1 if count<=128 else 2
+            self.assertEqual(session_proof_version(proof),version)
+            data = dict(session=proof,links={'previous':[0]})
+            definitions[version].payload(data)
+            with self.assertRaisesRegex(RecordError,'shell-proof-unavailable'):
+                definitions[3-version].payload(data)
 
 
 class WindowsClaudeNoticesTests(unittest.TestCase):
@@ -311,7 +432,7 @@ class WindowsClaudeNoticesTests(unittest.TestCase):
 
     def audit(self, *rows):
         raw = b''.join(json.dumps(row).encode()+b'\n' for row in rows)
-        return _trace_calls(raw, SESSION, {'Edit': {'approved.txt'}})
+        return dict(_trace_calls(_lines(BytesIO(raw),len(raw)),SESSION,{'Edit':{'approved.txt'}}))
 
     def edit(self, path='approved.txt'):
         return {'type': 'assistant', 'sessionId': SESSION, 'notice_field': {'new': 'data'},

@@ -1,5 +1,6 @@
 """One project-scoped tool over the ordinary chat host's local stdio transport."""
 
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -68,10 +69,10 @@ SERVER_NAME = "colvia_knowledge"
 CLIENT_PATHS = {"codex": ".codex/config.toml", "claude": ".mcp.json"}
 
 
-def configuration(entry, root):
+def configuration(entry, root, *, _setup_stack=None):
     from .project_setup import ProjectSetup
 
-    _, workspace, binding = managed_lookup(entry, root)
+    _, workspace, binding = managed_lookup(entry, root, _setup_stack=_setup_stack)
     require(Path(root).resolve(strict=True) == workspace.resolve(strict=True),
             "knowledge-chat-project-root-required")
     launcher, _ = ProjectSetup(entry.home)._entry()
@@ -238,8 +239,9 @@ def setup(entry, root, client="both", *, receipt=None):
         stale = "knowledge-chat-setup-stale"
         if receipt != basis:
             raise ChatSetupBlocked(stale,client,rows)
-        with files.exclusion(entry.home.root / "management.lock"):
-            if configuration(entry,root) != (workspace,binding,spec):
+        # Acquire once during the fresh binding lookup, before any settings write.
+        with ExitStack() as registration:
+            if configuration(entry, root, _setup_stack=registration) != (workspace,binding,spec):
                 raise ChatSetupBlocked(stale,client,rows)
             for row,path,previous,_ in changes:
                 try:

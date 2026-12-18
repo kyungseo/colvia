@@ -31,6 +31,18 @@ class ScopeCommands:
 
 
 class ScopeTests(ScopeCommands, WorkFixture, TestCase):
+    def test_same_content_moved_into_a_proposed_grant(self):
+        original = self.root/'original.md'
+        proposed = self.root/'proposed.md'
+        for path in (original,proposed):
+            path.write_text('same')
+        self.start()
+        self.note()
+        original.replace(proposed)
+        with self.assertRaisesRegex(RecordError,'outside-scope-change'):
+            self.preview('--edit',proposed.name)
+        self.assertEqual(proposed.read_text(),'same')
+
     def test_scope_amendment_keeps_ordinary_observation_budget(self):
         self.start()
         self.note()
@@ -96,9 +108,6 @@ class ScopeTests(ScopeCommands, WorkFixture, TestCase):
             self.submit()
         d=self.root/'other.md'
         d.write_text('independent change')
-        with self.assertRaisesRegex(RecordError,'outside-scope-change'):
-            self.service.submit(work='report',operation='outside',summary='수정',checks=checks)
-        d.unlink()
         result=self.service.submit(work='report',operation='submit-all',summary='수정',checks=checks)
         self.assertEqual([c.name,a.name,b.name],result['files'])
         self.assertEqual('original A',self.service.result_content('report',a.name)['before']['text'])
@@ -107,7 +116,12 @@ class ScopeTests(ScopeCommands, WorkFixture, TestCase):
         self.assertFalse(content['before']['exists'])
         self.assertEqual(content['before_basis'],'absent-at-additional-approval')
         self.assertIn('추가 승인 시점', human(content))
-        self.service.accept(work='report',operation='accept',receipt=result['receipt'],statement='모두 수락')
+        self.assertEqual([i['path'] for i in result['excluded_changes']['items']], [d.name])
+        with self.assertRaisesRegex(RecordError,'confirm-excluded-changes'):
+            self.service.accept(work='report',operation='unsafe',receipt=result['receipt'],statement='수락')
+        self.service.accept(work='report',operation='accept',receipt=result['receipt'],statement='모두 수락',
+                            confirm_excluded=True)
+        self.assertEqual(d.read_text(),'independent change')
         self.assertEqual('completed',self.service.view('report')['state'])
         with self.assertRaisesRegex(RecordError,'scope-first-submission-only'):
             self.preview('--create','other.md')

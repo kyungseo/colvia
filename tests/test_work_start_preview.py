@@ -39,7 +39,7 @@ class MacClaudeInstallMessages(unittest.TestCase):
 
 class ManagedPreviewTests(TextAutoCases):
     def managed(self, *args, session_entry=None, json_output=True):
-        def workspace(root, *, readonly, allow_registration=True, revalidate_git=False):
+        def workspace(root, *, readonly, allow_registration=True, revalidate_git=False, observe_git=False):
             self.workspace_calls.append((readonly,allow_registration))
             self.assertEqual(root,self.root)
             store = self.authority.store(readonly=readonly)

@@ -188,7 +188,12 @@ class WindowsEffects:
         saved,native=self.inspect(stage/item['evacuated_name'],item['path'])
         return saved==item['pre'] and native==item['pre_native']
 
-    def state(self,manifest,index):return self.inspect_state(manifest,index)['state']
+    def state(self, manifest, index):
+        observed = self.inspect_state(manifest, index)
+        # A grouped move or acceptance needs the retained preimage as well as the live postimage.
+        if self.grouped:
+            require(not observed['retained_original_modified'], 'effect-evacuated-file-changed')
+        return observed['state']
     def _move(self,source,target,entry,identity,before_effect,event,*,inherited_creation=None):
         # The guard reopens target and stage files for read-only observation.
         # Run it under the effect lock before ExactMove takes its non-shareable

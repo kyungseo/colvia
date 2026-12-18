@@ -23,7 +23,7 @@ _ERROR = 'scoped-git-codex-protected-host-unproven'
 _CLOSURE = 'scoped-git-codex-protected-host-closure-unproven'
 _H2_PREFACE = b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
 _BUFFER = 65536
-_MAX_DIRECTION_BYTES = 16 * 1024 * 1024
+_STARTUP_DIRECTION_BYTES = 16 * 1024 * 1024
 _CONNECT_SECONDS = 3
 _IO_SECONDS = 30
 
@@ -221,7 +221,7 @@ class ProtectedHost:
                 self.disconnected.set()
                 return
             delivered = self.report['to_host_bytes'] + len(raw)
-            require(delivered <= _MAX_DIRECTION_BYTES, _ERROR)
+            require(self.work_turn_started or delivered <= _STARTUP_DIRECTION_BYTES, _ERROR)
             self.host.write(raw)
             self.report['to_host_bytes'] = delivered
 
@@ -232,7 +232,7 @@ class ProtectedHost:
                 self.disconnected.set()
                 return
             delivered = self.report['from_host_bytes'] + len(raw)
-            require(delivered <= _MAX_DIRECTION_BYTES, _ERROR)
+            require(self.work_turn_started or delivered <= _STARTUP_DIRECTION_BYTES, _ERROR)
             self.connection.sendall(raw)
             self.report['from_host_bytes'] = delivered
 

@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 
 REQUIRED_PATHS = {"runtime", "verifier", "native_entry", "anchor"}
@@ -10,6 +11,7 @@ OPTIONAL_PATHS = {
     "notice_app", "windows_notice_entry", "windows_group_runner",
     "windows_group_runner_license", "windows_protected_mxc",
     "windows_protected_node", "windows_codex_archive",
+    "macos_protected_node_archive",
     "windows_codex_verification_archive", "pdf_wheels",
 }
 REQUIRED_FIELDS = {
@@ -50,6 +52,7 @@ def main():
             + ". Optional fields: "
             + ", ".join(sorted(OPTIONAL_PATHS | OPTIONAL_FIELDS))
             + ". Relative input paths are relative to the JSON file. "
+            "Mac ARM64 requires macos_protected_node_archive, the pinned official Node.js tar.gz. "
             "Installed guides are selected from the source checkout. "
             "No previous ZIP or signing material is read. See the Preview build guide "
             "in docs/development and the verifier lock under distribution for your platform."
@@ -70,7 +73,25 @@ def main():
     sys.path[:0] = [str(source), str(source / "src")]
     from distribution.foundation_bundle import assemble, guide_sources
 
-    result = assemble(source=source, output=output, guides=guide_sources(source), **inputs)
+    node_archive = inputs.pop("macos_protected_node_archive", None)
+    if inputs["os_name"] != "macos":
+        if node_archive is not None:
+            parser.error("macos_protected_node_archive applies to macOS ARM64")
+        result = assemble(source=source, output=output, guides=guide_sources(source), **inputs)
+    else:
+        if node_archive is None:
+            parser.error("macos_protected_node_archive is required for macOS ARM64")
+        from distribution.macos import extract_protected_node
+        from colvia.protected_tools import _mac_sign
+        from colvia.release_protected_tools import _NODE
+
+        with TemporaryDirectory(prefix=".colvia-node-", dir=output.parent) as temporary:
+            checker = extract_protected_node(node_archive, Path(temporary) / "node")
+            _mac_sign(checker["macos_protected_node"], _NODE)
+            # Assembly verifies the signed image bytes and exact executable mode
+            # in the emitted inventory, including a second check during ZIP write.
+            result = assemble(source=source, output=output, guides=guide_sources(source),
+                              **inputs, **checker)
     print(json.dumps(result, sort_keys=True))
 
 

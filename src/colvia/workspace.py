@@ -7,7 +7,7 @@ from .bodies import submission_size
 from .codec import require
 from .connection import Connections
 from .maps import build_map
-from .observe import observe
+from .observe import observe,require_topology
 from .platforms.posix import ObservationBudget
 from .platforms.observation_port import location,selected,capture
 from .storage.sqlite import SnapshotBudget
@@ -102,7 +102,7 @@ class LocalWorkspace:
             except DirectoryObservationUnavailable:
                 options.pop('plan_inventory')
                 result=observe(self.root,budget,git=self.git,registrations=registrations,**options)
-        require(result.topology==topology,'workspace-observation-changed')
+        require_topology(topology,result.topology,'workspace-observation-changed',options.get('verify_touches'))
         if stamp is None:
             self.verify()
         else:
@@ -116,22 +116,29 @@ class LocalWorkspace:
                 self.verify()
         return reference,result
 
-    def capture(self,paths,observed,import_id):
+    def capture(self,paths,observed,import_id,*,verify_touches=False):
         self.verify()
         entries={e['path']:e for e in observed.snapshot.entries}
+        from .outside_review import ordinary_path
         objects=[];bodies={};sizes=[]
         for path in sorted(paths):
             if path not in entries:continue
             entry=entries[path];require(entry['kind']=='regular','opaque-edit-not-supported')
             sizes.append(entry['size']);submission_size(sizes)
-            ref,raw=capture(Path(observed.topology.root.path),path,entry,self.store,import_id)
+            ref,raw=capture(Path(observed.topology.root.path),path,entry,self.store,import_id,
+                            verify_touches=verify_touches and ordinary_path(path))
             bodies[path]=ref;objects.append((ref,raw))
         mapping=build_map(bodies.items());objects.extend(mapping.objects)
-        require(self.selected(paths)==tuple(e for e in observed.snapshot.entries if e['path'] in paths),'body-observation-changed')
+        if verify_touches and sys.platform == 'darwin':
+            with self.selected_reader(verify_touches=True) as read:
+                captured=read(paths,self.budget.read_bytes)
+        else:
+            captured=self.selected(paths)
+        require(captured==tuple(e for e in observed.snapshot.entries if e['path'] in paths),'body-observation-changed')
         return mapping.root,objects,sum(sizes)
 
     @contextmanager
-    def selected_reader(self, *, verify_path=False):
+    def selected_reader(self, *, verify_path=False,verify_touches=False,move_pages=(),selected_ids=None):
         _, topology, _ = self.verify()
         root = Path(topology.root.path)
         windows_git = sys.platform == 'win32' and self.git and topology.kind == 'git'
@@ -139,7 +146,18 @@ class LocalWorkspace:
         modes = {p: e.mode for p, e in index.items() if e.mode in ('100644', '100755')}
 
         def read(paths, byte_limit):
-            entries = selected(root, paths, byte_limit=byte_limit, modes=modes, verify_path=verify_path)
+            stamps = {}
+            entries = selected(root, paths, byte_limit=byte_limit, modes=modes, verify_path=verify_path,
+                               **({'stamps':stamps} if move_pages or selected_ids is not None else {}),
+                               **({'verify_touches':True} if verify_touches else {}))
+            if move_pages or selected_ids is not None:
+                from .outside_observation import check_selected
+                if sys.platform == 'win32':
+                    require(all(s.volume == topology.root.volume for s in stamps.values()),
+                            'file-observation-changed')
+                tokens = check_selected(move_pages, topology.root.volume, stamps, entries, paths)
+                if selected_ids is not None:
+                    selected_ids.update(tokens)
             if index:
                 from .platforms.posix import Snapshot
                 from .adapters.opaque_git import placeholders

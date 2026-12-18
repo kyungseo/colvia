@@ -5,18 +5,22 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import re
+from string import ascii_uppercase
+from unicodedata import normalize
 
 from ._copydesk.review_masks import MaskedCopy, Match, selected_phrase
 from .pseudonym_review_cards import card_pages, display_cards, location, source_sections
-from ._copydesk.engine.copy_names import key
+from ._copydesk.answer_names import LABEL
+from ._copydesk.engine.copy_names import PreviewError, key, validate_text
 from ._copydesk.engine.copy_office import LABELS, PRESENCE_ONLY, READING_NOTES, VISIBLE_OMISSIONS
 from .ui_language import ui_text as _t
 from .codec import RecordError, require
-from .platforms.pptx_pseudonym_driver import PptxDriver, ReviewLimit
+from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver, ReviewLimit
 from .pseudonym_intake import INTAKE_ERROR, MappingLimit, _mapping, encode_review_positions, review_positions
 from .pseudonym_owner_selection import display_review_location, mask_kind
 from .pseudonym_review_window import local_window
-from .pseudonym_limits import COPY_LIMIT, NAME_CHARACTERS, NAMES_COUNT, NAMES_LIMIT
+from .pseudonym_limits import COPY_LIMIT, NAME_CHARACTERS, NAME_LABEL_CHARACTERS, NAMES_COUNT, NAMES_LIMIT
+from .pseudonym_result_names import references
 
 _PREVIEW_CHARACTERS = 12000
 _ROWS = 14
@@ -134,6 +138,51 @@ def _rebase(old, new, selected):
     return kept,tuple(unresolved)
 
 
+def _name_input_error(fields):
+    original, label = (field.strip() for field in fields)
+    for index, value in enumerate(fields):
+        try:
+            validate_text(value)
+        except PreviewError:
+            return index, _t('표시할 수 없는 문자가 있어요. 해당 칸에 이름을 다시 입력하세요.',
+                             'This field contains an unsupported character. Retype the name.')
+        if value and (value.splitlines() != [value] or '\t' in value):
+            return index, _t('이름은 줄바꿈이나 탭 없이 한 줄로 입력하세요.',
+                             'Enter the name on one line without tabs.')
+    if not original:
+        return 0, _t('원본에 나오는 실제 이름을 입력하세요.', 'Enter the real name from the original.')
+    if not label:
+        return 1, _t('바꿀 이름을 입력하거나 추천 가명을 고르세요.',
+                     'Enter a replacement name or choose the suggested alias.')
+    if len(original)>NAME_CHARACTERS:
+        return 0, _t('실제 이름은 {0:,}자까지 입력할 수 있어요. 이름을 줄여 주세요.',
+                     'A real name can contain up to {0:,} characters. Shorten this name.').format(NAME_CHARACTERS)
+    if len(label)>NAME_LABEL_CHARACTERS:
+        return 1, _t('바꿀 이름은 {0:,}자까지 입력할 수 있어요. 이름을 줄이거나 추천 가명을 고르세요.',
+                     'A replacement can contain up to {0:,} characters. Shorten it or choose the suggestion.').format(NAME_LABEL_CHARACTERS)
+    if LABEL.fullmatch(label) is None:
+        if LABEL.fullmatch(' '.join(label.split())):
+            return 1, _t('가명의 분류와 기호 사이를 보통 공백 한 칸으로 띄우세요. 예를 들어 ‘기관 A’라고 입력하세요.',
+                         'Use one regular space between the category and code, as in Organization A.')
+        if LABEL.fullmatch(normalize('NFC',label)):
+            return 1, _t('분리되어 입력된 글자가 있어요. 바꿀 이름을 다시 쓰거나 추천 가명을 고르세요.',
+                         'Some characters were entered in decomposed form. Retype the replacement or choose the suggestion.')
+        return 1, _t('사용할 수 없는 가명 형식이에요. ‘기관 A’나 ‘부서 B’처럼 입력하거나 추천 가명을 고르세요.',
+                     'Enter an alias such as Organization A or Department B, or choose the suggested alias.')
+    return None, ''
+
+
+def _suggested_name(used):
+    kind = _t('기관','Organization')
+    for index in range(len(used)+1):
+        number, letter = divmod(index,len(ascii_uppercase))
+        value = kind+' '+ascii_uppercase[letter]+(f'-{number}' if number else '')
+        if value not in used:
+            return value
+    raise AssertionError('Each suggestion must have a distinct label')
+
+
+
 class Review:
     def __init__(self, source, source_type, names, stored, ask, *, scope, editable_names, driver=None, reused=False, agent=None):
         self.source,self.source_type,self.ask = source,source_type,ask
@@ -204,7 +253,7 @@ class Review:
                                _t('별도로 확인할 항목이 없습니다.', 'There are no additional items to check.'),
                                notes, dismiss=_t('미리보기로', 'Back to preview')))['action']
 
-    def editor(self, kind, heading, hint, *, inputs, inline, panels):
+    def editor(self, kind, heading, hint, *, inputs, inline, panels, error_field=None):
         action, label=inline
         footer=(('apply',_t('반영','Apply')),)
         rows=tuple(row for _,items in panels for row in items)
@@ -213,86 +262,124 @@ class Review:
                      dismiss=_t('취소','Cancel changes'))
         frame.update(editor={'kind':kind,'inline':action,'panels':panels,
                              'footer':('discard','apply')})
+        if error_field is not None:
+            frame['errorField']=error_field
         return self.ask(frame)
 
     def rename(self):
         names=dict(self.names)
         hint=''
+        error_field=None
         fields=('', '')
         missing=set()
+        repair=None
+        repair_hint=_t('원본에서 이 실제 이름을 찾지 못했어요. 원문 표기로 고쳐 ‘추가 →’를 누르거나 목록에서 이 항목의 ×를 누르세요.',
+                       'This real name was not found in the original. Correct its spelling and select “Add →”, or select × on this entry in the list.')
+        literal={ref.label for ref in references(self.driver.document.source,())}
         while True:
             self._frame_number+=1
-            rows=[]
+            suggestion=_suggested_name(literal | names.keys())
+            rows=[(_t('추천 가명 · {0}','Suggested alias · {0}').format(suggestion),
+                   'suggest-name',_t('입력란에 넣기','Use suggestion'),
+                   _t('{0} 입력란에 넣기','Use {0} as the replacement').format(suggestion))]
             for index,(label,original) in enumerate(names.items()):
                 text=f'{original} → {label}'
                 if label in missing:
                     text+=_t(' · 원본에서 찾지 못함',' · Not found in the original')
                 rows.append((text,f'remove-{self._frame_number}-{index}','×',
                              _t('{0} 빼기','Remove {0}').format(label)))
-            if not rows:
-                rows.append((_t('등록한 이름이 없어요.','No names in the list.'),'','',''))
             inputs=((_t('실제 이름','Real name'),fields[0],_t('예: 푸른섬상점','Example: Blue Island Store')),
                     (_t('바꿀 이름','Replacement name'),fields[1],_t('예: 기관 A','Example: Organization A')))
             value=self.editor('names',_t('이름 바꾸기','Change names'),
                 hint or _t('실제 이름은 이 기기에 남아요. 목록에 있는 이름을 한 번에 바꿉니다.',
                             'Real names stay on this device. Apply the names in the list together.'),
                 inputs=inputs,inline=('add',_t('추가 →','Add →')),
-                panels=((_t('등록 목록 · {0:,}개','Name list · {0:,}').format(len(names)),rows),))
+                panels=((_t('등록 목록 · {0:,}개','Name list · {0:,}').format(len(names)),rows),),
+                error_field=error_field)
             action=value['action']
             if action in ('discard','cancel'):
                 return self.discard_batch(action)
             fields=tuple(value['values'])
+            hint=''
+            error_field=None
+            if action=='suggest-name':
+                fields=(fields[0],suggestion)
+                hint=_t('추천 가명을 입력했어요. ‘추가 →’를 누르면 목록에 들어갑니다.',
+                        'The suggested alias is in the field. Select “Add →” to put it in the list.')
+                continue
             if action.startswith(f'remove-{self._frame_number}-'):
                 label=tuple(names)[int(action.rsplit('-',1)[1])]
+                if repair==label:
+                    if fields==(names[label],label):
+                        fields=('', '')
+                    repair=None
                 del names[label]
                 missing.discard(label)
-                hint=''
                 continue
-            if action=='apply' and any(field.strip() for field in fields):
-                hint=_t('입력한 이름이 목록에 없어요. 추가하거나 입력란을 비운 뒤 반영하세요.',
-                        'The names you typed are not in the list. Add them or clear the fields before applying.')
-                continue
-            try:
-                if action=='add':
-                    original,label=(field.strip() for field in fields)
-                    if not original or not label:
-                        hint=_t('실제 이름과 바꿀 이름을 모두 입력하세요.','Enter both the real name and its replacement.')
-                        continue
-                    original_key=key(original)
-                    if label in names and key(names[label])!=original_key:
-                        hint=_t('이 바꿀 이름은 다른 실제 이름에 사용 중이에요. 다른 이름을 입력하세요.',
-                                'This replacement belongs to another real name. Enter a different replacement.')
-                        continue
-                    if label in names:
-                        hint=_t('이미 목록에 있는 이름이에요.','This pair is already in the list.')
-                        continue
-                    earlier=next((entry for entry in names.values() if key(entry)==original_key),original)
-                    proposal={old:entry for old,entry in names.items() if key(entry)!=original_key}
-                    proposal[label]=earlier
-                    _mapping(proposal)
-                    names=proposal
-                    fields=('', '')
-                    missing.intersection_update(names)
-                    hint=''
+            if action=='add' or (action=='apply' and any(fields)):
+                error_field,hint=_name_input_error(fields)
+                if error_field is not None:
                     continue
-                require(action=='apply',INTAKE_ERROR)
-                if names==self.names:
-                    self.message=_t('이름이 바뀌지 않았어요.','No names changed.')
-                    return 'back'
+                original,label=(field.strip() for field in fields)
+                original_key=key(original)
+                pending={name:value for name,value in names.items() if name!=repair}
+                if label in pending:
+                    error_field=1
+                    hint=(_t('이 실제 이름과 가명은 이미 목록에 있어요. 목록을 확인하세요.',
+                              'This real name and alias are already in the list. Check the list.')
+                          if key(pending[label])==original_key else
+                          _t('이 가명은 다른 실제 이름에 쓰이고 있어요. 다른 가명이나 추천 가명을 고르세요.',
+                             'This alias already belongs to another real name. Enter a different alias or choose the suggestion.'))
+                    continue
+                if action=='apply':
+                    if repair is not None:
+                        error_field,hint=0,repair_hint
+                    else:
+                        error_field=1
+                        hint=_t('목록에 추가하지 않은 이름이에요. ‘추가 →’를 누른 뒤 반영하세요. 쓰지 않을 이름이면 두 칸을 비워 주세요.',
+                                'Select “Add →” before applying this name. To leave it out, clear both fields.')
+                    continue
+                previous=next((entry for entry in pending.values() if key(entry)==original_key),None)
+                if repair is not None and previous is not None:
+                    error_field=0
+                    hint=_t('이 실제 이름은 이미 목록에 있어요. 원문 표기를 확인하거나 찾지 못한 항목을 목록에서 빼세요.',
+                            'This real name is already in the list. Check its spelling in the original or remove the entry that was not found.')
+                    continue
+                proposal={old:entry for old,entry in pending.items() if key(entry)!=original_key}
+                proposal[label]=original if previous is None else previous
+                try:
+                    _mapping(proposal)
+                except MappingLimit:
+                    hint=_t('등록 목록의 한도인 {0:,}개 또는 {1:,} KiB를 넘어요. 쓰지 않는 이름을 목록에서 빼고 다시 추가하세요.',
+                            'The list exceeds {0:,} names or {1:,} KiB. Remove unused names from the list and try again.').format(
+                                NAMES_COUNT,NAMES_LIMIT//1024)
+                    continue
+                names=proposal
+                fields=('', '')
+                missing.intersection_update(pending.keys() & names.keys())
+                repair=None
+                if previous is not None:
+                    hint=_t('목록에 있던 이름의 가명을 바꿨어요. ‘반영’을 누르면 사본에 적용됩니다.',
+                            'The replacement for this name was updated in the list. Select “Apply” to update the copy.')
+                continue
+
+            require(action=='apply',INTAKE_ERROR)
+            if names==self.names:
+                self.message=_t('이름이 바뀌지 않았어요.','No names changed.')
+                return 'back'
+            try:
                 driver=self.driver.reconfigure(names)
                 missing=set(names)-set(driver.names_in_copy)
-                if missing:
-                    hint=_t('원본에서 찾지 못한 이름에 표시했어요. 고치거나 목록에서 빼 주세요.',
-                            'Correct or remove each name marked as not found in the original.')
-                    continue
-            except (RecordError, ValueError) as error:
-                if isinstance(error, MappingLimit):
-                    hint=_t('이름 {0:,}개, 실제 이름 {1:,}자, 목록 {2:,} KiB까지 등록할 수 있어요.',
-                            'The limits are {0:,} names, {1:,} characters per real name and {2:,} KiB total.').format(
-                                NAMES_COUNT,NAME_CHARACTERS,NAMES_LIMIT//1024)
-                else:
-                    hint=_t('원본에 나오는 실제 이름과 ‘기관 A’ 같은 바꿀 이름을 확인하세요.',
-                            'Check the real name from the original and use a replacement such as Organization A.')
+            except MissingOriginalNames:
+                missing=set(names)
+            except ReviewLimit:
+                hint=_t('이름을 바꾼 사본이 크기 한도를 넘어요. 일부 이름을 목록에서 빼거나 문서를 나눠 다시 준비하세요.',
+                        'The copy with these names is too large. Remove some names from the list or prepare a smaller part of the document.')
+                continue
+            if missing:
+                repair=next(label for label in names if label in missing)
+                fields=(names[repair],repair)
+                error_field,hint=0,repair_hint
                 continue
             break
 
@@ -440,7 +527,10 @@ class Review:
 
     def find(self):
         phrase=hint=''
+        error_field=None
         chosen=set(self.positions)
+        matched_phrase=None
+        unmatched_phrase=None
         matches=()
         offsets=[0,0]
         eligible=set()
@@ -455,13 +545,18 @@ class Review:
             self._frame_number+=1
             commands={}
             panels=[]
-            bulk=eligible-chosen
+            previous_results=matched_phrase is not None and phrase!=matched_phrase
+            bulk=set() if previous_results else eligible-chosen
+
             def row(text,action,label,span=None):
                 token=f'row-{self._frame_number}-{len(commands)}'
-                commands[token]=(action,span)
+                commands[token]=(index,action,span)
                 return text,token,label,f'{label} · {text}'
+
+            heading_results=(_t('이전 검색 결과','Previous search results') if previous_results else
+                             _t('검색 결과','Search results'))
             for index,(heading,spans) in enumerate((
-                    (_t('검색 결과','Search results'),matches),
+                    (heading_results,matches),
                     (_t('직접 가림 목록','Manual masks'),sorted(chosen | self.positions)))):
                 first=min(offsets[index],max(0,(len(spans)-1)//_ROWS*_ROWS))
                 offsets[index]=first
@@ -479,7 +574,9 @@ class Review:
                         text+=_t(' · 가림 적용됨',' · Mask applied')
                     if covered:
                         text+=_t(' · 자동 가림 유지',' · Automatically masked')
-                    if (span in chosen)!=(span in self.positions):
+                    if index==0 and previous_results:
+                        rows.append((text,'','',''))
+                    elif (span in chosen)!=(span in self.positions):
                         rows.append(row(text,'undo',_t('되돌리기','Undo'),span))
                     elif span in chosen:
                         rows.append(row(text,'remove',_t('해제','Unmask'),span))
@@ -503,27 +600,60 @@ class Review:
                 hint or _t('자동 가림은 유지됩니다. 위치별로 가리거나 해제한 뒤 한 번에 반영하세요.',
                             'Automatic masks stay in place. Mask or unmask individual locations, then apply together.'),
                 inputs=((_t('찾을 문구','Text to find'),phrase,_t('예: internal.example','Example: internal.example')),),
-                inline=('find',_t('위치 찾기','Find locations')),panels=panels)
+                inline=('find',_t('위치 찾기','Find locations')),panels=panels,error_field=error_field)
             action=value['action']
             if action in ('cancel','discard'):
                 return self.discard_batch(action)
             phrase,=value['values']
             hint=''
+            error_field=None
             if action=='find':
-                if not phrase.strip() or len(phrase.splitlines())!=1 or '\n' in phrase or '\r' in phrase:
-                    hint=_t('찾을 문구를 한 줄로 입력하세요.','Enter one line of text to find.')
-                    continue
-                matches=self._find_phrase(phrase)
-                eligible={span for span in matches if not automatically_covered(span)}
-                offsets[0]=0
-                if not matches:
-                    hint=_t('같은 문구를 찾지 못했어요.','No matching text found.')
+                unmatched_phrase=None
+                if not phrase.strip():
+                    hint=_t('가릴 문구를 입력하고 ‘위치 찾기’를 누르세요.',
+                            'Enter the text to mask and select “Find locations.”')
+                elif phrase.splitlines()!=[phrase]:
+                    hint=_t('한 줄에 있는 문구만 찾을 수 있어요. 줄바꿈 없이 다시 입력하세요.',
+                            'Search one line at a time. Remove the line break and try again.')
+                else:
+                    try:
+                        validate_text(phrase)
+                    except PreviewError:
+                        hint=_t('표시할 수 없는 문자가 있어요. 찾을 문구를 다시 입력하세요.',
+                                'The search contains an unsupported character. Retype the text to find.')
+                    else:
+                        found=self._find_phrase(phrase)
+                        if found:
+                            matches=found
+                            matched_phrase=phrase
+                            eligible={span for span in matches if not automatically_covered(span)}
+                            offsets[0]=0
+                        else:
+                            unmatched_phrase=phrase
+                            hint=_t('같은 문구를 찾지 못했어요. 사본의 철자나 공백을 확인하고 다시 찾으세요.',
+                                    'No matches. Check the spelling and spaces in the copy, then search again.')
+                if hint:
+                    error_field=0
                 continue
             if action=='apply':
+                if phrase and phrase!=matched_phrase:
+                    error_field=0
+                    if phrase==unmatched_phrase:
+                        hint=_t('일치하는 위치가 없어요. 검색 칸을 비우면 선택한 위치만 반영됩니다.',
+                                'No matching locations. Clear the search field to apply only the locations already selected.')
+                    else:
+                        hint=_t('이 문구의 위치를 확인하지 않았어요. ‘위치 찾기’를 누르거나 검색 칸을 비우고 선택한 위치만 반영하세요.',
+                                'Find locations for this text, or clear the search field to apply only the locations already selected.')
+                    continue
                 changes=sorted(chosen ^ self.positions)
                 return self.apply_masks(chosen,(self._match_at(span) for span in changes))
             require(action in commands,INTAKE_ERROR)
-            command,span=commands[action]
+            panel,command,span=commands[action]
+            if panel==0 and command!='page' and phrase!=matched_phrase:
+                error_field=0
+                hint=_t('검색 문구가 바뀌었어요. ‘위치 찾기’를 누른 뒤 가릴 위치를 선택하세요.',
+                        'The search text has changed. Select “Find locations” before choosing what to mask.')
+                continue
             if command=='all':
                 chosen.update(bulk)
             elif command=='page':

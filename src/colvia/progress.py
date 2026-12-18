@@ -92,6 +92,7 @@ def fingerprints(workspace, scope):
 FILE_ERRORS = frozenset(('unsafe-scope-ancestor', 'scope-entry-not-regular', 'file-observation-changed',
                          'observation-byte-limit', 'path-collision', 'opaque-entry-changed',
                          'opaque-entry-type-changed', 'observation-entry-limit', 'windows-reparse-or-changing-file',
+                         'windows-sync-placeholder-unavailable',
                          'progress-nested-project', 'file-identity-unavailable', 'invalid-path',
                          'path-size-or-component', 'windows-final-path-mismatch', 'windows-parent-not-directory'))
 

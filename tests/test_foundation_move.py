@@ -76,6 +76,7 @@ class MoveFixture(SetupFixture):
         entry.lease = SimpleNamespace(check=lambda: None)
         entry.pointer = None
         entry.git = lambda: self.setup.git
+        entry.observation_git = entry.git
         output = StringIO()
         with (patch('colvia.managed_entry.ManagedAuthority', return_value=self.authority),
               redirect_stdout(output)):

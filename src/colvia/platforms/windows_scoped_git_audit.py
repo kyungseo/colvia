@@ -1,21 +1,22 @@
 """Match one private MXC execution receipt to every recorded shell call."""
 
+from contextlib import contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
 
-from ..codec import canonical_bytes, require
+from ..codec import RecordError, canonical_bytes, canonical_list_digest, require
 from ..scoped_git_records import CHANGE_LIMIT, WINDOWS_EXPANDED_AUDITED_PROFILES, scoped_paths
-from .windows_claude_events import check_rate_notice, same_session
+from .windows_claude_events import PRINT_FRAME_LIMIT, check_rate_notice, same_session
 
 _ID = re.compile('[0-9a-f]{32}')
 _TOOL = re.compile('[A-Za-z0-9_-]{1,192}')
-_LIMIT = 128
-_TRACE_LIMIT = 16 * 1024 * 1024
 _TRACE_PATH_LIMIT = 1024
 _PROOF_ERROR = 'scoped-git-shell-proof-unavailable'
+_ROW_ERROR = 'scoped-git-windows-claude-audit-frame-limit'
 
 
 def _hash(raw):
@@ -55,12 +56,37 @@ def capture_transcript(files, audit, config, source):
         require(files.read(audit/'transcript',16384)==raw,_PROOF_ERROR)
 
 
-def _trace_calls(raw, session, file_access=None):
-    require(raw.endswith(b'\n'),_PROOF_ERROR)
-    calls = {}
+def _file_receipt(session, ident, tool, path):
+    require(type(ident) is str and _TOOL.fullmatch(ident),_PROOF_ERROR)
+    return canonical_bytes({'session':session,'id':ident,'tool':tool,'path':path})
+
+
+def record_file_call(files, config, ident, tool, path):
+    receipt = _file_receipt(config['session'],ident,tool,path)
+    name = _hash(ident.encode('ascii'))+'.json'
+    create_output = getattr(files,'create_private_output',files.create)
+    create_output(Path(config['file_audit'])/name,receipt)
+
+
+def _lines(stream, size):
+    used = 0
+    while line := stream.readline(PRINT_FRAME_LIMIT+2):
+        require(len(line)<=PRINT_FRAME_LIMIT+1,_ROW_ERROR)
+        used += len(line)
+        require(used<=size and line.endswith(b'\n'),_PROOF_ERROR)
+        yield line
+    require(used==size,_PROOF_ERROR)
+
+
+def _trace_calls(lines, session, file_access=None, file_calls=None, file_names=()):
     observed_session = False
-    for line in raw.splitlines():
-        obj = json.loads(line)
+    seen = set()
+    results = {}
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            raise RecordError(_PROOF_ERROR) from None
         require(type(obj) is dict,_PROOF_ERROR)
         kind = obj.get('type')
         if kind == 'rate_limit_event':
@@ -71,6 +97,18 @@ def _trace_calls(raw, session, file_access=None):
         elif kind in ('assistant','user'):
             require(same_session(obj,session),_PROOF_ERROR)
             observed_session = True
+        if file_calls is not None and kind=='user':
+            message = obj.get('message',{})
+            require(type(message) is dict,_PROOF_ERROR)
+            content = message.get('content')
+            if type(content) is list:
+                for item in content:
+                    require(type(item) is dict,_PROOF_ERROR)
+                    if item.get('type')=='tool_result':
+                        ident = item.get('tool_use_id')
+                        require(type(ident) is str and _TOOL.fullmatch(ident),_PROOF_ERROR)
+                        if _hash(ident.encode('ascii'))+'.json' in file_names:
+                            results[ident] = results.get(ident,0)+1
         if kind != 'assistant':
             continue
         require(obj.get('isApiErrorMessage',False) is False,_PROOF_ERROR)
@@ -78,50 +116,61 @@ def _trace_calls(raw, session, file_access=None):
         if type(content) is not list:
             continue
         for item in content:
+            require(type(item) is dict,_PROOF_ERROR)
             if item.get('type')!='tool_use':
                 continue
             require(item['name'] in ('Read','Write','Edit','PowerShell'),_PROOF_ERROR)
+            if file_calls is not None:
+                ident = item.get('id')
+                require(type(ident) is str and _TOOL.fullmatch(ident) and ident not in seen,_PROOF_ERROR)
+                seen.add(ident)
             if item['name']=='PowerShell':
                 ident = item['id']
-                require(type(ident) is str and _TOOL.fullmatch(ident) and ident not in calls,_PROOF_ERROR)
-                calls[ident] = item['input']['command']
-                require(len(calls)<=_LIMIT,_PROOF_ERROR)
+                require(type(ident) is str and _TOOL.fullmatch(ident),_PROOF_ERROR)
+                yield ident, item['input']['command']
             elif file_access is not None:
-                require(item['input']['file_path'] in file_access[item['name']],_PROOF_ERROR)
+                path = item['input']['file_path']
+                require(path in file_access[item['name']],_PROOF_ERROR)
+                if file_calls is not None:
+                    file_calls[ident] = _file_receipt(session,ident,item['name'],path)
+    if file_calls is not None:
+        require(all(results.get(ident)==1 for ident in file_calls),_PROOF_ERROR)
     require(observed_session,_PROOF_ERROR)
-    return calls
 
 
-def _verified_receipts(files, audit, requests_dir, session, trace, wrapper, *, file_access=None, policy_matches=None):
-    requests = sorted(audit.glob('*.request'))
-    calls = _trace_calls(trace,session,file_access)
-    require(len(requests)==len(calls),_PROOF_ERROR)
-    confirmed = []
+def _verified_receipts(files, audit, requests_dir, session, trace, wrapper, *, file_access=None,
+                       policy_matches=None, file_calls=None, file_names=()):
+    pending = {}
     expected_names = {'transcript'}
     expected_policies = set()
-    for request in requests:
+    for request in audit.glob('*.request'):
         ident = request.stem
         data = files.read(request,4096)
         req = json.loads(data)
-        require(_ID.fullmatch(ident) and req['id']==ident and req['session']==session
-                and req['tool'] in calls,_PROOF_ERROR)
-        command = calls.pop(req['tool'])
-        require(type(command) is str and (_hash(command.encode('utf-16-le'))==req['payload'] or
-                wrapper(command,ident,req['payload'])),_PROOF_ERROR)
-        fingerprint = _hash(data)
+        tool = req['tool']
+        require(_ID.fullmatch(ident) and req['id']==ident and req['session']==session and
+                type(tool) is str and _TOOL.fullmatch(tool) and tool not in pending,_PROOF_ERROR)
+        pending[tool] = (ident, req['payload'], _hash(data))
+        expected_names.update((request.name,ident+'.claim',ident+'.receipt'))
+        expected_policies.add(ident+'.json')
+    confirmed = {}
+    for tool, command in _trace_calls(trace,session,file_access,file_calls,file_names):
+        binding = pending.pop(tool,None)
+        require(binding is not None,_PROOF_ERROR)
+        ident, payload, fingerprint = binding
+        require(type(command) is str and (_hash(command.encode('utf-16-le'))==payload or
+                wrapper(command,ident,payload)),_PROOF_ERROR)
         require(files.read(audit/(ident+'.claim'),64)==fingerprint.encode('ascii'),_PROOF_ERROR)
         receipt = files.read(audit/(ident+'.receipt'),4096)
         end = json.loads(receipt)
         policy = files.read(requests_dir/(ident+'.json'),65536)
         require(end['request']==fingerprint and type(end['exit']) is int and
                 end['policy']==_hash(policy) and
-                (policy_matches is None or policy_matches(policy,req['payload'])),_PROOF_ERROR)
-        confirmed.append([ident,fingerprint,_hash(receipt)])
-        expected_names.update((request.name,ident+'.claim',ident+'.receipt'))
-        expected_policies.add(ident+'.json')
-    require(not calls and {path.name for path in audit.iterdir()}==expected_names and
+                (policy_matches is None or policy_matches(policy,payload)),_PROOF_ERROR)
+        confirmed[ident] = [ident,fingerprint,_hash(receipt)]
+    require(not pending and {path.name for path in audit.iterdir()}==expected_names and
             {path.name for path in requests_dir.iterdir()}==expected_policies,_PROOF_ERROR)
-    return {'count':len(confirmed),'sha256':_hash(canonical_bytes(confirmed))}
+    return {'count':len(confirmed),'sha256':canonical_list_digest(confirmed[ident] for ident in sorted(confirmed))}
 
 
 def write_paths(config):
@@ -153,24 +202,40 @@ def transcript_spelling(path):
     return _path_spelling(str(path),limit=_TRACE_PATH_LIMIT)
 
 
-def _read_transcript(files, trace):
+@contextmanager
+def _open_transcript(files, trace):
     if sys.platform == 'win32':
         from .windows_observation import Observer
 
-        # Keep NTFS, canonical-path, stable-handle, reparse and hardlink checks.
-        return Observer(files=files).read_file(
-            trace,_TRACE_LIMIT,spellings=transcript_spelling,extended=True)
-    from ..adapters.git import read_file
+        # The same NTFS handle pins the path and file state until verification ends.
+        with Observer(files=files).opened(
+                trace,read=True,spellings=transcript_spelling,extended=True) as (handle,info):
+            require(not info['directory'] and info['links']==1,_PROOF_ERROR)
+            with files._stream_handle(handle) as stream:
+                yield stream,info['size']
+    else:
+        require(trace.resolve(strict=True)==trace,_PROOF_ERROR)
+        with files.read_stream(trace,sys.maxsize) as stream:
+            yield stream,os.fstat(stream.fileno()).st_size
 
-    require(trace.resolve(strict=True)==trace,_PROOF_ERROR)
-    return read_file(trace,_TRACE_LIMIT)
 
-
-def verify(files, audit, config, wrapper, policy_matches=None):
+def verify(files, audit, config, wrapper, policy_matches=None, *, file_proof=None):
     trace = Path(json.loads(files.read(audit/'transcript',16384)))
     require(trace.name==config['session']+'.jsonl' and
             trace.parent.parent==Path(config['auth_root'])/'projects',_PROOF_ERROR)
     writable = set(write_paths(config))
     access = {'Read':set(config['reads']),'Edit':writable,'Write':writable}
-    return _verified_receipts(files,audit,Path(config['requests']),config['session'],
-        _read_transcript(files,trace),wrapper,file_access=access,policy_matches=policy_matches)
+    file_calls = {} if file_proof is not None else None
+    folder = Path(config['file_audit']) if file_calls is not None else None
+    file_names = {path.name for path in folder.iterdir()} if folder is not None else ()
+    with _open_transcript(files,trace) as (stream,size):
+        shell = _verified_receipts(files,audit,Path(config['requests']),config['session'],
+            _lines(stream,size),wrapper,file_access=access,policy_matches=policy_matches,
+            file_calls=file_calls,file_names=file_names)
+    if folder is not None:
+        expected = {_hash(ident.encode('ascii'))+'.json':raw for ident,raw in file_calls.items()}
+        require(file_names==expected.keys()=={path.name for path in folder.iterdir()},_PROOF_ERROR)
+        for name, raw in expected.items():
+            require(files.read(folder/name,len(raw))==raw,_PROOF_ERROR)
+        file_proof.append(canonical_list_digest(_hash(expected[name]) for name in sorted(expected)))
+    return shell

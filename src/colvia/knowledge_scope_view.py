@@ -97,24 +97,77 @@ def scope_strip(rows, selected, query, *, manage=False):
     return "".join(result)
 
 
-def format_choices():
-    return ('<fieldset><legend>'+text("폴더의 파일 형식", "Folder file formats")+'</legend><small>Markdown</small>'
-            '<label><input type="checkbox" name="format" value="text"> '+text("텍스트 (.txt)", "Plain text (.txt)")+'</label>'
-            '<label><input type="checkbox" name="format" value="json"> JSON (.json)</label></fieldset>')
+def format_choices(selected=(), *, invalid=""):
+    fields = [("text",text("텍스트 (.txt)", "Plain text (.txt)")),("json","JSON (.json)")]
+    return ('<fieldset class="scope-file-formats"><legend>'+text("폴더의 파일 형식", "Folder file formats")+'</legend>'
+            +'<small>'+text("Markdown 기본 포함","Markdown is included")+'</small>'
+            + "".join('<label><input type="checkbox" name="format" value="'+key+'"'
+                      + (' checked' if key in selected else '') + (invalid if index==0 else '')
+                      + '> '+label+'</label>' for index,(key,label) in enumerate(fields)) + '</fieldset>')
 
 
-def manage_page(state, preview=None, *, ticket="", error="", applied=False, query=""):
+def path_control(label, name, draft, *, placeholder="", maxlength=240, invalid=""):
+    return (f'<label for="{name}">{label}</label> <input id="{name}" type="text" name="path" maxlength="{maxlength}" '
+            f'value="{escape(draft,quote=True)}" placeholder="{placeholder}"{invalid}>')
+
+
+def manage_page(state, preview=None, *, ticket="", error="", applied=False, cancelled=False, query="", draft=None):
     from .knowledge_portal import brand, scope_url, search_url, shell
 
     scope = scope_url(query)
     back = search_url(query)
     q = field("q",query) if query else ""
+    draft = draft or {}
+    operation_name = draft.get("operation")
+    format_error = error=="knowledge-folder-format"
+    field_focus = ""
+    if operation_name:
+        field_focus = ' aria-invalid="true" aria-describedby="scope-problem" autofocus' if error else ' autofocus'
+
+    operations = {name: draft if operation_name==name else {} for name in ("add","add-external","exclude")}
+    feedback = ""
     out=['<header><div>' + brand() + text('<h1>검색 범위 관리</h1>'
          '<p class="lead">연결된 프로젝트 기록은 기본으로 검색합니다.</p></div>', "<h1>Manage search scope</h1><p class=\"lead\">Connected project records are searchable by default.</p></div>"),
          text(f'<a class="button" href="{back}">검색으로 돌아가기</a></header>', f'<a class="button" href="{back}">Back to search</a></header>')]
     if error:
         messages = {
             PROTECTION_UNAVAILABLE: protection_message(text),
+            "knowledge-selection-limit-exclude": text("제외할 하위 폴더의 경로를 입력하거나 목록에서 고르세요.",
+                                                      "Enter a subfolder path to exclude, or choose it from the list."),
+            "knowledge-selection-limit-add-external": text("검색할 외부 폴더의 전체 경로를 입력하세요.",
+                                                           "Enter the full path to the external folder you want to search."),
+            "knowledge-selection-limit": text("검색에 포함할 폴더를 고르거나 하위 폴더 경로를 입력하세요.",
+                                              "Choose a folder or enter a subfolder path to include in search."),
+            "knowledge-scope-relative-path": text("프로젝트를 기준으로 한 하위 폴더 경로를 입력하세요. 예를 들어 docs/reports처럼 적으세요.",
+                                                  "Enter a subfolder path relative to the project. For example, enter docs/reports."),
+            "knowledge-scope-external-absolute": text("외부 폴더의 전체 경로를 입력하세요. 파일 관리자에서 폴더 경로를 복사할 수 있습니다.",
+                                                       "Enter the full path to the external folder. You can copy it from your file manager."),
+            "windows-local-path-required": text("이 컴퓨터의 로컬 드라이브에 있는 폴더의 전체 경로를 입력하세요. 네트워크 경로는 사용할 수 없습니다.",
+                                                "Enter the full path to a folder on this computer’s local drive. Network paths cannot be used."),
+            "windows-path-noncanonical": text("파일 관리자에서 폴더 경로를 다시 복사해 붙여넣으세요.",
+                                              "Copy the folder path from File Explorer and paste it again."),
+            "windows-path-alias": text("파일 관리자에서 실제 문서 폴더를 찾아 경로를 다시 복사하세요.",
+                                        "In File Explorer, find the actual documents folder and copy its path again."),
+            "knowledge-scope-permission-denied": text("검색 범위를 바꾸는 데 필요한 접근 권한이 없습니다. 폴더와 프로젝트의 권한을 확인한 뒤 새 미리보기를 여세요.",
+                                                       "The search scope could not be changed because access was denied. Check the folder and project permissions, then open a new preview."),
+            "knowledge-selection-folder-unavailable": text("폴더를 열 수 없습니다. 이름과 위치, 읽기 권한을 확인하고 다시 미리보기 하세요.",
+                                                            "This folder cannot be opened. Check its name, location, and read permissions, then preview again."),
+            "knowledge-selection-folder-outside-project": text("이 위치는 외부 검색 범위로 사용할 수 없습니다. 프로젝트 안의 폴더는 위에서 고르고, 외부에서는 필요한 일반 문서 폴더만 지정하세요.",
+                                                                "This location cannot be added as an external source. Choose project folders above, or choose a specific local document folder outside the project."),
+            "knowledge-protected-path": text("보호된 위치는 검색에 포함할 수 없습니다. 필요한 일반 문서가 있는 별도 폴더를 고르세요.",
+                                              "Protected locations cannot be included in search. Choose a separate folder with the documents you need."),
+            "knowledge-document-alias": text("다른 위치를 가리키는 경로는 검색에 포함할 수 없습니다. 실제 문서가 있는 일반 폴더를 고르세요.",
+                                               "A path that points elsewhere cannot be included in search. Choose the folder that contains the documents."),
+            "knowledge-selection-stale": text("미리보기 뒤 범위나 자료가 바뀌었습니다. 현재 범위를 다시 확인하고 새 미리보기를 여세요.",
+                                                "The scope or files changed after preview. Choose the current sources and create a new preview."),
+            "knowledge-folder-format": text("파일 형식을 다시 선택하세요. Markdown은 기본이며 텍스트와 JSON을 추가할 수 있습니다.",
+                                              "Choose file formats again. Markdown is included. You can also select plain text and JSON."),
+            "knowledge-scope-unknown-source": (text("검색에 포함한 폴더의 하위 폴더만 제외할 수 있습니다. 현재 출처 아래에 있는 폴더를 선택하세요.",
+                                                     "Choose a subfolder beneath a folder currently included in search.")
+                                               if operation_name=="exclude" else
+                                               text("이 출처가 현재 검색 범위에 없습니다. 아래 출처 목록에서 다시 선택하세요.",
+                                                    "This source is no longer in the search scope. Choose from the current sources below.")),
+
             "knowledge-preview-capacity": text("열린 범위 미리보기가 많습니다. 기존 미리보기 화면에서 취소한 뒤 다시 시도하세요.",
                                                "Several large scope previews are open. Cancel a preview before trying again."),
             "knowledge-catalog-limit": text("검색 범위 설정을 저장할 공간이 부족합니다. 쓸모없는 출처나 겹치는 등록을 정리한 뒤 다시 시도하세요. 기존 제외는 계속 적용됩니다.",
@@ -122,11 +175,25 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, quer
             "knowledge-scope-form-size": text("한 번에 보낼 수 있는 폴더 분량을 넘었습니다. 몇 번으로 나눠 등록하면 이전 등록에 추가됩니다.",
                                              "This folder selection is too large for one request. Add it in several submissions to keep your earlier registrations."),
         }
-        message = messages.get(error, text("범위를 다시 확인해 주세요. 선택이나 프로젝트 연결이 바뀌었을 수 있습니다.",
+        key = error
+        if error=="knowledge-selection-limit" and operation_name in ("exclude","add-external"):
+            key += "-"+operation_name
+        message = messages.get(key, text("범위를 다시 확인해 주세요. 선택이나 프로젝트 연결이 바뀌었을 수 있습니다.",
                                            "Review the scope again. The selection or the project connection may have changed."))
-        out.append(f'<p class="state-note" role="alert">{message}</p>')
-    if applied:
-        out.append(text('<p class="tag" role="status">검색 범위를 저장했습니다.</p>', "<p class=\"tag\" role=\"status\">Search scope saved.</p>"))
+        focus = "" if operation_name else ' tabindex="-1" autofocus'
+        feedback = f'<p id="scope-problem" class="state-note" role="alert"{focus}>{message}</p>'
+        if not operation_name:
+            out.append(feedback)
+    if cancelled:
+        focus = "" if operation_name else ' tabindex="-1" autofocus'
+        feedback = (f'<p id="scope-cancelled" class="state-note" role="status"{focus}>'
+                    +text("미리보기를 닫았습니다. 검색 범위는 그대로입니다.",
+                          "Preview closed. The search scope is unchanged.")+'</p>')
+        if not operation_name:
+            out.append(feedback)
+    if applied and applied!="exclude":
+        out.append(text('<p class="tag" role="status" tabindex="-1" autofocus>검색 범위를 저장했습니다.</p>',
+                        '<p class="tag" role="status" tabindex="-1" autofocus>Search scope saved.</p>'))
     out.append(text('<p class="secondary">로컬 검색은 AI 토큰을 쓰지 않습니다. ', "<p class=\"secondary\">Local search uses no AI tokens. "))
     if state["agent_docs"] or state["agent_work"]:
         out.append(text(f'채팅 발췌 허용 문서 {state["agent_docs"]}건 · Work {"허용" if state["agent_work"] else "미허용"}.',
@@ -136,7 +203,8 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, quer
     out.append('</p>')
     if preview is not None:
         action=preview["operation"]
-        out.append(text('<section class="scope-panel"><h2>변경 범위 확인</h2>', "<section class=\"scope-panel\"><h2>Review scope changes</h2>"))
+        out.append('<section class="scope-panel"><h2 tabindex="-1" autofocus>'
+                   +text("변경 범위 확인","Review scope changes")+'</h2>')
         if action in ("add","add-external"):
             out.append(text('<p>선택한 폴더에 앞으로 추가되는 문서도 이 기기에서 검색됩니다. '
                        '채팅에 발췌를 보내려면 별도로 허용하세요.</p>', "<p>Files added later to these folders will also be searchable on this device. Allow chat excerpts separately if you want to share them.</p>"))
@@ -216,38 +284,73 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, quer
             out.append('<li>'+escape(row["label"])+operation("remove-file",row["id"],text("목록에서 빼기", "Remove from list"),query)+'</li>')
         out.append('</ul></details>')
     out.append(text('</section><section class="scope-panel"><h2>검색에 포함할 자료</h2>', "</section><section class=\"scope-panel\"><h2>Choose what to include</h2>"))
+    add = operations["add"]
     out.append('<form method="post" action="/scope/preview">'+field("operation","add")+q)
+    selected = add.get("choices",state["preferred"])
+    focus_path = bool(add and not format_error and (add.get("typed") or not any(
+        row["path"] in selected for row in state["choices"][:64])))
+    if add and not focus_path and not format_error:
+        out.append(feedback)
+    focus_choices = bool(add and not focus_path and not format_error)
     for row in state["choices"][:64]:
-        picked=' checked' if row["path"] in state["preferred"] else ""
+        picked=' checked' if row["path"] in selected else ""
+        focus = field_focus if focus_choices and picked else ""
+        if focus:
+            focus_choices = False
         suffix=text(" · 추천", " · Suggested") if row["suggested"] else ""
         out.append('<label class="scope-option"><input type="checkbox" name="choice" value="'
-                   +escape(row["path"],quote=True)+'"'+picked+'><span>'+escape(row["path"]+suffix)+'</span></label>')
+                   +escape(row["path"],quote=True)+'"'+picked+focus+'><span>'+escape(row["path"]+suffix)+'</span></label>')
     if len(state["choices"])>64:
         out.append(text('<p>목록에 보이지 않는 폴더는 아래에 경로를 입력해 추가하세요.</p>',
                         '<p>To add a folder missing from this list, enter its path below.</p>'))
-    out.append(text('<label>이 프로젝트의 다른 하위 폴더 <input name="choice" maxlength="240" '
-                    'placeholder="예: artifacts/reports"></label>', '<label>Another subfolder in this project '
-                    '<input name="choice" maxlength="240" placeholder="Example: artifacts/reports"></label>'))
-    out.append(format_choices()+'<button class="primary">'+text("선택 범위 미리보기","Preview selection")+'</button></form></section>')
+    if focus_path:
+        out.append(feedback)
+    out.append(path_control(text("이 프로젝트의 다른 하위 폴더","Another subfolder in this project"),
+                            "scope-project-path",add.get("path",""),
+                            placeholder=text("예: artifacts/reports","Example: artifacts/reports"),
+                            invalid=field_focus if focus_path else ""))
+    if add and format_error:
+        out.append(feedback)
+    out.append(format_choices(add.get("formats",()),invalid=field_focus if add and format_error else "")
+               +'<button class="primary">'+text("선택 범위 미리보기","Preview selection")+'</button></form></section>')
+    external = operations["add-external"]
     out.append('<section class="scope-panel"><h2>'+text("프로젝트 외부 폴더 추가","Add a folder outside this project")+'</h2><p>'
                +text("파일 관리자에서 필요한 폴더의 전체 경로를 복사해 붙여넣으세요. 이 프로젝트의 로컬 검색에만 포함됩니다.",
                      "Copy the full path of the folder you need from your file manager. This adds it to local search for this project.")+'</p>'
-               +'<form method="post" action="/scope/preview">'+field("operation","add-external")+q+'<label>'
-               +text("폴더의 전체 경로", "Full folder path")+' <input name="choice" maxlength="1024" required></label>'
-               +format_choices()+'<button>'+text("외부 폴더 미리보기", "Preview external folder")+'</button></form></section>')
+               +'<form method="post" action="/scope/preview">'+field("operation","add-external")+q
+               +(feedback if external and not format_error else "")+path_control(text("폴더의 전체 경로", "Full folder path"),"scope-external-path",
+                             external.get("path",""),maxlength=1024,invalid=field_focus if external and not format_error else "")
+               +(feedback if external and format_error else "")
+               +format_choices(external.get("formats",()),invalid=field_focus if external and format_error else "")
+               +'<button>'+text("외부 폴더 미리보기", "Preview external folder")+'</button></form></section>')
     out.append(text('<section id="scope-exclusions" class="scope-panel"><h2>하위 폴더 제외</h2>'
                '<p>선택한 상위 폴더에 포함돼 있어도 이 하위 폴더는 검색에서 제외합니다.</p>', "<section id=\"scope-exclusions\" class=\"scope-panel\"><h2>Subfolder exclusions</h2><p>This subfolder is skipped even if its parent is included in search.</p>"))
+    if applied=="exclude":
+        out.append('<p id="scope-exclusion-saved" class="tag" role="status" tabindex="-1" autofocus>'
+                   +text("하위 폴더를 검색 범위에서 제외했습니다. 아래에서 제외를 해제할 수 있습니다.",
+                         "The subfolder is excluded from search. You can undo the exclusion below.")+'</p>')
+    exclusion = operations["exclude"]
+    typed = bool(exclusion and (exclusion.get("typed") or not any(
+        choice in state["subfolders"] for choice in exclusion["choices"])))
     if state["subfolders"]:
+        if exclusion and not typed:
+            out.append(feedback)
+        invalid = field_focus if exclusion and not typed else ""
         out.append('<form method="post" action="/scope/preview">'+field("operation","exclude")+q
-                   +text('<label>하위 폴더 <select name="choice">', "<label>Subfolder <select name=\"choice\">"))
+                   +f'<label>{text("하위 폴더","Subfolder")} <select name="choice"{invalid}>')
         for name in state["subfolders"]:
             label=escape(name,quote=True)
-            out.append(f'<option value="{label}">{label}</option>')
+            selected = ' selected' if name in exclusion.get("choices",()) else ""
+            out.append(f'<option value="{label}"{selected}>{label}</option>')
         out.append(text('</select></label> <button>제외 미리보기</button></form>', "</select></label> <button>Preview exclusion</button></form>"))
-    out.append(text('<details><summary>다른 하위 폴더 지정</summary><form method="post" action="/scope/preview">', "<details><summary>Choose another subfolder</summary><form method=\"post\" action=\"/scope/preview\">")
-               +field("operation","exclude")+q+text('<label>프로젝트 기준 하위 폴더 '
-               '<input name="choice" required maxlength="240" placeholder="예: docs/internal"></label> '
-               '<button>제외 미리보기</button></form></details>', "<label>Subfolder relative to the project <input name=\"choice\" required maxlength=\"240\" placeholder=\"Example: docs/internal\"></label> <button>Preview exclusion</button></form></details>"))
+    out.append(('<details open>' if typed else '<details>')
+               +text('<summary>다른 하위 폴더 지정</summary>', '<summary>Choose another subfolder</summary>')
+               +'<form method="post" action="/scope/preview">'+field("operation","exclude")+q
+               +(feedback if typed else "")+path_control(text("프로젝트 기준 하위 폴더","Subfolder relative to the project"),
+                             "scope-exclusion-path",exclusion.get("path",""),
+                             placeholder=text("예: docs/internal","Example: docs/internal"),
+                             invalid=field_focus if typed else "")
+               +' <button>'+text("제외 미리보기", "Preview exclusion")+'</button></form></details>')
     for name in state["exclusions"]:
         out.append('<p>'+escape(name)+'</p>'+operation("include",name,text("제외 해제", "Undo exclusion"),query))
     out.append("</section>")

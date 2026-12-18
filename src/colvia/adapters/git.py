@@ -29,7 +29,7 @@ def read_file(path:Path,limit:int,*,missing=None):
         if missing is not None:return missing
         raise
     try:
-        try:fd=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=parent)
+        try:fd=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
         except FileNotFoundError:
             if missing is not None:return missing
             raise
@@ -141,6 +141,22 @@ class Git:
         return self._topology(target, with_exclude=False)[0]
 
     def _topology(self,target:Path,*,with_exclude):
+        # Git publishes a worktree's registration and commondir in separate
+        # steps. A partial read is never evidence. Re-run the full read-only
+        # proof once, including every backlink and the final list comparison.
+        try:
+            return self._topology_once(target,with_exclude=with_exclude)
+        except RecordError as exc:
+            if exc.code not in ('git-topology-changed','foreign-worktree-common-dir'):
+                raise
+        # A single add can publish a pending HEAD, commondir and backlink in
+        # different scheduler slices. Yield before the one full retry. Never
+        # use incomplete evidence or extend a writer's approval on a timer.
+        from time import sleep
+        sleep(0.5)
+        return self._topology_once(target,with_exclude=with_exclude)
+
+    def _topology_once(self,target:Path,*,with_exclude):
         target=Path(target);location(target)
         args=('rev-parse','--path-format=absolute','--show-toplevel','--absolute-git-dir',
               '--git-common-dir','--show-superproject-working-tree')
@@ -172,11 +188,28 @@ class Git:
             if not group:continue
             fields=group.split(b'\0');first=fields[0]
             require(first.startswith(b'worktree '),'invalid-worktree-list')
+            # A lock reason is user text, not evidence of registration. Require
+            # the member's ref and every structural check below, including the
+            # second raw listing. An unborn branch can legitimately have a zero id.
+            heads = [item[5:] for item in fields[1:] if item.startswith(b'HEAD ')]
+            refs = [item for item in fields[1:] if item.startswith(b'branch ') or item == b'detached']
+            require(len(heads) == len(refs) == 1 and len(heads[0]) in (40,64)
+                    and all(c in b'0123456789abcdef' for c in heads[0])
+                    and (refs[0] == b'detached' and heads[0].strip(b'0')
+                         or refs[0].startswith(b'branch refs/heads/') and refs[0] != b'branch refs/heads/'),
+                    'git-topology-changed')
             require(not any(f==b'bare' or f.startswith(b'prunable') for f in fields[1:]),'stale-or-bare-worktree')
             require(all(f.startswith((b'HEAD ',b'branch ',b'locked ')) or f in (b'detached',b'locked') for f in fields[1:]),
                     'unknown-worktree-field')
-            member_root=_absolute(root,first[len(b'worktree '):]);memberloc=location(member_root)
-            marker=member_root/'.git';info=marker.lstat()
+            member_root=_absolute(root,first[len(b'worktree '):])
+            marker=member_root/'.git'
+            try:
+                memberloc=location(member_root)
+                info=marker.lstat()
+            except FileNotFoundError:
+                if any(f == b'locked' or f.startswith(b'locked ') for f in fields[1:]):
+                    raise RecordError('locked-worktree-missing') from None
+                raise
             require(not stat.S_ISLNK(info.st_mode),'unsafe-git-marker')
             if stat.S_ISDIR(info.st_mode):member_git=marker
             else:
@@ -195,6 +228,29 @@ class Git:
             require(len(members)<=10000,'worktree-count-limit')
         require(raw==self._run(root,('worktree','list','--porcelain','-z'),limit=8*1024*1024).stdout,'git-topology-changed')
         return Topology('git',rootloc,commonloc,gitloc,tuple(members)),exclude
+
+    def review_ref(self, root):
+        """Bind this worktree's ref, commit and staged entries, including unborn HEAD."""
+        raw = self._run(root, ('worktree','list','--porcelain','-z'), limit=8*1024*1024).stdout
+        local = location(root)
+        matches = []
+        for group in raw.split(b'\0\0'):
+            if not group:
+                continue
+            first, *fields = group.split(b'\0')
+            require(first.startswith(b'worktree '), 'invalid-worktree-list')
+            if location(_absolute(root, first[9:])) == local:
+                heads = [f for f in fields if f.startswith(b'HEAD ')]
+                refs = [f for f in fields if f.startswith(b'branch ') or f == b'detached']
+                require(len(heads) == len(refs) == 1, 'invalid-worktree-list')
+                matches.append(heads[0] + b'\0' + refs[0])
+        require(len(matches) == 1, 'invalid-worktree-list')
+        return matches[0]
+
+    def review_basis(self, root):
+        ref = self.review_ref(root)
+        staged = self._run(root, ('ls-files','--stage','--full-name','-z')).stdout
+        return hashlib.sha256(ref + b'\0' + staged).hexdigest()
 
     def index(self,root:Path):
         raw=self._run(root,('ls-files','--stage','--full-name','-z')).stdout

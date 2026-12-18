@@ -29,7 +29,7 @@ from .scoped_git_records import (LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, 
                                  change_intent, check_input_count, check_plan, namespace_only, new_parents, validate_ancestors,
                                  editable_names, file_record, filename, linked_files, namespace_key, scoped_paths, uses_expanded_paths,
                                  installed_claude_tool, pseudonym_receipt, pseudonym_target, revision_goal, validate_claude_launch,
-                                 revision_predecessor, digest as require_digest)
+                                 revision_predecessor, session_proof_version, digest as require_digest)
 from .storage.sqlite import _token
 from .work import WorkService
 
@@ -247,7 +247,7 @@ class ScopedGitWork:
         changes = target if expanded else dict.fromkeys(target if multiple else (target,), 'modify')
         require_path_budget(self.ws.root,self.authority.root,index,changes,inputs,batch=multiple)
 
-    def git_context(self, target, inputs, *, expanded=False, check_paths=False):
+    def git_context(self, target, inputs, *, expanded=False, check_paths=False, prior=None):
         _, topology = self.current_binding()
         index = self.git_index_path(topology)
         if check_paths:
@@ -275,6 +275,13 @@ class ScopedGitWork:
         if attrs is not None:
             key = 'text_auto' if attrs['version']==1 else 'attributes'
             policy = sha256(canonical_bytes({'policy':policy,key:attrs})).hexdigest()
+        # Legacy records bind the full HEAD and original policy. Never promote
+        # an old approval to scoped evidence. New digests bind the ref as well.
+        if prior is None or prior['policy'] != policy:
+            from .work_impact import git_basis
+            policy = git_basis(self.ws, names, expected_head=base, policy=policy)
+            if prior is not None and prior['policy'] == policy:
+                base = prior['base']
         context = {'base':base,'policy':policy}
         bound = dict(context,stage=stages[target]) if isinstance(target,str) else dict(context,stages=stages)
         return bound, explicit_line_endings(attrs)
@@ -288,9 +295,9 @@ class ScopedGitWork:
         if 'changes' in plan.payload:
             git_changes = (dict.fromkeys(p['changes'],'add')
                            if plan.ref.version==PSEUDONYM_NEW_TARGET_PLAN else p['changes'])
-            return self.git_context(git_changes,p['inputs'],expanded=True,check_paths=check_paths)
+            return self.git_context(git_changes,p['inputs'],expanded=True,check_paths=check_paths,prior=p['git'])
         target=p['target'] if plan.ref.version==1 else p['preimages']
-        return self.git_context(target,p['inputs'],check_paths=check_paths)
+        return self.git_context(target,p['inputs'],check_paths=check_paths,prior=p['git'])
 
     def original_refs(self, plan):
         if plan.ref.version==1:
@@ -947,7 +954,8 @@ class ScopedGitWork:
         ended = {name: value for name, value in ended.items() if name != EDITING_COPY_PIN}
         if ownership_pin is not None:
             ended[EDITING_COPY_PIN] = ownership_pin
-        terminal = record('scoped-git.session',{'session':ended},{'previous':('decision',pair[0])})
+        terminal = record('scoped-git.session',{'session':ended},{'previous':('decision',pair[0])},
+                          version=session_proof_version(ended))
         self.publish(operation+'-session',work,pair[0],terminal)
         return self.view(work)
 

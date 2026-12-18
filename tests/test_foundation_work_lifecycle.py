@@ -49,7 +49,14 @@ class LifecycleTests(ScopeCommands, WorkFixture, unittest.TestCase):
         for k in ('plan','approval','result','decision'):
             self.assertEqual(link(before,k),link(self.service._head('report')[1],k))
         self.assertEqual(self.service.view('report')['progress']['done'],'초안')
-        with self.assertRaisesRegex(RecordError,'outside-scope-change'):self.submit()
+        peer = self.root/'b.md'
+        peer.write_text('claimed by B')
+        review = self.submit(operation='claimed')
+        self.assertEqual(peer.read_text(), 'claimed by B')
+        self.assertEqual(review['files'],['report.md'])
+        self.assertEqual([item['path'] for item in review['excluded_changes']['items']], ['b.md', 'source.csv'])
+        self.assertEqual((self.root/'source.csv').read_text(),'outside A')
+
 
     def test_ordinary_view_tolerates_unrelated_root_change_during_live_check(self):
         self.start()

@@ -92,11 +92,20 @@ If either file has not been committed, review its contents and the list of files
 
 If submission stops, ask “Did my files change? Is there a revision to review?” Ordinary Work leaves edits in your folder. Protected Git Work applies changes only after acceptance. [Check the submission status](work.md#review)
 
-### The next day, pick up from a change request
+<a id="the-next-day-pick-up-from-a-change-request"></a>
+<a id="review-in-another-chat"></a>
 
-If you’ve already accepted the report, keep that decision and skip this exercise. While you are reviewing a submitted report, ask your agent, “Add one actual inquiry as an example for each complaint.” Open a new chat in the same project and ask, “What did I ask the agent to change in the report?” You can find the report you read and the change you requested.
+### Check a revision and its reason in a new chat
 
-Once the agent submits the revised report, read the examples and decide whether to accept it. In a new chat, you can also [start with the work awaiting review](work.md#project-status).
+Try this before accepting the report. If you’ve already accepted it, [compare the accepted revision with the current file](work.md#resume).
+
+> Give refunds their own table because a different team handles them. Include that reason in the change request.
+
+After the agent submits the revision, open the same folder in a new chat on the same device and user account. In Claude Desktop, use a local session in the Code tab. A cloud task or another worktree may not have the connection. Check the command and records folder if the new tool requests access.
+
+> What did I ask you to change in the weekly inquiry report, and why? Show me the revision that’s ready for review.
+
+Check that the five refund inquiries have their own table and that the remaining seven bring the total to twelve. Does the change request say that another team handles refunds? If the reason is missing, tell the agent what it was. Accept the revision once you’re satisfied.
 
 ## Team to-do web app
 

@@ -249,7 +249,7 @@ class KnowledgeTests(unittest.TestCase):
         workspace = SimpleNamespace(root=self.fixture.root, workspace=test_foundation_cli.W)
         entry = SimpleNamespace(home=SimpleNamespace(root=self.management, files=platform_files()))
 
-        def connected(path, *, readonly, allow_registration=True, _portal_read=False):
+        def connected(path, *, readonly, allow_registration=True, _portal_read=False, observe_git=False):
             self.assertEqual(self.fixture.root, path)
             self.assertTrue(readonly)
             return authority, authority.store(readonly=True), workspace

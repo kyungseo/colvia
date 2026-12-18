@@ -401,7 +401,7 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
         params.setdefault('dynamicTools', []).append(namespace_plan.spec())
         params['developerInstructions'] = (
             ('First call the declared approved check and await its result. ' if owned_check is not None else '') +
-            namespace_plan.instructions())
+            namespace_plan.instructions(with_references=approved_references is not None))
     elif launch.expanded_file_worker:
         from .windows_codex_edit_calls import approved_file_read_tool
         from .windows_codex_file_editor import approved_file_ids, edit_tool_spec

@@ -19,6 +19,15 @@ LOCAL_PATH_LIMIT = 247
 _FSCTL_SET_COMPRESSION = 0x0009C040
 _COMPRESSION_FORMAT_DEFAULT = 1
 _CLEANUP_PLAN_COMPRESSION_MIN = 64 * 1024
+WINDOWS_SYNC_PLACEHOLDER = 'windows-sync-placeholder-unavailable'
+# OFFLINE and RECALL_ON_DATA_ACCESS apply to both metadata sources.
+# 0x40000 means RECALL_ON_OPEN only during directory enumeration.
+_NONLOCAL_CONTENT = 0x1000 | 0x400000
+
+
+def require_local_content(attributes, *, from_handle=False):
+    mask = _NONLOCAL_CONTENT if from_handle else _NONLOCAL_CONTENT | 0x40000
+    require(not attributes & mask, WINDOWS_SYNC_PLACEHOLDER)
 
 
 def _admitted_path(s):
@@ -176,9 +185,12 @@ class API:
         tag,id_,s,b=self.Tag(),self.Id(),self.Standard(),self.Basic()
         for kind,value in ((9,tag),(18,id_),(1,s),(0,b)):
             self.ok(self.GetFileInformationByHandleEx(h,kind,C.byref(value),C.sizeof(value)))
+        require_local_content(tag.attributes | b.attributes, from_handle=True)
         reparse=bool(tag.attributes&0x400)
         require(not s.deleted and tag.attributes==b.attributes and
-                ((not reparse and not tag.tag) or (opaque_symlink and reparse and tag.tag==0xa000000c)),
+                ((not reparse and not tag.tag) or (opaque_symlink and reparse and
+                 (tag.tag==0xa000000c or (opaque_symlink == 'ordinary-leaf' and
+                                         tag.tag==0xa0000003 and s.directory)))),
                 'windows-reparse-or-changing-file')
         if path_spelling is None:
             self.check_final_path(h,path)

@@ -182,6 +182,8 @@ class ManagedFileCheck:
         start = time.monotonic_ns()
         stdout = stderr = b''
         state, code, runtime = 'unavailable', None, None
+        proof = None
+        closed = False
         limit = definition['output_bytes']
         try:
             require_group_architecture()
@@ -216,18 +218,31 @@ class ManagedFileCheck:
                 raw = json.dumps(request, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
                 request_file = scratch.parent/'request.json'
                 port.files.create(request_file, raw)
+                from .group_windows_candidate import controls
+                proof = controls(port, scratch.parent)
                 with port.api.ancestors(request_file), port.api.opened(request_file, share=1):
                     env = {'SystemRoot': str(windows), 'TEMP': str(scratch), 'TMP': str(scratch)}
                     transport_seconds = seconds + WINDOWS_MXC_SHUTDOWN_SECONDS
-                    result = run([str(runner),str(request_file)], cwd=runner.parent, env=env,
-                                 seconds=transport_seconds, output_limit=limit+DIAGNOSTIC_LIMIT,
-                                 protected_mxc=transport_seconds > DEFAULT_WINDOWS_PROCESS_SECONDS,
-                                 architecture=architecture,
-                                 input_bytes=result_nonce+b'\n'+script,
-                                 admit_input=lambda child, data: _input_ready(child, data, nonce, python, architecture))
+                    try:
+                        result = run([str(runner),str(request_file)], cwd=runner.parent, env=env,
+                                     seconds=transport_seconds, output_limit=limit+DIAGNOSTIC_LIMIT,
+                                     protected_mxc=transport_seconds > DEFAULT_WINDOWS_PROCESS_SECONDS,
+                                     architecture=architecture,
+                                     input_bytes=result_nonce+b'\n'+script,
+                                     admit_input=lambda child, data: _input_ready(child, data, nonce, python, architecture))
+                    except RecordError as err:
+                        # The process adapter supersedes the original exception
+                        # if job or pipe closure cannot be established.
+                        if err.code not in ('process-timeout','process-output-limit'):
+                            raise
+                        result = None
+                        stopped = err
                 require(all(port.files.read(canary) == payload for canary in canaries)
                         and port.files.read(request_file, 65536) == raw,
                         'group-check-protection-control-changed')
+                closed = True
+                if result is None:
+                    raise stopped
             stdout, stderr = result.stdout, result.stderr
             marker = (b'COLVIA-FILE-CHECK-RESULT '+result_nonce+b' '+hashlib.sha256(script).hexdigest().encode('ascii')
                       +b' ')
@@ -250,4 +265,7 @@ class ManagedFileCheck:
             state,code='output-limit',None
             stdout = stdout[:limit]
             stderr = stderr[:limit-len(stdout)]
-        return dict(outcome=state, exit_code=code, elapsed_ns=time.monotonic_ns()-start, runtime=runtime),stdout,stderr
+        outcome = dict(outcome=state, exit_code=code, elapsed_ns=time.monotonic_ns()-start, runtime=runtime)
+        if closed and state in ('exited', 'timeout', 'output-limit'):
+            outcome['_disposal'] = proof
+        return outcome,stdout,stderr

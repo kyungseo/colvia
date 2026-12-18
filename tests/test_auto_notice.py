@@ -235,6 +235,19 @@ class Alerts(unittest.TestCase):
         self.run_cli('ordinary','view','report')
         self.assertEqual(len(self.port.calls),2)
 
+    def test_user_guidance_outside_scope_emits_review_with_separate_confirmation(self):
+        auto.set_mode(self.home, 'auto')
+        (self.root/'AGENTS.md').write_text('private user instruction')
+        review = self.submit()
+        item, = review['excluded_changes']['items']
+        self.assertEqual((item['path'], item['attention']), ('AGENTS.md', 'instructions'))
+        self.assertNotIn('private user instruction', str(review))
+        event, = self.port.calls
+        self.assertEqual(self.routes.details(event,self.entry)['original']['signal'], 'review')
+        denied = self.run_cli('ordinary','accept','report','--receipt',review['receipt'],
+                              '--statement','Accept','--confirm-excluded',code=2)
+        self.assertEqual(denied['error'], 'confirm-excluded-instructions')
+
     def test_decision_and_interruption(self):
         auto.set_mode(self.home,'auto')
         self.assertEqual(self.run_cli('work','attention','report','--kind','ordinary')['notification'],'emitted')
@@ -244,7 +257,7 @@ class Alerts(unittest.TestCase):
         self.assertIn('error',failed)
         self.assertEqual(len(self.port.calls),1)
         (self.root/'report.md').write_text('draft')
-        (self.root/'source.csv').write_text('unexpected change')
+        (self.root/'AGENTS.md').write_text('<!-- colvia:managed:start -->\ndamaged instructions\n')
         result=self.run_cli('ordinary','submit','report','--summary','test',
                             '--passed','원본 보존::OK','--passed','집계 대조::OK',code=2)
         self.assertEqual(result['error'],'outside-scope-change')
@@ -373,6 +386,24 @@ class ProtectedAlert(unittest.TestCase):
 
 
 class IntegratedAlert(groups.GroupFixture,unittest.TestCase):
+    def test_combined_result_uses_only_explicit_original_client(self):
+        self.results()
+        result = self.group.check(operation=self.op(), group='pair')
+        entry = SimpleNamespace(home=None)
+        args = SimpleNamespace(group='group', action='check')
+        with patch.object(auto, 'preference', return_value='auto'), \
+                patch.object(auto, '_publish', return_value='emitted') as publish:
+            self.assertEqual(auto.group_result(entry, self.store, self.destination, result), 'emitted')
+            self.assertIsNone(publish.call_args.args[2])
+            route = publish.call_args.args[1]
+            for client in (None, 'codex-app', 'codex-cli', 'claude-desktop', 'claude-cli'):
+                if client:
+                    args.notice_client = client
+                publish.reset_mock()
+                self.assertEqual(auto.after(entry, self.store, self.destination, args, result), 'emitted')
+                publish.assert_called_once_with(entry, route, client)
+                self.assertEqual(auto.fingerprint(route), auto.fingerprint(publish.call_args.args[1]))
+
     def test_only_combined(self):
         self.results()
         value=self.group.check(operation=self.op(),group='pair')
@@ -393,7 +424,7 @@ class GroupNoticeState(groups.GroupFixture, unittest.TestCase):
 
     def inspect_alert(self, route, expected):
         before = self.store.root().ref
-        entry = SimpleNamespace(git=lambda: self.git)
+        entry = SimpleNamespace(observation_git=lambda: self.git)
         detail = auto.details(None, entry, self.store, route, original_only=False, chat_view=False)
         self.assertEqual(before, self.store.root().ref)
         self.assertEqual('review', detail['original']['state'])

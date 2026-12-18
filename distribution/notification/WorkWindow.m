@@ -3,6 +3,8 @@
 #import <CoreServices/CoreServices.h>
 #import <UserNotifications/UserNotifications.h>
 #import <poll.h>
+#import <errno.h>
+#import <math.h>
 #import <unistd.h>
 #import <pwd.h>
 #import <limits.h>
@@ -21,6 +23,8 @@ static NSApplication *prepareApplication(void) {
 }
 
 static NSString *const missing = @"이 알림의 기록을 열 수 없습니다. 프로젝트 채팅에서 맡긴 작업의 질문이나 결과를 확인해 주세요.";
+
+static NSString *const detailTimeout = @"작업 기록 조회 시간이 초과됐습니다.";
 
 static NSString *const receiverMissing = @"현재 설치본의 알림 앱 연결을 확인할 수 없습니다. 프로젝트 수신함에서 결과를 확인하고, 현재 설치본의 알림 연결을 점검해 주세요.";
 
@@ -96,18 +100,28 @@ static NSString *readDetailTask(NSTask *reader, NSTimeInterval seconds) {
     NSTimeInterval end = NSProcessInfo.processInfo.systemUptime + seconds;
     BOOL complete = NO;
     while (data.length <= 131072) {
-        int ms = (int)((end - NSProcessInfo.processInfo.systemUptime) * 1000);
+        NSTimeInterval left = end - NSProcessInfo.processInfo.systemUptime;
+        if (left <= 0) break;
+        int ms = (int)fmin(INT_MAX, ceil(left * 1000));
         struct pollfd item = {fd, POLLIN, 0};
-        if (ms <= 0 || poll(&item, 1, ms) <= 0) break;
+        int ready = poll(&item, 1, ms);
+        // A signal or an early wakeup must not be reported as a missing result.
+        if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
+        if (ready < 0 || (item.revents & (POLLERR | POLLNVAL))) break;
         char bytes[8192];
         ssize_t count = read(fd, bytes, sizeof(bytes));
+        if (count < 0 && errno == EINTR) continue;
         if (count <= 0) { complete = count == 0; break; }
         [data appendBytes:bytes length:(NSUInteger)count];
     }
     // EOF does not prove exit: the reader may close stdout and remain alive.
     while (complete && reader.running && NSProcessInfo.processInfo.systemUptime < end)
         [NSThread sleepForTimeInterval:0.01];
-    if (!complete || reader.running) { if (reader.running) [reader terminate]; return missing; }
+    // Even a successful EOF can be delivered after the deadline.
+    if (!complete || reader.running || NSProcessInfo.processInfo.systemUptime >= end) {
+        if (reader.running) [reader terminate];
+        return NSProcessInfo.processInfo.systemUptime >= end ? detailTimeout : missing;
+    }
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     if (reader.terminationStatus == 3) return receiverMissing;
     return reader.terminationStatus == 0 && text.length ? text : missing;
@@ -562,14 +576,24 @@ static NSStackView *noticeSections(NSString *text, NSDictionary *view, BOOL kore
         if ([text isEqualToString:loading])
             return noticeStack(@[noticeLabel(uiText(korean, @"작업 기록 확인 중", @"Checking the Work record…"),
                                             23, NSFontWeightSemibold, label)], 12);
-        NSString *explanation = [text isEqualToString:receiverMissing]
-            ? uiText(korean, receiverMissing, @"Colvia could not verify the installed notification app. "
-                                             @"Check the app installation and open the result from the project inbox.")
-            : uiText(korean, missing, @"Open the question or result from the project chat.");
+        NSString *reason;
+        if ([text isEqualToString:receiverMissing]) {
+            reason = uiText(korean, @"설치된 알림 앱과의 연결을 확인할 수 없습니다.",
+                                     @"Colvia could not verify the installed notification app.");
+        } else if ([text isEqualToString:detailTimeout]) {
+            reason = uiText(korean, detailTimeout, @"Colvia timed out while reading the Work record.");
+        } else {
+            reason = uiText(korean, @"이 알림에 연결된 작업 기록을 읽을 수 없습니다.",
+                                     @"Colvia could not read the Work record linked to this notification.");
+        }
         return noticeStack(@[
             noticeLabel(uiText(korean, @"알림을 열 수 없어요", @"Could not open this notification"), 23, NSFontWeightSemibold, label),
-            noticeLabel(explanation, 14, NSFontWeightRegular, secondary),
-        ], 12);
+            noticeLabel(reason, 14, NSFontWeightRegular, label),
+            noticeLabel(uiText(korean, @"이 알림을 여는 동안 파일을 변경하지 않았습니다.",
+                               @"Opening this notification did not change any files."), 14, NSFontWeightRegular, secondary),
+            noticeLabel(uiText(korean, @"프로젝트에서 작업 결과를 확인해 주세요.",
+                               @"Check the Work result in your project."), 14, NSFontWeightRegular, label),
+        ], 10);
     }
     BOOL attention = [view[@"tone"] isEqualToString:@"attention"];
     NSMutableArray<NSView *> *sections = [NSMutableArray array];
@@ -591,15 +615,13 @@ static NSStackView *noticeSections(NSString *text, NSDictionary *view, BOOL kore
         row.lineBreakMode = NSLineBreakByCharWrapping;
         [files addObject:row];
     }
-    if (files.count == 1)
-        [files addObject:noticeLabel(uiText(korean, @"이 알림에 표시할 결과 파일이 없습니다.", @"This notification has no result files to display."), 13, NSFontWeightRegular, secondary)];
     if ([view[@"additional_files"] integerValue]) {
         NSString *format = uiText(korean, @"파일 %@개가 더 있습니다. 프로젝트에서 확인하세요.",
                                   @"Additional files in the project: %@.");
         NSString *overflow = [NSString stringWithFormat:format, view[@"additional_files"]];
         [files addObject:noticeLabel(overflow, 13, NSFontWeightRegular, secondary)];
     }
-    [sections addObject:noticeCard(files)];
+    if (files.count > 1) [sections addObject:noticeCard(files)];
     [sections addObject:noticeCard(@[
         noticeLabel(uiText(korean, @"다음에 할 일", @"What to do next"), 13, NSFontWeightSemibold, label),
         noticeLabel(view[@"next_action"], 14, NSFontWeightRegular, label),
@@ -626,14 +648,15 @@ static NSStackView *noticeSections(NSString *text, NSDictionary *view, BOOL kore
 
 static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
     NSString *event = request.content.userInfo[@"id"];
-    return validID(event) && [event isEqualToString:request.identifier] ? event : nil;
+    return [request.content.categoryIdentifier isEqualToString:@"work"] &&
+        validID(event) && [event isEqualToString:request.identifier] ? event : nil;
 }
 
 @interface WorkWindow : NSObject <NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate>
 @property(strong) NSWindow *window;
 @property(strong) NSScrollView *scroll;
 @property(strong) NSButton *closeButton;
-@property(strong) NSTextField *footer;
+@property(strong) NSBox *chatFeedback;
 @property(copy) NSString *noticeEvent;
 @property(copy) NSDictionary *chat;
 @property(copy) NSArray *chatConnection;
@@ -641,6 +664,8 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
 @property(strong) NSTextField *chatStatus;
 @property BOOL korean;
 @property NSUInteger sequence;
+@property BOOL sizingDetail;
+@property BOOL userSizedDetail;
 @end
 
 @implementation WorkWindow
@@ -652,7 +677,7 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
     self.window.releasedWhenClosed = NO;
-    self.window.contentMinSize = NSMakeSize(350,280);
+    self.window.contentMinSize = NSMakeSize(350,190);
     self.window.delegate = self;
     NSView *body = [NoticeWindowBody new];
     self.window.contentView = body;
@@ -663,18 +688,22 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
     self.closeButton = close;
     close.keyEquivalent = @"\033";
     close.bezelColor = NSColor.controlAccentColor;
-    NSTextField *footer = noticeLabel(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
-    footer.selectable = NO;
-    self.footer = footer;
+    self.chatButton = [NSButton buttonWithTitle:@"" target:self action:@selector(openOriginalChat:)];
+    self.chatButton.bezelStyle = NSBezelStyleRounded;
+    self.chatButton.hidden = YES;
+    NSStackView *actions = [NSStackView stackViewWithViews:@[close, self.chatButton]];
+    actions.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    actions.alignment = NSLayoutAttributeCenterY;
+    actions.spacing = 8;
     NSBox *divider = [NSBox new];
     divider.boxType = NSBoxSeparator;
-    for (NSView *view in @[self.scroll, close, footer, divider]) {
+    for (NSView *view in @[self.scroll, actions, divider]) {
         view.translatesAutoresizingMaskIntoConstraints = NO;
         [body addSubview:view];
     }
     [close.widthAnchor constraintGreaterThanOrEqualToConstant:80].active = YES;
-    [close setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [close setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    for (NSButton *button in @[close, self.chatButton])
+        [button setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     [NSLayoutConstraint activateConstraints:@[
         [self.scroll.topAnchor constraintEqualToAnchor:body.topAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:body.leadingAnchor],
@@ -682,29 +711,31 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
         [self.scroll.bottomAnchor constraintEqualToAnchor:divider.topAnchor],
         [divider.leadingAnchor constraintEqualToAnchor:body.leadingAnchor],
         [divider.trailingAnchor constraintEqualToAnchor:body.trailingAnchor],
-        [divider.bottomAnchor constraintEqualToAnchor:close.topAnchor constant:-12],
-        [close.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-12],
-        [close.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-24],
-        [footer.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:24],
-        [footer.trailingAnchor constraintEqualToAnchor:close.leadingAnchor constant:-12],
-        [footer.centerYAnchor constraintEqualToAnchor:close.centerYAnchor],
-        [footer.topAnchor constraintGreaterThanOrEqualToAnchor:divider.bottomAnchor constant:4],
-        [footer.bottomAnchor constraintLessThanOrEqualToAnchor:body.bottomAnchor constant:-4],
+        [divider.bottomAnchor constraintEqualToAnchor:actions.topAnchor constant:-10],
+        [actions.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-12],
+        [actions.leadingAnchor constraintGreaterThanOrEqualToAnchor:body.leadingAnchor constant:24],
+        [actions.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-24],
     ]];
     self.window.initialFirstResponder = close;
     [self.window center];
 }
 - (void)present:(NSString *)text {
-    self.window.title = uiText(self.korean, @"Colvia · 맡긴 작업", @"Colvia · Work");
+    self.window.title = uiText(self.korean, @"Colvia · 작업", @"Colvia · Work");
     self.closeButton.title = uiText(self.korean, @"닫기", @"Close");
-    self.footer.stringValue = uiText(self.korean, @"이 창은 기록을 보여줍니다. 수락은 프로젝트에서 합니다.",
-                                    @"Review this record here. Accept the result in the project.");
+    [self clearChat];
     NSView *content = [NoticeDocumentView new];
     NSDictionary *payload = noticeEnvelope(text);
     NSDictionary *view = noticeView(payload[@"view"]);
     NSDictionary *chat = view ? noticeChat(payload[@"chat"]) : nil;
     NSStackView *sections = noticeSections(text, view, self.korean);
     if (chat) [self addChat:chat toSections:sections];
+    if (view) {
+        NSTextField *note = noticeLabel(uiText(self.korean, @"결과 수락은 프로젝트에서 합니다.",
+            @"Accept the result in the project."), 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
+        note.selectable = NO;
+        [sections addArrangedSubview:note];
+        [note.widthAnchor constraintEqualToAnchor:sections.widthAnchor].active = YES;
+    }
     sections.translatesAutoresizingMaskIntoConstraints = NO;
     content.translatesAutoresizingMaskIntoConstraints = NO;
     [content addSubview:sections];
@@ -719,16 +750,42 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
         [sections.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
     ]];
     [self.window.contentView layoutSubtreeIfNeeded];
+    if (!self.userSizedDetail && ![text isEqualToString:loading])
+        [self fitDetail:sections withRecord:view != nil];
     [self.scroll.contentView scrollToPoint:NSZeroPoint];
     [self.scroll reflectScrolledClipView:self.scroll.contentView];
     if (self.window.firstResponder == content || self.window.firstResponder == self.window)
         [self.window makeFirstResponder:self.window.initialFirstResponder];
 }
+- (void)fitDetail:(NSView *)sections withRecord:(BOOL)withRecord {
+    NSRect area = (self.window.screen ?: NSScreen.mainScreen).visibleFrame;
+    CGFloat maximum = (area.size.height > 100) ? MIN(620, area.size.height - 64) : 620;
+    NSSize size = self.window.contentView.bounds.size;
+    CGFloat footer = size.height - self.scroll.frame.size.height;
+    CGFloat height = ceil(NSHeight(sections.frame) + 48 + footer);
+    height = MIN(maximum, MAX(withRecord ? 320 : 190, height));
+    if (fabs(height - size.height) <= 1) return;
+    self.sizingDetail = YES;
+    NSRect frame = self.window.frame;
+    [self.window setContentSize:NSMakeSize(size.width, height)];
+    CGFloat top = NSMaxY(frame);
+    if (NSHeight(area) > 100)
+        top = MIN(NSMaxY(area), MAX(top, NSMinY(area) + NSHeight(self.window.frame)));
+    [self.window setFrameTopLeftPoint:NSMakePoint(NSMinX(frame), top)];
+    [self.window.contentView layoutSubtreeIfNeeded];
+    self.sizingDetail = NO;
+}
+- (void)windowDidResize:(NSNotification *)note {
+    if (!self.sizingDetail) self.userSizedDetail = YES;
+}
 - (void)clearChat {
     self.chat = nil;
     self.chatConnection = nil;
     self.chatButton.enabled = NO;
-    self.chatButton = nil;
+    self.chatButton.hidden = YES;
+    self.chatButton.bezelColor = nil;
+    self.closeButton.bezelColor = NSColor.controlAccentColor;
+    self.chatFeedback = nil;
     self.chatStatus = nil;
 }
 - (NSString *)chatFallback {
@@ -745,28 +802,30 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
 - (void)addChat:(NSDictionary *)chat toSections:(NSStackView *)sections {
     self.chatStatus = noticeLabel(@"", 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
     self.chatStatus.selectable = NO;
+    self.chatFeedback = noticeCard(@[self.chatStatus]);
+    [sections addArrangedSubview:self.chatFeedback];
+    [self.chatFeedback.widthAnchor constraintEqualToAnchor:sections.widthAnchor].active = YES;
     self.chatConnection = noticeConnection(chat[@"directory"]);
     if (!self.chatConnection || ![self qualifiesChat:chat]) {
         self.chatStatus.stringValue = [self chatFallback];
-        NSBox *card = noticeCard(@[self.chatStatus]);
-        [sections addArrangedSubview:card];
-        [card.widthAnchor constraintEqualToAnchor:sections.widthAnchor].active = YES;
         return;
     }
     self.chat = chat;
     NSString *title = [chat[@"client"] hasSuffix:@"-cli"]
         ? uiText(self.korean, @"터미널에서 이어 열기", @"Resume in terminal")
         : uiText(self.korean, @"원래 대화 열기", @"Open original chat");
-    self.chatButton = [NSButton buttonWithTitle:title target:self action:@selector(openOriginalChat:)];
-    self.chatButton.bezelStyle = NSBezelStyleRounded;
-    NSBox *card = noticeCard(@[self.chatButton, self.chatStatus]);
-    [sections addArrangedSubview:card];
-    [card.widthAnchor constraintEqualToAnchor:sections.widthAnchor].active = YES;
-    self.chatStatus.hidden = YES;
+    self.chatButton.title = title;
+    self.chatButton.enabled = YES;
+    self.chatButton.hidden = NO;
+    self.chatButton.bezelColor = NSColor.controlAccentColor;
+    self.closeButton.bezelColor = nil;
+    self.chatFeedback.hidden = YES;
 }
 - (void)openOriginalChat:(NSButton *)button {
     if (button != self.chatButton || !button.enabled || !self.chat || !validID(self.noticeEvent)) return;
     button.enabled = NO;
+    button.bezelColor = nil;
+    self.closeButton.bezelColor = NSColor.controlAccentColor;
     const NSUInteger generation = self.sequence;
     NSDictionary *chat = self.chat;
     NSArray *connection = self.chatConnection;
@@ -779,7 +838,7 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
                         @"열린 대화를 확인하세요. 열리지 않았다면 같은 프로젝트의 다른 대화에서 이 Work를 조회하세요.",
                         @"Check the chat that opened. If it did not open, view this Work in another chat in the same project.")
                     : [self chatFallback];
-                self.chatStatus.hidden = NO;
+                self.chatFeedback.hidden = NO;
             });
         };
         void (^commit)(dispatch_block_t) = ^(dispatch_block_t action) {
@@ -829,24 +888,33 @@ static NSString *noticeEventIdentifier(UNNotificationRequest *request) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notice
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
     UNNotificationRequest *request = notice.request;
-    BOOL workNotice = [request.content.categoryIdentifier isEqualToString:@"work"] && noticeEventIdentifier(request);
+    BOOL workNotice = noticeEventIdentifier(request) != nil;
     done(workNotice ? UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList : 0);
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)r
          withCompletionHandler:(void (^)(void))done {
-    if (![r.actionIdentifier isEqualToString:@"view"] && ![r.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
-        done(); return;
+    BOOL opensDetail = [r.actionIdentifier isEqualToString:@"view"] ||
+        [r.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier];
+    NSString *event = opensDetail ? noticeEventIdentifier(r.notification.request) : nil;
+    if (!event) {
+        done();
+        // A cold launch for an invalid response has no window to close. Leave
+        // any active or concurrently queued valid response alone.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!self.window && !self.noticeEvent) [NSApp terminate:nil];
+        });
+        return;
     }
-    NSString *event = noticeEventIdentifier(r.notification.request);
     dispatch_async(dispatch_get_main_queue(), ^{ [self show:event]; done(); });
 }
 @end
 
 static UNMutableNotificationContent *noticeBanner(NSString *event, BOOL korean) {
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-    content.title = uiText(korean, @"Colvia · 작업 알림", @"Colvia · Work update");
-    content.body = uiText(korean, @"확인할 내용이 있습니다. 눌러서 자세히 보세요.",
-                         @"Your Work needs attention. Open this notification for details.");
+    // The compact system banner and the single Notification Center card can show only the app icon.
+    content.title = uiText(korean, @"Colvia · 맡긴 작업을 확인해 주세요", @"Colvia · Review your Work");
+    content.body = uiText(korean, @"알림을 열면 작업 상태와 다음에 할 일을 볼 수 있어요.",
+                         @"Open this notification to see the status and next steps.");
     content.categoryIdentifier = @"work";
     content.userInfo = @{@"id":event};
     return content;

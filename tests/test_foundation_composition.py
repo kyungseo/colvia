@@ -31,6 +31,27 @@ class CompositionTests(WorkFixture,unittest.TestCase):
         (self.root/'integration.md').write_text('Integrated conclusion')
         return self.submit('parent')
 
+    def test_rebound_parent_uses_new_snapshot_without_reaccepting_child(self):
+        path=self.root/'.vscode/settings.json'
+        path.parent.mkdir()
+        path.write_text('{"editor.fontSize":12,"tool.unknown":1}')
+        self.declare()
+        self.begin('child')
+        self.accept_child()
+        def plan():
+            return self.service._object(link(self.service._head('parent')[1],'plan'))
+        old=plan()
+        self.assertEqual(old.ref.version,4)
+        child=link(self.service._head('child')[1],'decision')
+        path.write_text('{"editor.fontSize":18,"tool.unknown":2}')
+        self.bind()
+        fresh=plan()
+        self.assertEqual(fresh.ref.version,4)
+        self.assertNotEqual(link(old,'baseline'), link(fresh,'baseline'))
+        self.assertEqual(link(self.service._head('child')[1],'decision'),child)
+        self.assertEqual(self.service._head('parent')[1].payload['phase'],'planned')
+        self.assertIsNone(link(self.service._head('parent')[1],'approval'))
+
     def test_child_acceptance_is_not_parent_acceptance(self):
         review=self.ready_parent()
         self.assertEqual('review',self.service.view('parent')['state'])

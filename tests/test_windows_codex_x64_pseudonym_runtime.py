@@ -190,11 +190,19 @@ class X64PseudonymRuntime(TestCase):
             yield from rpc_tool(EDIT_TOOL,'edit',{'file_id':ready['file_id'],'before_sha256':ready['before_sha256'],
                                                'new_text':fixture.CHANGED.decode()})
             for index in range(18):
-                yield from rpc_tool('prepare_copy',f'copy-again-{index}',dict(GRANT_IDS,part=1))
+                copy_read = rpc_tool('prepare_copy',f'copy-again-{index}',dict(GRANT_IDS,part=1))
+                result_read = rpc_tool('read_result',f'result-again-{index}',
+                                       dict(GRANT_IDS,sha256=fixture.digest(fixture.CHANGED)))
+                yield next(copy_read)
+                yield next(result_read)
+                yield next(copy_read)
                 self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],COPY)
-                yield from rpc_tool('read_result',f'result-again-{index}',dict(GRANT_IDS,sha256=fixture.digest(fixture.CHANGED)))
+                done_copy = next(copy_read)
+                yield next(result_read)
                 self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],
                                  fixture.CHANGED.decode())
+                yield from result_read
+                yield done_copy
             answer = {'id':'final','type':'agentMessage','phase':'final_answer',
                       'text':'The approved edit is complete.','moderation':None}
             yield fixture.notice('item/completed',item=answer)

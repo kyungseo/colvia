@@ -14,6 +14,22 @@ Read when needed · [The Git boundary](#git-boundary) · [Installation and updat
 2. **Records live outside the project folder.** Approvals, submissions and decisions are kept in a per-project SQLite database in the operating system’s user-data directory. The project folder holds only the launcher, connection information and guidance.
 3. **Decisions are separated by kind.** Scope approval, result acceptance, Git integration and notification never stand in for one another. The whole structure is arranged to keep that separation.
 
+<a id="connection-entry"></a>
+
+### First connection, new conversation or fresh clone?
+
+| Situation | Starting point | What to check |
+| --- | --- | --- |
+| First connection on this device | [Chat setup](install.md#chat-setup) or the installed management tool | Check the folder, existing team rules and proposed instructions before approving. |
+| Another chat in a connected folder | Open that folder in an app or CLI under the same user account | Look up the change request and submission in the project record. The full conversation does not transfer. |
+| A clone on another device or a teammate’s machine | The Colvia manager installed on that device | Reuse recognized shared instructions and connect locally. A clone does not carry personal Work records. |
+
+A new connection preview stops if the folder contains `colvia`, `colvia.cmd`, `colvia.exe` or `colvia.ps1`. Don’t run or overwrite the file. Check whether you used it on this device before or received it when you cloned the repository.
+
+If you stop tracking a copied launcher but it stays in the folder, the preview still stops. Agree with the team on excluding it from version control. Once you know no existing connection or other program needs the file, keep it outside the project and request the preview again. If you’re unsure where it came from, leave it in place and ask the team.
+
+If Colvia warns that Codex may miss its instructions, ask to use Colvia explicitly from the project root. This can happen with `AGENTS.override.md` or a long instruction file.
+
 <a id="overview" name="overview"></a>
 
 ## Overall picture
@@ -215,7 +231,9 @@ If a protected Work cannot resubmit within the same scope, keep the earlier revi
 | Accept result | You | Which submission you accepted, and your acceptance statement |
 | Ask for changes | You | The revision request. The original scope, checks and previous submission are kept |
 
-At submission, Colvia observes the working folder again and refuses the submission if the observed files include changes outside the approved scope. At acceptance, it compares the current files with the submission you reviewed once more. An accepted Work can be archived; its contents, decisions and follow-up links remain readable afterward.
+In ordinary Work, review the submitted contents of approved paths and the evidence for each check. When Colvia can separate unrelated changes, it lists their paths and change types [for review](work.md#outside-changes). If changes to recognized instruction files, access or Git state prevent verification, the affected step stops.
+
+At acceptance Colvia checks the target files against the reviewed revision. The exclusions describe the submission snapshot. They do not establish authorship or capture every intermediate edit. Archiving an accepted Work keeps its submissions, decisions and follow-up links available.
 
 A progress note before the first submission is a separate SQLite record linked to the active Work. Saving changes the latest-note reference while preserving plan approval, submission and acceptance records.
 

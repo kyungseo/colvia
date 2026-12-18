@@ -2,6 +2,25 @@
 
 This is the maintainer's integration record for the 0.7 Preview candidate. The starting revision was `4db4f41`. The behavior below describes the integration target and the evidence collected so far. Use the [published support instructions](../../manual/en/reference.md) for user-facing conditions and the [package checks](preview-build-and-release.md) to qualify a specific build.
 
+## Environment and recovery regression
+
+Exercise [the product guarantees](product-principles.md) on plain folders and Git projects. Vary the name and format of unrelated data. Require explicit exclusion, unchanged data, target-only results and a readable review after reopening. Change one fact at a time to exercise a scope collision, a peer claim, a protected control, a changed target, a lock and a failed write. Check both languages and the next safe action. Exercise protected, pseudonymized and parallel paths separately. Never apply ordinary exclusions to worker evidence.
+
+For every decision that reads a workspace, identify the exact bytes, file identities and permissions on which the decision depends. Test the same change before start, during work, on revision, after submission and during publication. Reopen with a new process, exercise backup and compare the packaged code. Keep these cases paired.
+
+| Evidence | Expected behavior |
+| --- | --- |
+| Approved target, instructions, execution policy, Git state, peer claim or structural boundary | Preserve the exact checks at the stage that uses the evidence. A change to unrelated data must never hide a change to a protected input. |
+| Mixed settings outside ordinary scope | Compare against the plan. Hold execution and unknown fields fixed and vary a typed presentation field. Then add, change and remove each control. Exercise JSON with comments, workspace settings and XML. Reject ambiguous input on change. |
+| Unrelated working files | Separate observed changes at submission. Show paths and change types. Require confirmation before accepting only the approved result. Test ignored paths without forcing a read. |
+| Whole-tree worker checks | A changed tree invalidates the original check. Verify cancellation before any files were applied and recovery after partial application. Never repeat an uncertain write. |
+
+For a new group, bind the destination Git basis and comparison fingerprints to the plan. Compare the full candidate before and after checks. An updated pre-application review requires fresh confirmation. A reserved request may replace check evidence only for the original authorization, exact member heads, unchanged scope and original manifest. Verify original and staged identities at each move and at completion. Exercise reservation, evacuation, installation, progress, proof publication and completion, including a second restart. Only the isolated candidate is checked. Ignored files and opaque contents are excluded. Approved commands must not evaluate document text or consult mutable external inputs. Neither application locks nor database comparisons lock out other programs. Recheck state before moving each file and publishing completion, and surface any later edits separately. Earlier plans without destination evidence must not infer it. Parent rebind derives new environment evidence and needs a fresh approval. Scope extensions keep the original baseline.
+
+New ordinary plans with comparable settings use work.plan v3. Bind a local comparison digest to the path and the original file digest. Keep values out of exported plans and diagnostics. Treat digests as sensitive metadata. A reader without v3 must refuse that record. Never reconstruct old evidence from current files. Acceptance rechecks the submitted targets and observed mixed settings. It does not certify newly created, unobserved files or confer permission to execute them.
+
+Verify the installed default path without injected tool locations. Compare current and updated verified tools, a missing tool, an untrusted replacement and a post-approval change. Compare the reviewed source with every candidate archive, including instructions and manuals. Repeat the affected user journey on the installed candidate before claiming device support.
+
 ## From a request to an accepted result
 
 A person should be able to describe the outcome in one sentence. The agent uses project context to propose the first useful scope, identify checks and explain the effect of approval. A plan, a submitted revision, an acceptance and a change to the original folder each have their own evidence.

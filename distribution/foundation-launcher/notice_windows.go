@@ -15,6 +15,10 @@ import (
 var noticeRoot string
 var noticeLanguage = "en"
 
+func noticeCaption() string {
+	return noticeLabel("Colvia · 맡긴 작업", "Colvia · Work")
+}
+
 func noticeLabel(ko, en string) string {
 	if noticeLanguage == "ko" {
 		return ko
@@ -180,14 +184,13 @@ func noticeWindow(self, root string, identityCommand []string) error {
 	activeNoticeView = nil
 	defer func() { activeNoticeView = nil }()
 	type rendered struct {
-		sequence uint64
-		view     noticePresentation
-		final    bool
+		key    string
+		view   noticePresentation
+		target *noticeChatTarget
 	}
 	results := make(chan rendered, 4)
-	var sequence uint64
-	busy := false
-	pending := ""
+	var queue noticeReadQueue
+	returns := make(chan returnResult, 4)
 	deadline := time.Now().Add(time.Minute)
 	for window != 0 || time.Now().Before(deadline) {
 		for {
@@ -196,15 +199,39 @@ func noticeWindow(self, root string, identityCommand []string) error {
 				break
 			}
 			if window != 0 {
-				if msg.message == 0x100 && msg.wParam == 27 {
-					ok, _, _ := user.NewProc("IsChild").Call(window, msg.hwnd)
-					if ok != 0 || msg.hwnd == window {
-						user.NewProc("DestroyWindow").Call(window)
+				child, _, _ := user.NewProc("IsChild").Call(window, msg.hwnd)
+				if child != 0 || msg.hwnd == window {
+					view := activeNoticeView
+					if msg.message == 0x20a { // WM_MOUSEWHEEL, including focus in a read-only EDIT.
+						view.scrollWheel(msg.wParam)
 						continue
+					}
+					if msg.message == 0x100 {
+						switch msg.wParam {
+						case 27: // Escape
+							user.NewProc("DestroyWindow").Call(window)
+							continue
+						case 33, 34: // Page Up, Page Down
+							view.navigate(msg.wParam - 31)
+							continue
+						case 35, 36: // End, Home in the viewport; editable controls retain selection keys.
+							if msg.hwnd == view.viewport {
+								view.navigate(42 - msg.wParam)
+								continue
+							}
+						case 38, 40: // Up, Down
+							if msg.hwnd == view.viewport {
+								view.navigate((msg.wParam - 38) / 2)
+								continue
+							}
+						}
 					}
 				}
 				handled, _, _ := user.NewProc("IsDialogMessageW").Call(window, ptr(&msg))
 				if handled != 0 {
+					if activeNoticeView != nil && msg.message == 0x100 && msg.wParam == 9 {
+						activeNoticeView.revealFocus()
+					}
 					continue
 				}
 			}
@@ -223,9 +250,8 @@ func noticeWindow(self, root string, identityCommand []string) error {
 			for queued := len(inbox); queued > 0; queued-- {
 				id = <-inbox
 			}
-			sequence++
-			pending = id
 			opening := window == 0
+			showChecking := queue.selectKey(id, opening)
 			if opening {
 				dpi := uintptr(96)
 				dpiProc := user.NewProc("GetDpiForSystem")
@@ -234,24 +260,29 @@ func noticeWindow(self, root string, identityCommand []string) error {
 						dpi = value
 					}
 				}
-				view := &noticeView{module: module, dpi: uint32(dpi)}
-				var work noticeRect
-				user.NewProc("SystemParametersInfoW").Call(0x30, 0, ptr(&work), 0)
-				width, height := view.px(690), view.px(590)
+				view := &noticeView{self: self, returns: returns, module: module, dpi: uint32(dpi), name: class}
+				foreground, _, _ := user.NewProc("GetForegroundWindow").Call()
+				width, height := view.px(690), view.px(300)
 				left, top := uintptr(0x80000000), uintptr(0) // CW_USEDEFAULT when the work area is unavailable.
-				if work.right > work.left && work.bottom > work.top {
+				if work, available := noticeMonitorWork(foreground); available {
 					areaWidth, areaHeight := int(work.right-work.left), int(work.bottom-work.top)
 					width = min(width, areaWidth)
 					height = min(height, areaHeight)
 					left = uintptr(int(work.left) + (areaWidth-width)/2)
 					top = uintptr(int(work.top) + (areaHeight-height)/2)
 				}
-				window, _, _ = user.NewProc("CreateWindowExW").Call(0x10000, ptr(class), ptr(utf(noticeLabel("Colvia · 맡긴 작업", "Colvia · Delegated Work"))),
+				window, _, _ = user.NewProc("CreateWindowExW").Call(0x10000, ptr(class), ptr(utf(noticeCaption())),
 					0x00cf0000, left, top, uintptr(width), uintptr(height), 0, 0, module, 0)
 				if window == 0 {
 					return errors.New(noticeLabel("상세 창을 열 수 없습니다.", "Could not open the detail window."))
 				}
 				view.window = window
+				windowDPI := user.NewProc("GetDpiForWindow")
+				if windowDPI.Find() == nil {
+					if actual, _, _ := windowDPI.Call(window); actual != 0 {
+						view.dpi = uint32(actual)
+					}
+				}
 				activeNoticeView = view
 				if !view.controls() {
 					user.NewProc("DestroyWindow").Call(window)
@@ -259,54 +290,57 @@ func noticeWindow(self, root string, identityCommand []string) error {
 				}
 				view.layout()
 			}
-			activeNoticeView.show(noticeMessage(noticeLabel("맡긴 작업", "Delegated Work"), noticeLabel("기록 확인 중", "Checking the record"), noticeLabel("이 알림과 연결된 작업 기록을 확인하고 있습니다.", "Checking the Work linked to this notification.")))
+			if showChecking {
+				activeNoticeView.show(noticeMessage(noticeLabel("맡긴 작업", "Work"), noticeLabel("기록 확인 중", "Checking the record"), noticeLabel("이 알림과 연결된 작업 기록을 확인하고 있습니다.", "Checking the Work linked to this notification.")))
+			}
 			user.NewProc("ShowWindow").Call(window, 5)
 			user.NewProc("SetForegroundWindow").Call(window)
 			if opening {
-				user.NewProc("SetFocus").Call(activeNoticeView.close)
+				user.NewProc("SetFocus").Call(activeNoticeView.title.handle)
+				user.NewProc("SendMessageW").Call(activeNoticeView.title.handle, 0xB1, 0, 0) // EM_SETSEL
+			}
+		case result := <-returns:
+			if activeNoticeView != nil {
+				activeNoticeView.finishReturn(result)
+			} else {
+				result.launch.close()
 			}
 		case data := <-results:
-			if data.final {
-				busy = false
-			}
-			// A click already in the queue takes precedence over an older read.
-			if data.sequence == sequence && len(inbox) == 0 {
+			// Let queued clicks select the view before settling the one active result.
+			// Keeping the read active here also coalesces a queued click for the same event.
+			if len(inbox) != 0 {
+				results <- data
+			} else if queue.finish(data.key) && activeNoticeView != nil {
 				activeNoticeView.show(data.view)
+				activeNoticeView.bindReturn(data.key, data.target)
 			}
 		default:
 			time.Sleep(25 * time.Millisecond)
 		}
-		if !busy && pending != "" {
-			id := pending
-			pending = ""
-			busy = true
-			go func(n uint64, key string) {
+		if id := queue.start(); id != "" {
+			go func(key string) {
 				event, digest, ok := strings.Cut(key, ":")
 				if !ok {
 					view := noticeMessage(noticeLabel("이전 알림", "Earlier notification"), noticeLabel("프로젝트 확인 필요", "Check the project"), noticeLabel("프로젝트에서 해당 작업의 결과를 다시 확인해 주세요.", "Open this Work in the project to review its result."))
-					results <- rendered{n, view, true}
+					results <- rendered{key, view, nil}
 					return
 				}
 				read := func(args ...string) (string, error) { return noticeRead(self, args...) }
 				current, target, currentErr, originalErr := readNoticeViews(read, event, digest)
 				if originalErr != nil {
-					view := noticeMessage(noticeLabel("알림을 열 수 없습니다", "Could not open the notification"), noticeLabel("기록 확인 필요", "Check the Work record"), noticeFailureText(originalErr))
-					results <- rendered{n, view, true}
+					view := noticeMessage(noticeLabel("알림을 열 수 없습니다", "Could not open the notification"), "", noticeFailureText(originalErr))
+					results <- rendered{key, view, nil}
 					return
 				}
-				if target != nil {
-					// Add a navigation action only after its Windows surface proves exact resume.
-					current.NextAction += "\n\n" + noticeLabel(
-						"이 창에서 원래 대화를 열 수 없습니다. 기존 대화를 직접 열거나 다른 대화에서 이 Work를 확인하세요.",
-						"Open the original chat directly, or look up this Work in another chat.")
+				if target != nil && !qualifiedReturn(runtime.GOARCH, target) {
+					current.NextAction = strings.TrimSpace(current.NextAction + "\n\n" + returnHelp(noticeLanguage, target.Client, returnUnavailable))
 				}
 				if currentErr != nil {
 					current.Tone = "attention"
-					current.Status += noticeLabel(" · 현재 상태 확인 필요", " · Current state unconfirmed")
-					current.NextAction = noticeFailureText(currentErr)
+					current.NextAction = noticeOriginalOnlyText(currentErr)
 				}
-				results <- rendered{n, current, true}
-			}(sequence, id)
+				results <- rendered{key, current, target}
+			}(id)
 		}
 	}
 	return nil

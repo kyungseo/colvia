@@ -28,6 +28,7 @@ from .work import WorkService
 DOCUMENT_LIMIT = 4 * 1024 * 1024
 DOCUMENT_SCAN_BYTES = 96 * 1024 * 1024
 QUERY_SECONDS = 4
+QUERY_RESPONSE_SECONDS = 60
 CATALOG_LIMIT = 2 * 1024 * 1024
 PROFILE_LIMIT = 2 * 1024 * 1024
 DOCUMENT_COUNT = 1600
@@ -169,7 +170,7 @@ def document_bytes(path, limit, expected=None, *, parent_fd=None):
 
 
 def document_read(path, limit, boundary, *, budget, agent=False, expected=None, parent_fd=None,
-                  automatic=False, search=None, target=None, deadline=None):
+                  automatic=False, search=None, target=None, deadline=None, segment_budget=None):
     """Use existing whole-string readers only below their original thresholds."""
     from .bodies import BODY_LIMIT
     from .knowledge_segments import scan, stream_chunks
@@ -180,6 +181,8 @@ def document_read(path, limit, boundary, *, budget, agent=False, expected=None, 
         if error.code!="knowledge-document-too-large" or agent or budget<=limit:
             raise
         with document_stream(path,min(budget,BODY_LIMIT),expected,parent_fd=parent_fd) as (stream,identity,size):
+            if segment_budget is not None:
+                deadline = segment_budget(deadline)
             data = scan(stream_chunks(stream),path,boundary,search=search,target=target,automatic=automatic,
                         strip_bom=True,deadline=deadline,checkpoint=read_checkpoint)
             require(data["size"]==size,"knowledge-document-changed")
@@ -908,10 +911,12 @@ def read_store(authority):
 
 
 @contextmanager
-def _managed_read(entry, root, expected, request, *, _portal_open=False):
+def _managed_read(entry, root, expected, request, *, _portal_open=False, _setup_stack=None):
     # Opening the local portal can use the same read-only verifier, but
     # only a browser request gets a shared store or a metadata memo.
-    options = {"_portal_read": True} if request is not None or _portal_open else {}
+    options = {"_portal_read": True} if request is not None or _portal_open else {"observe_git": True}
+    if _setup_stack is not None:
+        options["_setup_stack"] = _setup_stack
     authority, store, workspace = entry.workspace(root, readonly=True, allow_registration=False, **options)
     with closing(store):
         binding = store.project, store.instance, workspace.workspace
@@ -926,12 +931,14 @@ def _managed_read(entry, root, expected, request, *, _portal_open=False):
             yield lookup, workspace.root, binding
 
 
-def managed_lookup(entry, root, *, expected=None, _portal_open=False):
+def managed_lookup(entry, root, *, expected=None, _portal_open=False, _setup_stack=None):
     """Resolve the registered workspace anew, including on every browser request."""
     request = _PORTAL_READ.get()
+    if _setup_stack is not None:
+        require(request is None and not _portal_open, "store-readonly")
     if request is not None and not request.bound:
         return request.stack.enter_context(_managed_read(entry, root, expected, request))
-    with _managed_read(entry, root, expected, None, _portal_open=_portal_open) as result:
+    with _managed_read(entry, root, expected, None, _portal_open=_portal_open, _setup_stack=_setup_stack) as result:
         return result
 
 
@@ -953,6 +960,7 @@ class Snapshot:
         self.read_bytes = 0
         self.search_incomplete = set()
         self.query_deadline = None
+        self.first_segment_deadline = None
         self.references = {}
         self.document_work = {}
         self.readable_documents = set()
@@ -1058,6 +1066,13 @@ class Snapshot:
             self.credential_withheld_work.add(work)
         return False
 
+    def _segment_budget(self, deadline):
+        # Restarting the same large file on every page can starve it forever.
+        # Only the first segmented local search may use the response budget.
+        limit = self.first_segment_deadline
+        self.first_segment_deadline = None
+        return deadline if limit is None else scan_deadline(limit)
+
     def file(self, key, *, search=None, target=None):
         cached = self.cache.get(key,{})
         if key not in self.cache or cached.get("segmented") and (search is not None or target is not None):
@@ -1095,7 +1110,8 @@ class Snapshot:
                 try:
                     opened = document_read(path,per_document,self.boundary,budget=budget,agent=self.agent,
                                            expected=pin["identity"],parent_fd=parent_fd,automatic=key in self.followed,
-                                           search=search,target=target,deadline=scan_deadline(self.query_deadline or float("inf")))
+                                           search=search,target=target,deadline=scan_deadline(self.query_deadline or float("inf")),
+                                           segment_budget=self._segment_budget if search is not None and not self.agent else None)
                 except RecordError as exc:
                     if exc.code=="knowledge-document-too-large" and budget<(per_document if self.agent else BODY_LIMIT):
                         raise RecordError("knowledge-search-read-limit") from exc
@@ -1679,8 +1695,14 @@ class Snapshot:
                 "knowledge-page-invalid")
         search = Search(query)
         offset = (page - 1) * PAGE_SIZE
-        self.query_deadline = scan_deadline(monotonic()+QUERY_SECONDS) if search.exact else None
-        ranked = list(self.document_hits(search, offset + PAGE_SIZE + 1)) if search.exact else []
+        started = monotonic()
+        self.query_deadline = scan_deadline(started+QUERY_SECONDS) if search.exact else None
+        self.first_segment_deadline = (scan_deadline(started+QUERY_RESPONSE_SECONDS)
+                                       if search.exact and not self.agent else None)
+        try:
+            ranked = list(self.document_hits(search, offset + PAGE_SIZE + 1)) if search.exact else []
+        finally:
+            self.first_segment_deadline = None
         accepted_next, accepted_partial = None,False
         accepted_hits = []
         search_work = self.allow_work and self.selected_scope in ("","work") and (not self.scan_from or self.selected_scope == "work")

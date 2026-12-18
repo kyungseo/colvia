@@ -306,10 +306,12 @@ def run_owned_search(files, launch, channel, mxc, owner_root, checkpoint):
                         'readwritePaths':[str(scratch)],'deniedPaths':[str(outside)]}))
         files.create(request,raw)
         with _observe_node(files,request,raw,rg,work_job=channel.job_monitor.handles) as (log,audit):
+            retained = []
+
             def allow_input(_child,_transcript):
                 if not audit.allow_file_input(channel._guard):
                     return False
-                channel.job_monitor.retain_edit_worker(audit.work_child)
+                retained.append(channel.job_monitor.retain_edit_worker(audit.work_child))
                 return True
 
             with channel.quiet_work(13):
@@ -318,6 +320,8 @@ def run_owned_search(files, launch, channel, mxc, owner_root, checkpoint):
                              parent_job=channel.child.job,input_bytes=b'colvia-search-stdin-control\n',
                              admit_input=allow_input,health=channel._guard)
             audit.finish(result.code)
+            require(len(retained)==1,_ERROR)
+            channel.job_monitor.release_edit_worker(retained[0])
             require(result.code == expected and
                     result.stdout.replace(b'\r\n',b'\n') == (marker if expected == 0 else b'') and
                     (not result.stderr if expected == 0 else bool(result.stderr)) and

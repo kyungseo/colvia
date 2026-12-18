@@ -6,6 +6,7 @@ probes, or attest to closure. Its terminal result is protocol evidence only.
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import count
 from time import monotonic
 from uuid import uuid4
 
@@ -14,14 +15,13 @@ from .darwin_claude_startup import (
     DENIAL_FIELDS,
     CLAUDE_STREAM_IMAGE_SHA256, ClaudeJsonLines, ClaudeLifecycle, begin_claude,
 )
-from .darwin_claude_sdk_tools import PSEUDONYM_READ_TOOLS
+from .darwin_claude_sdk_tools import ClaudeToolChannel, PSEUDONYM_READ_TOOLS, PSEUDONYM_TOOLS
 from .darwin_scoped_goal import BoundGoal, GoalDelivery
 from .darwin_scoped_git import Launch, _matches_provider, claude_builtin_tools
 from .darwin_scoped_process import AppliedPolicy
 
 _ERROR = 'scoped-git-claude-terminal-unproven'
-# Retain the turn's transport budget. The tool count below applies to
-# non-pseudonym-read actions. ClaudeJsonLines drops informational rows.
+# Other launch types retain their existing turn budget.
 TURN_ROW_LIMIT = 1024
 
 
@@ -101,17 +101,20 @@ class ClaudeOwnedTurn:
 
     def _terminal(self):
         session = self.bound.launch.session
+        extra = frozenset(self.bound.launch.tools)
+        pseudonym = type(self.channel) is ClaudeToolChannel and extra == PSEUDONYM_TOOLS
+        if pseudonym:
+            self.channel.begin_pseudonym_turn()
         lifecycle = ClaudeLifecycle(session, self.request)
         lifecycle.read(self.channel, 'queued', self.deadline)
         lifecycle.read(self.channel, 'started', self.deadline)
         self.channel.record_progress()
-        pending, seen, names = set(), set(), {}
+        pending, seen = {}, set()
         non_read_actions = 0
         reinit = False
-        extra = frozenset(self.bound.launch.tools)
         allowed = frozenset(claude_builtin_tools(extra)) | extra
         digest = sha256()
-        for _ in range(TURN_ROW_LIMIT):
+        for _ in (count() if pseudonym else range(TURN_ROW_LIMIT)):
             self.observe()
             require(monotonic() < self.deadline, _ERROR)
             row = self.channel.read(self.deadline)
@@ -167,12 +170,11 @@ class ClaudeOwnedTurn:
                     require(block == 'tool_use' and part.get('name') in allowed
                             and type(part.get('input')) is dict and type(identity) is str
                             and 0 < len(identity) < 128 and identity not in seen, _ERROR)
-                    if part['name'] not in PSEUDONYM_READ_TOOLS:
+                    if not pseudonym and part['name'] not in PSEUDONYM_READ_TOOLS:
                         require(non_read_actions < 256, _ERROR)
                         non_read_actions += 1
                     seen.add(identity)
-                    pending.add(identity)
-                    names[identity] = part['name']
+                    pending[identity] = part['name']
                     made_progress = True
                 else:
                     identity = part.get('tool_use_id')
@@ -180,9 +182,9 @@ class ClaudeOwnedTurn:
                     require(block == 'tool_result' and type(identity) is str and identity in pending
                             and type(part.get('is_error', False)) is bool
                             and (type(content) is str
-                                 or (names[identity] in extra and _text_parts(content))), _ERROR)
-                    pending.remove(identity)
+                                 or (pending[identity] in extra and _text_parts(content))), _ERROR)
+                    del pending[identity]
                     made_progress = True
-            if made_progress:
+            if made_progress and not pseudonym:
                 self.channel.record_progress()
         require(False, _ERROR)

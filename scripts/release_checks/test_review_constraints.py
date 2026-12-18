@@ -48,6 +48,27 @@ ALLOWED = frozenset({'secret-example'})
             self.assertNotIn(token, json.dumps(data))
         self.assertFalse(list(src.rglob("__pycache__")))
 
+    def test_cumulative_streams_and_call_counts(self):
+        code = """_MAX_CALLS = 64
+remaining_frames = 2048
+require(len(self.calls) < _MAX_CALLS, 'stream-budget')
+if 16 * 1024 * 1024 < total + len(piece): pass
+if self.control_count == 256: pass
+for i in range(TURN_ROW_LIMIT): pass
+run_provider(output_limit=1024*1024)
+PARALLEL_FRAME_LIMIT = 16 * 1024 * 1024
+Queue(maxsize=1)
+if len(items) > 0: pass
+"""
+        src = self.tree("current", code)
+        prev = self.tree("prior", code.replace("256", "512"))
+        hits = [r for r in review.report(src)["findings"] if r["kind"] == review.BUDGET]
+        self.assertEqual([r["line"] for r in hits], list(range(1, 10)))
+        delta = review.report(src, prev)
+        self.assertCountEqual([(r["line"], r["status"]) for r in delta["findings"]],
+                              [(5, "added"), (5, "removed")])
+        self.assertNotIn("_MAX_CALLS", json.dumps(delta))
+
     def test_shift_changes_duplicates_and_mapping(self):
         old = self.tree("old", "def ask(timeout=3): pass\nrequire(True,'gone-code')\nx(timeout=3)\n")
         new = self.tree("new", "\n\ndef ask(timeout=4): pass\nrequire(True,'gone-code')\n"

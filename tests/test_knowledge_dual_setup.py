@@ -75,6 +75,69 @@ class CombinedSetupTests(unittest.TestCase):
                 setup(self.entry, self.root)
             self.assertEqual(before, (codex.read_bytes(),claude.read_bytes()))
 
+    def test_management_lock_excludes_competing_writer_until_registration_finishes(self):
+        files = self.entry.home.files
+        lock = self.entry.home.root / "management.lock"
+        paths = {self.root / ".codex/config.toml", self.root / ".mcp.json"}
+        checked = set()
+        original = files.create
+
+        def create(path, data, *args, **kwargs):
+            if Path(path) in paths:
+                with self.assertRaisesRegex(RecordError, "lifecycle-busy"):
+                    with files.exclusion(lock, shared=True, timeout=0):
+                        self.fail("registration released the exclusive lock before writing")
+                checked.add(Path(path))
+            return original(path, data, *args, **kwargs)
+
+        with patch("colvia.project_setup.ProjectSetup._entry", return_value=(self.candidate, {})):
+            receipt = setup(self.entry, self.root)["receipt"]
+            with files.exclusion(lock):
+                with self.assertRaisesRegex(RecordError, "lifecycle-busy"):
+                    setup(self.entry, self.root, receipt=receipt)
+            self.assertFalse(any(p.exists() for p in paths))
+            with patch.object(files, "create", side_effect=create):
+                setup(self.entry, self.root, receipt=receipt)
+            self.assertEqual(paths, checked)
+            self.assertEqual("already-registered", setup(self.entry, self.root)["state"])
+
+    def test_unreadable_after_partial_setup_releases_lock_without_claiming_success(self):
+        from colvia.knowledge_chat import read_configuration
+        files = self.entry.home.files
+        lock = self.entry.home.root / "management.lock"
+        first, second = self.root / ".codex/config.toml", self.root / ".mcp.json"
+        original = files.create
+        failed = False
+
+        def create(path, data, *args, **kwargs):
+            nonlocal failed
+            if Path(path) == second:
+                failed = True
+                raise OSError("synthetic write failure")
+            return original(path, data, *args, **kwargs)
+
+        def read(owner, path):
+            if failed and Path(path) == first:
+                with self.assertRaisesRegex(RecordError, "lifecycle-busy"):
+                    with files.exclusion(lock, shared=True, timeout=0):
+                        self.fail("lock released while checking the interrupted write")
+                raise OSError("synthetic verification failure")
+            return read_configuration(owner, path)
+
+        with patch("colvia.project_setup.ProjectSetup._entry", return_value=(self.candidate, {})):
+            token = setup(self.entry, self.root)["receipt"]
+            with patch.object(files, "create", side_effect=create), patch(
+                    "colvia.knowledge_chat.read_configuration", side_effect=read):
+                value = setup(self.entry, self.root, receipt=token)
+            self.assertEqual("verification-required", value["outcome"])
+            self.assertEqual(["unconfirmed", "not-applied"], [row["state"] for row in value["settings"]])
+            with files.exclusion(lock, timeout=0):
+                saved = first.read_bytes()
+                self.assertFalse(second.exists())
+            fresh = setup(self.entry, self.root)["receipt"]
+            self.assertEqual("registered", setup(self.entry, self.root, receipt=fresh)["state"])
+            self.assertEqual(saved, first.read_bytes())
+
     def test_partial_apply_reports_per_file_and_fresh_preview_converges(self):
         codex = self.root / ".codex/config.toml"
         claude = self.root / ".mcp.json"

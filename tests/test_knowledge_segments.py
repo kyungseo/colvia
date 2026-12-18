@@ -122,6 +122,50 @@ class SegmentedJourneyTests(TestCase):
                 rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
                 print(dict(kind="accepted",bytes=size,search_s=search_times,browser_s=round(opened,3),max_rss=rss),flush=True)
 
+    def test_local_scan_completes_one_large_file_within_the_request_budget(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from colvia.knowledge import Lookup, QUERY_SECONDS, portal_read
+        from colvia import knowledge_longtext
+
+        with TemporaryDirectory() as directory, patch.object(knowledge_longtext, "LOCAL_TEXT_LIMIT", 1024):
+            root = Path(directory).resolve()
+            catalog = root / "catalog.json"
+            docs = []
+            for i, text in enumerate(("", "FirstCue", "SecondCue")):
+                path = root / f"item{i}.md"
+                path.write_text((text + " content\n") * 200 if text else "")
+                docs.append({"id": f"entry{i}", "path": str(path)})
+            catalog.write_text(json.dumps({"version": 1, "documents": docs}))
+            lookup = Lookup(project="p", instance="i", authority=None, workspace=None, source_catalog=catalog)
+            # The segment verifier experiences a delay without a real sleep.
+            with patch("colvia.knowledge_segments.monotonic", return_value=monotonic()+QUERY_SECONDS+1):
+                first = lookup.snapshot().lookup("FirstCue")
+                self.assertIn("FirstCue", str(first["results"]))
+                self.assertIn("document-scan-limit", first["incomplete"])
+                with portal_read(monotonic()+1):
+                    late = lookup.snapshot().lookup("FirstCue")
+                self.assertNotIn("FirstCue", str(late["results"]))
+                self.assertIn("document-scan-limit", late["incomplete"])
+
+    def test_last_segment_cannot_publish_after_cancellation_or_deadline(self):
+        from unittest.mock import patch
+        from colvia.knowledge_match import Search
+        def read(**options):
+            return scan([b"EndMarker"], Path("one.txt"), ProtectedSources(None, None),
+                        search=Search("EndMarker"), **options)
+        with patch("colvia.knowledge_segments.monotonic", side_effect=(1, 3)):
+            with self.assertRaisesRegex(RecordError, "knowledge-segment-read-limit"):
+                read(deadline=2)
+        checks = []
+        def cancelled():
+            checks.append(1)
+            if len(checks) == 2:
+                raise InterruptedError("cancel requested at completion")
+        with self.assertRaises(InterruptedError):
+            read(checkpoint=cancelled)
+
     def test_document_formats_exceed_original_limits(self):
         for style,size,tracked in (("md",16*MIB+1,True),("txt",16*MIB+1,False),("json",4*MIB+1,False)):
             with self.subTest(style=style,size=size):

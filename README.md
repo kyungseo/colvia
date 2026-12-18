@@ -15,7 +15,9 @@
 
 </div>
 
-Colvia keeps a record of the work you assign to Codex or Claude Code in each project. **You decide what the agent may change and which revision to accept.**
+Start a task in Codex today and pick it up in Claude Code tomorrow. Even if the old chat is gone, you can reopen the connected project on the same device and account to see the plan, the reasons you recorded for changes and the revision you accepted.
+
+**You decide what the agent may change and which revision to accept.**
 
 Use [pseudonymized copies](#privacy) for sensitive documents and find past decisions and their sources in the [local knowledge portal](#portal).
 
@@ -26,12 +28,13 @@ Use [pseudonymized copies](#privacy) for sensitive documents and find past decis
 > **The next day in the Claude Code CLI**　“Show me what I still need to review in yesterday’s report.”
 
 - **What if the agent needs to edit the source data, too?** The agent explains which files need to change and why, then asks you to approve the wider scope.
+- **What if other files in the same folder change too?** In an ordinary Work, Colvia excludes changes outside the approved scope when it can separate them from the result. If Colvia shows a [list of exclusions](manual/en/work.md#review), you must confirm that those changes should stay out before you can accept the result. Colvia stops submission if it cannot separate the changes or detects signs that a file moved across the approved boundary. Untracked files ignored by Git may be missing from the list.
 - **The report is ready. Do the totals match the original inquiries?** Review the checks the agent reported with the submission. If there’s no record of a comparison, ask “Can you check the counts against the source data?” before accepting the report.
 - **Do you have to explain the separate refund table again in a new chat?** The next agent can look up the plan, revision requests and accepted revision, including any reasons you recorded.
 
 One agent is enough. Open the same project on the same device and user account to use those records across Codex and Claude Code, whether you work in a desktop app or a command-line interface (CLI).
 
-[Switch agents](#switch-agents) · [Workflow](#core) · [Sensitive documents and Git checks](#privacy) · [Knowledge portal](#portal) · [Long projects](#continuity) · [Product principles](#principles) · [Updates and backups](#manage)
+[Switch agents](#switch-agents) · [Workflow](#core) · [Sensitive documents and Git checks](#privacy) · [Knowledge portal](#portal) · [Long projects](#continuity) · [Product principles](#principles) · [Roadmap](#roadmap) · [Updates and backups](#manage)
 
 <a id="install"></a>
 
@@ -94,7 +97,7 @@ One agent is enough. Open the same project on the same device and user account t
 
 We recommend choosing **Connect from chat** during setup. Set it up once to start with the same request in each new local folder without having to tell your agent where Colvia is installed. If your agent can’t find Colvia, see [Set up chat or connect without a skill](manual/en/install.md#chat-setup).
 
-On Windows, if you installed through WinGet or another installer without seeing a prompt, run this once in PowerShell. Review the files before deciding whether to register the Skill.
+If setup on Windows didn’t offer to register the Skill, run this once in PowerShell. Review the files before deciding whether to register the Skill.
 
 ~~~powershell
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
@@ -113,12 +116,14 @@ Colvia includes its own Python runtime. Use the Codex or Claude Code installatio
 
 | Environment | Project work | To use pseudonymized copies |
 | --- | --- | --- |
-| Apple silicon Mac · local APFS | Ordinary Work with Codex or Claude Code | Use Claude Code 2.1.340 or later and the official Node.js 24.23.0 for macOS ARM64. Install that version of Node.js separately if it’s missing. |
+| Apple silicon Mac · local APFS | Ordinary Work with Codex or Claude Code | Use Claude Code 2.1.340 or later. Colvia includes Node.js for checking pseudonymized copies. |
 | Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | Use the official standalone Codex CLI 0.172.0 or later on build 26300 or later. |
+
+We have not verified folders synced by services such as OneDrive or iCloud. Desktop and Documents may also be synced. For your first project, choose a local folder outside these locations.
 
 **On Windows**, Colvia includes Microsoft Execution Containers (MXC) and Node.js for its internal checks. You don’t need to install either separately.
 
-**On Mac**, Colvia requires the version of Node.js above only for pseudonymized copies. Ordinary Work doesn’t require it. macOS provides the sandbox.
+**On Mac**, you don’t need to install Node.js or change your existing version. Colvia uses its bundled Node.js to check pseudonymized copies. macOS provides the sandbox.
 
 Colvia checks the tools and sign-in before starting protected work. [Check readiness for pseudonymized copies](manual/en/pseudonym-copy.md#copy-ready) · [Tools and accounts](manual/en/reference.md#protected-git-environments)
 
@@ -146,6 +151,8 @@ Compare the new revision with the previous one. Ask for further changes as neede
 | Ordinary Work | Your agent edits project files directly. They can change before acceptance. | Compare the submission with the current files. Acceptance records your decision. |
 | Protected Git Work on Windows | The agent edits a separate copy. Only accepted changes can be applied to the original project. | Check the submitted revision and the changes to apply. Approve a Git commit separately. |
 
+**What if I save a file again after submission?** Before you accept an ordinary Work, Colvia compares the current file with the revision you reviewed. It blocks acceptance if it detects that a file moved into or out of the approved scope. Colvia cannot trace a file that existed only between checks. If a previously unseen file takes its place, as when an editor saves through a temporary file, Colvia must verify that the contents and recorded executable mode match the reviewed revision and that the Work still meets the approved conditions.
+
 On Windows, if the folder has no Git repository, review whether to initialize one and what the first commit should contain. [Prepare protected Work](manual/en/work.md#protected-git-work) · [Request a revision](manual/en/work.md#revise)
 
 ### What do Git and Colvia each record?
@@ -154,7 +161,9 @@ Suppose you accept a change from five retries to three. Before anyone commits it
 
 Git keeps committed changes and a pull request can capture the team’s review. You can commit each revision if you like. Even for a single Work, Colvia links the approved scope, submissions, checks and acceptance before you commit. Accepting a result and committing it are separate decisions. If your team commits every revision and records each decision in a pull request, a separate acceptance record may add little. [Commit an accepted result](manual/en/git.md#git-integration)
 
-Colvia stores these records in a local SQLite database, so you can keep working without Git or a separate server. The records use disk space. When moving to another device, [back up the Colvia records](manual/en/records.md#backup) as well as your project files.
+**Project records survive the end of an AI session or a reset of its context.** Colvia stores each project’s status, approvals, submissions, checks and acceptance decisions in SQLite on your device. It saves a decision and the link to the exact revision you accepted in a single transaction, so you can identify that revision later.
+
+You can work without Git or a separate database server. The records use local disk space and cover what was recorded in Colvia. They don’t restore the entire chat. To prepare for loss or replacement of your device, [back up the Colvia records](manual/en/records.md#backup) as well as the project files. [How and why records are stored](manual/en/architecture.md#why-local-records)
 
 <a id="privacy"></a>
 
@@ -286,15 +295,31 @@ With automatic notifications enabled, Colvia lets you know when a revision is re
 Sharing a folder leaves your personal Colvia records on your device. Keep decisions, their reasons and next steps in a project document your teammate can read. [Prepare a handoff](manual/en/work.md#project-handoff)
 
 <a id="principles"></a>
-<a id="what-we-want-to-improve"></a>
 
 ## How we design Colvia
 
-**Let agents do what they do well.** The tools you use to write code and edit documents keep improving. Colvia builds on those tools and gives you a consistent way to check what you approved and which revision you accepted, even when you switch agents.
+**Human-led AI Work.** People set the goals and scope. Agents carry out the work. Before you accept a result, you should be able to see what changed, what the agent checked and what remains uncertain.
 
-**Keep requests simple and decisions in your hands.** Describe the task in your own words. Your agent proposes a plan. Colvia records the scope you approve and the result the agent submits. You decide which revision to accept.
+When you develop software with Colvia, you can keep using Codex or Claude Code to implement features, run tests and write documentation. Colvia records the code your agent submitted alongside the checks it reported. Even after switching agents, you can see which revision you accepted and the reasons you gave for requesting changes.
 
-**Build project knowledge as you work.** The reasons you give for changes and the revision you accept can guide the next task. Find that decision later in the [knowledge portal](#portal) or include it in a [handoff document](manual/en/work.md#project-handoff) for a teammate. Documents you save in the project stay there when you disconnect Colvia.
+**You and your team decide how to work.** Keep your project’s instructions and review process. You can use Colvia without adopting a new development method or rewriting documents to fit a template. Colvia checks scope and permissions and verifies that the revision you accept is the one you reviewed.
+
+**Keep using your usual tools.** In ordinary Work the agent edits project files directly. When Colvia can separate other changes, it shows them in an [exclusion list](manual/en/work.md#outside-changes). Review that list and accept just the files you requested. To review edits in a separate copy before applying them to the project, use protected Git Work where supported.
+
+Ask for work in your own words. Your agent proposes a plan and Colvia handles the steps behind it. You decide whether to expand the scope and whether to accept the result. The reason you give for a revision can guide future work. Find that decision in the [knowledge portal](#portal) or share it in a [handoff document](manual/en/work.md#project-handoff).
+
+<a id="what-we-want-to-improve"></a>
+<a id="roadmap"></a>
+
+## Where Colvia is headed
+
+Our starting point is one person working on a long project across tools. We want to extend that continuity to agents and teams so they can tell who accepted a given result and why.
+
+- **Personal projects.** We want to speed up starts and submissions in large Windows projects, reduce duplicate approval requests and show decisions in order with later explanations clearly marked.
+- **Agent collaboration.** We plan to use existing project checks and review practices to keep implementation, review, testing and documentation tied to the same revision.
+- **Teams and organizations.** We’re exploring how teams could trace the revisions they signed off on, who had authority and which policies applied, using shared results and checks while personal records stay local.
+
+[Read the full roadmap](ROADMAP.md) for sensitive documents, project knowledge, Linux, additional agents and integrations. See the [release notes](https://github.com/colvia/downloads/releases) for shipped features.
 
 <a id="architecture"></a>
 

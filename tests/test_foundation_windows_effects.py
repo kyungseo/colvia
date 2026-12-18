@@ -52,6 +52,10 @@ class WindowsEffectsTests(unittest.TestCase):
         self.port=WindowsEffects(self.root,self.authority,files=self.files,observer=Observer(files=self.files),mover=self.mover)
     def tearDown(self):self.temp.cleanup()
     def entry(self,path,raw):return None if raw is None else dict(path=path,kind='regular',mode='100644',size=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+    def use_grouped_port(self):
+        self.port = WindowsEffects(self.root, self.authority, files=self.files,
+                                   observer=Observer(files=self.files), mover=self.mover, grouped=True)
+
     def prepare(self,before=b'old',after=b'new',path='report.md'):
         if before is not None:(self.root/path).write_bytes(before)
         with self.port.exclusion():
@@ -174,15 +178,76 @@ class WindowsEffectsTests(unittest.TestCase):
         self.assertEqual(b'old',(self.authority/'effects/apply/000000.original').read_bytes())
         self.assertEqual(b'new',(self.authority/'effects/apply/000000.post').read_bytes())
     def test_changed_original_after_crash_blocks_completion(self):
+        self.use_grouped_port()
         m=self.prepare()
         def crash(name):
             if name=='after-native-move':raise RuntimeError('crash')
         with self.port.exclusion():
             with self.assertRaises(RuntimeError):self.port.apply_one(m,0,event=crash)
             (self.authority/'effects/apply/000000.original').write_bytes(b'late write')
-            self.assertTrue(self.port.inspect_state(m,0)['retained_original_modified'])
+            self.assertEqual(dict(state='evacuated', retained_original_modified=True), self.port.inspect_state(m, 0))
+            with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                self.port.state(m, 0)
             with self.assertRaisesRegex(RecordError,'evacuated-file-changed'):self.port.apply_one(m,0)
         self.assertEqual(1,self.mover.count)
+        self.assertFalse((self.root/'report.md').exists())
+        self.assertEqual(b'late write', (self.authority/'effects/apply/000000.original').read_bytes())
+        self.assertEqual(b'new', (self.authority/'effects/apply/000000.post').read_bytes())
+
+    def test_group_unrecorded_install_recovers_and_final_state_rechecks_original(self):
+        self.use_grouped_port()
+        manifest = self.prepare()
+        original = self.authority/'effects/apply/000000.original'
+        target = self.root/'report.md'
+
+        def stop_after_install(event):
+            if event == 'after-native-move' and self.mover.count == 2:
+                raise RuntimeError('synthetic interruption after installation')
+
+        with self.port.exclusion():
+            self.assertEqual('pre', self.port.state(manifest, 0))
+            with self.assertRaisesRegex(RuntimeError, 'synthetic interruption'):
+                self.port.apply_one(manifest, 0, event=stop_after_install)
+            self.assertEqual('post', self.port.state(manifest, 0))
+            self.port.apply_one(manifest, 0)
+            self.assertEqual('post', self.port.state(manifest, 0))
+
+            # A write after synchronization must still block final publication.
+            original.write_bytes(b'OLD')
+            self.assertEqual(dict(state='post', retained_original_modified=True), self.port.inspect_state(manifest, 0))
+            with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                self.port.state(manifest, 0)
+            with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                self.port.apply_one(manifest, 0)
+            with self.assertRaisesRegex(RecordError, 'effect-post-state-required'):
+                self.port.sync(manifest, 0)
+
+        self.assertEqual(2, self.mover.count)
+        self.assertEqual(b'new', target.read_bytes())
+        self.assertEqual(b'OLD', original.read_bytes())
+
+    def test_group_delete_requires_same_retained_original_identity_and_content(self):
+        self.use_grouped_port()
+        manifest = self.prepare(after=None)
+        original = self.authority/'effects/apply/000000.original'
+        held = original.with_name('original-identity')
+
+        with self.port.exclusion():
+            self.port.apply_one(manifest, 0)
+            self.assertEqual('post', self.port.state(manifest, 0))
+            original.write_bytes(b'late delete edit')
+            with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                self.port.state(manifest, 0)
+            original.rename(held)
+            original.write_bytes(b'old')
+            with self.assertRaisesRegex(RecordError, 'effect-evacuated-file-changed'):
+                self.port.state(manifest, 0)
+
+        self.assertEqual(1, self.mover.count)
+        self.assertFalse((self.root/'report.md').exists())
+        self.assertEqual(b'old', original.read_bytes())
+        self.assertEqual(b'late delete edit', held.read_bytes())
+
     def test_create_nested_and_delete_keep_distinct_states(self):
         m=self.prepare(before=None,path='new/report.md')
         with self.port.exclusion():self.port.apply_one(m,0);self.assertEqual('post',self.port.state(m,0))

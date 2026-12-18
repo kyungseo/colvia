@@ -3,14 +3,22 @@ import json
 
 from .pseudonym_limits import PSEUDONYM_RESULT_LIMIT
 from .guide_topics import TOPIC_NAMES
+from .failure_guidance import specific, fallback
 from .ui_language import ui_language, ui_text
 
 
 def _diagnostic_item(item):
     label={'addition':'추가','modification':'수정','deletion':'삭제','proof-mismatch':'대조 근거 불일치'}.get(item['change'],'변경 확인 필요')
+    if ui_language() == 'en':
+        label = {'addition':'Added','modification':'Modified','deletion':'Deleted',
+                 'proof-mismatch':'Evidence mismatch'}.get(item['change'],'Check change')
     line=item['path']+' — '+label
     if item.get('peer_title'):line+=' — '+item['peer_title']
     requirement={'match-peer-submission':'대조한 제출본과 다시 일치해야 함','unchanged-from-original':'원래 작업 기준과 일치해야 함','separate-scope-decision':'별도 범위 확인 필요'}.get(item.get('requirement'))
+    if ui_language() == 'en':
+        requirement = {'match-peer-submission':'Must match the other submission',
+                       'unchanged-from-original':'Must match the original',
+                       'separate-scope-decision':'Check scope separately'}.get(item.get('requirement'))
     return line+(' — '+requirement if requirement else '')
 
 
@@ -145,6 +153,10 @@ _FAILURE_GUIDANCE = {
     'scoped-git-codex-connection-closed': ('Codex와의 통신이 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'scoped-git-codex-approved-operation-timeout': ('승인한 개별 도구 작업이 정해진 시간에 끝나지 않았습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'scoped-git-windows-claude-process-exited': ('Claude Code가 비정상 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-windows-claude-print-start-unproven': ('Claude Code의 보호 시작 조건을 확인하지 못했습니다.', '현재 Work와 기존 검토판을 확인하고 보호 도구 준비 상태를 확인하세요.'),
+    'scoped-git-windows-claude-print-result-unproven': ('같은 Claude Code 세션의 정상 완료를 확인하지 못했습니다.', '현재 Work와 기존 검토판을 확인한 뒤 다시 진행할지 결정하세요.'),
+    'scoped-git-windows-claude-audit-frame-limit': ('Claude Code의 보호 세션 기록에서 검증할 수 있는 크기를 넘는 항목이 발견됐습니다.', '현재 Work와 기존 검토판을 확인하고, 필요한 경우 큰 도구 출력의 양을 줄여 다시 시도하세요.'),
+    'scoped-git-windows-claude-print-output-limit': ('Claude Code의 보호 세션 출력이 확인 가능한 크기를 넘었습니다.', '현재 Work와 기존 검토판을 확인하고 필요한 경우 작업을 나눠 다시 계획하세요.'),
     'scoped-git-windows-claude-child-exit-timeout': ('Claude Code 본체 종료 뒤 일부 자식 프로세스가 제시간에 끝나지 않았습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'scoped-git-windows-claude-cancelled': ('취소 요청으로 Claude Code 실행을 멈췄습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'scoped-git-windows-claude-login-expired': ('Claude Code 로그인이 만료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
@@ -200,8 +212,16 @@ def interruption_message(stopped):
         lines.append(ui_text('멈춘 단계 · ', 'Stopped at · ')+{'start':ui_text('시작', 'Start'),'submit':ui_text('제출', 'Submit'),'accept':ui_text('수락', 'Accept')}[stopped['stage']])
         reason = stopped.get('first_failure')
         guidance = _FAILURE_GUIDANCE.get(reason)
-        if reason == 'check-report-mismatch':
+        from .rework import boundary_guidance
+        boundary = boundary_guidance(stopped.get('boundary_issue')) if reason == 'outside-scope-change' else None
+        if boundary:
+            lines.append(boundary[0])
+            if stopped.get('approved_path'):
+                lines.append(ui_text('승인한 경로 · ', 'Approved path · ') + _printable(stopped['approved_path']))
+        elif reason in ('check-report-mismatch', 'confirm-excluded-changes', 'confirm-excluded-instructions', 'ordinary-git-basis-changed', 'excluded-context-changed', 'observation-unstable'):
             lines.append(failure(reason))
+        elif message := specific(reason):
+            lines.append(message)
         elif reason in _LIMIT_GUIDANCE:
             lines.append(failure(reason))
         elif guidance:
@@ -213,6 +233,8 @@ def interruption_message(stopped):
             'changed-since-review':ui_text('승인 범위에서 검토판 이후 바뀐 파일을 확인했습니다. 범위 밖 파일은 이 대조에 포함하지 않았습니다.', 'Colvia found files that changed after review within the approved scope.'),
             'check-required':ui_text('실제 작업 폴더의 편집이 남아 있을 수 있습니다. 현재 파일 상태를 확인해 주세요.', 'Edits may still exist in the work folder. Check the current files.'),
         }[state])
+        if state == 'outside-scope-change' and not boundary and 'outside_scope' not in stopped:
+            lines.append(ui_text('제출 당시 변경된 파일 목록은 확인할 수 없습니다.', 'The list of files changed at submission is unavailable.'))
         for key, label in (('changes',ui_text('확인한 범위 내 변경', 'Changes found within scope')),('outside_scope',ui_text('확인한 범위 밖 변경', 'Changes found outside scope'))):
             if key in stopped:
                 evidence = stopped[key]
@@ -222,9 +244,9 @@ def interruption_message(stopped):
         revision = stopped.get('review_revision')
         if revision is not None:
             lines.append(ui_text(f"기존 검토판 · {revision}판", f"Existing review · revision {revision}")+(' · '+stopped['review_command'] if stopped.get('review_command') else ''))
-        lines.append({
+        lines.append(boundary[1] if boundary and stopped['next_action']!='compare-and-resubmit' else {
             'compare-and-resubmit':ui_text('검토판과 현재 파일의 차이를 확인하세요. 바뀐 내용을 반영하려면 기존 검토판에 수정 요청(ordinary revise)을 기록한 뒤 새 검토판을 제출해 주세요.', 'Compare the review with the current files. To include the changes, record a revision with ordinary revise, then submit a new review.'),
-            'attribute-changes':ui_text('범위 밖 파일이 어느 Work에서 바뀌었는지 먼저 확인해 주세요.', 'Identify the Work that changed the files outside scope before continuing.'),
+            'attribute-changes':ui_text('승인 범위 밖에서 어떤 파일이 왜 바뀌었는지 확인해 주세요.', 'Check which files changed outside the approved scope and why.'),
             'check-work-status':ui_text('이 Work의 현재 상태를 먼저 확인해 주세요.', 'Check the current Work status first.'),
         }[stopped['next_action']])
         lines.append('Work ID · '+_printable(stopped['work']))
@@ -279,7 +301,9 @@ def protected_interruption_message(stopped):
     prior = stopped.get('previous_review')
     action = stopped['next_action']
     guidance = _FAILURE_GUIDANCE.get(stopped.get('first_failure'))
-    if stopped.get('first_failure') in _LIMIT_GUIDANCE:
+    if message := specific(stopped.get('first_failure')):
+        lines.append(message)
+    elif stopped.get('first_failure') in _LIMIT_GUIDANCE:
         lines.append(failure(stopped['first_failure']))
     elif guidance:
         lines.append(guidance[0] if ui_language() == 'ko' else failure(stopped['first_failure']))
@@ -520,6 +544,10 @@ def pseudonym_limit_message(reason, *, detail=None):
 
 
 def human(value):
+    if value.get('retained_check_copies'):
+        from .group_check_cleanup import message
+        details = dict(value)
+        return message(details.pop('retained_check_copies')) + '\n' + human(details)
     if value.get('kind')=='protected-handoff':
         if value.get('saved'):
             return ui_text('인계 메모를 남겼습니다. 파일과 수락 상태는 그대로입니다.',
@@ -739,14 +767,24 @@ def human(value):
                 lines.append('변경 · '+display_path(file['path'])+' · '+('삭제' if after is None else '생성' if before is None else '수정'))
         import shlex
         for definition in value['required_checks']:
-            lines.append('통합 검사 계획 · '+_printable(definition['name'])+' · '+_printable(shlex.join(definition['argv'])))
+            command=shlex.join(definition['argv']) if 'argv' in definition else definition['script']
+            lines.append('통합 검사 계획 · '+_printable(definition['name'])+' · '+_printable(command))
             lines.append('검사 폴더 · '+display_path(definition['cwd'])+' · 제한 '+str(definition['timeout_seconds'])+'초 · 출력 '+str(definition['output_bytes'])+'바이트')
-            if definition['env']:lines.append('검사 환경 · '+_printable(json.dumps(definition['env'],ensure_ascii=False)))
+            if definition.get('env'):lines.append('검사 환경 · '+_printable(json.dumps(definition['env'],ensure_ascii=False)))
+        if value.get('checks'):
+            lines.append(ui_text('통합 검사 사본에는 Git이 무시하는 파일과 링크 대상이 포함되지 않습니다.',
+                                 'The check copy excludes Git-ignored files and link targets.'))
         for check in value.get('checks',[]):
-            lines.append('통합 검사 · '+_printable(check['name'])+' · '+('통과' if check['status']=='passed' else '확인 필요: '+check['outcome']))
+            lines.append(('이전 검사 · ' if check.get('current') is False else '통합 검사 · ')+_printable(check['name'])+' · '+('통과' if check['status']=='passed' else '확인 필요: '+check['outcome']))
             for channel,info in check.get('log_metadata',{}).items():
                 if info['truncated']:lines.append('검사 로그 · '+channel+' · 전체 '+str(info['size'])+'바이트 중 앞 4096바이트 표시')
-        if value.get('stale'):lines.append('제출본이 변경되었습니다. 최신 후보와 검사를 다시 준비하세요.')
+        if value.get('recheck_required'):
+            lines.append('폴더가 바뀌어 이전 검사 결과는 사용할 수 없습니다.')
+        elif value.get('stale') and not value.get('blocked'):
+            lines.append('제출본이 변경되었습니다. 최신 후보와 검사를 다시 준비하세요.')
+        for item in value.get('paths',[]):
+            state={'pre':'반영 전','evacuated':'원본 보관 중','post':'반영됨'}.get(item['state'],'확인 필요')
+            lines.append(state+' · '+display_path(item['path']))
         if value.get('blocked'):lines.append('복구에 필요한 확인 · '+_printable(value['blocked']))
         if value['state']=='review':lines.append('각 파일의 내용을 확인한 뒤, '+str(len(value['members']))+'개 제출본 수락과 원래 폴더 반영을 함께 결정합니다. Git 커밋·push는 별도입니다.')
         return '\n'.join(lines)
@@ -962,24 +1000,57 @@ def human(value):
     if state=='review':
         revision = value.get('revision')
         heading = f'제출본 {revision}판을 검토할 수 있습니다.' if revision is not None else '검토할 결과가 준비됐습니다.'
+        if ui_language() == 'en':
+            heading = f'Revision {revision} is ready for review.' if revision is not None else 'Ready for review.'
         lines = [title + ' — ' + heading]
+        if excluded := value.get('excluded_changes'):
+            count = excluded['count']
+            lines.append(ui_text(f'제출에서 제외한 변경 {count}건 · 출처 미확인',
+                                 f'Excluded changes ({count}) · Unknown origin'))
+            labels = {'addition':ui_text('추가','Added'), 'deletion':ui_text('삭제','Deleted'),
+                      'modification':ui_text('수정','Modified')}
+            if any(item.get('attention') for item in excluded['items']):
+                lines.append(ui_text('먼저 확인할 변경이 있습니다. 작업 지침이나 검사에 영향을 줬다면 다시 검사하세요.',
+                                     'Review flagged changes first. Repeat checks affected by changes to instructions or inputs.'))
+            headings = {'instructions':ui_text('지침·권한 변경 · 별도 확인 필요','Instructions and permissions · Confirm separately'),
+                        'sensitive':ui_text('민감한 정보가 있을 수 있는 파일','Potentially sensitive files'),
+                        'execution':ui_text('실행·빌드·설정 관련 파일','Scripts, builds and settings'),
+                        'structure':ui_text('링크와 폴더 구조 변경','Links and folder structure'),
+                        None:ui_text('그 밖의 파일','Other files')}
+            previous = None
+            labels['missing-unverified'] = ui_text('사라짐 · 계획 때 내용 미확정', 'No longer present · Contents not verified at planning')
+            labels['changing'] = ui_text('확인 중 변경됨 · 내용 미확정', 'Changed during review · Contents not verified')
+            for item in excluded['items']:
+                kind = item.get('attention')
+                folder = item['path'].rpartition('/')[0]
+                group = (kind,folder if count>20 else '')
+                if group != previous and (kind or previous or count>20):
+                    lines.append(headings[kind]+(' · '+display_path(group[1]) if group[1] else ''))
+                previous = group
+                label = labels[item['change']]
+                if item.get('unclassified'):
+                    label += ui_text(' · 용도 미확인', ' · Unclassified')
+                lines.append(label+' · '+display_path(item['path']))
         if value.get('summary'):lines.append(value['summary'])
-        if value.get('files'):lines.append('확인할 파일: '+', '.join(value['files']))
+        if value.get('files'):lines.append(ui_text('확인할 파일: ', 'Files to review: ')+', '.join(value['files']))
         checks = value.get('checks', [])
         planned = [check for check in checks if isinstance(check, str)]
         unresolved = [check['name'] for check in checks
                       if isinstance(check, dict) and check['status'] != 'passed']
-        if planned:lines.append('계획한 검사: '+', '.join(map(_printable, planned)))
-        if unresolved:lines.append('확인이 남은 항목: '+', '.join(unresolved))
-        if value.get('current_matches') is False:lines.append('검토 후 파일이 바뀌었습니다. 바뀐 내용을 먼저 확인해 주세요.')
-        elif value.get('current_matches') is None:lines.append('현재 파일을 확인하지 못했습니다. 기록된 결과와 파일 상태를 대조한 뒤 결정해 주세요.')
-        elif planned:lines.append(f"제출한 검사와 결과를 보려면 ordinary review {_printable(value['work'])}를 열어 주세요.")
-        else:lines.append(value.get('question','이대로 마무리할까요, 아니면 고칠 부분이 있을까요?'))
+        if planned:lines.append(ui_text('계획한 검사: ', 'Planned checks: ')+', '.join(map(_printable, planned)))
+        if unresolved:lines.append(ui_text('확인이 남은 항목: ', 'Checks still open: ')+', '.join(unresolved))
+        if value.get('current_matches') is False:lines.append(ui_text('검토 후 파일이 바뀌었습니다. 바뀐 내용을 먼저 확인해 주세요.', 'Files changed after review. Check the changes first.'))
+        elif value.get('current_matches') is None:lines.append(ui_text('현재 파일을 확인하지 못했습니다. 기록된 결과와 파일 상태를 대조한 뒤 결정해 주세요.', 'Current files could not be verified. Compare them with the recorded result before deciding.'))
+        elif planned:
+            command = 'ordinary review ' + _printable(value['work'])
+            lines.append(ui_text(f'제출한 검사와 결과를 보려면 {command}를 열어 주세요.',
+                                 f'Run {command} to see the submitted checks and results.'))
+        else:lines.append(value.get('question',ui_text('이대로 마무리할까요, 아니면 고칠 부분이 있을까요?', 'Accept this revision or request changes?')))
         return '\n'.join(lines)
     if state=='completed':
-        lines=[title+' 작업을 수락한 내용으로 마무리했습니다.']
-        if value.get('current_matches') is False:lines.append('그 뒤 파일이 바뀌었습니다. 수락한 내용은 기록에서 다시 볼 수 있습니다.')
-        elif value.get('current_matches') is None:lines.append('수락 기록은 보존돼 있습니다. 현재 파일은 확인하지 못했습니다.')
+        lines=[title+ui_text(' 작업을 수락한 내용으로 마무리했습니다.', ' — Accepted.')]
+        if value.get('current_matches') is False:lines.append(ui_text('그 뒤 파일이 바뀌었습니다. 수락한 내용은 기록에서 다시 볼 수 있습니다.', 'Files have changed since acceptance. You can still review the accepted revision.'))
+        elif value.get('current_matches') is None:lines.append(ui_text('수락 기록은 보존돼 있습니다. 현재 파일은 확인하지 못했습니다.', 'The acceptance record is preserved. Current files could not be verified.'))
         return '\n'.join(lines)
     if 'operation' in value and 'recorded' in value:return value['message']
     if 'before' in value and 'after' in value:
@@ -1074,7 +1145,6 @@ MESSAGES={
  'runtime-selection-changed':'실행환경이 갱신됐습니다. 진행 상태를 새 명령에서 확인해 주세요.',
  'dedicated-runtime-mismatch':'Colvia 전용 실행환경과 현재 실행기가 맞지 않습니다. Python 설정 대신 설치된 Colvia 실행기를 사용해 주세요.',
  'workspace-registration-required':'같은 프로젝트의 새 작업 폴더입니다. 첫 작업을 시작하면 이 폴더의 기록을 연결합니다. 아직 다른 폴더의 상태를 이곳의 상태로 판단하지 않습니다.',
- 'managed-git-changed':'등록된 Git 도구가 바뀌었습니다. 관리 도구에서 실행 경로를 다시 확인해 주세요.',
  'runtime-feature-unavailable':'이 실행환경에서는 해당 선택 기능을 사용할 수 없습니다.',
  'backup-destination-exists':'같은 이름의 파일이 있습니다. 기존 백업은 보존하고 다른 저장 위치를 지정해 주세요.',
  'update-trust-verification-failed':'배포 파일의 서명이나 무결성을 확인하지 못해 중단했습니다. 기록은 지우지 않았습니다. 배포 안내를 확인해 주세요.',
@@ -1224,7 +1294,6 @@ MESSAGES={
  'invalid-scope':'수정할 파일을 중복 없이 한 번씩 지정해 주세요.',
  'boundary-swallows-protected':'다른 작업 폴더나 관리 영역 안의 파일은 이 작업에서 수정할 수 없습니다. 해당 작업 폴더에서 시작해 주세요.',
  'work-not-found':'이 작업을 찾지 못했습니다. 작업 목록에서 제목을 확인해 주세요.',
- 'file-in-use':'다른 프로그램이 파일을 사용 중입니다. 변경을 요청했다면 현재 상태를 먼저 확인하세요. 잠금이 풀린 뒤 필요한 경우 다시 시도해 주세요.',
  'access-denied':'파일 또는 폴더 접근이 차단돼 진행을 멈췄습니다. 차단된 경로와 필요한 접근 권한(읽기·쓰기·실행)을 확인해 주세요. 변경 요청 중이었다면 다시 실행하기 전에 현재 상태를 확인해 주세요.',
  'list-changed-or-invalid-cursor':'목록이 바뀌었거나 이어보기 정보가 맞지 않습니다. 목록을 다시 열어 주세요.',
  'list-changed':'목록을 읽는 동안 상태가 바뀌었습니다. 목록을 다시 열어 주세요.',
@@ -1241,8 +1310,7 @@ MESSAGES={
  'work-not-currently-accepted':'현재 수락 상태인 Work가 아닙니다. 이전에 수락한 판은 Work 이력에서 확인하세요.',
  'path-not-in-accepted-result':'이 파일은 수락한 제출본의 변경 파일에 없습니다.',
  'accepted-result-changed':'화면에서 선택한 수락판과 현재 수락판이 다릅니다. 수락판 목록을 다시 확인해 주세요.',
- 'outside-scope-change':'맡긴 범위 밖 파일도 바뀌었습니다. 다른 작업의 변경인지 먼저 확인해 주세요. 현재 결과를 보존하고 새 기준의 작업으로 이어갈 수 있습니다.',
- 'plan-baseline-changed':'현재 파일이 승인한 계획의 기준과 달라 작업을 시작할 수 없습니다. 변경된 내용을 반영한 계획을 확인하고 승인한 뒤 시작하세요.',
+ 'outside-scope-change':'승인 범위 밖의 변경을 확인해 주세요. 원본과 작업 결과는 모두 보존하세요. 범위 밖의 파일을 결과물 위치로 옮겼다면 결과물을 별도 파일로 작성하고 승인 경로를 다시 확인하세요.',
  'opaque-edit-not-supported':'이 작업에는 링크나 submodule 내부 편집을 포함할 수 없습니다. 일반 파일로 범위를 정해 주세요.',
  'wrong-workspace':'이 결과는 다른 작업 폴더에서 만들어졌습니다. 해당 작업 폴더에서 이어가 주세요.',
  'update-space-insufficient':'갱신에 필요한 공간이 부족합니다. 대상 볼륨의 공간을 확보해 주세요.',
@@ -1250,7 +1318,6 @@ MESSAGES={
  'update-space-query-unavailable':'대상 볼륨의 남은 공간을 확인하지 못했습니다. 볼륨과 접근 권한을 확인해 주세요.',
  'update-disk-full':'파일을 저장하던 중 대상 볼륨의 공간이 부족해 중단했습니다. 실행 상태를 먼저 확인해 주세요.',
  'git-prerequisite-required':'Git 저장소를 연결하려면 Colvia 관리 도구에 Git을 등록해 주세요. Git이 설치되어 있다면 사용하려는 실행 파일의 절대 경로로 git-register-preview를 먼저 실행하세요.',
- 'managed-git-changed':'등록한 Git 실행 파일이나 버전이 바뀌었습니다. 새 실행 파일을 확인하고 Colvia 관리 도구에서 다시 등록해 주세요.',
  'git-registration-review-changed':'Git 등록을 미리 본 뒤 실행 파일이나 설치 상태가 달라졌거나 확인 시간이 지났습니다. 현재 상태에서 새 미리보기를 확인해 주세요.',
  'git-registration-outcome-unknown':'Git 등록을 저장한 결과를 확정하지 못했습니다. 같은 적용을 반복하기 전에 현재 등록과 새 미리보기를 확인해 주세요.',
  'git-registration-replacement-required':'이미 등록된 Git이 있습니다. 이전 등록을 교체할지 확인하고 git-register의 --replace 옵션으로 적용해 주세요.',
@@ -1269,6 +1336,10 @@ _ENGLISH_FAILURE = {
     'scoped-git-codex-connection-closed': 'The connection to Codex closed. Check the Work status and any existing review before continuing.',
     'scoped-git-codex-approved-operation-timeout': 'An approved tool operation did not finish within its own limit. Check the Work status and any existing review before continuing.',
     'scoped-git-windows-claude-process-exited': 'Claude Code exited unsuccessfully. Check the Work status and any existing review before continuing.',
+    'scoped-git-windows-claude-print-start-unproven': 'Colvia could not verify the protected Claude Code startup. Check the current Work, any existing review, and protected tool setup.',
+    'scoped-git-windows-claude-print-result-unproven': 'Colvia could not verify successful completion of this Claude Code session. Check the current Work and any existing review before deciding whether to retry.',
+    'scoped-git-windows-claude-audit-frame-limit': 'A Claude Code session record entry exceeds the size Colvia can verify. Check the Work status and any existing review. If needed, reduce large tool output before retrying.',
+    'scoped-git-windows-claude-print-output-limit': 'The Claude Code session produced more output than Colvia can verify. Check the current Work and any existing review. Split the work before retrying if needed.',
     'scoped-git-windows-claude-child-exit-timeout': 'Some child processes did not exit in time after Claude Code closed. Check the Work status and any existing review before continuing.',
     'scoped-git-windows-claude-cancelled': 'Claude Code was stopped on cancellation. Check the Work status and any existing review before continuing.',
     'scoped-git-windows-claude-login-expired': 'The Claude Code sign-in expired. Check the Work status and any existing review before continuing.',
@@ -1401,6 +1472,9 @@ def macos_notice_failure(code):
 
 
 _ENVIRONMENT_FAILURE = {
+    'windows-sync-placeholder-unavailable': (
+        '이 파일이나 폴더의 일부 데이터가 기기에 없습니다. 원래 파일을 그대로 두고, 필요한 자료를 동기화되지 않은 로컬 NTFS 폴더에 별도로 준비한 뒤 그 위치를 선택하세요.',
+        'Some of this file or folder’s data is unavailable on this device. Keep the original and prepare a separate copy in an unsynced folder on a local NTFS drive, then select that location.'),
     'windows-reparse-or-changing-file': (
         'Windows에서 파일이나 폴더의 상태를 확인하지 못했습니다. 동기화 자리표시자나 링크이거나 확인 중 바뀐 경로일 수 있습니다. 이 기기에서 파일이 열리는지 확인하세요. 동기화나 링크가 원인이면 원본을 보존하고 동기화되지 않은 로컬 NTFS 폴더를 사용하세요.',
         'Colvia could not verify the file or folder in Windows. It may be a sync placeholder, a link, or a path that changed during the check. Confirm that you can open it on this device. For a sync or link issue, keep the original and use an unsynced folder on a local NTFS drive.'),
@@ -1520,15 +1594,18 @@ _MAC_PPTX_SETUP_FAILURES = {
         '이 Mac에서 공식 Claude Code를 찾지 못했습니다. Anthropic 공식 설치와 평소 로그인을 확인한 뒤 가명 Work를 다시 미리보세요. Colvia는 도구를 내려받지 않았습니다.',
         'Colvia could not find the official Claude Code installation on this Mac. Check the official Anthropic installation and your usual sign-in, then preview the pseudonym Work again. Colvia did not download any tools.'),
     'protected-tool-mac-pptx-node-missing': (
-        '이 Mac에서 가명 Work에 필요한 Node.js를 찾지 못했습니다. 공식 Node.js 24.23.0 macOS ARM64를 준비한 뒤 다시 미리보세요. Colvia는 도구를 내려받지 않았습니다.',
-        'Colvia could not find Node.js for pseudonym Work on this Mac. Prepare official Node.js 24.23.0 for macOS ARM64, then preview again. Colvia did not download any tools.'),
+        '가명 Work 검사용 Node.js를 찾을 수 없습니다. Colvia 설치·갱신 상태를 확인한 뒤 가명 Work를 다시 미리보세요.',
+        'The Node.js checker for pseudonym Work is missing. Check the Colvia installation or update, then preview the Work again.'),
     'protected-tool-mac-pptx-node-unverified': (
-        '찾은 Node.js가 이 판에서 확인한 공식 Node.js 24.23.0 macOS ARM64 실행 파일과 일치하지 않습니다. 확인 가능한 설치를 사용해 가명 Work를 다시 미리보세요. Colvia는 도구를 내려받지 않았습니다.',
-        'The Node.js executable found does not match the official Node.js 24.23.0 macOS ARM64 executable qualified for this release. Use a matching installation and preview again. Colvia did not download any tools.'),
+        '가명 Work 검사용 Node.js를 확인할 수 없습니다. 공식 Colvia 설치·복구 경로로 복구한 뒤 가명 Work를 다시 미리보세요.',
+        'Colvia could not verify the Node.js checker. Repair Colvia through the official installation or recovery path, then preview the Work again.'),
 }
 
 
 GUIDE_ERRORS = {
+    'mac-git-launcher-not-registrable': (
+        '/usr/bin/git은 이 Mac에서 개발자 도구를 찾아 실행하는 진입점입니다. Xcode 또는 명령어 라인 도구가 이미 설치돼 있으면 터미널에서 /usr/bin/xcrun --find git으로 실제 Git 경로를 확인하고, 그 절대 경로로 등록을 다시 미리 보세요. 별도로 설치한 Git이 있으면 해당 실행 파일을 선택할 수도 있습니다.',
+        '/usr/bin/git is the developer-tools launcher on this Mac. If Xcode or Command Line Tools is installed, run /usr/bin/xcrun --find git in Terminal, then preview registration with the absolute path it returns. You can also select the executable from a separate Git installation.'),
     'entry-already-managed-or-ambiguous': (
         'AGENTS.md 또는 CLAUDE.md의 Colvia 안내가 바뀌었거나 중복됐습니다. 팀 규칙을 보존하고 원래 안내와 두 표시를 확인하세요.',
         'Check AGENTS.md and CLAUDE.md for edited or duplicate Colvia sections. Preserve team rules and compare both markers with the original.'),
@@ -1569,6 +1646,21 @@ _GROUP_WORKER_FAILURES = {
     'group-worker-platform-unavailable': (
         '이 환경에서 Windows 병렬 Work를 시작할 수 없습니다. 지원 환경을 확인하거나 개별 Work로 진행하세요.',
         'Windows parallel Work cannot start in this environment. Check the supported environments or run individual Works.'),
+    'group-inputs-moving': (
+        '검사 중에도 폴더가 바뀌었습니다. 저장이 끝나면 병렬 작업의 반영 상태를 확인하고 같은 요청으로 다시 시도하세요.',
+        'The folder kept changing. Once saving finishes, check which files were applied and retry the same request.'),
+    'group-refresh-unsafe': (
+        '프로젝트 설정이나 실행에 영향을 줄 수 있는 파일이 바뀌었습니다. 파일을 그대로 두고 변경 내용과 반영 상태를 먼저 확인하세요.',
+        'A change may affect project settings or execution. Keep the files and inspect the changes and application status first.'),
+    'group-destination-baseline-changed': (
+        '반영할 파일이 바뀌었거나 이전 기록으로는 변경 범위를 확인할 수 없습니다. 원본과 제출본을 비교하고 반영 상태를 확인하세요.',
+        'A target changed or the earlier record cannot establish the scope of the change. Compare the files and check application status.'),
+    'group-required-check-not-passed': (
+        '필수 검사를 통과하지 못해 수락하지 않았습니다. 검사 결과와 이미 반영된 파일을 확인한 뒤 같은 작업에서 다시 검사하세요.',
+        'A required check did not pass. Nothing was accepted. Check the results and any files already applied, then retry in this group.'),
+    'group-recheck-mismatch': (
+        '다시 검사한 결과가 승인한 제출본과 일치하지 않습니다. 반영을 멈추고 요청과 제출한 판을 확인하세요.',
+        'The new checks do not match the approved submissions. Stop and verify the request and revisions.'),
     'group-check-environment-unavailable': (
         '설치판에서 병렬 결과의 검사기를 확인하지 못했습니다. 기존 검토 결과를 보존하고 지원 환경과 설치 상태를 확인하세요.',
         'Colvia could not verify the group checker in this installation. Keep existing reviews and check the installation and supported environment.'),
@@ -1596,6 +1688,21 @@ _GROUP_WORKER_FAILURES = {
     'group-worker-dispatch-stale': (
         '승인 대상 또는 실행 준비가 바뀌어 병렬 Work를 시작할 수 없습니다. 최신 작업과 실행 환경을 미리 보고 다시 승인하세요.',
         'The approved scope or launch details changed. Preview the current Works and launch settings before approving again.'),
+    'windows-pipe-closure-unknown': (
+        '작업에 사용한 연결이 닫혔는지 확인할 수 없습니다. 실행 중인 작업과 검토판을 확인한 뒤 다시 시도하세요.',
+        'Colvia could not confirm that the connection closed. Check running tasks and reviews before retrying.'),
+    'group-worker-output-limit': (
+        '작업자 응답 한 건이 너무 커서 처리를 멈췄습니다. 작업별 검토판을 확인한 뒤 긴 출력을 나눠 요청하세요.',
+        'One worker response was too large. Check each Work for a review, then request smaller chunks of output.'),
+    'group-worker-output-truncated': (
+        '작업자 응답이 끝나기 전에 연결이 끊겼습니다. 검토판이 없는 작업만 다시 확인하세요.',
+        'The worker response ended early. Check which Works still need a review before retrying.'),
+    'group-worker-output-after-completion': (
+        '완료 뒤에 추가 응답이 도착해 작업 결과를 확정할 수 없습니다. 작업별 검토판을 확인하세요.',
+        'A response arrived after completion. Check each Work for a review before continuing.'),
+    'group-worker-turn-incomplete': (
+        '작업자가 정상적으로 마쳤는지 확인할 수 없습니다. 작업별 검토판과 중단된 단계를 확인하세요.',
+        'Colvia could not confirm completion. Check each Work for a review and the last verified step.'),
     'group-worker-codex-sandbox-unavailable': (
         '병렬 Codex의 파일 보호를 확인하지 못했습니다. 작업별 상태와 검토판을 확인한 뒤 지원 환경에서 다시 미리 보세요.',
         'Colvia could not verify the parallel Codex file protections. Check each Work and any review before previewing again in a supported environment.'),
@@ -1603,6 +1710,35 @@ _GROUP_WORKER_FAILURES = {
 
 
 def failure(code):
+    if code == 'plan-baseline-changed':
+        return ui_text('계획을 승인한 뒤 작업 기준이 바뀌었습니다. 편집 내용을 보존하고 원래 상태로 복원한 뒤 다시 시작하거나, 바뀐 상태에서 새 이름으로 Work를 계획하세요.',
+                       'The project changed after approval. Keep your edits. Restore the original state and retry, or plan a new Work with a different name from the current state.')
+    if code == 'publication-metadata-limit':
+        return ui_text('한 번에 기록할 수 있는 변경 정보의 크기를 초과했습니다. 파일을 보존하고 현재 Work 상태를 확인하세요. 관련 파일을 더 작은 별도 폴더에 모아 새 Work를 계획할 수 있습니다.',
+                       'The change records are too large to save in one operation. Keep your files and check the Work status. You can plan a new Work in a smaller separate folder.')
+    if code == 'worker-outside-scope-change':
+        return ui_text(
+            '함께 검사한 폴더에서 적용 대상 외의 파일도 바뀌었습니다. 파일을 보존하고 반영 상태부터 확인하세요. '
+            '아직 적용 전이라면 취소 가능 여부를 확인하세요. 일부가 반영됐다면 새로 실행하지 말고 기존 적용 기록을 확인하세요.',
+            'Other files in the checked folder changed. Keep your edits and check what was applied. '
+            'If nothing was applied, check whether you can cancel. If any files were applied, '
+            'inspect the original application record before continuing. Do not start another run.')
+    if code == 'outside-scope-change' and ui_language() == 'en':
+        return 'Check changes outside the approved scope. Keep the original files and your edits. If you moved an outside file to the output path, create a separate result and check the approved path.'
+    if message := specific(code):
+        return message
+    if code == 'confirm-excluded-instructions':
+        return ui_text('목록에 있는 지침이나 권한 변경이 결과에 미친 영향을 검토하고, 해당 변경을 제외해도 되는지 별도로 확인해 주세요.',
+                       'Review how the instructions or permissions affected the result. Confirm separately that these changes should be excluded.')
+    if code == 'confirm-excluded-changes':
+        return ui_text('제출본에서 제외한 변경 목록을 검토하고 승인 범위의 결과만 수락할지 확인해 주세요.',
+                       'Review the excluded changes and confirm acceptance of only the approved files.')
+    if code == 'ordinary-git-basis-changed':
+        return ui_text('작업 기준이 달라졌습니다. 파일을 보존하고 브랜치, 스테이징 상태와 폴더 구성을 확인해 주세요.',
+                       'The project changed. Keep your files and check the branch, staged changes and folder structure.')
+    if code == 'observation-unstable':
+        return ui_text('파일을 확인하는 동안 폴더가 계속 바뀌었습니다. 저장이나 동기화가 끝난 뒤 다시 시도해 주세요.',
+                       'The folder kept changing during the check. Retry after saving or syncing finishes.')
     if code in GUIDE_ERRORS:
         return ui_text(*GUIDE_ERRORS[code])
     if code == 'detach-entry-edited-or-ambiguous':
@@ -1697,9 +1833,7 @@ def failure(code):
     if ui_language() == 'en' and code in _PSEUDONYM_FAILURE_EN:
         return _PSEUDONYM_FAILURE_EN[code]
     if ui_language() == 'en':
-        return _ENGLISH_FAILURE.get(
-            code,
-            'Colvia could not confirm the result. Check the current status and operation record before retrying.')
+        return _ENGLISH_FAILURE.get(code) or fallback(code)
     if code == 'notice-native-icon-changed':
         return 'Colvia Windows 알림 아이콘을 확인하지 못했습니다. 설치판을 점검하거나 기존 복구 기능을 이용하세요.'
     if code == 'notice-registration-required':
@@ -1850,4 +1984,4 @@ def failure(code):
     if code in recovery:return recovery[code]
     if code.startswith(('gitlink-','uninitialized-gitlink-','nested-gitlink-')):
         return 'submodule의 상태가 바뀌었거나 이 방식으로 확인할 수 없습니다. 현재 변경은 보존하고 submodule 상태를 먼저 확인해 주세요.'
-    return MESSAGES.get(code,'요청이 어디까지 처리됐는지 확인하지 못했습니다. 다시 실행하기 전에 현재 상태와 실행 기록을 확인해 주세요.')
+    return MESSAGES.get(code) or fallback(code)

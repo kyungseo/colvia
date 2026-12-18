@@ -30,6 +30,10 @@ _LOCAL_OFFICE_NOTICES = (
 _RESTRICTED_TERMS = ('source.pptx', 'names.json', 'grant.json', 'source-locator.json', 'restored.md', 'pseudonym-work')
 
 
+class MissingOriginalNames(RecordError):
+    """The requested name replacements matched no original text."""
+
+
 class ReviewLimit(RecordError):
     def __init__(self, *, occurrences=None, groups=None, reason='extracted-text', copy_bytes=None, pages=None):
         super().__init__('scoped-git-pseudonym-copy-limit')
@@ -170,7 +174,8 @@ class PptxDriver:
             require(not (any(omitted) if kind == 'csv' else omitted), ERROR)
             require(all(body[first:last] == label for first,last,label,_ in spans), ERROR)
             used = {label:self.mapping[label] for _,_,label,_ in spans}
-            require(not self.mapping or used, ERROR)
+            if self.mapping and not used:
+                raise MissingOriginalNames(ERROR)
             protected = tuple((first,last) for first,last,_,_ in spans)
             if omissions:
                 note = '〔원본 확인 필요 · 사본에서 제외된 표, 그림 또는 다른 읽지 못한 요소가 있습니다〕'
@@ -199,7 +204,7 @@ class PptxDriver:
             raise ReviewLimit(reason='csv-structure') from None
         except MarkdownStructureError:
             raise ReviewLimit(reason='markdown-structure') from None
-        except ReviewLimit:
+        except (ReviewLimit, MissingOriginalNames):
             raise
         except (BadZipFile, PreviewError, OSError, ValueError, LookupError, RecursionError):
             raise RecordError(ERROR) from None

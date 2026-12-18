@@ -237,7 +237,10 @@ def parser(*,bound=False):
     inspect=commands.add_parser('update-status');inspect.add_argument('operation')
     commands.add_parser('update-cleanup-preview', help='Review completed release payloads eligible for removal')
     cleanup=commands.add_parser('update-cleanup', help='Apply or resume reviewed release payload cleanup')
-    cleanup.add_argument('--receipt', required=True)
+    cleanup_mode = cleanup.add_mutually_exclusive_group(required=True)
+    cleanup_mode.add_argument('--receipt')
+    cleanup_mode.add_argument('--completed-archive', nargs=2, metavar=('OPERATION', 'UPDATE_RECEIPT'),
+                              help='Clean the archive of the confirmed active Windows update.')
     resume=commands.add_parser('update-resume');resume.add_argument('operation');resume.add_argument('--receipt',required=True);resume.add_argument('--renewal')
     refresh=commands.add_parser('update-refresh');refresh.add_argument('operation');refresh.add_argument('--receipt',required=True);refresh.add_argument('--renewal',required=True)
     rollback=commands.add_parser('update-rollback-preview');rollback.add_argument('operation');rollback.add_argument('--receipt',required=True)
@@ -418,7 +421,18 @@ def run(args,entry):
         from .updates.release_cleanup import ReleaseCleanup
 
         cleanup = ReleaseCleanup(home)
-        return cleanup.preview() if args.command=='update-cleanup-preview' else cleanup.apply(args.receipt)
+        if args.command == 'update-cleanup-preview':
+            return cleanup.preview()
+        if args.completed_archive is None:
+            return cleanup.apply(args.receipt)
+        from .updates.release import inspect_release
+
+        operation, receipt = args.completed_archive
+        require(home.os_name == 'windows', 'release-cleanup-update-not-confirmed')
+        proof = inspect_release(home, operation)
+        require(proof['state'] == 'updated' and proof.get('selected') is True
+                and proof['receipt'] == receipt, 'release-cleanup-update-not-confirmed')
+        return cleanup.after_install(operation)
     if args.command=='update-status':
         from .updates.release import inspect_release
         return inspect_release(home,args.operation)
@@ -909,6 +923,7 @@ def _managed_command(args, entry, resources):
             cleanup_state = result['state']
             print({'nothing-to-clean': ui_text('정리할 완료 갱신 파일이 없습니다.', 'There are no completed update files to clean up.'),
                    'release-cleanup-preview': ui_text('정리할 완료 갱신 파일을 확인했습니다.', 'Review the completed update files eligible for cleanup.'),
+                   'release-cleanup-deferred': ui_text('업데이트가 끝났습니다. 갱신 파일의 정리를 보류했습니다.', 'Update complete. Cleanup of update files was deferred.'),
                    'release-cleanup-resume-required': ui_text('앞선 갱신 파일 정리를 같은 영수증으로 재개하세요.', 'Resume the earlier cleanup using the same receipt.'),
                    'release-cleanup-complete': ui_text('완료 갱신 파일을 정리했습니다.', 'Completed update files were cleaned up.')}[cleanup_state])
             if cleanup_state in ('release-cleanup-preview', 'release-cleanup-complete'):
@@ -921,6 +936,8 @@ def _managed_command(args, entry, resources):
                     print(ui_text('이전 설치판 · ', 'Earlier runtimes · ') + ', '.join(result['slots']))
             if cleanup_state in ('release-cleanup-preview', 'release-cleanup-resume-required'):
                 print(_manager_command(entry.home, 'update-cleanup', '--receipt', result['receipt']))
+            if cleanup_state == 'release-cleanup-deferred':
+                print(_manager_command(entry.home, 'update-cleanup-preview'))
         elif args.command == 'update-status' and result['state'] in ('prepared', 'activated-unrecorded'):
             if result['state'] == 'activated-unrecorded':
                 print(ui_text('새 실행판은 선택됐습니다. 같은 실행을 재개해 완료 기록과 정리를 마치세요.',

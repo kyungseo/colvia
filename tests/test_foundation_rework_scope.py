@@ -35,6 +35,18 @@ class ReworkScopeTests(ScopeCommands, WorkFixture, TestCase):
         preview = work_lifecycle.proposal(*args)[0]
         work_lifecycle.apply(*args, preview['receipt'], action)
 
+    def test_approved_extension_does_not_authorize_moving_another_file(self):
+        other = self.root/'other.csv'
+        other.write_text('independent')
+        self.request_revision()
+        self.extend('source.csv', edit=True)
+        target = self.root/'source.csv'
+        other.replace(target)
+        target.write_text('third')
+        other.write_text('independent')
+        with self.assertRaisesRegex(RecordError, 'outside-scope-change'):
+            self.submit(operation='second')
+
     def test_multiple_grants_reopen_pause_and_three_revisions(self):
         self.request_revision(accepted=True)
         note = self.store.head('progress:report')

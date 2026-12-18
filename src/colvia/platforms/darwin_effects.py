@@ -85,9 +85,10 @@ def _flush(fd):
 
 
 class DarwinEffects:
-    def __init__(self,root,authority,*,exact_names=False):
+    def __init__(self,root,authority,*,exact_names=False,grouped=False):
         self.root=Path(root);self.authority=Path(authority);self.locked=False
         self.exact_names=exact_names
+        self.grouped=grouped
         with self._root() as fd,self._authority() as other:
             local_apfs(fd);local_apfs(other)
             require(os.fstat(fd).st_dev==os.fstat(other).st_dev,'effect-staging-volume-mismatch')
@@ -311,7 +312,12 @@ class DarwinEffects:
             os.fsync(stage)
             return dict(application=application,root=self.root_identity,authority=self.authority_identity,stage=native,ancestors=ancestors,items=items)
 
-    def state(self,manifest,index):return self.inspect_state(manifest,index)['state']
+    def state(self, manifest, index):
+        observed = self.inspect_state(manifest, index)
+        # A grouped move or acceptance needs the retained preimage as well as the live postimage.
+        if self.grouped:
+            require(not observed['retained_original_modified'], 'effect-evacuated-file-changed')
+        return observed['state']
 
     def inspect_state(self,manifest,index):
         """Read actual entries; preserve late writes to the same retained original."""

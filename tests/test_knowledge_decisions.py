@@ -98,12 +98,12 @@ Colvia Work: follow-up
             original=snapshot.file
             reads=0
 
-            def change_on_second(key):
+            def change_on_second(key, *, search=None, target=None):
                 nonlocal reads
                 reads += 1
                 if reads == 2:
                     document.write_text("# Decision v3\n## Current decision\nWithdraw the preview.\n")
-                return original(key)
+                return original(key, search=search, target=target)
 
             with patch.object(snapshot,"file",side_effect=change_on_second):
                 result=snapshot.lookup("preview",decision_view=True)

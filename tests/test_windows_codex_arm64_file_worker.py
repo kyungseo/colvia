@@ -82,6 +82,65 @@ class FixtureEditor:
         return FileEditReceipt(before, digest(replacement), 'e'*64, child, TOKEN, binding.digest())
 
 
+class LongFileEdits(unittest.TestCase):
+    def test_single_and_multi_file_edits_keep_exact_digest_and_final_bytes(self):
+        from colvia.execution import schema
+
+        for architecture, file_count in (('arm64',1),('x64',1),('x64',3)):
+            with self.subTest(architecture=architecture,file_count=file_count):
+                replies = []
+                channel = SimpleNamespace(thread_id=THREAD,work_turn_id=TURN,_send=replies.append)
+                editors = {}
+                for number in range(file_count):
+                    target = TARGET if number==0 else TARGET.replace('approved',f'approved{number}')
+                    editor = FixtureEditor(channel,target)
+                    editor.launch = replace(editor.launch,architecture=architecture,
+                                            expanded_file_worker=architecture=='x64')
+                    editors[f'file-{number}' if architecture=='x64' else 'approved-file'] = editor
+                by_target = {editor.target:editor for editor in editors.values()}
+                def read(path):
+                    return by_target[str(path)].current
+                if architecture=='x64':
+                    calls = PlannedFileEdits(channel,THREAD,{key:(editor.target,digest(INITIAL))
+                            for key,editor in editors.items()},read,by_target.__getitem__)
+                else:
+                    editor = next(iter(editors.values()))
+                    calls = FileEditCalls(channel,THREAD,editor.launch.writes[0],read,editor,arm64=True,
+                                          preimage_sha256=digest(INITIAL))
+                members = []
+                for index in range(66):
+                    key = list(editors)[index%file_count]
+                    editor = editors[key]
+                    # File workers use a distinct process identity per execution.
+                    offset = index * 3 + 1
+                    editor.children[:] = [replace(CHILD,pid=CHILD.pid+j) for j in range(offset)]
+                    identifier = f'edit-{index}'
+                    raw = f'// draft {index}\n'.encode()
+                    read_args = {'file_id':key}
+                    calls.notification('item/started',notification('colvia_read_approved_file',identifier+'-read',read_args))
+                    calls.request(request('colvia_read_approved_file',identifier+'-read',read_args),TURN)
+                    calls.notification('item/completed',notification('colvia_read_approved_file',identifier+'-read',
+                        read_args,done=True,result=replies[-1]['result']['contentItems']))
+                    args = dict(file_id=key,before_sha256=digest(editor.current),new_text=raw.decode())
+                    calls.notification('item/started',notification(EDIT_TOOL,identifier,args))
+                    calls.request(request(EDIT_TOOL,identifier,args),TURN)
+                    calls.notification('item/completed',notification(EDIT_TOOL,identifier,args,done=True))
+                    members.append(editor.children[-1])
+                    if index in (62,63,64,65):
+                        proof = calls.closed_digest(tuple(members))
+                        if architecture=='arm64':
+                            old = schema.digest([dict(call_sha256=schema.digest(ident),native=receipt.record())
+                                                 for ident,receipt in calls.receipts])
+                            self.assertEqual(proof,old)
+                        else:
+                            self.assertEqual(len(proof),64)
+                with self.assertRaises(RecordError):
+                    calls.closed_digest(tuple(members[:-1]))
+                editor.current += b'unexpected'
+                with self.assertRaises(RecordError):
+                    calls.closed_digest(tuple(members))
+
+
 class ExpandedOrdinaryFileWorker(unittest.TestCase):
     def setUp(self):
         self.wire = []
@@ -121,6 +180,181 @@ class ExpandedOrdinaryFileWorker(unittest.TestCase):
         reply = self.wire[-1]['result']['contentItems']
         self.calls.notification('item/completed', notification(READ, ident, args, done=True, result=reply))
         return reply
+
+    def test_overlapping_reads_match_each_callback_and_can_straddle_an_edit(self):
+        for architecture, planned in (('arm64',False),('arm64',True),('x64',True)):
+            with self.subTest(architecture=architecture, planned=planned):
+                self.setUp()
+                for editor in self.editors.values():
+                    editor.launch = replace(editor.launch,architecture=architecture)
+                if planned:
+                    calls = self.calls
+                    first_id, second_id = 'file-1','file-2'
+                else:
+                    first_id = second_id = 'approved-file'
+                    target = self.targets[0]
+                    editor = self.editors[target]
+                    editor.current = INITIAL
+                    self.initial[target] = INITIAL
+                    calls = FileEditCalls(self.channel,THREAD,target,editor.read,editor,
+                                          arm64=True,preimage_sha256=digest(editor.current))
+                files = [first_id,first_id,second_id]
+                starts = [notification(READ,f'overlap-{number}',{'file_id':file_id})
+                          for number,file_id in enumerate(files)]
+                edit = dict(file_id=first_id,before_sha256=digest(self.initial[self.targets[0]]),
+                            new_text='approved change')
+                with self.assertRaises(RecordError):
+                    calls.notification('item/started',notification(EDIT_TOOL,'write-too-early',edit))
+                for item in starts:
+                    calls.notification('item/started',item)
+                with self.assertRaises(RecordError):
+                    calls.notification('item/started',starts[0])
+                with self.assertRaises(RecordError):
+                    calls.notification('item/completed',dict(starts[0],status='completed',success=True))
+                results = {}
+                for item in reversed(starts):
+                    tool_request = request(READ,item['id'],item['arguments'])
+                    calls.request(tool_request,TURN)
+                    results[item['id']] = self.wire[-1]['result']['contentItems']
+                    with self.assertRaises(RecordError):
+                        calls.request(tool_request,TURN)
+                for number in (1,2,0):
+                    item = starts[number]
+                    reply = results[item['id']]
+                    done = dict(item,status='completed',success=True,contentItems=reply)
+                    with self.assertRaises(RecordError):
+                        calls.notification('item/completed',dict(done,id='foreign-call'))
+                    with self.assertRaises(RecordError):
+                        calls.notification('item/completed',dict(done,contentItems=[]))
+                    if planned:
+                        wrong_id = second_id if item['arguments']['file_id'] == first_id else first_id
+                        with self.assertRaises(RecordError):
+                            calls.notification('item/completed',dict(done,arguments={'file_id':wrong_id}))
+                    calls.notification('item/completed',done)
+                    with self.assertRaises(RecordError):
+                        calls.notification('item/completed',done)
+                calls.notification('item/started',notification(EDIT_TOOL,'write-after-reads',edit))
+                read = {'file_id':first_id}
+                calls.notification('item/started',notification(READ,'old-version',read))
+                calls.notification('item/started',notification(READ,'new-version',read))
+                calls.request(request(READ,'old-version',read),TURN)
+                old_reply = self.wire[-1]['result']['contentItems']
+                calls.request(request(EDIT_TOOL,'write-after-reads',edit),TURN)
+                calls.request(request(READ,'new-version',read),TURN)
+                new_reply = self.wire[-1]['result']['contentItems']
+                self.assertIn(edit['before_sha256'],old_reply[0]['text'])
+                self.assertIn(digest(b'approved change'),new_reply[0]['text'])
+                self.assertEqual(new_reply[-1]['text'],'approved change')
+                with self.assertRaises(RecordError):
+                    calls.notification('item/completed',notification(READ,'old-version',read,
+                                                                    done=True,result=new_reply))
+                calls.notification('item/completed',notification(READ,'new-version',read,
+                                                                done=True,result=new_reply))
+                calls.notification('item/completed',notification(EDIT_TOOL,'write-after-reads',edit,done=True))
+                with self.assertRaises(RecordError):
+                    calls.postimages()
+                calls.notification('item/completed',notification(READ,'old-version',read,
+                                                                done=True,result=old_reply))
+                self.assertEqual(calls.postimages()[self.targets[0]],digest(b'approved change'))
+                with self.assertRaises(RecordError):
+                    calls.notification('item/started',notification(EDIT_TOOL,'write-after-reads',edit))
+
+    def test_distinct_file_edits_are_dispatched_serially_and_complete_independently(self):
+        for architecture in ('arm64','x64'):
+            with self.subTest(architecture=architecture):
+                self.setUp()
+                edits, active, returned, dispatched = {}, {}, {}, []
+                for number, target in enumerate(self.targets[:2],1):
+                    file_id = f'file-{number}'
+                    editor = self.editors[target]
+                    editor.launch = replace(editor.launch,architecture=architecture)
+                    self.read_page(file_id,0,f'initial-{number}')
+                    apply = editor.apply
+                    def track(*args, apply=apply, file_id=file_id, **kwargs):
+                        dispatched.append(file_id)
+                        return apply(*args, **kwargs)
+                    editor.apply = track
+                    edits[file_id] = {'file_id':file_id,'before_sha256':digest(self.initial[target]),
+                                      'new_text':f'edit {number}'}
+                    active[file_id] = {'file_id':file_id}
+                    self.calls.notification('item/started',notification(EDIT_TOOL,file_id,edits[file_id]))
+                    self.calls.notification('item/started',notification(READ,f'read-{file_id}',active[file_id]))
+                self.assertEqual(dispatched,[])
+                with self.assertRaises(RecordError):
+                    self.calls.notification('item/started',notification(EDIT_TOOL,'double-write',edits['file-1']))
+
+                for file_id in ('file-2','file-1'):
+                    self.calls.request(request(EDIT_TOOL,file_id,edits[file_id]),TURN)
+                    self.calls.request(request(READ,f'read-{file_id}',active[file_id]),TURN)
+                    returned[file_id] = self.wire[-1]['result']['contentItems']
+                self.assertEqual(dispatched,['file-2','file-1'])
+                for file_id in ('file-2','file-1'):
+                    self.calls.notification('item/completed',notification(EDIT_TOOL,file_id,edits[file_id],done=True))
+                    self.assertEqual(returned[file_id][-1]['text'],edits[file_id]['new_text'])
+                    self.calls.notification('item/completed',notification(READ,f'read-{file_id}',active[file_id],
+                                                                          done=True,result=returned[file_id]))
+                expected = dict(self.initial)
+                for position, row in enumerate(edits.values()):
+                    expected[self.targets[position]] = row['new_text'].encode('utf-8')
+                self.assertEqual(self.calls.postimages(),{path:digest(raw) for path,raw in expected.items()})
+                children = [child for editor in self.editors.values() for child in editor.children]
+                self.assertEqual(len(self.calls.closed_digest(children)),64)
+                stale = dict(edits['file-1'],new_text='stale result')
+                self.calls.notification('item/started',notification(EDIT_TOOL,'stale-edit',stale))
+                with self.assertRaises(RecordError):
+                    self.calls.request(request(EDIT_TOOL,'stale-edit',stale),TURN)
+                self.assertEqual(dispatched,['file-2','file-1'])
+
+    def test_page_continuation_can_overlap_first_completion_but_cannot_change_version(self):
+        args = {'file_id':'file-1','offset_bytes':0}
+        self.calls.notification('item/started', notification(READ,'first',args))
+        self.calls.request(request(READ,'first',args),TURN)
+        first = self.wire[-1]['result']['contentItems']
+        tail_args = {'file_id':'file-1','offset_bytes':2047}
+        self.calls.notification('item/started',notification(READ,'tail',tail_args))
+        self.calls.request(request(READ,'tail',tail_args),TURN)
+        tail = self.wire[-1]['result']['contentItems']
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/completed',notification(READ,'tail',tail_args,done=True,result=first))
+        self.calls.notification('item/completed',notification(READ,'tail',tail_args,done=True,result=tail))
+        self.calls.notification('item/completed',notification(READ,'first',args,done=True,result=first))
+        self.assertEqual(first[0],tail[0])
+        self.assertTrue(tail[-1]['text'].startswith('가'))
+        boundary = 2047 + len(tail[-1]['text'].encode())
+        self.read_page('file-1',0,'restart-before-next')
+        self.assertEqual(self.read_page('file-1',boundary,'still-current')[0],first[0])
+        self.calls.notification('item/started',notification(READ,'old-ticket',tail_args))
+
+        target = self.targets[0]
+        args = dict(file_id='file-1',before_sha256=digest(self.initial[target]),
+                    old_text='이전 문장 1',new_text='편집 끝')
+        self.calls.notification('item/started',notification(EDIT_TOOL,'new',args))
+        self.calls.request(request(EDIT_TOOL,'new',args),TURN)
+        self.calls.notification('item/completed',notification(EDIT_TOOL,'new',args,done=True))
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/started',notification(READ,'old-page',dict(
+                file_id='file-1',offset_bytes=2047)))
+        latest = self.read_page('file-1',0,'new-page')
+        self.assertIn(digest(self.editors[target].current),latest[0]['text'])
+        with self.assertRaises(RecordError):
+            self.calls.request(request(READ,'old-ticket',tail_args),TURN)
+        self.assertEqual(self.read_page('file-1',2047,'new-ticket')[0],latest[0])
+
+    def test_outstanding_read_limit_is_not_a_lifetime_limit(self):
+        from colvia.platforms.windows_codex_edit_calls import MAX_ACTIVE_READS
+
+        args = {'file_id':'file-1'}
+        for number in range(MAX_ACTIVE_READS):
+            self.calls.notification('item/started',notification(READ,f'pending-{number}',args))
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/started',notification(READ,'past-limit',args))
+        for number in reversed(range(MAX_ACTIVE_READS)):
+            ident = f'pending-{number}'
+            self.calls.request(request(READ,ident,args),TURN)
+            content = self.wire[-1]['result']['contentItems']
+            self.calls.notification('item/completed',notification(READ,ident,args,done=True,result=content))
+        self.read_page('file-1',None,'fresh-after-limit')
+        self.assertFalse(self.calls.pending)
 
     def test_path_as_tool_id_is_refused_and_only_the_stage_is_reported(self):
         self.channel.work_progress = {}
@@ -242,7 +476,7 @@ class ExpandedOrdinaryFileWorker(unittest.TestCase):
             self.calls.notification('item/started', notification(EDIT_TOOL, 'first-edit', change))
         self.calls.notification('item/started', notification(EDIT_TOOL, 'second-edit', change))
         with self.assertRaises(RecordError):
-            self.calls.notification('item/started', notification(READ, 'during-edit', {'file_id': 'file-1'}))
+            self.calls.notification('item/started', notification(EDIT_TOOL, 'concurrent-write', change))
         self.calls.request(request(EDIT_TOOL, 'second-edit', change), TURN)
         with self.assertRaises(RecordError):
             self.calls.request(request(EDIT_TOOL, 'second-edit', change), TURN)
@@ -322,14 +556,25 @@ class Arm64OrdinaryFileWorker(unittest.TestCase):
         with self.assertRaises(RecordError):
             self.calls.closed_digest(())
 
+    def test_first_edit_can_use_a_verified_read_before_its_completion_arrives(self):
+        self.calls.notification('item/started', notification(READ,'first-read',INPUT))
+        self.calls.notification('item/started', notification(EDIT_TOOL,'first-edit',self.edit))
+        self.calls.request(request(READ,'first-read',INPUT),TURN)
+        reply = self.wire[-1]['result']['contentItems']
+        self.calls.request(request(EDIT_TOOL,'first-edit',self.edit),TURN)
+        self.calls.notification('item/completed', notification(EDIT_TOOL,'first-edit',self.edit,done=True))
+        with self.assertRaises(RecordError):
+            self.calls.postimages()
+        self.calls.notification('item/completed', notification(READ,'first-read',INPUT,done=True,result=reply))
+        self.assertEqual(self.calls.postimages(),{TARGET:digest(CHANGED)})
+
     def test_arm64_single_file_can_verify_a_confirmed_edit(self):
         self.read()
         self.read('initial-repeat')
         self.read('initial-third')
         self.calls.notification('item/started', notification(EDIT_TOOL, 'edit', self.edit))
         self.calls.request(request(EDIT_TOOL, 'edit', self.edit), TURN)
-        with self.assertRaises(RecordError):
-            self.calls.notification('item/started', notification(READ, 'during-edit', INPUT))
+        self.read('during-edit', CHANGED)
         self.calls.notification('item/completed', notification(EDIT_TOOL, 'edit', self.edit, done=True))
         proof = self.calls.closed_digest((CHILD,))
         with self.assertRaises(RecordError):
@@ -368,6 +613,9 @@ class Arm64OrdinaryFileWorker(unittest.TestCase):
             self.calls.request(request(READ, 'read', {**INPUT, 'path':r'C:\Original\secret.js'}), TURN)
         with self.assertRaises(RecordError):
             self.calls.notification('item/completed', notification(READ, 'read', INPUT, done=True, result=[]))
+        self.calls.notification('item/started', notification(EDIT_TOOL,'edit',self.edit))
+        with self.assertRaises(RecordError):
+            self.calls.request(request(EDIT_TOOL,'edit',self.edit),TURN)
         self.assertEqual(self.wire, [])
         self.assertEqual(self.editor.current, INITIAL)
 
@@ -502,10 +750,19 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
             after = replies[-1]['result']['contentItems'][0]['text'].rsplit(maxsplit=1)[-1]
             self.assertEqual(after, digest(replacement.encode()))
             ids = {key:grant[key] for key in ('project_id','document_id','copy_id')}
-            yield from exchange('prepare_copy','reread',dict(ids,part=1))
-            self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],markdown)
-            yield from exchange('read_result','result',dict(ids,sha256=after))
-            self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],replacement)
+            copy = exchange('prepare_copy','reread',dict(ids,part=1))
+            result = exchange('read_result','result',dict(ids,sha256=after))
+            yield next(copy)
+            yield next(result)
+            yield next(copy)
+            copy_reply = replies[-1]['result']['contentItems']
+            self.assertEqual(json.loads(copy_reply[0]['text'])['markdown'],markdown)
+            copy_done = next(copy)
+            yield next(result)
+            result_reply = replies[-1]['result']['contentItems']
+            self.assertEqual(json.loads(result_reply[0]['text'])['markdown'],replacement)
+            yield from result
+            yield copy_done
             yield from exchange(EDIT_TOOL,'adjust',
                                 {'file_id':ready['file_id'],
                                  'before_sha256':ready['before_sha256'] if stale_digest else after,
@@ -580,7 +837,8 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                     self.replay(pseudonym, edit_namespace=namespace)
 
     def replay(self, pseudonym, *, blocked_tool=None, late_system_error=False, override_turn=None,
-               edit_namespace='colvia', long_turn=False):
+               edit_namespace='colvia', long_turn=False, architecture='arm64', overlap=False,
+               refusal_stage=None):
         wire = []
         def send(_handle, payload):
             wire.append(json.loads(payload))
@@ -591,10 +849,15 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
         channel.work_progress = {}
         editor = FixtureEditor(channel)
         work = PseudonymPort() if pseudonym else None
-        editor.launch = replace(editor.launch, pseudonym=pseudonym)
-        edits = FileEditCalls(channel, THREAD, TARGET, editor.read, editor, arm64=True, pseudonym_work=work,
-                              namespace='colvia', preimage_sha256=None if pseudonym else digest(INITIAL))
-        calls = PseudonymCalls(channel, THREAD, work, edits) if pseudonym else edits
+        editor.launch = replace(editor.launch,pseudonym=pseudonym,architecture=architecture,
+                                expanded_file_worker=overlap)
+        if overlap:
+            calls = PlannedFileEdits(channel,THREAD,{'approved-file':(TARGET,digest(INITIAL))},
+                                     editor.read,lambda _:editor,namespace='colvia')
+        else:
+            edits = FileEditCalls(channel,THREAD,TARGET,editor.read,editor,arm64=True,pseudonym_work=work,
+                                  namespace='colvia',preimage_sha256=None if pseudonym else digest(INITIAL))
+            calls = PseudonymCalls(channel,THREAD,work,edits) if pseudonym else edits
 
         def callback(name, ident, arguments, result=None, *, namespace=None):
             begin = notification(name, ident, arguments)
@@ -609,15 +872,30 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                   notice('turn/started', turn={'id':TURN,'status':'inProgress'})]
         if blocked_tool is not None:
             frames.append(notice('item/started', item={'type':blocked_tool,'id':'untrusted'}))
+        if architecture == 'x64':
+            channel.job_monitor = SimpleNamespace(sample=lambda **_:None,live_members=lambda:())
+            check = {'id':'approved-check','type':'commandExecution','command':'read-only check',
+                     'cwd':str(editor.launch.edit)}
+            frames += [notice(method,item=check) for method in ('item/started','item/completed')]
         if pseudonym:
             ids = {key:value for key,value in work.grant.items() if key != 'result_id'}
             frames += callback('prepare_copy','prepare',ids,[{'type':'inputText','text':canonical_bytes(work.copy).decode()}],namespace='colvia')
         else:
             items = [{'type':'inputText','text':'Approved copy SHA-256 ' + digest(INITIAL)},
                      {'type':'inputText','text':INITIAL.decode()}]
-            frames += callback(READ,'read',INPUT,items,namespace='colvia')
+            first_read = callback(READ,'read',INPUT,items,namespace='colvia')
+            if overlap:
+                other_read = callback(READ,'read-other',INPUT,items,namespace='colvia')
+                frames += [first_read[0],other_read[0],other_read[1],first_read[1],other_read[2],first_read[2]]
+            else:
+                frames += first_read
         frames += callback(EDIT_TOOL,'edit',{'file_id':'approved-file','before_sha256':digest(INITIAL),
                                              'new_text':CHANGED.decode()},namespace=edit_namespace)
+        if refusal_stage is not None:
+            incomplete = callback(READ,'incomplete',INPUT,namespace='colvia')
+            if refusal_stage == 'planned-file-request-id':
+                incomplete[1]['id'] = first_read[1]['id']
+            frames += incomplete[:2]
         answer = {'id':'final','type':'agentMessage','phase':'final_answer',
                   'text':'The approved edit is complete.','moderation':None}
         frames += [notice('item/completed',item=answer),
@@ -629,6 +907,16 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
         channel.frames = Queue()
         for frame in frames:
             channel.frames.put_nowait(frame)
+        if refusal_stage is not None:
+            with self.assertRaises(RecordError) as caught:
+                _turn_result(channel,1,THREAD,lambda *_:None,launch=editor.launch,read_projection=editor.read,
+                             edit_calls=calls)
+            record_channel_refusal(channel,caught.exception)
+            self.assertEqual(channel.work_progress['first_refusal'],{'stage':refusal_stage,
+                'code':'scoped-git-codex-file-callback-unproven'})
+            self.assertTrue(calls.pending)
+            self.assertEqual(editor.current,CHANGED)
+            return
         if blocked_tool is not None or override_turn is not None or edit_namespace != 'colvia':
             with self.assertRaises(RecordError):
                 _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
@@ -641,8 +929,8 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                 self.assertEqual(wire, [])
             return
         def finish():
-            return _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
-                                edit_calls=calls)
+            return _turn_result(channel,1,THREAD,lambda *_:None,launch=editor.launch,
+                                read_projection=editor.read,edit_calls=calls)
 
         if long_turn:
             clock = [0]
@@ -660,8 +948,14 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                 self.assertGreater(clock[0], 14_400)
         else:
             outcome = finish()
-        self.assertEqual(outcome, (TURN, (), {}, {TARGET:digest(CHANGED)}))
-        self.assertEqual(channel.work_turn_permission, 'unconfirmed')
+        turn, claims, effects, postimages = outcome
+        self.assertEqual((turn,effects,postimages),(TURN,{}, {TARGET:digest(CHANGED)}))
+        if architecture == 'arm64':
+            self.assertEqual(claims,())
+            self.assertEqual(channel.work_turn_permission,'unconfirmed')
+        else:
+            self.assertEqual(len(claims),1)
+            self.assertEqual(claims[0][0],'commandExecution')
         self.assertEqual(editor.binding.grant_sha256, work.commitment if pseudonym else None)
         self.assertEqual(len(calls.closed_digest((CHILD,))), 64)
         channel.work_turn_finished = True
@@ -670,6 +964,17 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                 channel.check_owned_work_tail()
         else:
             channel.check_owned_work_tail()
+
+    def test_expanded_read_interleaving_seals_on_either_windows_architecture(self):
+        for architecture in ('arm64','x64'):
+            with self.subTest(architecture=architecture):
+                self.replay(False,architecture=architecture,overlap=True)
+
+    def test_reused_request_and_incomplete_turn_have_distinct_first_refusals(self):
+        for architecture in ('arm64','x64'):
+            for stage in ('planned-file-request-id','planned-file-turn-pending'):
+                with self.subTest(architecture=architecture,stage=stage):
+                    self.replay(False,architecture=architecture,overlap=True,refusal_stage=stage)
 
     def test_arm64_plain_and_pseudonym_turns_keep_policy_and_edit_proof(self):
         for pseudonym in (False, True):
@@ -711,6 +1016,40 @@ class FileWorkerJobObservation(unittest.TestCase):
         return SimpleNamespace(identity=CHILD, observed_token=token, confirm_identity=lambda: CHILD,
                                _read_primary_token=Mock(side_effect=RecordError('token-already-observed')),
                                exited=lambda: False, close=Mock())
+
+    def test_lifetime_child_count_can_exceed_the_simultaneous_count(self):
+        from colvia.platforms.windows_job import JobSnapshot
+
+        count = 1
+        selected = None
+        def open_member(pid, **_):
+            self.assertEqual(pid,CHILD.pid)
+            return selected
+
+        handles = SimpleNamespace(pid=10,matches_assigned_child=lambda:True,members=lambda:(10,),
+            snapshot=lambda:JobSnapshot(count,1,False),open_member=open_member)
+        monitor = JobMonitor(handles,retain_closed_evidence=True)
+        self.addCleanup(monitor.close)
+        monitor.before_turn()
+        members = []
+        for number in range(130):
+            ident = replace(CHILD,creation_filetime=CHILD.creation_filetime+number)
+            exit_ready = [False]
+            selected = SimpleNamespace(identity=ident,observed_token=TOKEN,observed_command_sha256=None,
+                confirm_identity=lambda:ident,exited=lambda:exit_ready[0],
+                exit_filetime=lambda:ident.creation_filetime+1,close=Mock())
+            held = monitor.retain_edit_worker(selected)
+            count += 1
+            exit_ready[0] = True
+            monitor.sample(force=True)
+            held.close.assert_not_called()
+            monitor.release_edit_worker(held)
+            held.close.assert_called_once_with()
+            members.append(ident)
+        verified, coverage = monitor.finish(JobSnapshot(count,0,True))
+        self.assertEqual(verified,tuple(sorted(members)))
+        self.assertEqual(coverage['after_cleanup'].record(),dict(total=131,active=0,retained=131,unobserved=0))
+        self.assertEqual(set(monitor.observed_tokens()),set(members))
 
     def test_retains_worker_with_matching_once_observed_audit_token(self):
         audited = self.member(TOKEN)

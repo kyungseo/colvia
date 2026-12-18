@@ -180,6 +180,16 @@ class GroupFixture(GitFixture):
 
 @unittest.skipUnless(sys.platform=='darwin' and available(),'macOS group effects unavailable')
 class GroupTests(GroupFixture,unittest.TestCase):
+    def test_group_member_start_does_not_use_ordinary_exclusions(self):
+        self.plans()
+        shown = self.create()
+        self.group.approve(operation=self.op(),group='pair',receipt=shown['receipt'],statement='Approve both')
+        (self.paths[0]/'.DS_Store').write_text('metadata')
+        original = self.store.root().ref
+        with self.assertRaisesRegex(RecordError, 'plan-baseline-changed'):
+            self.sources[0].start(operation=self.op(),work='member0')
+        self.assertEqual(self.store.root().ref, original)
+
     def test_backup_gate_before_first_publication(self):
         self.plans(); before=self.store.root().ref
         with self.assertRaisesRegex(RecordError,'group-pre-feature-backup-required'): self.create(backup=False)

@@ -296,13 +296,13 @@ def _send(entry, store, workspace, source, work, signal, value, client):
     return _publish(entry, route, client)
 
 
-def group_result(entry, store, workspace, value):
+def group_result(entry, store, workspace, value, *, client=None):
     try:
         failed = (value.get('state') == 'checks-required' and not value.get('stale')
                   and any(c.get('status') in ('blocked', 'failed') for c in value.get('checks', ())))
         if value.get('state') == 'review' or failed:
             return _send(entry, store, workspace, 'group', value['work_group'],
-                         'review' if value['state'] == 'review' else 'blocked', value, None)
+                         'review' if value['state'] == 'review' else 'blocked', value, client)
     except Exception:
         return 'unknown'
 
@@ -331,7 +331,8 @@ def after(entry, store, workspace, args, value):
             return
         op = args.group, getattr(args, 'action', None)
         if op == ('group', 'check'):
-            return group_result(entry, store, workspace, value)
+            return group_result(entry, store, workspace, value,
+                                client=getattr(args, 'notice_client', None))
         if op == ('work', 'attention'):
             source, signal = args.work_kind, 'decision'
         elif op == ('managed', 'submit') and value.get('state') == 'submission':
@@ -393,7 +394,7 @@ def details(home, entry, store, route, *, original_only, chat_view):
     if same:
         try:
             from pathlib import Path
-            git = entry.git()
+            git = entry.observation_git()
             root = Path(binding.root.path)
             local = LocalWorkspace(store, root, ws, git=git, locator_reader=lambda:read_locator(root,git))
             local.verify()

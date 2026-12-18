@@ -1,6 +1,5 @@
 """Collect native process identities from one owned Codex Job."""
 
-from contextlib import ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 from threading import Event, RLock, Thread
@@ -55,12 +54,14 @@ class JobMonitor:
     can corroborate process handles but can miss short-lived children.
     """
 
-    def __init__(self, handles, *, confirm_exited_image=False):
+    def __init__(self, handles, *, confirm_exited_image=False, retain_closed_evidence=False):
         self.handles = handles
         self._confirm_exited_image = confirm_exited_image
         self._members = {}
         self._member_lock = RLock()
-        self._resources = ExitStack()
+        self._retain_closed_evidence = retain_closed_evidence
+        self._archived = {}
+        self._pinned = set()
         self._next_sample = 0
         self._before_turn = None
         self._startup_events = None
@@ -143,6 +144,7 @@ class JobMonitor:
         if not force and now < self._next_sample:
             return
         self._next_sample = now + .01
+        self._archive_exited()
         for pid in checked_os_call('job.member-list', self.handles.members):
             if pid == self.handles.pid or pid in self._members:
                 continue
@@ -157,8 +159,26 @@ class JobMonitor:
                     # be read. This member cannot satisfy a command claim.
                     pass
 
+    def _archive_exited(self):
+        if not self._retain_closed_evidence or self._before_turn is None:
+            return
+        for pid, member in tuple(self._members.items()):
+            if member.identity not in self._pinned and member.exited():
+                # Query the same signaled handle to bind the exit to its birth.
+                require(member.exit_filetime() >= member.identity.creation_filetime, _ERROR)
+                self._archived[member.identity] = member.observed_token, member.observed_command_sha256
+                member.close()
+                del self._members[pid]
+
+    def release_edit_worker(self, member):
+        with self._member_lock:
+            require(self._members.get(member.identity.pid) is member and member.identity in self._pinned, _ERROR)
+            self._pinned.remove(member.identity)
+            self._archive_exited()
+
     def _retain(self, pid, *, confirm_exited_image=False):
         with self._member_lock:
+            self._archive_exited()
             if pid in self._members:
                 return self._members[pid]
             require(len(self._members) < _JOB_MEMBER_LIMIT - 1, _ERROR)
@@ -171,12 +191,15 @@ class JobMonitor:
                 # The kernel lifetime count still includes it.
                 return None
             require(member is not None, _ERROR)
-            self._resources.callback(member.close)
+            if member.identity in self._archived:
+                member.close()
+                require(confirm_exited_image, _ERROR)
+                return None
             self._members[pid] = member
             return member
 
     def _coverage(self, snapshot):
-        retained = 1 + len(self._members)  # Includes the held App Server root.
+        retained = 1 + len(self._members) + len(self._archived)  # Includes the held App Server root.
         require(snapshot.total >= retained and 0 <= snapshot.active <= snapshot.total, _ERROR)
         return JobCoverage(snapshot.total, snapshot.active, retained)
 
@@ -210,8 +233,10 @@ class JobMonitor:
         schema.sha(command_sha256)
         require(type(identity) is JobMemberIdentity and self._before_turn is not None and
                 identity.pid != self.handles.pid, _ERROR)
-        member = self._retain(identity.pid)
-        require(member.identity == identity and member.confirm_identity() == identity, _ERROR)
+        with self._member_lock:
+            member = self._retain(identity.pid)
+            require(member.identity == identity and member.confirm_identity() == identity, _ERROR)
+            self._pinned.add(identity)
         token = member.observed_token
         if token is None:
             token = member._read_primary_token()
@@ -227,9 +252,11 @@ class JobMonitor:
         identity = audit_member.identity
         require(type(identity) is JobMemberIdentity and self._before_turn is not None and
                 identity.pid != self.handles.pid and self.handles.matches_assigned_child(), _ERROR)
-        retained = self._retain(identity.pid)
-        require(retained.identity == identity and
-                audit_member.confirm_identity() == retained.confirm_identity() == identity, _ERROR)
+        with self._member_lock:
+            retained = self._retain(identity.pid)
+            require(retained.identity == identity and identity not in self._pinned and
+                    audit_member.confirm_identity() == retained.confirm_identity() == identity, _ERROR)
+            self._pinned.add(identity)
         audited_token = audit_member.observed_token
         require(type(audited_token) is PrimaryTokenObservation, _ERROR)
         token = retained.observed_token
@@ -244,25 +271,36 @@ class JobMonitor:
             return tuple(member for member in self._members.values() if not member.exited())
 
     def observed_tokens(self):
-        return {member.identity: member.observed_token for member in self._members.values()
-                if member.observed_token is not None}
+        observed = {identity:token for identity,(token,_) in self._archived.items() if token is not None}
+        observed.update({member.identity:member.observed_token for member in self._members.values()
+                         if member.observed_token is not None})
+        return observed
 
     def observed_commands(self):
-        return {member.identity: member.observed_command_sha256 for member in self._members.values()
-                if member.observed_command_sha256 is not None}
+        observed = {identity:command for identity,(_,command) in self._archived.items() if command is not None}
+        observed.update({member.identity:member.observed_command_sha256 for member in self._members.values()
+                         if member.observed_command_sha256 is not None})
+        return observed
 
     def finish(self, snapshot):
         self._stop_capture()
         self._check_capture()
+        self._archive_exited()
         final = self._coverage(snapshot)
         require(self._before_turn is not None and final.total >= self._before_turn.total and
                 snapshot.root_exited and snapshot.active == 0 and
                 all(member.exited() for member in self._members.values()), _ERROR)
-        return (tuple(sorted(member.identity for member in self._members.values())),
-                {'before_turn': self._before_turn, 'after_cleanup': final})
+        members = (*self._archived,*(member.identity for member in self._members.values()))
+        return (tuple(sorted(members)),{'before_turn':self._before_turn,'after_cleanup':final})
 
     def close(self):
         try:
             self._stop_capture()
         finally:
-            self._resources.close()
+            # Attempt every current handle even when a single close reports an error.
+            from contextlib import ExitStack
+
+            with ExitStack() as closing:
+                for member in self._members.values():
+                    closing.callback(member.close)
+                self._members.clear()

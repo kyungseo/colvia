@@ -193,7 +193,7 @@ class ReworkTests(WorkFixture,unittest.TestCase):
             if args[1]=='report':return changed_peer(*args,**kwargs)
             return original(*args,**kwargs)
         with patch.object(self.service,'_publish',side_effect=wrapper):
-            with self.assertRaisesRegex(RecordError,'attribution-peer-changed'):self.submit(operation='peer-race')
+            with self.assertRaisesRegex(RecordError,'attribution-heads-changed'):self.submit(operation='peer-race')
         self.assertEqual('active',self.service.view('report')['state'])
         def changed_file(*args,**kwargs):
             (self.root/'other.md').write_text('unapproved modification')

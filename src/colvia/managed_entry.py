@@ -286,17 +286,31 @@ class ManagedEntry:
             return raw.decode('utf-8')
     def git(self):
         return configured_git(self.home)
-    def workspace(self,root,*,readonly,allow_registration=True,revalidate_git=False,_portal_read=False,_notice_scope=None):
+    def observation_git(self):
+        from .git_registration import work_git
+
+        return work_git(self.home, self.lease, publish=False)
+
+    def workspace(self,root,*,readonly,allow_registration=True,revalidate_git=False,observe_git=False,
+                  _portal_read=False,_notice_scope=None,_setup_stack=None):
         if _portal_read:
             require(readonly and not allow_registration and not revalidate_git, "store-readonly")
         from .cli import read_locator
         from .connection_boundary import workspace_topology
         try:
             self.lease.check()
-            if revalidate_git:
+            if _setup_stack is not None:
+                from .git_registration import work_git
+
+                require(readonly and observe_git and not allow_registration and not revalidate_git
+                        and not _portal_read and _notice_scope is None, 'store-readonly')
+                git = work_git(self.home, self.lease, publish=False, _setup_stack=_setup_stack)
+            elif revalidate_git:
                 from .git_registration import work_git
 
                 git = work_git(self.home, self.lease, publish=not readonly)
+            elif observe_git or _portal_read or _notice_scope is not None:
+                git = self.observation_git()
             else:
                 git = self.git()
             topology = workspace_topology(root, git)

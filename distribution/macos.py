@@ -46,6 +46,40 @@ def regular(path: Path) -> bytes:
     return raw
 
 
+def extract_protected_node(archive: Path, output: Path) -> dict[str, Path]:
+    """Materialize only the exact official ARM64 checker and its license."""
+    from colvia.release_protected_tools import (
+        MAC_PPTX_INSTALLED_NODE, MAC_PPTX_NODE_ARCHIVE_SHA256, MAC_PPTX_NODE_BYTES,
+        MAC_PPTX_NODE_LICENSE_SHA256,
+    )
+
+    raw = regular(archive)
+    if digest(raw) != MAC_PPTX_NODE_ARCHIVE_SHA256:
+        raise ValueError("unqualified macOS Node archive")
+    prefix = "node-v24.23.0-darwin-arm64"
+    output.mkdir(mode=0o700)
+    result = {}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as stream:
+        for name, option, destination, mode, expected, size in (
+            (prefix+"/bin/node", "macos_protected_node", "node", 0o755,
+             MAC_PPTX_INSTALLED_NODE, MAC_PPTX_NODE_BYTES),
+            (prefix+"/LICENSE", "macos_protected_node_license", "nodejs-LICENSE.txt", 0o644,
+             MAC_PPTX_NODE_LICENSE_SHA256, None),
+        ):
+            member = stream.getmember(name)
+            if not member.isfile() or (size is not None and member.size != size):
+                raise ValueError("invalid macOS Node archive member")
+            content = stream.extractfile(member).read()
+            if digest(content) != expected:
+                raise ValueError("macOS Node input changed")
+            path = output / destination
+            with path.open("xb") as file:
+                file.write(content)
+            path.chmod(mode)
+            result[option] = path
+    return result
+
+
 def runtime_catalog(archive: Path) -> tuple[bytes, bytes]:
     raw = regular(archive)
     if len(raw) != ARCHIVE_SIZE or digest(raw) != ARCHIVE_SHA:

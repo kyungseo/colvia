@@ -11,7 +11,7 @@ import re
 import time
 from types import MappingProxyType
 
-from ..codec import RecordError, require
+from ..codec import RecordError, canonical_list_digest, require
 from ..execution import schema
 from .codex_managed_policy import confirm_completed_turn_requirements, confirm_requirements
 from .windows_codex_scoped_startup import PROFILE, _policy, inspect_startup, local
@@ -22,6 +22,8 @@ from .windows_job import (Child, JobMemberIdentity, JobSnapshot, ObservationHand
                           PrimaryTokenObservation, StartupProcessEvents)
 
 _ERROR = 'scoped-git-codex-work-unproven'
+_MAX_FRAMES_WITHOUT_PROGRESS = 2048
+_MAX_ACTIVE_TOOL_ITEMS = 64
 _TURN_NOTICES = {
     'thread/tokenUsage/updated', 'turn/diff/updated', 'turn/plan/updated',
     'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta',
@@ -40,37 +42,50 @@ _DELTA_ITEMS = {
 
 
 class TurnProgress:
-    """Count new events after the turn's thread, item and tool checks."""
+    """Track validated transitions independently of traffic volume."""
 
     def __init__(self, channel):
         self.channel = channel
         self.opened = {}
         self.closed = set()
-        self.deltas = set()
+        self.deltas = {}
+        self.without_progress = 0
+
+    def frame(self):
+        if self.without_progress >= _MAX_FRAMES_WITHOUT_PROGRESS:
+            watch_work(self.channel, 'turn-frame-limit')
+            raise RecordError(_ERROR)
+        self.without_progress += 1
+
+    def note(self):
+        self.without_progress = 0
+        self.channel.note_work_progress()
 
     def item(self, method, item):
         ident = item.get('id')
         kind = item['type']
         if type(ident) is not str or not 0 < len(ident) <= 512:
             return
-        if method == 'item/started' and ident not in self.opened:
+        if method == 'item/started' and ident not in self.opened and ident not in self.closed:
             self.opened[ident] = kind
-        elif (method == 'item/completed' and ident not in self.closed
-                and self.opened.get(ident) == kind):
+        elif method == 'item/completed' and self.opened.get(ident) == kind:
+            self.opened.pop(ident)
             self.closed.add(ident)
+            self.deltas.pop(ident,None)
         else:
             return
-        self.channel.note_work_progress()
+        self.note()
 
     def delta(self, method, params):
         ident, delta = params.get('itemId'), params.get('delta')
-        if (method not in _DELTA_ITEMS or type(ident) is not str or ident in self.closed
+        if (method not in _DELTA_ITEMS or type(ident) is not str
                 or self.opened.get(ident) != _DELTA_ITEMS[method] or type(delta) is not str or not delta.strip()):
             return
-        token = ident, method, sha256(delta.encode('utf-8', errors='surrogatepass')).digest()
-        if token not in self.deltas:
-            self.deltas.add(token)
-            self.channel.note_work_progress()
+        token = method, sha256(delta.encode('utf-8', errors='surrogatepass')).digest()
+        seen = self.deltas.setdefault(ident,set())
+        if token not in seen:
+            seen.add(token)
+            self.note()
 
 
 @dataclass(frozen=True)
@@ -181,7 +196,7 @@ def _verify_finished_turn(watch, verify, proof, approval, challenge, thread, tur
 
 def turn_binding(proof, approval, challenge, thread, turn, job, members,
                  turn_members, tools, job_coverage):
-    return schema.digest({
+    evidence = {
         'purpose': 'colvia-windows-codex-post-turn-v5',
         'challenge': challenge, 'launch_sha256': approval.launch_sha256,
         'work_sha256': approval.work_sha256, 'manifest_sha256': approval.manifest_sha256,
@@ -190,10 +205,17 @@ def turn_binding(proof, approval, challenge, thread, turn, job, members,
         'turn_sha256': schema.digest(turn),
         'job': {'total': job.total, 'active': job.active, 'root_exited': job.root_exited},
         'job_coverage': {stage: coverage.record() for stage, coverage in job_coverage.items()},
-        'members': [member.record() for member in members],
-        'turn_members': [member.record() for member in turn_members],
-        'tools': [tool.record() for tool in tools],
-    })
+    }
+    rows = {'members':members,'turn_members':turn_members,'tools':tools}
+    if max(map(len,rows.values())) <= _MAX_ACTIVE_TOOL_ITEMS:
+        evidence.update({name:[item.record() for item in items] for name,items in rows.items()})
+    else:
+        # Each native record stays bounded. Avoid rebuilding the full Job's
+        # lifetime evidence as one size-limited metadata object.
+        evidence['purpose'] = 'colvia-windows-codex-post-turn-v6'
+        for name, items in rows.items():
+            evidence[name] = {'count':len(items),'sha256':canonical_list_digest(item.record() for item in items)}
+    return schema.digest(evidence)
 
 
 def _turn_id(value):
@@ -307,9 +329,8 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
     thread_failed = False
     moderation_target = last_notice = final_item = permission = None
     progress = TurnProgress(channel)
-    remaining_frames = 2048
-    while remaining_frames:
-        remaining_frames -= 1
+    while True:
+        progress.frame()
         watch_work(channel, 'turn-receive')
         frame = _next_frame(channel)
         watch_work(channel, 'turn-method-shape')
@@ -319,7 +340,6 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             watch_work(channel, 'tool-request')
             require(edit_calls is not None and acknowledged and started and not completed and opened == closed,_ERROR)
             edit_calls.request(frame,turn_id)
-            channel.note_work_progress()
             continue
         if method is None:
             watch_work(channel, 'turn-acknowledgement')
@@ -332,7 +352,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             if arm64_file_worker or expanded or launch.pseudonym:
                 channel.work_turn_id = turn_id
             mark_work(channel, stage="turn-acknowledged", turn_request="acknowledged")
-            channel.note_work_progress()
+            progress.note()
         else:
             watch_work(channel, 'notification-envelope')
             require('id' not in frame and type(frame.get('params')) is dict, _ERROR)
@@ -360,7 +380,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                             permission = _confirm_final_summary(
                                 channel, turn, final_item, moderation_target, last_notice)
                         completed = True
-                    channel.note_work_progress()
+                    progress.note()
 
                 elif method == _POLICY_NOTICE and policy_required:
                     watch_work(channel, 'turn-moderation-notice')
@@ -413,13 +433,8 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                         if kind == 'dynamicToolCall':
                             watch_work(channel, 'dynamic-tool-notification')
                             require(edit_calls is not None and started and not completed and opened == closed,_ERROR)
-                            completed_read = edit_calls.notification(method,item)
-                            if completed_read is True:
-                                # A verified read consumed one start, request, and completion.
-                                # It does not spend the allowance for other turn traffic.
-                                remaining_frames += 3
-                            if method == 'item/completed':
-                                channel.note_work_progress()
+                            if edit_calls.notification(method,item) is True:
+                                progress.note()
                             continue
                         watch_work(channel, 'turn-item-type')
                         require(kind in _ITEMS and (edit_calls is None or kind != 'fileChange'), _ERROR)
@@ -468,7 +483,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                                 targets = tuple(writable[path] for path in targets)
                             claim = schema.digest(descriptor)
                             if method == 'item/started':
-                                require(ident not in opened and len(opened) < 64, _ERROR)
+                                require(ident not in opened and len(opened)-len(closed) < _MAX_ACTIVE_TOOL_ITEMS, _ERROR)
                                 opened[ident] = (kind, claim)
                                 if kind == 'fileChange':
                                     # An overlapping tool could have written this projection.
@@ -513,8 +528,6 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             if policy_required:
                 channel.work_turn_permission = permission
             return turn_id, claims, file_effects, file_postimages
-    watch_work(channel, 'turn-frame-limit')
-    require(False, _ERROR)
 
 
 def _first_work_turn(channel, thread, launch, text, observe_tool_item, *, read_projection, requirements,
@@ -644,7 +657,8 @@ def run_approved_first_work(launch, native, text, *, qualify, observe, read_proj
                 require(handles.matches_assigned_child() and handles.snapshot() == JobSnapshot(1, 1, False),
                         _ERROR)
                 capture_startup = launch.architecture == 'x64' or arm64_file_worker
-                monitor = JobMonitor(handles, confirm_exited_image=capture_startup)
+                monitor = JobMonitor(handles, confirm_exited_image=capture_startup,
+                                     retain_closed_evidence=launch.file_worker)
                 observations.callback(monitor.close)
                 monitor.sample(force=True)
                 observed = observations.enter_context(observe.before_resume(handles, launch))

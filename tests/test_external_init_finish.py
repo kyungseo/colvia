@@ -51,6 +51,7 @@ class ExternalInitTests(MoveFixture, unittest.TestCase):
         self.entry.pointer = pointer
         self.entry.lease = RuntimeLease(slots, expected_pointer=pointer)
         self.entry.git = lambda: git
+        self.entry.observation_git = self.entry.git
         self.active_head, self.approval = self.active()
 
     def git(self, *args):
@@ -100,17 +101,28 @@ class ExternalInitTests(MoveFixture, unittest.TestCase):
             ignored = self.hidden/name
             ignored.write_text('outside scope')
             self.assertEqual(('ignored/'+name+'\n').encode(), self.git('check-ignore', '--', 'ignored/'+name))
-            self.command(*submit, error='outside-scope-change')
-            with closing(self.authority.store()) as store:
-                self.assertEqual(before, store.root().ref)
-            if name == 'old':
-                ignored.write_text('original')
-            else:
-                ignored.unlink()
+        protected = self.hidden/'.colvia'
+        protected.write_text('synthetic')
+        self.command(*submit, error='outside-scope-change')
+        with closing(self.authority.store()) as store:
+            self.assertEqual(before, store.root().ref)
+        protected.unlink()
+        sensitive = self.hidden/'.env'
+        sensitive.write_text('private-value-not-in-report')
         review = self.command(*submit)
+        self.assertEqual(review['files'], ['report.md'])
+        self.assertEqual(review['excluded_changes']['origin'], 'unknown')
+        self.assertEqual(review['excluded_changes']['count'], 3)
+        flagged, = (item for item in review['excluded_changes']['items'] if item['path']=='ignored/.env')
+        self.assertEqual(flagged['attention'], 'sensitive')
+        self.assertNotIn('private-value-not-in-report', str(review))
+        self.assertEqual({row['path'] for row in review['excluded_changes']['items']},
+                         {'ignored/old','ignored/new','ignored/.env'})
+        self.assertNotIn('outside scope', str(review))
         self.command('ordinary', 'accept', 'report', '--receipt', 'stale', '--statement', 'Accept',
                      error='stale-result-receipt')
-        self.command('ordinary', 'accept', 'report', '--receipt', review['receipt'], '--statement', 'Accept')
+        self.command('ordinary', 'accept', 'report', '--receipt', review['receipt'], '--statement', 'Accept', error='confirm-excluded-changes')
+        self.command('ordinary', 'accept', 'report', '--receipt', review['receipt'], '--statement', 'Accept', '--confirm-excluded')
         with closing(self.authority.store()) as store:
             done = store.head('work:report')
             saved = decode_envelope(done, store.load(done))
@@ -118,6 +130,9 @@ class ExternalInitTests(MoveFixture, unittest.TestCase):
             self.assertEqual(plan, link(saved, 'plan'))
             result = link(saved, 'result')
             self.assertEqual(result, link(decode_envelope(link(saved, 'decision'), store.load(link(saved, 'decision'))), 'result'))
+        for name in ('old', 'new'):
+            self.assertEqual((self.hidden/name).read_text(), 'outside scope')
+        self.assertEqual(sensitive.read_text(), 'private-value-not-in-report')
         self.convert()
         self.assertEqual('completed', self.command('ordinary', 'view', 'report', finish=False)['state'])
         with closing(self.authority.store()) as store:

@@ -12,7 +12,7 @@ from .windows_directory import WindowsStamp
 
 
 _LIMIT = 32 * 1024 * 1024
-_VERSION = 2
+_VERSION = 3
 
 
 def topology_key(topology):
@@ -38,6 +38,8 @@ class PlanInventory:
 
 def for_plan_recheck(workspace, observation, scope):
     snapshot = observation.snapshot
+    if snapshot.changing or snapshot.linked:
+        return None
     inventory = snapshot.inventory
     if any(type(stamp) is not WindowsStamp or stamp.volume != snapshot.root.volume
            for stamp in inventory):
@@ -51,6 +53,8 @@ def for_plan_recheck(workspace, observation, scope):
 
 
 def remember(store, plan, baseline, observation):
+    if observation.snapshot.changing or observation.snapshot.linked:
+        return
     inventory = observation.snapshot.inventory
     if any(type(stamp) is not WindowsStamp for stamp in inventory):
         return
@@ -81,6 +85,8 @@ def remember(store, plan, baseline, observation):
 
 
 def load(store, plan, baseline, workspace, entries, scope):
+    if baseline.payload.get('changing'):
+        return None
     path = _path(store)
     try:
         files = WindowsFiles()

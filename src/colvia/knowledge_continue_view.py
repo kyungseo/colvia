@@ -28,8 +28,8 @@ def controls(tab_namespace):
                          "Several large evidence previews are open. Close a preview you no longer need and try again."),
         "access": text("읽을 수 있는 자료가 달라졌어요. 새 검색 결과에서 문장을 다시 골라 주세요.",
                        "The available sources have changed. Search again and select the passages you need."),
-        "unavailable": text("원문이나 권한이 달라졌거나 근거를 확인할 수 없습니다. 닫고 원문을 다시 검색해 선택하세요.",
-                            "A source or permission may have changed. Close this view, find the source again and select the new match."),
+        "unavailable": text("원문이나 권한이 달라졌거나 근거를 확인할 수 없습니다. 닫고 이전 선택을 해제한 뒤 원문을 다시 검색해 선택하세요.",
+                            "A source or permission may have changed. Close this view, clear the old selection, then search for the source and select the new match."),
         "read-limited": text("근거 확인이 오래 걸렸습니다. 선택을 유지했습니다. 다시 시도하거나 근거를 나눠 복사하세요.",
                              "Checking the evidence took too long. Your selection is saved. Try again or copy fewer items at a time."),
         "copied": text("출처와 함께 복사했어요. 채팅에 붙여넣고 질문을 적어 보내세요.",
@@ -38,6 +38,8 @@ def controls(tab_namespace):
                        "Automatic copy is unavailable. Copy the text below yourself. Your selection is still there."),
         "details": text("출처·판 상세", "Source and revision details"),
         "retry": text("다시 미리보기", "Preview again"),
+        "close": text("닫기","Close"),
+        "reselect": text("닫고 다시 선택","Close and reselect"),
         "revision":text("수락한 {revision}판","Accepted revision {revision}"),
         "line":text("{line}행","line {line}"),
         "version":text("문서 버전","Document version"),
@@ -54,27 +56,29 @@ def controls(tab_namespace):
             +'<dialog id="continue-dialog" aria-labelledby="continue-title">'
             +text('<h2 id="continue-title">채팅에 붙여넣을 내용 확인</h2>',
                   '<h2 id="continue-title">Review what to paste into chat</h2>')
+            +'<div id="continue-review-options">'
             +text('<p>복사할 근거를 확인하세요. 복사 직전에 원문과 권한을 다시 확인합니다. 전송한 내용은 포털에서 지울 수 없습니다.</p>',
                   '<p>Review the evidence you want to copy. Colvia rechecks sources and permissions when you copy. The portal cannot remove a message you send in a chat.</p>')
             +text('<label><input type="checkbox" id="continue-context"> 앞뒤 한 줄 포함</label>',
                   '<label><input type="checkbox" id="continue-context"> Include the adjacent lines</label>')
-            +'<p id="continue-size" aria-live="polite"></p><p id="continue-remaining"></p>'
+            +'</div><p id="continue-size" aria-live="polite"></p><p id="continue-remaining"></p>'
             +text('<div id="continue-items" tabindex="0" role="region" aria-label="선택한 문장"></div>',
                   '<div id="continue-items" tabindex="0" role="region" aria-label="Selected sentences"></div>')
             +'<p id="continue-dialog-status" role="status"></p>'
-            +text('<button type="button" id="continue-retry" hidden>다시 미리보기</button>',
-                  '<button type="button" id="continue-retry" hidden>Preview again</button>')
             +text('<label for="continue-manual" id="continue-manual-label" hidden>복사할 발췌</label>',
                   '<label for="continue-manual" id="continue-manual-label" hidden>Excerpts to copy</label>')
-            +'<textarea id="continue-manual" rows="8" readonly hidden></textarea>'
-            +text('<button type="button" id="continue-manual-done" hidden>복사했어요. 이 묶음 비우기</button>',
-                  '<button type="button" id="continue-manual-done" hidden>I copied this batch. Clear it</button>')
+            +'<textarea id="continue-manual" rows="8" readonly hidden></textarea><div class="continue-actions">'
+            +text('<button type="button" id="continue-retry" class="primary" hidden>다시 미리보기</button>',
+                  '<button type="button" id="continue-retry" class="primary" hidden>Preview again</button>')
+            +text('<button type="button" id="continue-manual-done" class="primary" hidden>복사했어요. 이 묶음 비우기</button>',
+                  '<button type="button" id="continue-manual-done" class="primary" hidden>I copied this batch. Clear it</button>')
             +text('<button type="button" id="continue-confirm" class="primary">출처와 함께 복사</button> '
                   '<button type="button" id="continue-cancel">닫기</button>',
                   '<button type="button" id="continue-confirm" class="primary">Copy with sources</button> '
                   '<button type="button" id="continue-cancel">Close</button>')
-            +text('<p>복사한 문장은 원하는 채팅에 붙여넣을 수 있어요. 채팅에서 보내기를 눌러야 전달됩니다.</p>',
-                  '<p>Paste the copied text into the chat you choose. It stays in the composer until you send it.</p>')
+            +'</div>'
+            +text('<p id="continue-help" hidden>선택한 문장은 복사한 뒤 원하는 채팅에 붙여넣고 보낼 수 있어요.</p>',
+                  '<p id="continue-help" hidden>After copying, paste the selected sentences into the chat you choose and send them yourself.</p>')
             +'</dialog>')
 
 
@@ -92,7 +96,11 @@ body { padding-block-end: var(--continue-height, 0px); }
 #continue-status:empty, #continue-dialog-status:empty, #continue-copy-note:empty { display: none; }
 .continue-hint { color: var(--dim); margin-block: .6rem; }
 #continue-dialog { width: min(92vw, 48rem); max-height: 88dvh; border: 1px solid var(--line);
-  border-radius: .8rem; color: var(--ink); background: var(--paper, white); padding: 1rem; }
+  border-radius: .8rem; color: var(--ink); background: var(--surface); padding: 1rem; }
+#continue-review-options { margin-block-start: .5rem; }
+#continue-dialog-status:not(:empty) { margin-block-start: .65rem; }
+.continue-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .75rem; }
+#continue-help { color: var(--dim); margin-block-start: .65rem; }
 #continue-dialog::backdrop { background: rgb(20 37 35 / 55%); }
 #continue-items { max-height: min(48vh, 30rem); overflow: auto; margin-block-end: .5rem; }
 #continue-items article { border: 1px solid var(--line); border-radius: .65rem; padding: .7rem; margin: .5rem 0; }
@@ -122,6 +130,8 @@ SCRIPT = r"""
   const status = document.querySelector('#continue-status');
   const copiedNote = document.querySelector('#continue-copy-note');
   const dialogStatus = document.querySelector('#continue-dialog-status');
+  const help = document.querySelector('#continue-help');
+  const reviewOptions = document.querySelector('#continue-review-options');
   const cards = document.querySelector('#continue-items');
   const size = document.querySelector('#continue-size');
   const remaining = document.querySelector('#continue-remaining');
@@ -312,6 +322,16 @@ SCRIPT = r"""
   }).observe(shelf);
   document.addEventListener('focusin', event => keepFocusVisible(event.target));
 
+  function recoveryButton(error) {
+    reviewOptions.hidden = true;
+    const retryable = ['read-limited','preview-capacity'].includes(error.message);
+    retry.textContent = labels.retry;
+    retry.hidden = !retryable;
+    cancel.textContent = retryable ? labels.close : labels.reselect;
+    cancel.classList.toggle('primary',!retryable);
+    return retryable ? retry : cancel;
+  }
+
   async function openPreview() {
     if (busy || !selected.length) return;
     const opened = generation;
@@ -319,8 +339,12 @@ SCRIPT = r"""
     reflect();
     status.textContent = copiedNote.textContent = '';
     dialogStatus.textContent = '';
+    help.hidden = true;
+    reviewOptions.hidden = false;
     confirm.disabled = true;
     retry.hidden = true;
+    cancel.classList.remove('primary');
+    cancel.textContent = labels.close;
     context.disabled = true;
     manual.hidden = manualLabel.hidden = manualDone.hidden = true;
     manual.value = '';
@@ -338,19 +362,21 @@ SCRIPT = r"""
       remaining.textContent = left ? labels.remaining.replace('{count}',left) : '';
       confirm.hidden = false;
       confirm.disabled = false;
+      help.hidden = false;
       if (!dialog.open) dialog.showModal();
     } catch (error) {
+      confirm.hidden = true;
       showItems([]);
       size.textContent = remaining.textContent = '';
       (dialog.open ? dialogStatus : status).textContent =
         error.message === 'read-limited' ? labels.readLimited :
           error.message === 'preview-capacity' ? labels.capacity : error.guidance || labels.unavailable;
-      retry.textContent = labels.retry;
-      retry.hidden = !dialog.open;
+      if (dialog.open) recoveryButton(error).focus();
     } finally {
       busy = false;
       context.disabled = false;
       reflect();
+      if (opened === generation && !dialog.open && status.textContent && !bar.hidden) preview.focus();
     }
   }
 
@@ -365,6 +391,7 @@ SCRIPT = r"""
     busy = true;
     reflect();
     context.disabled = confirm.disabled = true;
+    help.hidden = true;
     try {
       const value = await post('confirm',{ticket:pending});
       if (opened !== generation || !dialog.open) return;
@@ -386,12 +413,12 @@ SCRIPT = r"""
       }
     } catch (error) {
       if (opened !== generation) return;
+      confirm.hidden = true;
       showItems([]);
       size.textContent = remaining.textContent = '';
       dialogStatus.textContent = error.message === 'read-limited' ? labels.readLimited : error.guidance || labels.unavailable;
-      retry.textContent = labels.retry;
-      retry.hidden = false;
       context.disabled = false;
+      recoveryButton(error).focus();
     } finally {
       busy = false;
       reflect();

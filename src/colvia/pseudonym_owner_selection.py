@@ -23,7 +23,7 @@ var application = $.NSApplication.sharedApplication;
 application.setActivationPolicy(activationAccessory);
 colviaInstallEditMenu(application);
 
-function modal(title, message, buttons, content, inputAction) {
+function ownerAlert(title, message, buttons, content, inputAction) {
     var alert = $.NSAlert.alloc.init;
     alert.icon = colviaAlertIcon();
     alert.messageText = title;
@@ -37,13 +37,22 @@ function modal(title, message, buttons, content, inputAction) {
         if (content.acceptsFirstResponder && content.isKindOfClass($.NSTextField))
             alert.window.initialFirstResponder = content;
     }
+    return alert;
+}
+
+function modal(title, message, buttons, content, inputAction) {
+    var alert=ownerAlert(title,message,buttons,content,inputAction);
     application.activateIgnoringOtherApps(true);
     return alert.runModal - firstAlertButton;
 }
 
+function panelWidth(ideal) {
+    return Math.max(200,Math.min(ideal,$.NSScreen.mainScreen.visibleFrame.size.width-120));
+}
+
 function viewer(message) {
     var screen = $.NSScreen.mainScreen.visibleFrame.size;
-    var size = $.NSMakeRect(0, 0, Math.min(screen.width - 100, 630), Math.min(screen.height * 0.45, 340));
+    var size = $.NSMakeRect(0, 0, panelWidth(630), Math.min(screen.height * 0.45, 340));
     var scroll = $.NSScrollView.alloc.initWithFrame(size);
     var text = $.NSTextView.alloc.initWithFrame(size);
     text.string = message;
@@ -64,9 +73,10 @@ function run() {
     if (request.review) {
         var review = request.review;
         if (review.input !== undefined) {
-            var input = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 560, 25));
+            var input = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, panelWidth(560), 28));
             input.stringValue = review.input;
             input.placeholderString = review.placeholder;
+            input.accessibilityLabel = review.heading;
             var selected = modal(text("Colvia · 가림 확인","Colvia · Review masks"), review.heading, review.buttons, input, true);
             return JSON.stringify([selected, ObjC.unwrap(input.stringValue)]);
         }
@@ -97,7 +107,7 @@ function run() {
     if (request.sourceOnly) return JSON.stringify([source,{},true]);
     var nameMap = Object.create(null);
     for (;;) {
-        var field = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 365, 25));
+        var field = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(0, 0, panelWidth(365), 28));
         field.placeholderString = text("예: 기관 A=원래 이름","Example: Organization A=Real name");
         var answer = modal(text("Colvia · 대응표","Colvia · Names for the copy"), text("가명=원래 이름 형식으로 한 개씩 입력하세요.\n연락처만 가리려면 대응을 입력하지 않고 승인하세요.\n입력한 대응은 이 기기에만 남습니다.",
                  "Enter one name at a time as Pseudonym=Real name.\nTo mask only contact details, approve without entering names.\nThe names you enter stay on this device."), [text("취소","Cancel"), text("승인","Approve"), text("추가","Add"), text("승인 후 직접 찾기","Approve and find text")], field);

@@ -9,7 +9,7 @@ from colvia import cli
 from colvia.codec import RecordError
 from colvia.storage.files import platform_files
 from colvia.scope_addition import PathRefusal
-from colvia.work_interruption import error_status
+from colvia.work_interruption import ordinary_status
 from colvia.work_support import render, report
 from test_foundation_work import WorkFixture
 
@@ -116,7 +116,8 @@ class SupportDraftTests(unittest.TestCase):
         with patch.object(cli, "dispatch", return_value={"state": "abandoned", "work": _WORK}) as view,              patch("socket.create_connection", side_effect=AssertionError("network attempted")),              patch("webbrowser.open", side_effect=AssertionError("browser attempted")), redirect_stdout(stdout):
             self.assertEqual(cli.main(command, entry=entry), 0)
         self.assertEqual(entry.workspace.call_count, 1)
-        self.assertEqual(entry.workspace.call_args.kwargs, {"readonly": True, "allow_registration": False})
+        self.assertEqual(entry.workspace.call_args.kwargs,
+                         {"readonly": True, "allow_registration": False, "observe_git": True})
         self.assertEqual(view.call_count, 1)
         query = view.call_args.args[0]
         self.assertEqual((query.group, query.action, query.work, query.revision), ("scoped-git", "view", _WORK, None))
@@ -183,16 +184,70 @@ class OrdinaryDraftTests(WorkFixture, unittest.TestCase):
                 self.assertNotIn(_TOKEN,json.dumps(value,ensure_ascii=False)+render(value))
         self.assertEqual(root,self.store.root().ref)
 
+    def test_boundary_diagnosis_names_only_the_approved_path(self):
+        outside = self.root/'private-name.txt'
+        outside.write_text('original')
+        self.start(_WORK)
+        outside.replace(self.root/'report.md')
+        with self.assertRaisesRegex(RecordError,'outside-scope-change') as error:
+            self.submit(_WORK)
+        details = error.exception.details
+        authority = SimpleNamespace(root=self.root.parent, files=platform_files())
+        args = SimpleNamespace(group="ordinary", action="submit", work=_WORK,
+                               ordinary_authority=authority, ordinary_service=self.service)
+        for language, label in [('ko','같은 파일'),('en','same file')]:
+            with patch("colvia.ui_language.ui_language", return_value=language):
+                value = dict(error='outside-scope-change',details=details)
+                cli.work_error(args,value)
+                self.assertIn(label,value['message'])
+                self.assertIn('report.md',value['message'])
+                self.assertNotIn(outside.name,str(value))
+                self.assertNotIn('outside_scope',value['interruption'])
+
+    def test_diagnosis_distinguishes_a_recorded_refusal_from_a_guess(self):
+        note = dict(action="submit", error="outside-scope-change")
+        self.assertEqual(ordinary_status(_WORK, note=note, changed={})["file_status"], "changed-since-review")
+        for other in (dict(note, error=None), dict(note, error="unknown"), dict(note, action="start")):
+            self.assertEqual(ordinary_status(_WORK, note=other)["file_status"], "check-required")
+
+    def test_refusal_without_a_reliable_file_list_does_not_imply_zero_changes(self):
+        self.start(_WORK)
+        authority = SimpleNamespace(root=self.root.parent, files=platform_files())
+        args = SimpleNamespace(group="ordinary", action="submit", work=_WORK,
+                               ordinary_authority=authority, ordinary_service=self.service)
+        item = {"path": "guide.md", "change": "addition"}
+        valid = dict(items=[item], total=1, omitted=0)
+        for language, label in (("ko", "파일 목록은 확인할 수 없습니다"), ("en", "list of files changed")):
+            with patch("colvia.ui_language.ui_language", return_value=language), patch("colvia.work_interruption.remember"):
+                for details in (None, {}, {"items": []}, dict(valid, items=[{}]), dict(valid, total=0), valid):
+                    with self.subTest(language=language, details=details):
+                        failure = dict(error="outside-scope-change", details=details)
+                        cli.work_error(args, failure)
+                        note = failure["interruption"]
+                        self.assertEqual(note["file_status"], "outside-scope-change")
+                        self.assertEqual("outside_scope" in note, details == valid)
+                        self.assertEqual("guide.md" in failure["message"], details == valid)
+                        self.assertEqual(label in failure["message"], details != valid)
+
     def test_start_edited_file_and_failed_submit_reuse_the_recorded_comparison(self):
         self.start(_WORK)
         (self.root / "report.md").write_text(_BODY)
-        (self.root / "source.csv").write_text(_PATH)
+        damaged = "<!-- colvia:managed:start -->\n" + _PATH
+        (self.root / "AGENTS.md").write_text(damaged)
         authority = SimpleNamespace(root=self.root.parent, files=platform_files())
         try:
             self.submit(_WORK)
         except RecordError as refused:
             self.assertEqual(refused.code, "outside-scope-change")
-            error_status(authority, self.service, _WORK, "submit", refused.code, refused.details)
+            args = SimpleNamespace(group="ordinary", action="submit", work=_WORK,
+                                   ordinary_authority=authority, ordinary_service=self.service)
+            failure = {"error": refused.code}
+            cli.work_error(args, failure)
+            self.assertEqual(failure["error"], "outside-scope-change")
+            self.assertEqual(failure["interruption"]["file_status"], "outside-scope-change")
+            self.assertNotIn("outside_scope", failure["interruption"])
+            self.assertEqual(failure["interruption"]["new_review"], "none")
+            self.assertNotIn(_PATH, failure["message"])
         else:
             self.fail("The ordinary submission should stop on the outside change")
         before = self.store.root().ref
@@ -207,8 +262,8 @@ class OrdinaryDraftTests(WorkFixture, unittest.TestCase):
         self.assertEqual(result["diagnosis"]["new_review"], "none")
         self.assertEqual(result["diagnosis"]["next_action"], "attribute-changes")
         self.assertNotIn("report.md", json.dumps(result))
-        self.assertNotIn("source.csv", json.dumps(result))
+        self.assertNotIn("AGENTS.md", json.dumps(result))
         self.assertNotIn(_WORK, json.dumps(result))
         self.assertEqual(self.store.root().ref, before)
         self.assertEqual((self.root / "report.md").read_text(), _BODY)
-        self.assertEqual((self.root / "source.csv").read_text(), _PATH)
+        self.assertEqual((self.root / "AGENTS.md").read_text(), damaged)

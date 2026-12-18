@@ -1,8 +1,10 @@
 """Read only the reference files already approved for this protected Work."""
 from ..codec import require
 from ..scoped_git_records import check_reference_metadata
-from .windows_codex_edit_calls import FileEditCalls, _call_id, _READ_TOOL
-from .windows_codex_startup_channel import mark_work
+from .windows_codex_edit_calls import FileEditCalls, MAX_ACTIVE_READS, _call_id, _READ_TOOL
+from .windows_codex_file_editor import NAMESPACE_TOOL
+from .windows_codex_namespace_plan import NamespacePlanCalls
+from .windows_codex_startup_channel import mark_work, watch_work
 
 _ERROR = 'scoped-git-codex-file-callback-unproven'
 
@@ -29,12 +31,15 @@ class ReferenceReadCalls:
                                 namespace=launch.tool_namespace,preimage_sha256=digest,partial=True)
             for ident,(path,digest) in approved.items()
         }
-        self.active = None
+        self.active = {}
         self.seen, self.requests, self.read = set(), set(), set()
 
     @property
     def pending(self):
-        return self.active is not None or self.edits.pending
+        return bool(self.active) or self.edits.pending
+
+    def _namespace_active(self):
+        return isinstance(self.edits, NamespacePlanCalls) and self.edits.writing
 
     def _route(self, arguments):
         if type(arguments) is not dict or type(arguments.get('file_id')) is not str:
@@ -43,42 +48,61 @@ class ReferenceReadCalls:
 
     def notification(self, method, item):
         ident = _call_id(item.get('id'))
-        if method == 'item/started':
-            require(ident not in self.seen, _ERROR)
-            self.seen.add(ident)
         route = self._route(item.get('arguments'))
-        if route is None:
-            require(self.active is None, _ERROR)
-            return self.edits.notification(method,item)
-        require(item.get('tool') == _READ_TOOL, _ERROR)
+        tool = item.get('tool')
         if method == 'item/started':
-            require(not self.pending, _ERROR)
-            route.notification(method,item)
-            self.active = route, ident
+            watch_work(self.channel, 'reference-call-reused')
+            require(ident not in self.seen, _ERROR)
+            watch_work(self.channel, 'reference-call-overlap')
+            if tool == _READ_TOOL:
+                require(not self._namespace_active() and
+                        len(self.active)+self.edits.active_read_count < MAX_ACTIVE_READS, _ERROR)
+            else:
+                require(route is None and (tool != NAMESPACE_TOOL or not self.active), _ERROR)
+        if route is None:
+            require(ident not in self.active, _ERROR)
+            completed = self.edits.notification(method,item)
         else:
-            require(self.active == (route,ident), _ERROR)
-            completed_read = route.notification(method,item)
-            self.active = None
-            if route.read_next is None:
-                self.read.add(route.file_id)
-                mark_work(self.channel,approved_reference_reads=len(self.read))
-            return completed_read
+            require(tool == _READ_TOOL, _ERROR)
+            if method == 'item/started':
+                route.read_notification(method,item)
+                self.active[ident] = route
+                completed = None
+            else:
+                require(self.active.get(ident) is route, _ERROR)
+                reply = route.read_notification(method,item)
+                del self.active[ident]
+                if reply.eof:
+                    self.read.add(route.file_id)
+                    mark_work(self.channel,approved_reference_reads=len(self.read))
+                completed = True
+        if method == 'item/started':
+            self.seen.add(ident)
+        return completed
 
     def request(self, frame, turn):
         params, ident = frame.get('params'), frame.get('id')
-        require(type(params) is dict and type(ident) in (int,str) and ident not in self.requests, _ERROR)
+        watch_work(self.channel, 'reference-request-id')
+        require(type(ident) in (int,str) and ident not in self.requests, _ERROR)
+        watch_work(self.channel, 'reference-request-binding')
+        require(type(params) is dict, _ERROR)
         self.requests.add(ident)
         route = self._route(params.get('arguments'))
+        call = _call_id(params.get('callId'))
         if route is None:
-            require(self.active is None, _ERROR)
+            require(call not in self.active and
+                    (params.get('tool') != NAMESPACE_TOOL or not self.active), _ERROR)
             return self.edits.request(frame,turn)
-        require(params.get('tool') == _READ_TOOL and self.active == (route,params.get('callId')), _ERROR)
+        require(params.get('tool') == _READ_TOOL and self.active.get(call) is route
+                and not self._namespace_active(), _ERROR)
         return route.request(frame,turn)
 
     def postimages(self):
-        require(self.active is None, _ERROR)
+        watch_work(self.channel, 'reference-turn-pending')
+        require(not self.active, _ERROR)
         return self.edits.postimages()
 
     def closed_digest(self, members):
-        require(self.active is None, _ERROR)
+        watch_work(self.channel, 'reference-turn-pending')
+        require(not self.active, _ERROR)
         return self.edits.closed_digest(members)

@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 import sys
-from .codec import require, RecordError, decode_canonical, ObjectRef
+from .codec import require, RecordError, PublicationRefused, decode_canonical, ObjectRef
 from .records import record, link, head_summary, encode_observation, text
 from .graph import validate_closure
 from .maps import build_map, read_map
@@ -12,9 +12,8 @@ from .connection import PROJECT_KEY, workspace_key
 from .effects import guard, PENDING
 from .work import WorkService, work_key
 from .worker import WorkerService
-from .worker_state import require_initial
 from .storage.sqlite import _token, fresh_view_reads, reuse_operation_reads
-from . import group_records as gr
+from . import group_records as gr, group_refresh as refresh, group_check_cleanup
 
 ACTIVATION='group-activation'
 ACTIVATION_V2='group-activation-v2'
@@ -44,14 +43,14 @@ class GroupService:
                            locator_reader=lambda:read_locator(root,self.destination.git)))
 
     def _port(self, *, version=CURRENT_VERSION):
+        from .platforms.effects_port import effects
         if version in gr.WINDOWS_GROUP_ARCHITECTURES:
-            from .platforms.effects_port import effects
             from .platforms.windows_architecture import require_group_architecture
             require_group_architecture(gr.WINDOWS_GROUP_ARCHITECTURES[version])
-            if self.native.port_factory is effects:
-                return effects(self.destination.root,self.authority,grouped=True)
         else:
             require(sys.platform == 'darwin', 'group-platform-unqualified')
+        if self.native.port_factory is effects:
+            return effects(self.destination.root,self.authority,grouped=True)
         return self.native.port_factory(self.destination.root,self.authority)
 
     def _receipt(self,action,group,ref): return self.work._receipt('group-'+action,group,ref)
@@ -64,7 +63,7 @@ class GroupService:
     def _live_plan(self,plan,view):
         gr.require_plan_host(plan)
         require(plan.payload['destination']==self.destination.workspace,'group-wrong-destination')
-        baseline=self._object(link(plan,'baseline'),view)
+        baseline=gr.baseline_for(plan,view)
         require(view.head(workspace_key(self.destination.workspace))==link(plan,'destination_registration'),'group-connection-changed')
         self.destination.verify()
         with self.store.immutable_reads():
@@ -84,8 +83,10 @@ class GroupService:
         return self.native._observe(SimpleNamespace(payload={'scope':scope}),baseline)
 
     def _initial(self,plan,load):
-        baseline=self._object(link(plan,'baseline'),load); before=read_tree(link(baseline,'tree'),load)
-        require(tuple(before)==self._observe(plan,baseline).snapshot.entries,'group-destination-baseline-changed')
+        baseline=gr.baseline_for(plan,load)
+        scope={path for head in gr.member_refs(plan,'head',plan,load)
+               for path in head_summary(head,load)[1].payload['scope']}
+        return refresh.observe(self,plan,baseline,scope)
 
     def _prepared(self,plan,view):
         with self.store.immutable_reads():
@@ -113,7 +114,10 @@ class GroupService:
 
     def _backup(self,view,version):
         enabled=view.head(activation_key(version))
-        if enabled: return link(self._object(enabled,view),'backup_root')
+        if enabled:
+            prior=self._object(enabled,view)
+            if version==1 or link(prior,'baseline').kind=='group.destination':
+                return link(prior,'backup_root')
         authority=self.lifecycle_authority
         require(authority is not None,'group-pre-feature-backup-required')
         from .backup_service import backup_status
@@ -124,6 +128,8 @@ class GroupService:
                 ObjectRef.parse(receipt['root'])==view.root().ref,'group-pre-feature-backup-required')
         required={f'schema:{schema.kind}:{version}' for schema in gr.schemas() if schema.version==version}
         required.add('schema:work.decision:'+str(version+1))
+        if enabled:
+            required={f'schema:group.destination:{version}',f'schema:group.recheck:{version}'}
         require(not required.intersection(self.store.requirements()['read']), 'group-activation-record-required')
         return ObjectRef.parse(receipt['root'])
 
@@ -157,6 +163,12 @@ class GroupService:
         before=self.store.root(); backup=self._backup(ValidationView(before,self.store.load),version)
         with self.store.import_attempt(operation,'group-plan'):
             baseline,objects=encode_observation(observed,registration,self.store,operation)
+            if version != 1:
+                members=[head_summary(h.ref,self.store.load)[1] for h in heads]
+                scope={p for member in members for p in member.payload['scope']}
+                context=refresh.destination(self.destination,observed,baseline,version,scope)
+                objects.append(context)
+                baseline=context[0]
             member_links,mapping=gr.member_links(version,'head',works,[h.ref for h in heads]); objects.extend(mapping)
             pair=record('group.plan',dict(group=group,works=works,sources=[h.payload['workspace'] for h in heads],
                 destination=self.destination.workspace,checks=checks,acknowledgement=acknowledgement,**platform),
@@ -168,7 +180,8 @@ class GroupService:
                 expected[work_key(work)]=h.ref
             activation=activation_key(version); enabled=self.store.head(activation)
             expected[activation]=enabled
-            if enabled is None: changes[activation]=pair[0]
+            if enabled is None or (version!=1 and link(self._object(enabled),'baseline').kind!='group.destination'):
+                changes[activation]=pair[0]
             project=self.store.head(PROJECT_KEY)
             def validate(view):
                 guard(view); self._port(version=version)
@@ -183,6 +196,8 @@ class GroupService:
                     self._source(h.payload['workspace']).workspace.verify()
                 require(view.head(workspace_key(self.destination.workspace))==registration,'group-connection-changed')
                 self.work._recheck_observation(observed)
+                if version != 1:
+                    refresh.check_destination(self.destination, self._object(baseline,view).payload,scope)
             self.store.commit_heads(operation=operation,expected=expected,changes=changes,objects=[*objects,pair],import_id=operation,validate=validate)
         return self.view(group)
 
@@ -213,11 +228,13 @@ class GroupService:
     @reuse_operation_reads
     def candidate(self,*,operation,group):
         selected=self._selected(group)
+        previous=selected.ref
         if selected.ref.kind=='group.review': selected=self._object(link(selected,'candidate'))
         approval=self._object(link(selected,'approval')) if selected.ref.kind=='group.candidate' else selected
         require(approval.ref.kind=='group.approval','group-approved-plans-required')
-        plan=self._object(link(approval,'plan')); baseline=self._object(link(plan,'baseline'))
-        after={e['path']:e for e in read_tree(link(baseline,'tree'),self.store.load)}; bodies={}; heads=[]
+        plan=self._object(link(approval,'plan'))
+        before=self._initial(plan,self.store.load)
+        after=refresh.index(before); bodies={}; heads=[]
         for i,work in enumerate(plan.payload['works']):
             h,wp,result,_=head_summary(self.store.head(work_key(work)),self.store.load)
             require(h.payload['phase']=='review' and result is not None,'group-two-submissions-required' if plan.ref.version==1 else 'group-all-submissions-required')
@@ -229,9 +246,9 @@ class GroupService:
         tree=build_tree(after.values()); mapping=build_map(bodies.items())
         member_links,member_objects=gr.member_links(plan.ref.version,'head',plan.payload['works'],heads)
         pair=record('group.candidate',dict(group=group),dict(member_links,approval=('decision',approval.ref),tree=('integrity',tree.root),after=('integrity',mapping.root)),version=plan.ref.version)
-        previous=self.store.head(gr.key(group))
         def validate(view):
-            guard(view); self._live_plan(plan,view); self._initial(plan,view)
+            guard(view); self._live_plan(plan,view)
+            require(before==self._initial(plan,view),'group-inputs-moving')
             validate_closure([pair[0]],view,self.work.registry,self.work.closure)
             for work,head in zip(plan.payload['works'],heads): require(view.head(work_key(work))==head,'group-submission-changed')
         self.store.commit_heads(operation=operation,expected={gr.key(group):previous},changes={gr.key(group):pair[0]},objects=[*tree.objects,*mapping.objects,*member_objects,pair],validate=validate)
@@ -249,22 +266,43 @@ class GroupService:
         return parts
 
     @reuse_operation_reads
+    @group_check_cleanup.report
     def check(self,*,operation,group):
-        from .group_checks import run_checks
         selected=self._selected(group)
+        plan=gr.plan_for(selected.ref,self.store.load)
+        gr.require_plan_host(plan)
+        port=self._port(version=plan.ref.version)
+        with port.exclusion():
+            return self._checked(operation,group,selected,port)
+
+    def _checked(self,operation,group,selected,port):
+        from .storage.sqlite import ValidationView
         candidate=self._object(link(selected,'candidate')) if selected.ref.kind=='group.review' else selected
         require(candidate.ref.kind=='group.candidate','group-candidate-required')
-        from .storage.sqlite import ValidationView
         view=ValidationView(self.store.root(),self.store.load); guard(view)
-        parts=self._live_candidate(candidate,view); self._initial(parts[2],view)
-        with self.store.import_attempt(operation,'group-check-evidence'):
-            evidence,objects=run_checks(self,candidate,parts,operation)
-            mapping=build_map(evidence); pair=record('group.review',{},dict(candidate=('decision',candidate.ref),evidence=('decision',mapping.root)),version=candidate.ref.version)
-            def validate(view):
-                guard(view); self._live_candidate(candidate,view); self._initial(parts[2],view)
-                validate_closure([pair[0]],view,self.work.registry,self.work.closure)
-            self.store.commit_heads(operation=operation,expected={gr.key(group):selected.ref},changes={gr.key(group):pair[0]},objects=[*objects,*mapping.objects,pair],import_id=operation,validate=validate)
-        return self.view(group)
+        require(view.head(gr.key(group))==selected.ref,'group-view-changed')
+        original=self._live_candidate(candidate,view,source_files=True)
+        for attempt in range(2):
+            before=refresh.inputs(self,original)
+            parts,extra=refresh.rebound(self,original,before)
+            attempt_id=operation if not attempt else 'retry-'+uuid4().hex
+            try:
+                with self.store.import_attempt(attempt_id,'group-check-evidence'):
+                    pair,objects=refresh.checked_review(self,parts,attempt_id,port)
+                    def validate(view):
+                        guard(view)
+                        self._live_candidate(parts[0],view,source_files=True)
+                        require(before==refresh.inputs(self,parts),'group-inputs-moving')
+                        validate_closure([pair[0]],view,self.work.registry,self.work.closure)
+                    self.store.commit_heads(operation=operation,expected={gr.key(group):selected.ref},
+                        changes={gr.key(group):pair[0]},objects=[*extra,*objects],import_id=attempt_id,validate=validate)
+            except PublicationRefused as error:
+                # Let the context abandon this attempt before opening another.
+                if (attempt or error.code!='group-inputs-moving'
+                        or getattr(error,'preparation_state',None) is not None):
+                    raise
+                continue
+            return self.view(group)
 
     @reuse_operation_reads
     def dissolve(self,*,operation,group,receipt,statement):
@@ -295,6 +333,7 @@ class GroupService:
         return view(self,group)
 
     @reuse_operation_reads
+    @group_check_cleanup.report
     def execute(self,**options):
         from .group_effects import execute
         return execute(self,**options)

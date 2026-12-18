@@ -806,6 +806,19 @@ if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
         }} catch {{
             throw ('Colvia could not confirm the update result. Check update-status for the same operation before retrying. / Colvia 갱신 결과를 확인하지 못했습니다. 같은 실행의 update-status를 확인한 뒤 재시도하세요. ' + $operation)
         }}
+        # An installed manager can finish the update while its archive remains.
+        # Only the verified current manager can clean the confirmed operation.
+        if ($proof.state -ceq 'updated') {{
+            try {{
+                $workArchive = Join-Path $homeItem.FullName ('operations\\' + $operation + '\\release.zip')
+                if (-not (Test-Path -LiteralPath $workArchive)) {{ exit 0 }}
+                $cleanupArgs = @($current[1..9]) + @('update-cleanup', '--completed-archive', $operation, $proof.receipt)
+                & $current[0] @cleanupArgs
+                if ($LASTEXITCODE -ne 0) {{ throw 'Update archive cleanup could not run.' }}
+            }} catch {{
+                [Console]::Error.WriteLine('Update complete. Check the cleanup preview from the installed manager. / 업데이트가 끝났습니다. 설치된 관리 도구에서 update-cleanup-preview를 확인하세요.')
+            }}
+        }}
         exit 0
     }}
 }}

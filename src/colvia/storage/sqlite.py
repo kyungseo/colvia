@@ -29,6 +29,7 @@ from .sqlite_path import require_macos_sqlite_path
 SCHEMA_VERSION = 1
 BATCH_BYTES = 4 * 1024 * 1024
 BATCH_OBJECTS = 64
+PLAN_METADATA_KINDS = ('tree.leaf','tree.branch','observation.files')
 PUBLICATION_METADATA_BYTES = 16 * 1024 * 1024
 PLAN_TREE_BYTES = 128 * 1024 * 1024
 PLAN_TREE_OBJECTS = 200_000
@@ -935,7 +936,7 @@ class GenerationStore:
             with self._transaction(write=True):
                 count, size = self.db.execute(
                     "SELECT count(*),coalesce(sum(size),0) FROM objects "
-                    "WHERE published=0 AND kind IN ('tree.leaf','tree.branch')").fetchone()
+                    "WHERE published=0 AND kind IN (?,?,?)", PLAN_METADATA_KINDS).fetchone()
                 slots = min((1_000_000 - count) // PLAN_TREE_OBJECTS,
                             (512 * 1024 * 1024 - size) // PLAN_TREE_BYTES)
                 require(slots >= 1, 'plan-staging-capacity')
@@ -983,7 +984,7 @@ class GenerationStore:
                     self.db.execute('INSERT OR IGNORE INTO claims VALUES(?,?)',(operation,ref.sha256))
 
         for ref, raw in objects:
-            require(ref.version == 1 and ref.kind in ('tree.leaf','tree.branch') and len(raw) <= BATCH_BYTES,
+            require(ref.version == 1 and ref.kind in PLAN_METADATA_KINDS and len(raw) <= BATCH_BYTES,
                     'invalid-plan-tree-batch')
             if batch and (len(batch) == BATCH_OBJECTS or size + len(raw) > BATCH_BYTES):
                 flush()
@@ -1020,7 +1021,7 @@ class GenerationStore:
         if _plan_owner is not None:
             require(import_id == operation and _plan_owner.startswith('plan1.'), 'invalid-plan-import')
         def claim_for(ref):
-            tree = _plan_owner is not None and ref.version == 1 and ref.kind in ('tree.branch','tree.leaf')
+            tree = _plan_owner is not None and ref.version == 1 and ref.kind in PLAN_METADATA_KINDS
             return import_id if ref.kind == 'body.chunk' or tree else None
 
         def load(ref):

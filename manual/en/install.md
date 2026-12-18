@@ -18,7 +18,7 @@ We recommend at least 1 GB of free disk space before you install or update Colvi
 
 - On Mac, open Terminal in the account that will use Colvia. It installs into that account’s `~/Library/Application Support/Colvia`. Run the command without `sudo`. Each account keeps its own Colvia records and Codex or Claude login.
 
-On Windows, Colvia also includes Microsoft Execution Containers (MXC) and Node.js for internal checks. On Mac, ordinary Work doesn’t require Node.js. To [use pseudonymized copies on Mac](pseudonym-copy.md#copy-ready), check that you have the official Node.js 24.23.0 for macOS ARM64.
+On Windows, Colvia includes Microsoft Execution Containers (MXC) and Node.js for internal checks. On Apple silicon Mac, Colvia includes Node.js for its pseudonymized copy checks.
 
 <a id="install" name="install"></a>
 
@@ -89,7 +89,7 @@ macOS Terminal
 
 Windows PowerShell
 
-If you installed through WinGet or another installer without a prompt, run the Windows PowerShell command below once. Skip this step if you already registered the Skill for this account.
+If setup didn’t offer to register the Skill, run this command once in Windows PowerShell. Skip this step if you already registered the Skill for this account.
 
 ~~~powershell
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
@@ -158,7 +158,7 @@ Colvia preserves existing text and adds guidance where needed. Updates leave bot
 - **If connection stops**, check for linked instruction files. Colvia will not edit their targets. Agree on independent regular files with your team and preview again.
 - **If your agent misses the instructions**, open a new chat at the project root and ask “Show me the Colvia work in this folder.” If `AGENTS.override.md` or long instructions hide the guide, [check with the installed manager](#chat-setup).
 
-Keep your team rules when running parallel Codex tasks on Windows x64. If a Work folder’s `AGENTS.md` includes team rules, Colvia uses the Codex login for protected Work. The worker receives the approved task and file paths. It cannot read the project’s instruction file.
+Keep your team rules when running parallel Codex tasks on Windows. If a Work folder’s `AGENTS.md` includes team rules, Colvia uses the Codex login for protected Work. The worker receives the approved task and file paths. It cannot read the project’s instruction file.
 
 <a id="first-git"></a>
 

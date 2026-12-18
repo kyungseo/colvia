@@ -288,6 +288,7 @@ def review(service, work, edit, create, checks, reason):
     plan = service._object(link(head,'plan'))
     validate_delta(plan, edit, create, checks)
     revision = None
+    carried = {}
     if reworking(head):
         result = service._object(link(head, 'result'))
         request = service._object(link(head, 'decision'))
@@ -308,7 +309,18 @@ def review(service, work, edit, create, checks, reason):
         check_peer_submissions(service, head, snapshot)
     text(reason, 2048)
     require(reason.strip() and reason.isprintable(), 'invalid-record-text')
-    _, entries, observed = service._observe_from_plan(plan, edit + create)
+    # A proposed grant is a strict input even before the new approval.
+    options = service._independent_read(plan, head) if not carried else {}
+    expanded = frozenset(plan.payload['scope']).union(edit, create)
+    if options:
+        options['independent_scope'] = expanded
+    baseline, entries, observed = service._observe_from_plan(plan, edit + create, **options)
+    from . import outside_observation as movement
+    pages = movement.stored_pages(baseline,service.store.load)
+    current_ids = movement.check_snapshot(pages, observed.snapshot, frozenset(plan.payload['scope']))
+    if isinstance(pages, movement.Inventory):
+        # A later grant cannot turn a previously moved file into an original.
+        movement.compare_inventories(pages, current_ids, frozenset(edit + create))
     require(observed.topology.common == observed.topology.gitdir, 'scope-primary-workspace-only')
     originals = {e['path']:e for e in entries}
     occupied = PathIndex(originals)
@@ -367,6 +379,11 @@ def review(service, work, edit, create, checks, reason):
     submission_size([originals[p]['size'] for p in plan.payload['scope'] + edit if p in originals])
     delta = dict(edit=edit, create=create, checks=checks, reason=reason)
     basis = [delta, witnesses, observed.policy.digest, asdict(observed.topology.root)]
+    if plan.ref.version == 4:
+        from . import outside_review, work_impact
+        outside_review.check_basis(service.workspace, plan.payload)
+        if 'git_basis' in plan.payload:
+            basis.append(work_impact.git_basis(service.workspace,plan.payload['scope'] + edit + create))
     if revision is not None:
         require(service.store.root().ref == snapshot.ref, 'scope-preview-stale')
     digest = sha256(canonical_bytes(basis)).hexdigest()
@@ -396,8 +413,11 @@ def apply(service, work, operation, edit, create, checks, reason, receipt, state
         merged = build_map((before | additions).items())
         data = {k:v for k,v in prior.payload.items() if k != 'links'}
         data.update(scope=sorted(data['scope']+delta['edit']+delta['create']), checks=data['checks']+checks)
+        if prior.ref.version == 4 and 'git_basis' in data:
+            from . import work_impact
+            data['git_basis'] = work_impact.git_basis(service.workspace, data['scope'])
         plan = record('work.plan', data, {'baseline':('integrity',link(prior,'baseline')),
-                                         'before':('integrity',merged.root)})
+                                         'before':('integrity',merged.root)}, version=prior.ref.version)
         proof={'plan':('decision',plan[0]), 'basis':('decision',head.ref)}
         old_result,decision=link(head,'result'),link(head,'decision')
         if old_result:
@@ -411,6 +431,9 @@ def apply(service, work, operation, edit, create, checks, reason, receipt, state
         updated = service._head_record(plan[0], data, 'active', approval=approval[0], result=old_result, decision=decision, previous=head.ref)
         def recheck():
             require(inspect()[0]['receipt'] == receipt, 'scope-preview-stale')
+            if prior.ref.version == 4:
+                from .outside_review import check_basis
+                check_basis(service.workspace, data)
         service._publish(operation, work, head.ref, updated, [*objects,*merged.objects,plan,approval],
                          import_id=operation, recheck=recheck, pinned_root=snapshot.ref if old_result else None)
     return dict(work=work, state='active', scope_added=True, **delta)

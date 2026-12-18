@@ -10,7 +10,7 @@ from .platforms.windows_pseudonym_work import ERROR, SOURCE_LIMIT, SOURCE_TYPES,
 from .scoped_git_records import digest, pseudonym_target
 from .storage.sqlite import _token
 
-from .pseudonym_limits import NAMES_COUNT, NAMES_LIMIT, NAME_CHARACTERS
+from .pseudonym_limits import NAMES_COUNT, NAMES_LIMIT, NAME_CHARACTERS, NAME_LABEL_CHARACTERS
 
 
 class MappingLimit(RecordError):
@@ -24,7 +24,8 @@ class PseudonymSourcePathRefused(RecordError):
 
 
 _SOURCE_PATH_REFUSALS = frozenset({
-    'windows-reparse-or-changing-file', 'windows-local-ntfs-required', 'windows-final-path-mismatch',
+    'windows-reparse-or-changing-file', 'windows-sync-placeholder-unavailable',
+    'windows-local-ntfs-required', 'windows-final-path-mismatch',
     'windows-local-path-required', 'windows-path-alias', 'windows-path-noncanonical',
     'windows-parent-not-directory',
 })
@@ -157,7 +158,7 @@ def _mapping(raw):
     if len(raw) > NAMES_COUNT or any(type(value) is str and len(value) > NAME_CHARACTERS
                                      for value in raw.values()):
         raise MappingLimit()
-    require(all(type(label) is str and len(label) <= 128 and LABEL.fullmatch(label)
+    require(all(type(label) is str and len(label) <= NAME_LABEL_CHARACTERS and LABEL.fullmatch(label)
                     and type(value) is str and value == value.strip() and 0 < len(value) <= NAME_CHARACTERS
                     for label, value in raw.items()), ERROR)
     for value in raw.values():

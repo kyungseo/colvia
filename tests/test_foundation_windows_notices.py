@@ -85,6 +85,41 @@ class WindowsNoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError,'event-id-invalid'):port.emit("'; bad",runner=runner,system_directory=self.base/'system')
         self.assertEqual(1,len(calls));self.assertFalse(port.check(port.receiver_identity)['os_consent_verified'])
 
+    def test_banner_uses_localized_fixed_copy_and_only_opens_details(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from xml.etree import ElementTree
+
+        port = self.port()
+        port.change(enable=True)
+        self.assertEqual(['Colvia', 1], port.state()[0]['values']['DisplayName'])
+        event, digest = 'a' * 32, 'b' * 64
+        for language, title, body, button in (
+            ('ko', '맡긴 작업을 확인해 주세요',
+             '알림을 열면 작업 상태와 다음에 할 일을 볼 수 있어요.', '보기'),
+            ('en', 'Review your Work',
+             'Open this notification to see the status and next steps.', 'View'),
+        ):
+            with self.subTest(language=language):
+                commands = []
+                def run(args, **_):
+                    commands.append(args[-1])
+                    return SimpleNamespace(code=0)
+
+                with (patch('colvia.ui_language.language_status', return_value={'language': language}),
+                      patch.object(port, 'check', return_value=True)):
+                    self.assertEqual('emitted', port.emit(event, route_digest=digest, runner=run,
+                                                          system_directory=self.base/'system'))
+                self.assertEqual(1, len(commands))
+                xml = commands[0].split("$doc.LoadXml('", 1)[1].split("');", 1)[0]
+                toast = ElementTree.fromstring(xml)
+                self.assertEqual('b:' + event + ':' + digest, toast.attrib['launch'])
+                self.assertEqual([title, body], [node.text for node in toast.findall('./visual/binding/text')])
+                actions = toast.findall('./actions/action')
+                self.assertEqual([{'content': button, 'arguments': 'v:' + event + ':' + digest,
+                                   'activationType': 'foreground'}], [node.attrib for node in actions])
+                self.assertIn("CreateToastNotifier('" + port.app + "')", commands[0])
+
     def brand(self, port):
         from pathlib import Path
         raw = (Path(__file__).resolve().parents[1] / 'assets/brand/png/icon-256.png').read_bytes()

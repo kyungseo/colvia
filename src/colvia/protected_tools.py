@@ -247,6 +247,7 @@ class ProtectedTools:
         except FileNotFoundError:
             raise RecordError('protected-tool-release-pins-changed') from None
         require(raw==expected,'protected-tool-release-pins-changed')
+        return slot
 
     def _folder(self, package):
         if self.key[0] == 'windows' and self._installed_claude(package):

@@ -190,7 +190,8 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
              release,sequence,os_name,architecture,python_entry,python_version,sqlite_version,notice_app=None,
              document_assets=False,windows_notice_entry=None,windows_group_runner=None,windows_group_runner_license=None,
              windows_protected_mxc=None,windows_protected_node=None,windows_codex_archive=None,
-             windows_codex_verification_archive=None,pdf_wheels=None,windows_arm64_group=False):
+             windows_codex_verification_archive=None,pdf_wheels=None,windows_arm64_group=False,
+             macos_protected_node=None,macos_protected_node_license=None):
     source,runtime,verifier,native_entry,anchor,output=map(Path,(source,runtime,verifier,native_entry,anchor,output))
     _token(release);require(type(sequence) is int and sequence>0,'bundle-sequence-invalid')
     require((os_name,architecture) in (('macos','arm64'),('windows','arm64'),('windows','x64')),'bundle-platform-unavailable')
@@ -229,6 +230,16 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
             if path.is_dir():continue
             if python_only and path.suffix!='.py':continue
             add(prefix+'/'+relative.as_posix(),path)
+    if os_name == 'macos':
+        from colvia.release_protected_tools import MAC_PPTX_NODE_PATH, MAC_PPTX_NODE_LICENSE
+
+        require(macos_protected_node is not None, 'bundle-macos-node-required')
+        require(macos_protected_node_license is not None, 'bundle-macos-node-license-required')
+        add(MAC_PPTX_NODE_PATH,macos_protected_node)
+        add(MAC_PPTX_NODE_LICENSE,macos_protected_node_license)
+    else:
+        require(macos_protected_node is None and macos_protected_node_license is None,
+                'bundle-macos-node-platform')
     tree(source/'src/colvia','lib/colvia',python_only=True,
          exclude=(_PPTX_VENDOR, *_PPTX_COMMON, *_PPTX_WINDOWS, *_PPTX_MAC))
     if (source/'src/colvia/release_protected_tools.py').is_file():
@@ -381,6 +392,8 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
         attributions.append(_PDF_ATTRIBUTION)
     if bundled_node_path is not None:
         attributions.append(f'\nProtected Windows execution includes Node.js. See {BUNDLED_NODE_LICENSE}.\n'.encode('ascii'))
+    if macos_protected_node is not None:
+        attributions.append(f'\nMac pseudonym copy checks include Node.js. See {MAC_PPTX_NODE_LICENSE}.\n'.encode('ascii'))
     if attributions:
         name='THIRD_PARTY_NOTICES.md'
         if name in generated:
@@ -446,6 +459,18 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
                     Path(name).suffix.casefold() in ('.exe', '.dll', '.pyd')):
                 with inputs[name].open('rb') as stream:
                     require(pe_architecture(stream) == 'arm64', 'bundle-group-runtime-machine-mismatch')
+    if macos_protected_node is not None:
+        from colvia.release_protected_tools import (
+            MAC_PPTX_INSTALLED_NODE, MAC_PPTX_NODE_BYTES, MAC_PPTX_NODE_PATH,
+            MAC_PPTX_NODE_LICENSE, MAC_PPTX_NODE_LICENSE_SHA256,
+        )
+
+        row = indexed_inputs[MAC_PPTX_NODE_PATH]
+        require((row['sha256'],row['size'],row['mode']) ==
+                (MAC_PPTX_INSTALLED_NODE,MAC_PPTX_NODE_BYTES,'100755'),'bundle-macos-node-identity')
+        license_row = indexed_inputs[MAC_PPTX_NODE_LICENSE]
+        require((license_row['sha256'], license_row['mode']) == (MAC_PPTX_NODE_LICENSE_SHA256, '100644'),
+                'bundle-macos-node-license-identity')
     if bundled_node_path is not None:
         stored = indexed_inputs[bundled_node_path]
         expected = windows_node_image(architecture)

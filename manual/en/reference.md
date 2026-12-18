@@ -19,7 +19,7 @@ Colvia Preview targets macOS on Apple Silicon and Windows 11 on x64 and ARM64, w
 | Operating systems | macOS on Apple Silicon, Windows 11 on x64 and ARM64 |
 | Agents | The Codex and Claude Code CLI and desktop apps. On Windows, this covers native Windows apps and CLIs |
 | Filesystems | Local APFS on macOS, local NTFS on Windows |
-| [Parallel Work](work.md#grouped-acceptance) | On macOS, a supported CLI coordinator starts up to two workers at a time. On native Windows 11 x64, approve two Claude workers or a Claude/Codex pair in Claude Code CLI. For two Codex workers, approve the pair in the Colvia console. Both support grouped acceptance and application of 2–8 submissions. On Windows 11 ARM64, accept and apply each submission individually. |
+| [Parallel Work](work.md#grouped-acceptance) | On macOS, a supported CLI coordinator starts up to two workers at a time. On Windows 11 (x64 or ARM64), approve two Claude workers or a Claude/Codex pair in Claude Code CLI. For two Codex workers, approve the pair in the Colvia console. Both support grouped acceptance and application of 2–8 submissions. |
 | Not qualified | Network shares, synchronized record stores, projects in synchronized folders, and Windows ReFS/Dev Drive |
 | Follow-up candidates | Linux and additional agents. We’ll consider WSL as part of Linux support. |
 
@@ -42,7 +42,7 @@ On Windows, ordinary Work edits project files directly. In protected Git Work on
 **What Colvia and your operating system provide**
 
 - On Windows x64 and ARM64, Colvia includes Microsoft Execution Containers (MXC) and Node.js for its internal checks. Running your project’s npm checks may require a [separate development environment](work.md#protected-tool-preparation).
-- On Mac, macOS supplies the sandbox. Colvia doesn’t include the official Node.js 24.23.0 for macOS ARM64 required for pseudonymized copies.
+- On Mac, macOS supplies the sandbox and Colvia includes the Node.js checker for pseudonymized copies.
 
 **Tools and sign-in you provide**
 
@@ -54,7 +54,7 @@ On Windows, ordinary Work edits project files directly. In protected Git Work on
 | Windows 11 ARM64 | Codex CLI | Pseudonymized copies. Check availability in the protected Work preview. [Document formats](work.md#pseudonym-copy) | Official standalone Codex CLI 0.172.0 or later with its companion files and a dedicated ChatGPT sign-in |
 | Windows 11 x64 | Claude Code | Protected Git Work | Claude Code 2.1.333 or later and a dedicated sign-in with a personal Claude subscription |
 | Windows 11 ARM64 | Claude Code | Protected Git Work | Claude Code 2.1.333 or later and a dedicated sign-in with a personal Claude subscription |
-| macOS Apple Silicon | Claude Code | Pseudonymized copies. Check availability in the protected Work preview. [Document formats](work.md#pseudonym-copy) | Claude Code 2.1.340 or later, a personal Claude subscription, the official Node.js 24.23.0 for macOS ARM64. [Check readiness](pseudonym-copy.md#copy-ready) |
+| macOS Apple Silicon | Claude Code | Pseudonymized copies. Check availability in the protected Work preview. [Document formats](work.md#pseudonym-copy) | Claude Code 2.1.340 or later, a personal Claude subscription. [Check readiness](pseudonym-copy.md#copy-ready) |
 
 See [start a protected Work](work.md#protected-git-work) for preparation and recovery. Check the plan for available file operations, resubmission, Prettier reuse and Work-local `localhost` connections before approving. When Colvia shows support for explicit line endings, the submitted files must match the configured `eol=lf` or `eol=crlf` setting. Colvia applies the bytes you reviewed. If a different Git attribute blocks the plan, check the attribute in the message.
 
@@ -234,6 +234,9 @@ To report a problem, preview a draft with `work report-draft WORK_ID --kind ordi
 | A registered Git worktree blocks a command | [Check Git worktree registrations](git.md#git-worktree-registration) |
 | A Git integration was interrupted | [Recover an interrupted Git integration](git.md#git-recovery) |
 | A notification doesn’t arrive or doesn’t open the result | [Set up notifications](maintenance.md#notifications) |
+| Applying several Works together stopped responding | [Check the files and resume](work.md#group-recovery) |
+| A file with the same launcher name blocks connection | [Check for a local connection or a copied launcher](architecture.md#connection-entry) |
+| Codex might miss the project instructions | [Check the folder and instruction files](architecture.md#connection-entry) |
 | Applying a result from an isolated folder was interrupted | [Child Works and results from isolated folders](work.md#child-works) |
 
 Do not delete retained files or records to make an error go away. When a state can’t be established, stopping and asking for diagnosis is the safe choice.

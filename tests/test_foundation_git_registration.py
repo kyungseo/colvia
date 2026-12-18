@@ -7,12 +7,15 @@ import shlex
 from pathlib import Path
 import shutil
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from colvia.codec import RecordError, canonical_bytes, decode_canonical
+from colvia.git_source import GitSource
 from colvia.management import ManagerHome
 from colvia.managed_entry import ManagedEntry
 from colvia.manager_entry import main
+from colvia.storage.sqlite import runtime_capabilities
 from test_foundation_git import GitFixture
 import test_foundation_slots as slot_fixture
 
@@ -24,7 +27,8 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         super().setUp()
         self.management = ManagerHome.create(self.home / 'manager', os_name='macos', architecture='arm64')
         self.manager = self.management.slots
-        selected = self.slot('one', 1, extra=('schema:connection.identity:1', 'schema:observation.snapshot:2'))
+        caps = tuple(capability for capability in runtime_capabilities() if capability != 'foundation-v1')
+        selected = self.slot('one', 1, extra=caps)
         self.manager.initialize(selected)
         native = self.management.root / 'bin' / 'colvia'
         native.parent.mkdir(mode=0o700)
@@ -204,21 +208,72 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         prior_index = (self.root / '.git' / 'index').read_bytes()
         prior_project = (self.root / 'report.md').read_bytes()
 
-        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext('apple-xcode')):
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
             self.assertEqual(0, self.apply(plan, receipt)[0])
+        from colvia.git_registration import matches_registered_policy, registered_origin
+        source = self.management.root / 'git-source.json'
+        prior_receipts = source.read_bytes()
         prior_registration = self.registry.read_bytes()
+        before_git = self.entry.git()
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            origin = registered_origin(self.entry.observation_git())
+        self.assertIsNone(registered_origin(before_git))
+        self.assertRegex(origin, r'^[0-9a-f]{64}$')
+        code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+        self.assertEqual(0, code, raw)
+        preview = json.loads(raw)
+        code, raw = self.manager_command('connect', '--plan', preview['plan_path'], '--receipt',
+                                         preview['receipt'], '--statement', 'Connect fixture', '--operation', 'connect')
+        self.assertEqual(0, code, raw)
         with candidate.open('ab') as program:
             program.write(b'\0')
 
-        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext('apple-xcode')):
-            previewed = work_git(self.management, self.entry.lease, publish=False)
-            self.assertNotEqual(self.git.sha256, previewed.sha256)
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            previewed = self.entry.observation_git()
+            self.assertNotEqual(before_git.sha256, previewed.sha256)
+            self.assertTrue(matches_registered_policy(previewed, before_git.identity))
+            self.assertFalse(matches_registered_policy(previewed, previewed.identity))
+            self.assertFalse(matches_registered_policy(previewed, before_git.version + ' sha256:' + 'f' * 64))
+            self.assertFalse(matches_registered_policy(before_git, before_git.identity))
+            with self.assertRaisesRegex(RecordError, 'managed-git-changed'):
+                self.entry.git()
+            from colvia.cli import main as work_main
+            from colvia.knowledge import managed_lookup
+
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                code = work_main(['--root', str(self.root), '--json', 'project', 'status'], entry=self.entry)
+            self.assertEqual(0, code, output.getvalue())
+            managed_lookup(self.entry, self.root)
             self.assertEqual(prior_registration, self.registry.read_bytes())
+            self.assertEqual(prior_receipts, source.read_bytes())
+            with patch('colvia.git_registration._publish_git', side_effect=OSError('publication interrupted')):
+                with self.assertRaisesRegex(OSError, 'publication interrupted'):
+                    work_git(self.management, self.entry.lease, publish=True)
+            self.assertEqual(prior_registration, self.registry.read_bytes())
+            self.assertTrue(matches_registered_policy(self.entry.observation_git(), before_git.identity))
             opened = work_git(self.management, self.entry.lease, publish=True)
+            self.assertTrue(matches_registered_policy(self.entry.observation_git(), before_git.identity))
+            work_git(self.management, self.entry.lease, publish=True)
+            self.assertTrue(matches_registered_policy(self.entry.observation_git(), before_git.identity))
         self.assertEqual(previewed.sha256, opened.sha256)
         self.assertEqual(opened.sha256, self.entry.git().sha256)
         self.assertEqual(prior_project, (self.root / 'report.md').read_bytes())
         self.assertEqual(prior_index, (self.root / '.git' / 'index').read_bytes())
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            for _ in range(2):
+                with candidate.open('ab') as program:
+                    program.write(b'\0')
+                work_git(self.management, self.entry.lease, publish=True)
+            current = self.entry.observation_git()
+        self.assertEqual(origin, registered_origin(current))
+        self.assertFalse(matches_registered_policy(current, before_git.identity))
+        self.assertTrue(matches_registered_policy(current, before_git.identity, origin=origin))
+        self.assertFalse(matches_registered_policy(current, before_git.identity, origin='f' * 64))
+        future = 'git version 9999.1.0 sha256:' + before_git.sha256
+        self.assertFalse(matches_registered_policy(current, future, origin=origin))
 
     def test_changed_or_unknown_git_source_keeps_old_registration(self):
         from colvia.git_registration import work_git
@@ -226,16 +281,135 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         shutil.copyfile(self.git.executable, candidate)
         candidate.chmod(0o700)
         plan, receipt = self.preview(candidate)
-        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext('apple-xcode')):
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
             self.assertEqual(0, self.apply(plan, receipt)[0])
-        prior_registration = self.registry.read_bytes()
+        source_path = self.management.root / 'git-source.json'
+        before = self.registry.read_bytes(), source_path.read_bytes()
         candidate.write_bytes(b'#!/bin/sh\nexit 99\n')
-        for provider in (None, 'apple-command-line-tools'):
-            with (patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(provider)),
-                  patch('colvia.git_registration.Git', side_effect=AssertionError('different source ran'))):
-                with self.assertRaisesRegex(RecordError, 'managed-git-changed'):
-                    work_git(self.management, self.entry.lease, publish=True)
-        self.assertEqual(prior_registration, self.registry.read_bytes())
+        for source, code in [(None, 'managed-git-source-unverified'),
+                             (GitSource('apple-command-line-tools'), 'managed-git-provider-mismatch')]:
+            for publish in (False, True):
+                with (self.subTest(code=code, publish=publish),
+                      patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(source)),
+                      patch('colvia.git_registration._RegisteredGit', side_effect=AssertionError('different source ran'))):
+                    with self.assertRaisesRegex(RecordError, code):
+                        work_git(self.management, self.entry.lease, publish=publish)
+                    self.assertEqual(before, (self.registry.read_bytes(), source_path.read_bytes()))
+
+        from colvia.adapters.git import inspect_executable
+        observed, stamp, digest = inspect_executable(candidate)
+        with patch('colvia.git_registration.inspect_executable', return_value=(observed.with_name('other'), stamp, digest)):
+            with self.assertRaisesRegex(RecordError, 'managed-git-path-changed'):
+                self.entry.observation_git()
+        candidate.unlink()
+        with self.assertRaisesRegex(RecordError, 'managed-git-missing'):
+            self.entry.observation_git()
+        self.assertEqual(before, (self.registry.read_bytes(), source_path.read_bytes()))
+
+    def test_same_source_version_and_replacement_are_checked_before_use(self):
+        from colvia.git_registration import _version_number
+        source = GitSource('apple-xcode')
+        candidate = self.home / 'versioned-git'
+        candidate.write_text("#!/bin/sh\nprintf 'git version 2.56.0 (Apple Git-160.2)\\n'\n")
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(source)):
+            self.assertEqual(0, self.apply(plan, receipt)[0])
+        source_path = self.management.root / 'git-source.json'
+        before = self.registry.read_bytes(), source_path.read_bytes()
+
+        for version in ('2.55.0', '2.56.0 (Apple Git-160.1)', '2.57.0-dev'):
+            with self.subTest(version=version):
+                candidate.write_text("#!/bin/sh\necho " + shlex.quote('git version ' + version) + "\n")
+                with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(source)):
+                    with self.assertRaisesRegex(RecordError, 'managed-git-version-unsupported'):
+                        self.entry.observation_git()
+        self.assertLess(_version_number('git version 2.56.0.windows.3'),
+                        _version_number('git version 2.56.0.windows.4'))
+
+        @contextlib.contextmanager
+        def replace_during_validation():
+            candidate.write_text('#!/bin/sh\nexit 99\n')
+            yield source
+
+        with patch('colvia.git_registration.observe_git_source', return_value=replace_during_validation()):
+            with self.assertRaisesRegex(RecordError, 'managed-git-changed'):
+                self.entry.observation_git()
+        self.assertEqual(before, (self.registry.read_bytes(), source_path.read_bytes()))
+
+    def test_recorded_provider_is_reverified_even_when_launcher_is_unchanged(self):
+        from colvia.adapters.git import inspect_executable
+        from colvia import git_source
+
+        candidate = self.git.executable
+        plan, receipt = self.preview(candidate)
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            self.assertEqual(0, self.apply(plan, receipt)[0])
+        source_path = self.management.root / 'git-source.json'
+        before = self.registry.read_bytes(), source_path.read_bytes()
+        with (patch.object(git_source, 'sys', SimpleNamespace(platform='darwin')),
+              patch.object(git_source, '_APPLE_GIT', {candidate: 'apple-xcode'}),
+              patch('colvia.protected_tools._mac_sign', side_effect=RecordError('protected-tool-signature-invalid')),
+              patch('colvia.git_registration._RegisteredGit', side_effect=AssertionError('unverified source ran'))):
+            with self.assertRaisesRegex(RecordError, 'managed-git-signature-invalid'):
+                self.entry.observation_git()
+        _, native_stamp, native_digest = inspect_executable(candidate)
+        native = candidate.with_name('synthetic-native.exe')
+        verified = GitSource('apple-xcode', native, (native_stamp, native_digest))
+        with (patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(verified)),
+              patch('colvia.platforms.windows_observation.Observer') as observer):
+            opened = observer.return_value.opened_git_executable
+            opened.side_effect = lambda path: contextlib.nullcontext((native_stamp, native_digest))
+            git = self.entry.observation_git()
+            opened.assert_called_with(native)
+            opened.side_effect = lambda path: contextlib.nullcontext((native_stamp, 'f' * 64))
+            with patch('colvia.adapters.git.run', side_effect=AssertionError('changed native Git ran')):
+                with self.assertRaisesRegex(RecordError, 'git-executable-changed'):
+                    git.topology(self.root)
+        self.assertEqual(before, (self.registry.read_bytes(), source_path.read_bytes()))
+
+    def test_legacy_registration_observes_only_the_exact_image(self):
+        candidate = self.home / 'legacy-git'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        self.assertEqual(0, self.apply(plan, receipt)[0])
+        before = self.registry.read_bytes()
+        self.assertEqual(self.entry.git().identity, self.entry.observation_git().identity)
+        with candidate.open('ab') as program:
+            program.write(b'\0')
+        with patch('colvia.git_registration.Git', side_effect=AssertionError('unverified change ran')):
+            with self.assertRaisesRegex(RecordError, 'managed-git-source-unverified'):
+                self.entry.observation_git()
+        self.assertEqual(before, self.registry.read_bytes())
+        self.assertFalse((self.management.root / 'git-source.json').exists())
+
+    def test_registration_refuses_replacement_after_version_check_before_publication(self):
+        from colvia.adapters.git import Git
+
+        original_plan, original_receipt = self.preview(self.git.executable)
+        source = GitSource('apple-xcode')
+        with patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(source)):
+            self.assertEqual(0, self.apply(original_plan, original_receipt)[0])
+        source_path = self.management.root / 'git-source.json'
+        before = self.registry.read_bytes(), source_path.read_bytes()
+        candidate = self.home / 'replacement'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate, 'replacement.json')
+
+        def substitute_after_version(*args, **kwargs):
+            qualified = Git(*args, **kwargs)
+            with candidate.open('ab') as image:
+                image.write(b'\0')
+            return qualified
+
+        with (patch('colvia.git_registration.observe_git_source', return_value=contextlib.nullcontext(source)),
+              patch('colvia.git_registration.Git', side_effect=substitute_after_version)):
+            code, result = self.apply(plan, receipt, '--replace')
+        self.assertEqual((2, 'git-executable-changed'), (code, result['error']))
+        self.assertEqual(before, (self.registry.read_bytes(), source_path.read_bytes()))
 
     def test_post_write_readback_failure_reports_unknown_outcome(self):
         plan, receipt = self.preview(self.git.executable)

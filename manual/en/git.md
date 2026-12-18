@@ -18,6 +18,20 @@ If you later commit the accepted file, Git keeps its contents too. A colleague w
 
 A design note committed to a shared repository lets colleagues read the reasoning behind a decision. On the device that recorded the Work, Colvia can also show which revision the reviewer read and what changes they requested. A colleague cloning the repository receives the committed document. The local Work records stay on the recording device.
 
+### Decide which connection files belong in Git
+
+- Keep the device-specific launcher, `colvia` or `colvia.cmd`, out of commits. If it’s untracked, you can add its path to the local exclude file for this repository (`.git/info/exclude`). Discuss shared ignore rules with the team.
+- Agree on whether to share the Colvia sections in `AGENTS.md` and `CLAUDE.md`. Review the diff for changes to existing rules and for personal information.
+- Check which files would be affected before you or your agent discard changes with `git restore .` or clean files with `git clean`. Before using `git stash`, also check that the project instructions and launcher will stay in place.
+
+**If connection files go missing**, preserve current changes before attempting recovery. Don’t reconnect or overwrite remaining files. Disconnection may also stop. Check commit history for tracked instructions or use `git stash list` to locate stashed changes. Compare the contents and recover only this project’s instruction sections and its launcher from this device. Look in local backups for an untracked launcher that wasn’t stashed. Don’t copy one from another machine. Colvia has no command to recreate missing connection files. If you have no backup, keep the remaining files and records intact and [report the problem](https://github.com/kyungseo/colvia/issues/new/choose). Omit private paths and file contents.
+
+### When files have changed since acceptance
+
+> Show me the difference between the last accepted revision and the current file. Don’t commit yet.
+
+Colvia stops the commit if a target file has changed since acceptance. Find out why. To keep the changes, submit, review and accept a new revision. Start a new Work if the previous one was accepted as part of a group. It can’t be reopened. If the edit was accidental, preserve unrelated changes, restore the intended content and compare again. Check a fresh commit preview either way. [Compare decisions with the accepted result](knowledge-portal.md#compare-revisions)
+
 <a id="adopt-git"></a>
 
 ## Start using Git in a connected folder
@@ -67,6 +81,8 @@ This preview does not run Git. Read the file to check the path, file hash and `r
 ```
 
 **macOS.** Open a terminal in a local folder that does not already contain `git-registration.json`. Replace `/path/to/git` with the absolute path to the Git executable you use. Save the preview, review it as above, then replace `RECEIPT_FROM_PREVIEW` with the value in the approved preview and apply it.
+
+If registration refuses `/usr/bin/git` and Xcode or Command Line Tools is already installed, run `/usr/bin/xcrun --find git` to find its Git executable. If you use a separate Git installation, choose its absolute executable path.
 
 ```sh
 "$HOME/Library/Application Support/Colvia/bin/colvia" manage git-register-preview "/path/to/git" > git-registration.json

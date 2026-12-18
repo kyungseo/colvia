@@ -1870,8 +1870,9 @@ class WindowsHookBoundaryTests(unittest.TestCase):
             ident='a'*32
             def verify(content):
                 trace={'sessionId':'fixture','type':'assistant','message':{'content':content}}
-                return audit._verified_receipts(files,logs,policies,'fixture',json.dumps(trace).encode('utf-8')+b'\n',
-                                                lambda *_:False)
+                raw_trace = json.dumps(trace).encode('utf-8')+b'\n'
+                return audit._verified_receipts(files,logs,policies,'fixture',
+                                                audit._lines(BytesIO(raw_trace),len(raw_trace)),lambda *_:False)
             tool={'type':'tool_use','name':'PowerShell','id':'toolu_1','input':{'command':command}}
             with self.assertRaisesRegex(RecordError,'scoped-git-shell-proof-unavailable'):
                 verify([tool])

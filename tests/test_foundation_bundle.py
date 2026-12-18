@@ -1,5 +1,6 @@
 import hashlib,importlib.util,json,os,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
+from unittest.mock import patch
 from colvia.guide_topics import GUIDE_FILES, TOPIC_NAMES
 from colvia.codec import RecordError,decode_canonical
 from colvia.updates.bootstrap import inspect_bundle
@@ -21,6 +22,44 @@ class BundleTests(unittest.TestCase):
             configuration=dict(channel='preview',metadata_url='https://example.invalid/metadata/',target_url='https://example.invalid/targets/',target='release.zip'),
             guides={'manual/en/README.md':self.guide,'manual/ko/README.md':self.guide},licenses={'LICENSE':self.notice,'THIRD_PARTY_NOTICES.md':self.notice},
             output=self.root/'bundle.zip',release='synthetic',sequence=1,os_name='macos',architecture='arm64',python_entry='python',python_version='3.14.7',sqlite_version='3.54.0')
+        from colvia import release_protected_tools as supply
+        node = self.root/'synthetic-node'
+        node.write_bytes(b'Synthetic Mac checker fixture')
+        node.chmod(0o755)
+        license_file = self.root/'synthetic-node-license'
+        license_file.write_bytes(b'Synthetic Mac checker license')
+        license_file.chmod(0o644)
+        self.enterContext(patch.multiple(supply,
+            MAC_PPTX_INSTALLED_NODE=hashlib.sha256(node.read_bytes()).hexdigest(),
+            MAC_PPTX_NODE_BYTES=node.stat().st_size,
+            MAC_PPTX_NODE_LICENSE_SHA256=hashlib.sha256(license_file.read_bytes()).hexdigest()))
+        original_assemble = bundle.assemble
+
+        def assemble_fixture(**kwargs):
+            if kwargs['os_name'] == 'macos':
+                kwargs.setdefault('macos_protected_node', node)
+                kwargs.setdefault('macos_protected_node_license', license_file)
+            return original_assemble(**kwargs)
+
+        self.enterContext(patch.object(bundle, 'assemble', assemble_fixture))
+
+    def test_macos_bundle_rejects_missing_node_and_wrong_modes(self):
+        for kwargs, error in (
+            (dict(macos_protected_node=None), 'bundle-macos-node-required'),
+            (dict(macos_protected_node_license=None), 'bundle-macos-node-license-required'),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(RecordError, error):
+                bundle.assemble(**self.kw, **kwargs)
+            self.assertFalse(self.kw['output'].exists())
+        node = self.root/'synthetic-node'
+        node.chmod(0o644)
+        with self.assertRaisesRegex(RecordError, 'bundle-macos-node-identity'):
+            bundle.assemble(**self.kw)
+        node.chmod(0o755)
+        (self.root/'synthetic-node-license').chmod(0o755)
+        with self.assertRaisesRegex(RecordError, 'bundle-macos-node-license-identity'):
+            bundle.assemble(**self.kw)
+
     def tearDown(self):self.tmp.cleanup()
     def windows_receiver(self, architecture, *, subsystem=2, resource=False):
         import struct
@@ -388,6 +427,7 @@ class BundleTests(unittest.TestCase):
             'https://support.apple.com/en-us/guide/mac-help/mh40583/mac',
             'https://support.apple.com/ko-kr/guide/mac-help/mh40583/mac',
             'https://github.com/kyungseo/colvia/issues',
+            'https://github.com/kyungseo/colvia/issues/new/choose',
             'https://github.com/kyungseo/colvia/security/advisories/new',
         }
         self.kw['guides']=bundle.guide_sources(self.kw['source'])

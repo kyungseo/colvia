@@ -23,6 +23,26 @@ CHECKER_LF = (
 
 
 class TextAutoCases(ScopedGitTests):
+    def test_accept_across_unrelated_commit_and_stage(self):
+        self.add_eol_fixture()
+        revision = self.submitted()
+        notes = self.root/'notes.md'
+        notes.write_bytes(b'committed')
+        self.command('add','notes.md')
+        self.command('commit','-qm','Independent change')
+        notes.write_bytes(b'staged')
+        self.command('add','notes.md')
+        self.accept(revision)
+        self.assertEqual(self.command('show','HEAD:notes.md'),b'committed')
+        self.assertEqual(self.command('show',':notes.md'),b'staged')
+
+    def test_identical_commit_on_other_branch_still_stops(self):
+        self.add_eol_fixture()
+        revision = self.submitted()
+        self.command('switch','-qc','different')
+        self.accept(revision,error='scoped-git-context-changed')
+        self.assertEqual(self.target.read_bytes(),ORIGINAL_CRLF)
+
     def add_eol_fixture(self):
         self.command('config','core.autocrlf','true')
         self.attributes = self.root/'.gitattributes'

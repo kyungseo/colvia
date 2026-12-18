@@ -1,16 +1,16 @@
 """Local NTFS observation port; project ACLs are never rewritten or made private.
 
 Native handles pin ancestors and inspected leaves. Symlink leaves are opaque;
-reparse ancestors and other reparse kinds refuse. Tests with a POSIX API double
+ordinary snapshots can also record junction leaves. Reparse ancestors refuse. Tests with a POSIX API double
 check the algorithm only, not native Windows handle/filesystem qualification.
 """
 from pathlib import Path
 from contextlib import ExitStack, contextmanager
-import os,stat,hashlib,base64
+import os,stat,hashlib,base64,sys
 from ..binding import NativeLocation
 from ..codec import require,RecordError,canonical_bytes
 from ..tree import logical_path,canonical_entries
-from ..storage.windows import WindowsFiles
+from ..storage.windows import WINDOWS_SYNC_PLACEHOLDER, WindowsFiles, require_local_content
 from .posix import Snapshot,NativeStamp
 from .windows_directory import DirectoryObservationUnavailable, WindowsStamp, directory_stamps
 
@@ -35,7 +35,7 @@ class Observer:
             return NativeLocation(str(path),*self.identity(info))
 
     @contextmanager
-    def opened(self,path,*,read=False,opaque=False,spellings=None,attributes=None,extended=False):
+    def opened(self,path,*,read=False,opaque=False,spellings=None,attributes=None,extended=False,listing=False,drift=None):
         a=self.api
         spelling_options = {} if spellings is None else {'path_spelling': spellings}
         ancestor_options = {} if spellings is None else {'spellings': spellings}
@@ -50,15 +50,26 @@ class Observer:
             else:
                 info=a.state(h,path,opaque_symlink=opaque,observed_attributes=attributes,**spelling_options)
             yield h,info
-            require(a.state(h,path,opaque_symlink=opaque,**spelling_options)==info,'file-observation-changed')
+            final = a.state(h,path,opaque_symlink=opaque,**spelling_options)
+            if listing and info['directory'] and not info.get('symlink'):
+                final = dict(final,write=info['write'],change=info['change'])
+            if final!=info and drift is not None and not info['directory'] and not info.get('symlink'):
+                drift(info,final)
+            else:
+                require(final==info,'file-observation-changed')
 
-    def names(self,path,limit):
+    def names(self,path,limit,*,selected=None,regular_names=None):
         names=[];aliases=set()
         with os.scandir(path) as scan:
             for entry in scan:
                 require(len(names)<limit,'observation-entry-limit')
                 name=logical_path(entry.name)
                 require('/' not in name and name.casefold() not in aliases,'path-collision')
+                if sys.platform == 'win32' and (selected is None or name == selected):
+                    # Windows DirEntry uses its enumeration metadata with link following off.
+                    require_local_content(entry.stat(follow_symlinks=False).st_file_attributes)
+                if regular_names is not None and entry.is_file(follow_symlinks=False):
+                    regular_names.add(entry.name)
                 aliases.add(name.casefold());names.append(entry.name)
         return sorted(names,key=lambda x:x.encode('utf-8'))
 
@@ -123,14 +134,14 @@ class Observer:
                     raise DirectoryObservationUnavailable()
                 return directory_stamps(self.api,handle,native,self.identity(info)[0],limit)
         except RecordError as exc:
-            if exc.code in ('observation-entry-limit', 'path-collision'):
+            if exc.code in ('observation-entry-limit', 'path-collision', WINDOWS_SYNC_PLACEHOLDER):
                 raise
             raise DirectoryObservationUnavailable() from exc
         except OSError as exc:
             raise DirectoryObservationUnavailable() from exc
 
     @contextmanager
-    def _visit_directory(self, path, native, limit, spellings, held):
+    def _visit_directory(self, path, native, limit, spellings, held, scoped=False):
         if held is not None:
             options = {} if spellings is None else {'path_spelling':spellings}
             ancestors = (self.api.ancestors(path) if spellings is None else
@@ -148,14 +159,28 @@ class Observer:
                         listed = self._directory_stamps(path,native,info,limit,spellings,listing_handle=combined)
                 if combined is not None:
                     yield info,listed
-                    require(self.api.state(held,path,**options)==info,'file-observation-changed')
+                    final=self.api.state(held,path,**options)
+                    if final!=info and dict(final,write=info['write'],change=info['change'])==info:
+                        raise DirectoryObservationUnavailable()
+                    require(final==info,'file-observation-changed')
                     return
-        with self.opened(path,spellings=spellings) as (_,info):
+        with self.opened(path,spellings=spellings,listing=scoped) as (_,info):
             yield info,None
+
+    def _shared_leaf(self, path, spellings):
+        # Metadata only. Never read bytes through a handle that permits writers.
+        options = {} if spellings is None else {'path_spelling':spellings}
+        ancestors = {} if spellings is None else {'spellings':spellings}
+        with self.api.ancestors(path,**ancestors), self.api.opened(
+                path,access=0x80,share=3,**options) as handle:
+            info = self.api.state(handle,path,**options)
+            require(not info['directory'] and not info.get('symlink') and
+                    info['links']==1,'file-observation-changed')
+            return info
 
     def snapshot(self,root,budget,*,admit=lambda _:True,protected=frozenset(),boundaries=None,
                  cancelled=lambda:False,reject_nested_git=False,reject_nested_colvia=False,git_algorithm=None,opaque_entries=None,modes=None,
-                 remember_inventory=False,plan_inventory=None):
+                 remember_inventory=False,plan_inventory=None,boundary_policy=None):
         require(type(budget.entries) is int and 0<budget.entries<=1000000 and type(budget.read_bytes) is int and budget.read_bytes>=0,'invalid-observation-budget')
         require(git_algorithm in (None,'sha1','sha256'),'unsupported-git-object-format')
         root=Path(root);root_location=self.location(root);boundaries=dict(boundaries or {});opaque_entries=dict(opaque_entries or {});modes=dict(modes or {})
@@ -179,14 +204,18 @@ class Observer:
             require(depth<=128,'observation-depth-limit')
             native_directory = '/'.join(parts) if plan_inventory is not None else ''
             limit = budget.entries-visited
-            with self._visit_directory(directory,native_directory,limit,spellings,held) as (dinfo,listed):
+            scoped = boundary_policy is not None and plan_inventory is None
+            regular = set()
+            missing = set()
+            with self._visit_directory(directory,native_directory,limit,spellings,held,scoped) as (dinfo,listed):
                 require(dinfo['directory'],'workspace-not-directory')
                 if plan_inventory is not None:
                     if listed is None:
                         listed = self._directory_stamps(directory,native_directory,dinfo,limit,spellings)
                     names = sorted(listed,key=lambda name:name.encode('utf-8'))
                 else:
-                    names = self.names(directory,limit)
+                    listed_files=set() if scoped else None
+                    names = self.names(directory,limit,regular_names=listed_files) if scoped else self.names(directory,limit)
                 for name in names:
                     require(not cancelled(),'observation-cancelled')
                     native='/'.join((*parts,name));path=directory/name;logical=logical_path(native)
@@ -198,6 +227,7 @@ class Observer:
                     boundary='.git' if root_git_marker and native not in boundaries else native
                     if listed is not None:
                         seen = listed[name]
+                        require_local_content(seen.attributes)
                         prior = plan_inventory.stamps.get(native)
                         candidate = plan_inventory.entries.get(logical)
                         structural = (boundary in boundaries or git_marker or
@@ -222,7 +252,65 @@ class Observer:
                                 append(candidate,seen)
                             continue
                     attributes = [] if record_attributes else None
-                    with self.opened(path,opaque=True,spellings=spellings,attributes=attributes) as (handle,info):
+                    def late_write(first,last):
+                        # Only an unchanged single-link identity with a changed
+                        # length or write time can be treated as an active writer.
+                        require(first['links']==1 and
+                                (first['size'],first['write'])!=(last['size'],last['write']) and
+                                dict(first,size=last['size'],write=last['write'],change=last['change'])==last,
+                                'file-observation-changed')
+                        if listed is not None:
+                            raise DirectoryObservationUnavailable()
+                        boundary_policy.mark(logical)
+                        if stamps and stamps[-1].native_path==native:
+                            stamps.pop()
+                            entries.pop()
+                    drift = late_write if (boundary_policy is not None and git_algorithm is None
+                            and boundary not in boundaries and boundary_policy.independent(logical)) else None
+                    structural_path = (boundary in boundaries or git_marker or boundary_policy is None
+                                       or not boundary_policy.independent(logical))
+                    with ExitStack() as opening:
+                        try:
+                            handle,info = opening.enter_context(self.opened(
+                                path,opaque=('ordinary-leaf' if boundary_policy is not None and not structural_path else True),
+                                spellings=spellings,attributes=attributes,listing=scoped,drift=drift))
+                        except OSError as error:
+                            if boundary_policy is not None and listed is not None and isinstance(error,FileNotFoundError):
+                                raise DirectoryObservationUnavailable() from error
+                            if (scoped and isinstance(error,FileNotFoundError) and name in listed_files
+                                    and boundary not in boundaries):
+                                boundary_policy.gone(logical)
+                                missing.add(name)
+                                regular.add(name)
+                                continue
+                            if getattr(error,'winerror',None)!=32 or boundary in boundaries:
+                                raise
+                            if boundary_policy is not None and listed is not None:
+                                raise DirectoryObservationUnavailable() from error
+                            if not scoped or not boundary_policy.independent(logical):
+                                raise
+                            try:
+                                info = self._shared_leaf(path,spellings)
+                            except FileNotFoundError:
+                                if name not in listed_files:
+                                    raise
+                                boundary_policy.gone(logical)
+                                missing.add(name)
+                                regular.add(name)
+                                continue
+                            regular.add(name)
+                            inventory.append(self.stamp(native,info))
+                            if admit(logical) or logical in protected:
+                                boundary_policy.mark(logical)
+                            continue
+                        if (listed is not None and boundary_policy is not None and not info['directory']
+                                and not info.get('symlink') and info['links']!=1):
+                            raise DirectoryObservationUnavailable()
+                        if scoped and not info['directory'] and not info.get('symlink'):
+                            if info['links']==1:
+                                regular.add(name)
+                            else:
+                                boundary_policy.linked.add(logical)
                         if boundary in boundaries:
                             require(not any(p==logical or p.startswith(logical+'/') or
                                             (root_git_marker and p.partition('/')[0].casefold()=='.git')
@@ -256,13 +344,59 @@ class Observer:
                             continue
                         else:
                             if not (admit(logical) or logical in protected):continue
-                            entry,blob=self.regular(path,info,limit=budget.read_bytes-used,cancelled=cancelled,algorithm=git_algorithm,mode=modes.get(logical,'100644'),spellings=spellings)
+                            try:
+                                entry,blob=self.regular(path,info,limit=budget.read_bytes-used,cancelled=cancelled,
+                                    algorithm=git_algorithm,mode=modes.get(logical,'100644'),spellings=spellings)
+                            except OSError as exc:
+                                if drift is None or getattr(exc,'winerror',None)!=32:
+                                    raise
+                                if listed is not None:
+                                    raise DirectoryObservationUnavailable() from exc
+                                current=self._shared_leaf(path,spellings)
+                                require(info['links']==1 and current['identity']==info['identity'],
+                                        'file-observation-changed')
+                                boundary_policy.mark(logical)
+                                used+=info['size']
+                                require(used<=budget.read_bytes,'observation-byte-limit')
+                                continue
+                            except RecordError as exc:
+                                if drift is None or exc.code!='file-observation-changed':
+                                    raise
+                                drift(info,self._shared_leaf(path,spellings))
+                                used+=info['size']
+                                require(used<=budget.read_bytes,'observation-byte-limit')
+                                continue
                             used+=entry['size'];entry=dict(path=logical,**entry)
                         append(entry,itemstamp,blob)
-                if listed is None:
+                if scoped:
+                    last=self.names(directory,len(names)+budget.entries-visited)
+                    # A missing stat followed by a same-name save has no listing delta.
+                    revived={n for n in missing if n in last}
+                    for name in (set(names)^set(last)) | revived:
+                        logical=logical_path('/'.join((*parts,name)))
+                        if name in last:
+                            if name in revived:
+                                boundary_policy.mark(logical)
+                            else:
+                                require(logical.casefold() not in aliases,'path-collision')
+                                aliases.add(logical.casefold())
+                                visited+=1
+                            require(boundary_policy.independent(logical),'directory-observation-changed')
+                            try:
+                                added = self._shared_leaf(directory/name,spellings)
+                                inventory.append(self.stamp('/'.join((*parts,name)), added))
+                                boundary_policy.mark(logical)
+                            except FileNotFoundError:
+                                boundary_policy.gone(logical)
+                        else:
+                            require(name in regular,'directory-observation-changed')
+                            boundary_policy.gone(logical)
+                elif listed is None:
                     require(names==self.names(directory,len(names)),'directory-observation-changed')
                 else:
                     final_listing = self._directory_stamps(directory,native_directory,dinfo,limit,spellings)
+                    if boundary_policy is not None and listed != final_listing:
+                        raise DirectoryObservationUnavailable()
                     require(listed.keys() == final_listing.keys(), 'directory-observation-changed')
                     if listed != final_listing:
                         raise DirectoryObservationUnavailable()
@@ -285,14 +419,14 @@ class Observer:
         for i,part in enumerate(parts):
             with self.opened(directory) as (_,info):
                 require(info['directory'] and not info.get('symlink'),'unsafe-scope-ancestor')
-                names={logical_path(name):name for name in self.names(directory,1000000)}
+                names={logical_path(name):name for name in self.names(directory,1000000,selected=part)}
                 if verify_path and i:
                     require({n.casefold() for n in names}.isdisjoint({'.git', '.colvia-link.json'}), 'progress-nested-project')
                 if part not in names:return None
                 directory=directory/names[part]
         return directory
 
-    def selected(self,root,paths,*,byte_limit,modes=None,verify_path=False):
+    def selected(self,root,paths,*,byte_limit,modes=None,verify_path=False,stamps=None):
         entries=[];used=0;modes=dict(modes or {})
         for path in sorted(paths):
             native=self.resolve_selected(root,path,verify_path=verify_path)
@@ -310,6 +444,9 @@ class Observer:
                     require(again == native, 'file-observation-changed')
                     with self.opened(again, opaque=True) as (_, live):
                         require(self.stamp('', live) == self.stamp('', info), 'file-observation-changed')
+                if stamps is not None and not info.get('symlink'):
+                    require(verify_path and info['links']==1, 'file-observation-changed')
+                    stamps[path] = self.stamp(path,info)
                 entries.append(dict(path=path,**entry))
         return tuple(entries)
 

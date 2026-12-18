@@ -32,11 +32,14 @@ class Verification:
         self.preamble = bytearray()
         self.first = True
 
-    def update(self, raw):
+    def check_time(self):
         if self.checkpoint:
             self.checkpoint()
         if self.deadline is not None:
             require(monotonic() < self.deadline, "knowledge-segment-read-limit")
+
+    def update(self, raw):
+        self.check_time()
         self.sha.update(raw)
         self.size += len(raw)
         require(b"\0" not in raw,"knowledge-document-invalid-text")
@@ -152,6 +155,7 @@ def scan(chunks, path, boundary, *, search=None, target=None, automatic=False,
         raise RecordError("knowledge-document-invalid-text") from exc
     result = dict(sha256=verified.finish(),size=verified.size,initial=initial,parts=page,
                   matches=[item[2] for item in sorted(best,reverse=True)],match_count=count)
+    verified.check_time()
     if selected is not None:
         result.update(selected)
     return result

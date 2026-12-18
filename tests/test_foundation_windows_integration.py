@@ -7,7 +7,9 @@ import test_foundation_windows_effects as fixture
 class WindowsIntegrationTests(unittest.TestCase):
     setUp=fixture.WindowsEffectsTests.setUp
     tearDown=fixture.WindowsEffectsTests.tearDown
-    def effects(self,root,authority):return self.port
+    def effects(self, root, authority, *, connection_entry=False):
+        return fixture.WindowsEffects(root, authority, files=self.files, observer=self.port.observer,
+                                      mover=self.mover, connection_entry=connection_entry)
     def test_only_explicit_rebind_can_replace_the_existing_locator(self):
         (self.root/'.colvia-link.json').write_bytes(b'old locator')
         changes=[dict(role='locator',root='project',path='.colvia-link.json',before=b'old locator',after=b'new locator',mode='100644')]

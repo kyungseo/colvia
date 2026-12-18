@@ -1,18 +1,24 @@
 """Explicit management of the executable used for read-only Git observation."""
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
 import hashlib
 from pathlib import Path
+import re
 import time
 
 from .adapters.git import Git, inspect_executable
 from .ui_language import ui_text
 from .codec import RecordError, canonical_bytes, decode_canonical, require
 from .git_source import GIT_PROVIDERS, observe_git_source
-from .managed_entry import configured_git, read_git_registration
+from .managed_entry import read_git_registration
 from .platforms.observation_port import location
 
 
 _REVIEW_SECONDS = 900
+_GIT_VERSION = re.compile(
+    r'git version ([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})'
+    r'(?:\.windows\.([0-9]{1,9})| \(Apple Git-([0-9]{1,9}(?:\.[0-9]{1,9}){0,3})\))?'
+)
 
 
 def _sha256(raw):
@@ -21,7 +27,13 @@ def _sha256(raw):
 
 def _registration_plan(home, lease, executable, expires_at):
     raw, previous = read_git_registration(home)
-    path, stamp, digest = inspect_executable(executable)
+    try:
+        path, stamp, digest = inspect_executable(executable)
+    except RecordError as error:
+        if (home.os_name == 'macos' and Path(executable) == Path('/usr/bin/git')
+                and error.code == 'unsafe-metadata-file'):
+            raise RecordError('mac-git-launcher-not-registrable') from None
+        raise
     plan = {
         'version': 1,
         'home': asdict(location(home.root)),
@@ -85,31 +97,100 @@ def _publish_git(home, previous_raw, tool):
     require(saved == data, 'git-registration-outcome-unknown')
 
 
-def work_git(home, lease, *, publish):
-    """A new Work can adopt an updated image from its recorded verified source."""
-    with home.files.exclusion(home.root / 'management.lock'), lease.hold():
+def _version_number(version):
+    match = _GIT_VERSION.fullmatch(version)
+    require(match is not None, 'managed-git-version-unsupported')
+    base, windows, apple = match.groups()
+    vendor = tuple(map(int, (windows or apple or '0').split('.')))
+    return tuple(map(int, base.split('.'))), vendor + (0,) * (4 - len(vendor))
+
+
+class _RegisteredGit(Git):
+    def __init__(self, path, *, source, receipts, expected_stamp, expected_sha256):
+        self._source = source
+        self._receipts = receipts
+        super().__init__(path, expected_stamp=expected_stamp, expected_sha256=expected_sha256)
+
+    @contextmanager
+    def guard_executable(self):
+        with self._source.guard(), super().guard_executable():
+            yield
+
+
+def registered_origin(git):
+    """Identify the verified supplier and registered path for a new Work plan."""
+    if not isinstance(git, _RegisteredGit):
+        return None
+    return _sha256(canonical_bytes(dict(path=str(git.executable), provider=git._source.provider)))
+
+
+def matches_registered_policy(git, tool, *, origin=None):
+    """Verify a prior Git policy against its recorded registration or plan origin."""
+    if not isinstance(git, _RegisteredGit) or not isinstance(tool, str):
+        return False
+    version, separator, digest = tool.rpartition(' sha256:')
+    if (not separator or digest == git.sha256 or _GIT_VERSION.fullmatch(version) is None
+            or not re.fullmatch('[0-9a-f]{64}', digest)):
+        return False
+    if _GIT_VERSION.fullmatch(git.version) is None or _version_number(git.version) < _version_number(version):
+        return False
+    if origin is not None:
+        return origin == registered_origin(git)
+    prior = dict(path=str(git.executable), version=version, sha256=digest)
+    return git._receipts.get(_sha256(canonical_bytes(prior))) == git._source.provider
+
+
+def work_git(home, lease, *, publish, _setup_stack=None):
+    """Observe an update from the recorded source, publishing only for a new plan."""
+    # Chat registration retains this same exclusive lock through its final
+    # settings check and write. It may observe Git but never publish a change.
+    if _setup_stack is not None:
+        require(not publish and type(_setup_stack) is ExitStack, 'store-readonly')
+    with ExitStack() as local:
+        owner = local if _setup_stack is None else _setup_stack
+        owner.enter_context(home.files.exclusion(home.root / 'management.lock',
+                                                 shared=not publish and _setup_stack is None))
+        local.enter_context(lease.hold())
         raw, previous = read_git_registration(home)
         if previous is None:
             return None
-        path, stamp, sha256 = inspect_executable(previous['path'])
+        try:
+            path, stamp, sha256 = inspect_executable(previous['path'])
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise RecordError('managed-git-missing') from error
+        require(path == Path(previous['path']), 'managed-git-path-changed')
         unchanged = sha256 == previous['sha256']
-        source = read_git_sources(home)
-        prior_provider = source[2].get(_sha256(canonical_bytes(previous)))
-        if unchanged and (prior_provider is not None or not publish):
-            return configured_git(home)
-        require(unchanged or prior_provider is not None, 'managed-git-changed')
-        with observe_git_source(path, stamp, sha256) as provider:
-            require(unchanged or provider == prior_provider, 'managed-git-changed')
-            git = Git(path, expected_stamp=stamp, expected_sha256=sha256)
+        saved = read_git_sources(home)
+        provider = saved[2].get(_sha256(canonical_bytes(previous)))
+        require(unchanged or provider is not None, 'managed-git-source-unverified')
+        source_guard = (observe_git_source(path, stamp, sha256, strict=provider is not None)
+                        if provider is not None or publish else nullcontext())
+        with source_guard as source:
+            if provider is not None:
+                require(source is not None, 'managed-git-source-unverified')
+                require(source.provider == provider, 'managed-git-provider-mismatch')
+            try:
+                if source is not None:
+                    git = _RegisteredGit(path, source=source, receipts=saved[2],
+                                         expected_stamp=stamp, expected_sha256=sha256)
+                else:
+                    git = Git(path, expected_stamp=stamp, expected_sha256=sha256)
+            except RecordError as error:
+                if not unchanged and error.code == 'git-version-unavailable':
+                    raise RecordError('managed-git-version-unsupported') from error
+                raise
             if unchanged:
                 require(git.version == previous['version'], 'managed-git-changed')
-            if publish:
+            else:
+                require(_version_number(git.version) >= _version_number(previous['version']),
+                        'managed-git-version-unsupported')
+            if publish and (not unchanged or (source is not None and provider is None)):
                 tool = dict(path=str(git.executable), version=git.version, sha256=git.sha256)
-                _publish_source(home, source, previous, tool, provider)
-                if not unchanged:
-                    _publish_git(home, raw, tool)
+                with git.guard_executable():
+                    _publish_source(home, saved, previous, tool, source.provider if source else None)
+                    if not unchanged:
+                        _publish_git(home, raw, tool)
             return git
-
 
 def preview_registration(home, lease, executable):
     with lease.hold():
@@ -174,10 +255,11 @@ def register_locked(home, lease, plan, receipt, *, replace=False, approved=False
         return dict(state='already-registered', **previous)
     require(previous is None or replace, 'git-registration-replacement-required')
     path = plan['executable']
-    with observe_git_source(Path(path), stamp, plan['sha256']) as provider:
+    with observe_git_source(Path(path), stamp, plan['sha256']) as source:
         git = Git(path, expected_sha256=plan['sha256'], expected_stamp=stamp)
         tool = dict(path=str(git.executable), sha256=git.sha256, version=git.version)
-        if provider is not None:
-            _publish_source(home, read_git_sources(home), previous, tool, provider)
-        _publish_git(home, previous_raw, tool)
+        with git.guard_executable():
+            if source is not None:
+                _publish_source(home, read_git_sources(home), previous, tool, source.provider)
+            _publish_git(home, previous_raw, tool)
     return dict(state='registered', **tool)
