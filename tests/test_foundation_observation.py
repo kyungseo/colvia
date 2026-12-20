@@ -11,6 +11,33 @@ class ObservationTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix='observation-');self.root=Path(self.tmp.name)/'project';self.root.mkdir()
         self.budget=ObservationBudget(100,8*1024*1024)
     def tearDown(self):self.tmp.cleanup()
+    def test_scoped_git_prunes_whole_folder_but_never_overlaps(self):
+        from types import SimpleNamespace
+        from colvia.outside_observation import NestedRepositories
+        child = self.root/'vendor'
+        marker = child/'.git'
+        (marker/'objects').mkdir(parents=True)
+        (marker/'refs').mkdir()
+        (marker/'HEAD').write_bytes(b'ref: refs/heads/main\n')
+        (child/'hidden').write_bytes(b'no')
+        def cut(paths=(),index=()):
+            return NestedRepositories(('report.md',),paths,index,
+                    SimpleNamespace(root=SimpleNamespace(path=str(self.root)),members=()),())
+        def walk(exclusions):
+            return snapshot(self.root,self.budget,reject_nested_git=True,repositories=exclusions)
+        gate = cut()
+        view = walk(gate)
+        gate.finish_pass()
+        self.assertIn('vendor',gate.previous)
+        self.assertFalse(any(s.native_path.startswith('vendor/') for s in view.inventory))
+        self.assertFalse(any(e['path'].startswith('vendor/') for e in view.entries))
+        for blocked in (cut(['vendor/prior']),cut(['Vendor/new']),cut(index=['vendor/existing'])):
+            with self.assertRaisesRegex(RecordError,'boundary-swallows-protected'):
+                walk(blocked)
+        marker.rename(child/'old')
+        with self.assertRaisesRegex(RecordError,'structural-boundary-changed'):
+            walk(gate)
+
     def test_plain_bytes_names_and_modes_preserved(self):
         data=b'\xef\xbb\xbfHello\r\n\x00\xff';(self.root/'문서.bin').write_bytes(data)
         script=self.root/'run.sh';script.write_bytes(b'exit 0\n');script.chmod(0o755)

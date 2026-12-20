@@ -125,10 +125,16 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
                         reject_nested_git=True,reject_nested_colvia=True,**native_options)
         require(discover(root,git)==native,'project-topology-changed')
     else:
-        proof=prove(topology,registrations,previous_containers=previous_containers,protected=protected)
+        ordinary = bool(independent_scope)
+        proof=prove(topology,registrations,previous_containers=previous_containers,protected=protected,ordinary=ordinary)
         if plan_inventory is not None and proof.boundaries != plan_inventory.boundaries:
             raise DirectoryObservationUnavailable()
         index=git.index(actual_root)
+        repositories = None
+        if ordinary:
+            from .outside_observation import NestedRepositories
+            repositories = NestedRepositories(independent_scope,protected,index,topology,registrations)
+            native_options['repositories'] = repositories
         if boundary is not None:
             from .work_impact import key as work_key
             for path,indexed in index.items():
@@ -142,6 +148,8 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
         inventory=snapshot(actual_root,ObservationBudget(budget.entries,0),admit=lambda _:False,
             boundaries=proof.boundaries,cancelled=cancelled,reject_nested_git=True,reject_nested_colvia=True,
             opaque_entries=opaque,**native_options)
+        if repositories is not None:
+            repositories.finish_pass()
         if boundary is not None:
             # Only the content pass determines presence. Never carry a
             # provisional absence across the two directory enumerations.
@@ -158,6 +166,8 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
         result=snapshot(actual_root,ObservationBudget(budget.entries,budget.read_bytes-opaque_bytes),admit=lambda p:p in admitted,protected=protected,
                         boundaries=proof.boundaries,cancelled=cancelled,reject_nested_git=True,reject_nested_colvia=True,opaque_entries=opaque,
                         modes=modes,**native_options)
+        if repositories is not None:
+            repositories.finish_pass()
         rehash = set() if verify_touches else None
         if boundary is None:
             require(_same_inventory(inventory.inventory, result.inventory, admitted, rehash=rehash),
@@ -180,7 +190,9 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
                              boundaries=proof.boundaries, cancelled=cancelled,
                              reject_nested_git=True, reject_nested_colvia=True, opaque_entries=opaque,
                              remember_inventory=True,
-                             modes=modes,**stable_read)
+                             modes=modes,repositories=repositories,**stable_read)
+            if repositories is not None:
+                repositories.finish_pass()
             expected = tuple(e for e in result.entries if e['path'] in rehash)
             checked = set()
             require(again.root == result.root and len(expected) == len(rehash)
@@ -199,11 +211,14 @@ def observe(root:Path,budget:ObservationBudget,*,git=None,registrations:tuple[Wo
         require(git.policy(topology,result.inventory)==policy,'observation-policy-changed')
         require(git.index(actual_root)==index,'git-observation-changed')
         require_topology(topology,git.topology(actual_root),'git-observation-changed',verify_touches)
-        again=prove(topology,registrations,previous_containers=previous_containers,protected=protected)
+        again=prove(topology,registrations,previous_containers=previous_containers,protected=protected,ordinary=ordinary)
         require(again==proof,'structural-observation-changed')
     if previous_policy is not None:
         policy_transition(previous_policy,policy,verified_structural=proof.containers|proof.nested,
                           protected=frozenset(protected),approved_policy_paths=approved_policy_paths)
     if boundary is not None and (boundary.changing or boundary.linked):
         result = boundary.finish(result)
+    if topology.kind=='git' and repositories is not None and repositories.previous:
+        proof = replace(proof, nested=proof.nested.union(repositories.previous),
+                        boundaries={**proof.boundaries,**{p:v[0] for p,v in repositories.previous.items()}})
     return Observation(topology,result,policy,proof,tuple(sorted(opaque_state.items())))

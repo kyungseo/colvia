@@ -7,6 +7,7 @@ from subprocess import TimeoutExpired
 import os
 import sys
 
+from .platforms.owned_install_files import present
 from .adapters.git import inspect_executable
 from .codec import RecordError, require
 
@@ -56,7 +57,7 @@ def _windows_source(stack, path, stamp, sha256):
         if path.parent.name.casefold() not in ('cmd', 'bin'):
             continue
         candidates = [root / family / 'bin/git.exe' for family in ('ucrt64', 'mingw64', 'clangarm64')]
-        native = [candidate for candidate in candidates if os.path.lexists(candidate)]
+        native = [candidate for candidate in candidates if present(candidate)]
         require(len(native) == 1, _SOURCE_ERROR)
         observer = Observer()
         observed = stack.enter_context(observer.opened_git_executable(path))

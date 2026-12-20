@@ -43,6 +43,11 @@ class BundleTests(unittest.TestCase):
 
         self.enterContext(patch.object(bundle, 'assemble', assemble_fixture))
 
+    def test_new_release_must_have_a_recorded_review_policy(self):
+        with self.assertRaisesRegex(RecordError, 'scoped-git-recorded-review-unproven'):
+            bundle.assemble(**dict(self.kw, release='0.7.999'))
+        self.assertFalse(self.kw['output'].exists())
+
     def test_macos_bundle_rejects_missing_node_and_wrong_modes(self):
         for kwargs, error in (
             (dict(macos_protected_node=None), 'bundle-macos-node-required'),

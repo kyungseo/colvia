@@ -363,7 +363,7 @@ class TextAutoCases(ScopedGitTests):
         self.assertEqual(self.scope_head(),before)
         self.assertEqual((self.root/'.git/index').read_bytes(),staged)
 
-    def test_unsupported_attributes_report_the_setting_and_ordinary_work(self):
+    def test_direct_attribute_refusal_reports_setting_without_switching_modes(self):
         self.add_eol_fixture()
         for value, name in ((b'-text','text'),(b'text=unset','text'),(b'text=set','text'),
                             (b'text','text'),(b'text=input','text'),(b'crlf','crlf'),
@@ -375,7 +375,8 @@ class TextAutoCases(ScopedGitTests):
                 result = self.call_plan(error=OLD_ATTR_ERROR)
                 self.assertEqual(result['attribute'],name)
                 self.assertEqual(result['path'],'value.ts')
-                self.assertIn('일반 Work',result['message'])
+                self.assertIn('Git 속성',result['message'])
+                self.assertNotIn('일반 Work',result['message'])
 
     def test_nested_add_delete_and_rename_bind_destination_line_endings(self):
         self.add_eol_fixture()

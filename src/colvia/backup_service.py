@@ -90,7 +90,7 @@ def backup_audit_paths(scratch, operation):
 
 
 def export_backup(authority,*,destination,scratch,operation,graph_budget,registry,cancelled=lambda:False,
-                  checkpoint=lambda phase:None,retire_audit=False):
+                  checkpoint=lambda phase:None,retire_audit=False,apfs_retention=False):
     """Returns publication and receipt status separately after an uncertain tail.
 
     A returned publication is exact readable-after-flush evidence, not proof of
@@ -147,6 +147,12 @@ def export_backup(authority,*,destination,scratch,operation,graph_budget,registr
             current = os.stat(destination.parent, follow_symlinks=False)
             require(os.path.samestat(opened, current), 'backup-directory-changed')
             require(_signature(info)==_signature(os.stat(prepared,dir_fd=directory,follow_symlinks=False)),'backup-file-changed')
+            # Resolve the durable key before publication. Keep this descriptor
+            # open through the post-rename ctime check, even for legacy homes.
+            durable = None
+            if apfs_retention and sys.platform == 'darwin':
+                from .platforms.darwin_location import checked_identity
+                durable = checked_identity(pinned_file, info)
             exclusive.rename(directory,prepared,directory,destination.name)
         except BaseException as error:
             # The user's directory may have moved. Never open the new path
@@ -171,7 +177,9 @@ def export_backup(authority,*,destination,scratch,operation,graph_budget,registr
             with authority.files.read_stream(destination, info.st_size, with_stamp=True) as (stream, stamp):
                 require(_signature(os.fstat(stream.fileno()))[:-1] == _signature(info)[:-1],
                         'backup-published-file-changed')
-                backup_stamp = published_backup_stamp(stamp)
+                # User exports also retire their audit. Their destination may
+                # not support APFS and must never opt in to automatic rotation.
+                backup_stamp = _stamp_digest(stamp, durable)
         checkpoint('published')
         receipt=dict(version=1,operation=operation,project=store.project,instance=store.instance,
                      root=pinned.as_dict(),verified_ns=time.time_ns(),manifest=manifest,destination=str(destination),
@@ -213,15 +221,39 @@ def export_backup(authority,*,destination,scratch,operation,graph_budget,registr
         os.close(directory)
 
 
-def published_backup_stamp(stamp):
-    # Both native and portable file ports provide their own stable stamp.
+def published_backup_stamp(stamp, *, fd=None):
+    durable = None
+    if stamp and fd is not None and sys.platform == 'darwin':
+        from .platforms.darwin_location import checked_identity
+        info = os.fstat(fd)
+        require(stamp == (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                          info.st_ctime_ns, info.st_mode, info.st_nlink), 'backup-file-changed')
+        durable = checked_identity(fd, info)
+    return _stamp_digest(stamp, durable)
+
+
+def _stamp_digest(stamp, durable):
+    if stamp and durable is not None:
+        stamp = ('apfs-export-v1', *durable, *stamp[1:])
     return hashlib.sha256(json.dumps(stamp,separators=(',', ':')).encode('ascii')).hexdigest() if stamp else None
+
+
+def matches_backup_stamp(stamp, expected, *, stream=None, fd=None):
+    if not stamp or not expected:
+        return False
+    if published_backup_stamp(stamp) == expected:
+        return True  # Exact native stamp, including pre-UUID receipts.
+    if sys.platform != 'darwin' or len(stamp) != 7:
+        return False
+    if fd is None:
+        fd = stream.fileno()
+    return published_backup_stamp(stamp, fd=fd) == expected
 
 
 def verify_published_backup(files, path, backup, *, project):
     """Revalidate the same self-contained export recorded by this activation."""
     with files.read_stream(path, backup['bytes'], with_stamp=True) as (stream, stamp):
-        require(stamp is not None and published_backup_stamp(stamp) == backup.get('file_stamp_sha256'),
+        require(matches_backup_stamp(stamp, backup.get('file_stamp_sha256'), stream=stream),
                 'backup-file-changed')
         reader = ExportReader(stream, ExportBudget(backup['manifest']['objects'], backup['bytes']))
         require(reader.header['project'] == project and reader.root.as_dict() == backup['root'],

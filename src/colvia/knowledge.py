@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 from time import monotonic
 import unicodedata
 
@@ -112,6 +113,23 @@ def _checked_child(path, protected):
     return info
 
 
+def legacy_document(identity):
+    return (sys.platform == "darwin" and type(identity) is list and len(identity) == 2
+            and all(type(field) is str and field.isascii() and field.isdecimal() for field in identity))
+
+
+def approved_document(pin, current, path):
+    """Share the same direct-selection rule with search and scope status."""
+    previous = pin["identity"]
+    if not legacy_document(previous):
+        return previous == current["identity"]
+    # Old profiles carry no parent/volume UUID. A matching inode on a new
+    # mount cannot on its own authorize a different volume or agent access.
+    info = path.lstat()
+    return (previous == [str(info.st_dev),str(info.st_ino)] and pin["sha256"] == current["sha256"]
+            and current["identity"][1].partition(":")[0] == previous[1])
+
+
 @contextmanager
 def document_stream(path, limit, expected=None, *, parent_fd=None):
     """Pin the actual handle, including the containing directories, while reading."""
@@ -146,8 +164,13 @@ def document_stream(path, limit, expected=None, *, parent_fd=None):
             if parent_fd is not None:
                 require(before.st_mode & 0o444, "knowledge-document-unsafe")
             require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "knowledge-document-unsafe")
-            identity = [str(before.st_dev), str(before.st_ino)]
-            require(expected is None or expected == identity, "knowledge-document-replaced")
+            live = [str(before.st_dev), str(before.st_ino)]
+            identity = live
+            if sys.platform == "darwin" and parent_fd is None:
+                from .platforms.darwin_location import checked_identity
+                identity = list(checked_identity(stream.fileno(),before))
+            require(expected is None or expected == (live if legacy_document(expected) else identity),
+                    "knowledge-document-replaced")
             require(before.st_size <= limit, "knowledge-document-too-large")
             yield stream, identity, before.st_size
             read_size = stream.tell()
@@ -1119,6 +1142,8 @@ class Snapshot:
                 self.read_bytes += opened["size"]
                 if key in self.followed and approval.get("external"):
                     approved_folder(root,approval,protected=self.service.home)
+                if pin["identity"] is not None:
+                    require(approved_document(pin,opened,path),"knowledge-document-replaced")
                 digest = opened["sha256"]
                 require(not self.agent or digest==pin["sha256"],"knowledge-agent-document-changed")
                 status = "verified" if digest==pin["sha256"] or key in self.followed else "edited"

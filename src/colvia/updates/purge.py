@@ -13,6 +13,7 @@ from ..platforms.owned_install_files import present
 from ..project_setup import ProjectSetup
 from ..storage.sqlite import _token
 from .purge_inventory import DEDICATED_PROVIDER_HOMES, PROTECTED_TOOL_CACHE, check_tree, fingerprint, inventory
+from .purge_inventory import RemovalVolume, live
 from .purge_progress import pending_path, publish, read_record
 from .purge_projects import detach_approved, project_list
 from .uninstall import MARKER, OTHER_PENDING, Uninstall, _recorder
@@ -107,7 +108,32 @@ class CompleteRemoval:
             plan['winget_registration'] = registration
         return plan
 
+    def _session(self, receipt=None):
+        # Read the format only from a matching owner record. The normal
+        # resume path still verifies its bytes, locks and complete receipt.
+        import sys
+        from copy import copy
+        if self.os_name != 'macos' or sys.platform != 'darwin':
+            return self
+        if receipt is not None:
+            for path in (self.journal.with_name(self.journal.name+'-'+receipt+'.done'),
+                         self.journal/'approved.json', self.root/MARKER,
+                         pending_path(self.root, receipt, 'fence')):
+                if not present(path):
+                    continue
+                value = decode_canonical(self.files.read(path, METADATA_LIMIT))
+                from .purge_progress import file_owner
+                if isinstance(value,dict) and value.get('_purge_owner') == file_owner(self.files,path,receipt):
+                    return self
+                break
+        session = copy(self)
+        session.files = RemovalVolume(self.files, self.root.parent)
+        return session
+
     def preview(self, exclude=False, *, current_preparation=None):
+        return self._session()._preview(exclude, current_preparation=current_preparation)
+
+    def _preview(self, exclude, *, current_preparation):
         require(not present(self.journal) and not present(self.held), 'purge-operation-already-used')
         home = self._home()
         with ExitStack() as stack:
@@ -179,6 +205,9 @@ class CompleteRemoval:
 
     def apply(self, receipt, *, resume=False, exclude=False, checkpoint=lambda _: None):
         require(type(receipt) is str and re.fullmatch('[a-f0-9]{64}', receipt), 'purge-receipt-invalid')
+        return self._session(receipt if resume else None)._apply(receipt, resume, exclude, checkpoint)
+
+    def _apply(self, receipt, resume, exclude, checkpoint):
         f, journal = self.files, self.journal
         approved = journal/'approved.json'
         done = journal.with_name(journal.name+'-'+receipt+'.done')
@@ -196,7 +225,7 @@ class CompleteRemoval:
                 'purge-review-changed')
         with f.exclusion(approved, timeout=1):
             from ..platforms.owned_install_files import _info
-            require(_info(f, approved)['identity'] == proof['identity'], 'purge-journal-changed')
+            require(_info(f, approved)['identity'] == live(f, proof['identity']), 'purge-journal-changed')
             result = self._continue(plan, receipt, checkpoint)
             names = ('approved.json','final.json','retired.json')
             draft = pending_path(journal, receipt, 'completion')
@@ -344,7 +373,7 @@ class CompleteRemoval:
                 if 'winget_registration' in plan:
                     remove_registration(self.root, plan.get('winget_registration'))
                     checkpoint('winget-registration-removed')
-                f.publish_directory(self.root, self.held, identity if self.os_name=='windows' else identity[:2])
+                f.publish_directory(self.root, self.held, identity if self.os_name=='windows' else live(f, identity[:2]))
                 f.sync_directory(self.root.parent)
             checkpoint('retired')
         seal = canonical_bytes(dict(receipt=receipt, inventory=digest(saved), fence=fence_node))
@@ -389,9 +418,9 @@ class CompleteRemoval:
                                 if parent == self.journal:
                                     expected = journal_identity
                                 elif parent == self.held:
-                                    expected = plan['installation']['identity'][:2]
+                                    expected = live(f, plan['installation']['identity'][:2])
                                 else:
-                                    expected = nodes[parent.relative_to(self.held).as_posix()]['identity'][:2]
+                                    expected = live(f, nodes[parent.relative_to(self.held).as_posix()]['identity'][:2])
                                 require([os.fstat(fd).st_dev,os.fstat(fd).st_ino] == expected,
                                         'purge-parent-changed')
                                 descriptors.append(fd)

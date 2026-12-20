@@ -1,5 +1,6 @@
 """Persistent Darwin directory identity from the same no-follow descriptor."""
 import ctypes
+import os
 import struct
 import uuid
 
@@ -43,6 +44,19 @@ def _attributes(fd, common, volume, fmt, masks):
     length, *returned = _HEADER.unpack_from(buf)
     require(length == len(buf) and tuple(returned) == masks, 'persistent-location-unavailable')
     return struct.unpack_from(fmt, buf, _HEADER.size)
+
+
+def checked_identity(fd, info):
+    # Compare live identities on both sides of the volume query. Never
+    # derive a durable ID by looking up the pathname a second time.
+    def verify():
+        current = os.fstat(fd)
+        require(os.path.samestat(info, current) and info.st_birthtime == current.st_birthtime,
+                'persistent-location-unavailable')
+    verify()
+    pair = persistent_identity(fd, info)
+    verify()
+    return pair
 
 
 def persistent_identity(fd, info):

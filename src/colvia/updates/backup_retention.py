@@ -10,7 +10,7 @@ from hashlib import sha256
 import os
 import stat
 
-from ..backup_service import published_backup_stamp, verify_published_backup
+from ..backup_service import matches_backup_stamp, published_backup_stamp, verify_published_backup
 from ..codec import canonical_bytes, require
 from ..platforms.owned_install_files import _info, present
 from .release_cleanup import _areas, _read, _release_records, _scope
@@ -46,8 +46,8 @@ def claim_retirement(files, area, project, prepared, backup, destination, claim)
 
 
 def _check_stamp(files, path, record):
-    with files.read_stream(path, record['bytes'], with_stamp=True) as (_, stamp):
-        require(stamp and published_backup_stamp(stamp) == record['file_stamp_sha256'], _ERROR)
+    with files.read_stream(path, record['bytes'], with_stamp=True) as (stream, stamp):
+        require(matches_backup_stamp(stamp, record['file_stamp_sha256'], stream=stream), _ERROR)
 
 
 def _dispose(files, path, stamp):
@@ -79,7 +79,7 @@ def _dispose(files, path, stamp):
                        info.st_ctime_ns, info.st_mode, info.st_nlink)
             require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                     and not info.st_mode & 0o077 and info.st_nlink == 1
-                    and published_backup_stamp(current) == stamp
+                    and matches_backup_stamp(current, stamp, fd=fd)
                     and info == os.stat(path.name, dir_fd=parent, follow_symlinks=False), _ERROR)
             os.unlink(path.name, dir_fd=parent)
             os.fsync(parent)
@@ -158,7 +158,11 @@ def _rotate_project(home, project, rows, selection, busy, result, checkpoint):
     for dest, backup, marker, proof, recorded in old:
         try:
             identity = _info(files, dest)['identity']
-            if identity == last['file_identity'] or identity[:2] == last['file_identity']:
+            exported = last['file_identity']
+            # Legacy export receipts carry only the live device and inode.
+            # A possible alias may veto deletion, never authorize it.
+            if (identity == exported or identity[:2] == exported or
+                    (not hasattr(files, 'api') and len(exported) == 2 and identity[1] == exported[1])):
                 result['preserved'] += 1
                 continue
             verify_published_backup(files, dest, backup, project=project)

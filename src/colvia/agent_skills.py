@@ -8,7 +8,7 @@ import sys
 from uuid import uuid4
 
 from .codec import RecordError, canonical_bytes, decode_canonical, require
-from .platforms.owned_install_files import capture, move, present
+from .platforms.owned_install_files import checked_capture, move, present, saved_capture
 from .ui_language import ui_text
 
 ASSET = 'agent-skills/colvia-connect/SKILL.md'
@@ -96,11 +96,11 @@ class AgentSkills:
             self.files.replace(self.record,new,raw,limit=LIMIT)
         return new
 
-    def _capture(self, path):
+    def _capture(self, path, *previous):
         try:
             info = path.lstat()
             require(not stat.S_ISREG(info.st_mode) or info.st_size <= LIMIT, _ERROR)
-            return capture(self.files, path)
+            return saved_capture(self.files, path, *previous)
         except FileNotFoundError:
             return None
 
@@ -129,6 +129,8 @@ class AgentSkills:
         raw=self.files.read(path,LIMIT)
         require(node['kind']=='file' and len(raw)==node['size'] and
                 sha256(raw).hexdigest()==node['sha256'],_ERROR)
+        directory = checked_capture(self.files, path.parent, directory, _ERROR)
+        node = checked_capture(self.files, path, node, _ERROR)
         self.files.remove_failed_check_input(path,raw,node['identity'],
                                             directory['identity'] if hasattr(self.files,'api') else directory['identity'][:2])
 
@@ -148,10 +150,10 @@ class AgentSkills:
                     status='pending'
                 elif not exists:
                     status='absent'
-                elif self._capture(directory)!=item['directory']:
+                elif self._capture(directory, item['directory'])!=item['directory']:
                     status='preserved'
                 else:
-                    file=self._capture(directory/'SKILL.md')
+                    file=self._capture(directory/'SKILL.md', item['file'])
                     status='absent' if file is None else 'registered' if file==item['file'] else 'preserved'
             except (OSError,RecordError):
                 status='preserved'
@@ -164,33 +166,33 @@ class AgentSkills:
     def _publish(self, folder, row):
         prepared=folder.with_name(row['publish'])
         if not present(folder):
-            require(self._capture(prepared)==row['directory'] and
-                    self._capture(prepared/'SKILL.md')==row['file'],_ERROR)
-            identity = row['directory']['identity']
+            require(self._capture(prepared, row['directory'])==row['directory'] and
+                    self._capture(prepared/'SKILL.md', row['file'])==row['file'],_ERROR)
+            identity = checked_capture(self.files, prepared, row['directory'], _ERROR)['identity']
             self.files.publish_directory(prepared, folder, identity if hasattr(self.files, 'api') else identity[:2])
             self.files.sync_directory(folder.parent)
-        require(not present(prepared) and self._capture(folder)==row['directory'] and
-                self._capture(folder/'SKILL.md')==row['file'],_ERROR)
+        require(not present(prepared) and self._capture(folder, row['directory'])==row['directory'] and
+                self._capture(folder/'SKILL.md', row['file'])==row['file'],_ERROR)
         del row['publish']
 
     def _finish_change(self,folder,row):
-        require(self._capture(folder)==row['directory'],_ERROR)
+        require(self._capture(folder, row['directory'])==row['directory'],_ERROR)
         leaf=folder/'SKILL.md'
-        live=self._capture(leaf)
         pending=row['next']
         desired=None if pending is None else pending['file']
+        live=self._capture(leaf, row['file'], desired)
         stage=None if pending is None else folder/pending['stage']
         if live!=desired:
             require(live is None or live==row['file'],_ERROR)
             if stage is not None:
-                require(self._capture(stage)==desired,_ERROR)
+                require(self._capture(stage, desired)==desired,_ERROR)
             if live is not None:
                 self._remove_file(leaf, live, row['directory'])
             if stage is not None:
-                identity = row['directory']['identity']
-                move(self.files, stage, leaf, desired,
+                identity = checked_capture(self.files, folder, row['directory'], _ERROR)['identity']
+                move(self.files, stage, leaf, checked_capture(self.files, stage, desired, _ERROR),
                      parent_identities={folder: identity if hasattr(self.files, 'api') else identity[:2]})
-        require(self._capture(leaf)==desired and (stage is None or not present(stage)),_ERROR)
+        require(self._capture(leaf, desired)==desired and (stage is None or not present(stage)),_ERROR)
         row['file']=desired
         del row['next']
 
@@ -207,7 +209,7 @@ class AgentSkills:
             self._parents(target)
             if 'publish' in row:
                 stage = folder.with_name(row['publish'])
-                if (not present(folder) and self._capture(stage) == row['directory']
+                if (not present(folder) and self._capture(stage, row['directory']) == row['directory']
                         and not any(stage.iterdir())):
                     # Approved removal may already have deleted the staged file.
                     self._remove_empty_stage(stage, row['directory'])
@@ -218,7 +220,7 @@ class AgentSkills:
                 raw = self._save(raw, state)
             if row is not None and 'next' in row:
                 pending = row['next']
-                live = self._capture(folder/'SKILL.md')
+                live = self._capture(folder/'SKILL.md', row['file'])
                 if (pending is not None and not present(folder/pending['stage'])
                         and live in (None, row['file'])):
                     # A removed stage contains no bytes to publish. Rebuild only
@@ -248,9 +250,9 @@ class AgentSkills:
                 checkpoint(target, 'prepare')
                 self._publish(folder, row)
                 return self._save(raw, state)
-        require(self._capture(folder)==row['directory'],_ERROR)
+        require(self._capture(folder, row['directory'])==row['directory'],_ERROR)
         leaf=folder/'SKILL.md'
-        live=self._capture(leaf)
+        live=self._capture(leaf, row['file'])
         require(live is None or live==row['file'],_ERROR)
         if live is not None and live['sha256'] == sha256(body).hexdigest():
             return raw
@@ -280,7 +282,7 @@ class AgentSkills:
                         self._parents(target)
                         folder = self.directory(target)
                         parent = folder.with_name(entry['publish']) if 'publish' in entry else folder
-                        if self._capture(parent) != entry['directory']:
+                        if self._capture(parent, entry['directory']) != entry['directory']:
                             continue
                         stage = entry.get('next')
                         if present(parent/'SKILL.md') or (stage and present(folder/stage['stage'])):
@@ -316,14 +318,14 @@ class AgentSkills:
 
             api = self.files.api
             with api.ancestors(path):
-                require(self._capture(path) == directory, _ERROR)
+                require(self._capture(path, directory) == directory, _ERROR)
                 api.ok(api.RemoveDirectoryW(local_path(path)))
         else:
             from .platforms.posix import open_directory
 
             parent = open_directory(path.parent)
             try:
-                require(self._capture(path) == directory, _ERROR)
+                require(self._capture(path, directory) == directory, _ERROR)
                 os.rmdir(path.name, dir_fd=parent)
             finally:
                 os.close(parent)
@@ -348,8 +350,8 @@ class AgentSkills:
                 continue
             for path, node in candidates:
                 try:
-                    if (node is not None and self._capture(path.parent) == entry['directory']
-                            and self._capture(path) == node):
+                    if (node is not None and self._capture(path.parent, entry['directory']) == entry['directory']
+                            and self._capture(path, node) == node):
                         planned.append({'target': target, 'directory': path.parent.name,
                                         'file': path.name, 'parent': entry['directory'], 'node': node})
                 except (OSError, RecordError):
@@ -377,7 +379,7 @@ class AgentSkills:
                 if not present(path):
                     continue
                 self._parents(item['target'])
-                require(self._capture(path.parent) == item['parent'] and self._capture(path) == item['node'], _ERROR)
+                require(self._capture(path.parent, item['parent']) == item['parent'] and self._capture(path, item['node']) == item['node'], _ERROR)
                 self._remove_file(path, item['node'], item['parent'])
             except (OSError, RecordError):
                 retained.append(str(path))

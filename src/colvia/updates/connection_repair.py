@@ -227,8 +227,20 @@ class _RepairGit:
 
     @cached_property
     def git(self):
-        from ..managed_entry import configured_git
-        return configured_git(self.home)
+        from ..git_registration import _registered_git_locked
+        image = _registered_git_locked(self.home, publish=False)
+        require(not getattr(image, 'changed_since_registration', False), 'managed-git-changed')
+        return image
+
+    @property
+    def registered_image(self):
+        return self.git
+
+    def __getattr__(self, name):
+        if name not in ('executable', 'version', 'sha256'):
+            raise AttributeError(name)
+        require(self.git is not None, 'git-prerequisite-required')
+        return getattr(self.git, name)
 
     def topology(self, root):
         require(self.git is not None, 'git-prerequisite-required')

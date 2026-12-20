@@ -8,7 +8,9 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 from ..codec import canonical_bytes, decode_canonical, require
-from ..platforms.owned_install_files import capture, move, present
+from ..platforms.owned_install_files import (
+    checked_capture, checked_directory, move, present, saved_capture, saved_directory,
+)
 from ..storage.sqlite import _token
 from .initial_files import InitialFiles
 from .purge_projects import removal_work
@@ -114,7 +116,7 @@ class Uninstall:
         nodes = []
         for name, (expected, executable) in sorted(files.items()):
             path = self.root / name
-            observed = capture(f, path)
+            observed = saved_capture(f, path)
             mode = '100755' if executable and h.os_name != 'windows' else '100644'
             require(observed['sha256'] == _sha(expected) and observed['mode'] == mode,
                     'uninstall-owned-file-changed')
@@ -122,19 +124,19 @@ class Uninstall:
         # Empty descendants are relocated after their children. In particular,
         # the retained receiver executable never remains in a recognized .app.
         for name in sorted(dirs, key=lambda item: (-len(PurePosixPath(item).parts), item)):
-            nodes.append(dict(path=name, snapshot=capture(f, self.root / name)))
+            nodes.append(dict(path=name, snapshot=saved_capture(f, self.root / name)))
         for pointer in (selected, selection['recovery']):
             if pointer is None:
                 continue
             slot = h.slots.verify(pointer)
             name = 'runtime/slots/' + slot.slot
-            nodes.append(dict(path=name, snapshot=capture(f, self.root / name), slot=pointer))
+            nodes.append(dict(path=name, snapshot=saved_capture(f, self.root / name), slot=pointer))
         recorder = _recorder(h)
         notice = recorder.current() if recorder is not None else None
         if notice is not None:
             source = recorder.executable(notice)
-            nodes.append(dict(path=source.relative_to(self.root).as_posix(), snapshot=capture(f, source)))
-        plan = dict(version=1, operation=operation, home=f.directory_identity(self.root),
+            nodes.append(dict(path=source.relative_to(self.root).as_posix(), snapshot=saved_capture(f, source)))
+        plan = dict(version=1, operation=operation, home=saved_directory(f, self.root, 'uninstall-intent-changed'),
                     selected=selection, target_sha256=target_hash, trust=receipt, records=states,
                     notice=notice, nodes=nodes)
         from ..agent_skills import removal_plan
@@ -200,8 +202,9 @@ class Uninstall:
         require(_sha(intent) == marker['sha256'], 'uninstall-intent-changed')
         value = decode_canonical(intent)
         plan = value['plan']
-        require(plan['operation'] == marker['operation'] and plan['home'] == self.f.directory_identity(self.root) and
-                value['retained'] == self.f.directory_identity(area / 'retired'), 'uninstall-intent-changed')
+        require(plan['operation'] == marker['operation'], 'uninstall-intent-changed')
+        checked_directory(self.f, self.root, plan['home'], 'uninstall-intent-changed')
+        checked_directory(self.f, area / 'retired', value['retained'], 'uninstall-intent-changed')
         self._validate_paths(plan)
         return raw, area, value
 
@@ -210,7 +213,7 @@ class Uninstall:
         live = present(old)
         require(live != present(held), 'uninstall-file-position-unknown')
         path = old if live else held
-        require(capture(self.f, path) == node['snapshot'], 'uninstall-owned-file-changed')
+        checked_capture(self.f, path, node['snapshot'], 'uninstall-owned-file-changed')
         if 'slot' in node:
             pointer = node['slot']
             verify_payload(path, pointer['slot'], pointer['manifest_sha256'], files=self.f,
@@ -229,7 +232,8 @@ class Uninstall:
                 require(_sha(canonical_bytes(plan)) == receipt, 'uninstall-review-changed')
                 self.f.create_directory(area)
                 self.f.create_directory(area / 'retired')
-                record = canonical_bytes(dict(plan=plan, retained=self.f.directory_identity(area / 'retired')))
+                record = canonical_bytes(dict(plan=plan, retained=saved_directory(
+                    self.f, area / 'retired', 'uninstall-intent-changed')))
                 self.f.create(area / 'uninstall-intent.json', record)
                 self.f.create(self.marker, canonical_bytes(dict(version=1, operation=operation, sha256=_sha(record))))
                 checkpoint('uninstall-intent')
@@ -254,7 +258,8 @@ class Uninstall:
                 if live is not None:
                     checkpoint('uninstall-before-move')
                     require(self._position(area, node, index) == live, 'uninstall-state-changed')
-                    move(self.f, live, area / 'retired' / str(index), node['snapshot'],
+                    move(self.f, live, area / 'retired' / str(index),
+                         checked_capture(self.f, live, node['snapshot'], 'uninstall-owned-file-changed'),
                          verified_tree='slot' in node)
                     checkpoint('uninstall-after-move')
             require(not any(self._position(area, node, index) is not None
@@ -298,7 +303,9 @@ class Uninstall:
                 node = plan['nodes'][index]
                 if self._position(area, node, index) is None:
                     checkpoint('uninstall-before-restore')
-                    move(self.f, area / 'retired' / str(index), self.root / node['path'], node['snapshot'],
+                    held = area / 'retired' / str(index)
+                    move(self.f, held, self.root / node['path'],
+                         checked_capture(self.f, held, node['snapshot'], 'uninstall-owned-file-changed'),
                          verified_tree='slot' in node)
                     checkpoint('uninstall-after-restore')
             require(all(self._position(area, node, index) is not None

@@ -277,6 +277,9 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
                     service=None):
     if service is None:
         service = ScopedGitWork(store,workspace,authority)
+    # A dispatcher may reuse a service, including after an unsuccessful call.
+    service.verify_sealed_review = None
+    service.admit = None
     if action in ('view','recovery-preview','resolve-effect','resolve-start'):
         # The installed reader and keep-current recovery do not launch a
         # runner or publish accepted file bytes.
@@ -293,15 +296,14 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
         pseudonym = 'pseudonym_grant' in plan.payload
         service.requires_pseudonym_owner_review = action == 'start' and pseudonym
     key = profile_key(agent)
-    profile, pins = qualified_profile(key,pseudonym=True) if pseudonym else qualified_profile(key)
     service.admit = lambda tools: active_admission(entry,agent,tools,preview=preview,pseudonym=pseudonym)
-    if (action == 'accept' and key in WINDOWS_CODEX and 'submission' in chain and
-            'codex_launch' in chain['session'].payload['session']):
-        from .platforms.windows_codex_recorded_review import verify_recorded_review
+    if action == 'accept' and 'submission' in chain:
+        from .recorded_review import bind_recorded_review
 
-        service.verify_sealed_review = partial(verify_recorded_review, entry, service,
-                                              key=key, profile=profile, pins=pins)
-        return service
+        service.verify_sealed_review = bind_recorded_review(entry, service, chain, key, pseudonym)
+        if service.verify_sealed_review is not None:
+            return service
+    profile, _ = qualified_profile(key,pseudonym=True) if pseudonym else qualified_profile(key)
     if plan is not None:
         service.require_managed_admission(plan)
     if key in WINDOWS_CODEX:

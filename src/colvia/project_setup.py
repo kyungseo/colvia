@@ -12,6 +12,7 @@ from .codec import canonical_bytes,decode_canonical,require
 from .binding import persistent,Locator,ProjectBinding,WorkspaceRegistration,require_connection_root,same_plain_location
 from .connection import Connections,PROJECT_KEY,workspace_key,workspace_payload
 from .connection_boundary import check_connection_boundary, verified_reservation
+from .platforms.owned_install_files import present
 from .adapters.git import discover,read_file
 from .platforms.observation_port import location
 from .platforms.project_launcher import project_launcher
@@ -103,8 +104,8 @@ class ProjectSetup:
         entry,inventory=self._entry();launcher_name,launcher_mode,launcher=project_launcher(entry,self.home.root,self.home.os_name);locator=Locator(project,instance,1,nonce,workspace if top.kind=='plain' else None)
         locator_root=Path(top.common.path) if top.kind=='git' else root
         locator_path='colvia/connection.json' if top.kind=='git' else '.colvia-link.json'
-        target=locator_root/locator_path;require(not os.path.lexists(target),'project-already-connected-or-repair-required')
-        require(not any(os.path.lexists(root/name) for name in ('colvia','colvia.cmd','colvia.exe','colvia.ps1')),'project-launcher-already-present')
+        target=locator_root/locator_path;require(not present(target),'project-already-connected-or-repair-required')
+        require(not any(present(root/name) for name in ('colvia','colvia.cmd','colvia.exe','colvia.ps1')),'project-launcher-already-present')
         require(self.home.os_name!='windows' or root!=Path(root.anchor),'windows-volume-root-project-unavailable')
         changes=[]
         shared={}
@@ -124,7 +125,12 @@ class ProjectSetup:
             changes.append(dict(role='entry',root='project',path=name,before=b64(before),after=b64(after),mode=mode))
         changes.append(dict(role='entry',root='project',path=launcher_name,before=None,after=b64(launcher),mode=launcher_mode))
         changes.append(dict(role='locator',root='locator',path=locator_path,before=None,after=b64(canonical_bytes(locator.payload())),mode='100644'))
-        return dict(version=1,project=project,instance=instance,workspace=workspace,nonce=nonce,topology=topology_value(top),root=str(root),
+        tool = {}
+        if top.kind == 'git' and self.runtime_lease is not None:
+            from .first_git import tool_identity
+            from .git_registration import registered_origin
+            tool['observed_git'] = dict(tool_identity(self), origin=registered_origin(self.git))
+        return dict(version=1,project=project,instance=instance,workspace=workspace,nonce=nonce,topology=topology_value(top),root=str(root),**tool,
                     locator_root=str(locator_root),locator=locator.payload(),entry=inventory,changes=changes,**({'shared':shared} if shared else {}),
                     **({'long_guide':True} if long_guide else {}))
     def _preview(self,root):
@@ -164,8 +170,29 @@ class ProjectSetup:
             self._reserve_connection(area, journal, raw, candidate=candidate)
         return dict(operation=operation,state='pending',project=plan['project'])
 
+    def _check_resume_git(self, plan):
+        if plan['topology']['kind'] != 'git':
+            return
+        image = getattr(self.git, 'registered_image', self.git)
+        if 'observed_git' in plan:
+            from .first_git import tool_identity
+            from .git_registration import matches_registered_policy, registered_origin
+            from .managed_entry import read_git_registration
+            original = plan['observed_git']
+            current = tool_identity(self)
+            if dict(current, origin=registered_origin(image)) != original:
+                # A reserved operation may follow a newly registered image
+                # of the same origin. Fresh approvals always match exactly.
+                require(original.get('origin') and current == read_git_registration(self.home)[1] and
+                        matches_registered_policy(image, original['version']+' sha256:'+original['sha256'],
+                                                  origin=original['origin']), 'managed-git-changed')
+        else:
+            # A pending journal from the previous manager has no tool field.
+            # Keep its exact-registration rule. Never upgrade the old receipt.
+            require(not getattr(image, 'changed_since_registration', False), 'managed-git-changed')
+
     def _reserve_connection(self, area, journal, raw, *, candidate=None):
-        from .platforms.owned_install_files import capture, move, present
+        from .platforms.owned_install_files import capture, move
         files = self.home.files
         plan, operation = journal['plan'], journal['operation']
         stage = area/'connecting'
@@ -192,6 +219,11 @@ class ProjectSetup:
                         own = verified
             actual = self._plan(plan['root'], plan['project'], plan['instance'], plan['workspace'],
                                 plan['nonce'], own=own)
+            self._check_resume_git(plan)
+            if 'observed_git' in plan:
+                actual['observed_git'] = plan['observed_git']
+            else:
+                actual.pop('observed_git', None)
             require(canonical_bytes(actual) == canonical_bytes(plan), 'connect-review-changed')
         if staged:
             expected = capture(files, stage)
@@ -261,13 +293,14 @@ class ProjectSetup:
                 and value.get('operation') == operation and type(value.get('plan')) is dict and
                 value.get('receipt') == sha(canonical_bytes(value['plan'])), 'connect-journal-changed')
         plan=value['plan']
+        self._check_resume_git(plan)
         if value['version'] == 2:
             require(set(value) == {'version','operation','plan','receipt','statement','stage'} and
                     type(value['statement']) is str and 0 < len(value['statement']) <= 16384 and
                     type(value['stage']) is list and
                     type(plan.get('project')) is str and str(uuid.UUID(plan['project'])) == plan['project'],
                     'connect-journal-changed')
-            require(not readonly and not os.path.lexists(area/'first-git.json'), 'connect-preparation-incomplete')
+            require(not readonly and not present(area/'first-git.json'), 'connect-preparation-incomplete')
             value, raw = self._reserve_connection(area, value, raw)
         else:
             require('stage' not in value, 'connect-journal-changed')
@@ -299,7 +332,7 @@ class ProjectSetup:
         _token(operation)
         with self.management():
             area = self.home.root/'operations'/operation
-            if os.path.lexists(area/'first-git.json'):
+            if present(area/'first-git.json'):
                 from .first_git import resume
                 return resume(self, area, operation, event)
             return self._resume_locked(operation,event=event)

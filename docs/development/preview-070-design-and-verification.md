@@ -61,6 +61,18 @@ Use the [maintenance checklist](../MAINTAINING.md#protected-tool-replacement) to
 
 For each platform, exercise a fresh install and an upgrade from the public 0.6.4 release. Interrupt installation and update separately. Check retry, the previous usable installation, connection, open Work and accepted content. Check removal with retained records separately from explicit data deletion. At the first user-facing request of a session, verify update discovery, the decision to install, cancellation and a summary of the activated version. See [agent management guidance](../../adapters/foundation-work/management.md) and [support diagnostics follow-up](support-diagnostics-followup.md).
 
+### Release maintenance after an environment change
+
+Exercise update, resume, refresh and both rollback commands with an unavailable Git installation. Release management must not open a project or start Git. Test a newly signed Git at the registered path, a different publisher, a downgrade relative to registration and replacement after connection preview. Re-read registration bytes after observation. Keep explicit replacement approval and existing Work evidence separate.
+
+On macOS, vary the mount device number between completed cleanups. Cross-check each historical plan against the release ledger, both seals, private journal contents and absence of retired sources. A completed record can explain an absence only. Recompute present targets under current locks, protect active and recovery slots and test interrupted cleanup without rewriting its receipt. Keep strict Windows identities. Include more old installations than one cleanup plan can hold and a current download that sorts last. Check ZIP removal, recovery, backup rotation and uninstall separately.
+
+### Restart and tool update checks
+
+Before restarting a Mac, select a document directly, approve a separate folder, save a Work for review and record the current installation and recovery versions. After the restart, check search results and sources, resume that Work, then verify cleanup and update. Record whether the device number actually changed. Run the simulated remount test even when it did not. In a disposable account, interrupt a multi-file application and a complete removal, check a second interruption and verify that replacement files and another volume are refused. Keep live file checks enabled.
+
+On one Windows test device, record the registered Git for Windows path, publisher, version and digest. Update Git through its normal channel. Check Colvia update and existing project Work. Restart the device and verify that a directly selected document is still searchable without selecting it again. Record the architecture and distinguish the device result from common dispatch tests.
+
 ## What the large-repository measurement covers
 
 On Windows x64, use a synthetic repository with 100,000 tracked files and edit one source file. Record setup, planning, approval, execution, submission, review, acceptance and verification separately. Check that the accepted content reached the original and that unrelated content and the Git index stayed intact. Keep repository preparation time separate.

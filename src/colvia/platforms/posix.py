@@ -180,7 +180,7 @@ def _sample_file(fd, name, path, info, remaining, cancelled):
 
 def snapshot(root: Path, budget: ObservationBudget, *, admit=lambda _:True, verify_touches=False, boundary_policy=None,
              protected=frozenset(), boundaries=None, cancelled=lambda:False,
-             reject_nested_git=False, reject_nested_colvia=False, git_algorithm=None, opaque_entries=None) -> Snapshot:
+             reject_nested_git=False, reject_nested_colvia=False, git_algorithm=None, opaque_entries=None, repositories=None) -> Snapshot:
     """Prune only caller-proved native structural boundaries, not name guesses.
 
     The caller owns Git/policy verification. `boundaries` maps exact native relative
@@ -215,6 +215,28 @@ def snapshot(root: Path, budget: ObservationBudget, *, admit=lambda _:True, veri
         before=os.fstat(fd)
         listed_files=set() if boundary_policy is not None else None
         names=listing(fd,budget.entries-visited,regular_names=listed_files)
+        if repositories is not None and reject_nested_git and parts:
+            def marker(member):
+                info = os.stat('.git',dir_fd=fd,follow_symlinks=False)
+                if member is not None:
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1
+                            and descriptor_location(root.joinpath(*parts),fd)[0]==member,
+                            'structural-boundary-changed')
+                else:
+                    require(stat.S_ISDIR(info.st_mode),'unsafe-git-marker')
+                    gitfd = os.open('.git',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+                    try:
+                        require(identity(os.fstat(gitfd))==identity(info),'structural-boundary-changed')
+                        for leaf in ('HEAD','objects','refs'):
+                            child = os.stat(leaf,dir_fd=gitfd,follow_symlinks=False)
+                            require((stat.S_ISREG if leaf=='HEAD' else stat.S_ISDIR)(child.st_mode),
+                                    'unsafe-git-marker')
+                    finally:
+                        os.close(gitfd)
+                return identity(info)
+            if repositories.skip(parts,names,identity(before),marker):
+                require(identity(os.fstat(fd))==identity(before),'structural-boundary-changed')
+                return
         regular = set()
         missing = set()
         for name in names:

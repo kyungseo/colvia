@@ -256,6 +256,17 @@ def finish(advance,operation):
     raise RecordError('manager-step-limit')
 
 
+def _project_git(entry):
+    # Installed entries revalidate the registered provider without publishing.
+    # Source-only callers can also supply a fixed, preverified Git.
+    try:
+        return getattr(entry, 'observation_git', entry.git)()
+    except RecordError as error:
+        if error.code == 'managed-git-source-unverified':
+            raise RecordError('managed-git-changed') from error
+        raise
+
+
 def run(args,entry):
     entry.lease.check();home=entry.home
     if args.command in ('prepare-local-removal', 'preview-local-removal'):
@@ -377,7 +388,7 @@ def run(args,entry):
         return setup.status(args.operation) if args.command=='move-status' else setup.resume(args.operation)
     if args.command == 'connect-discard':
         from .connect_plan import forget_preview
-        with ProjectSetup(home,entry.git(),runtime_lease=entry.lease).management():
+        with ProjectSetup(home,runtime_lease=entry.lease).management():
             forget_preview(home, args.receipt)
         return dict(state='preview-discarded')
     if args.command.startswith('rebind'):
@@ -442,12 +453,12 @@ def run(args,entry):
     if args.command == 'connect-preview':
         from .connect_readiness import ConnectionReadinessRefused, GIT_ERRORS, preview_connection_readiness
 
+        try:
+            git = _project_git(entry)
+        except (RecordError, OSError) as error:
+            code = error.code if isinstance(error, RecordError) else 'manager-access-unavailable'
+            raise ConnectionReadinessRefused(code, preview_connection_readiness(entry, None, None, git_error=code)) from error
         with entry.lease.hold():
-            try:
-                git = entry.git()
-            except (RecordError, OSError) as error:
-                code = error.code if isinstance(error, RecordError) else 'manager-access-unavailable'
-                raise ConnectionReadinessRefused(code, preview_connection_readiness(entry, None, None, git_error=code)) from error
             setup = ProjectSetup(home, git, runtime_lease=entry.lease)
             try:
                 preview = setup.preview(args.root, init_git=args.init_git, git_executable=args.git_executable)
@@ -460,7 +471,9 @@ def run(args,entry):
         if args.save_plan:
             return dict(preview, plan_path=_save_connection_plan(setup, home, preview), readiness=readiness)
         return dict(preview, readiness=readiness)
-    setup=ProjectSetup(home,entry.git(),runtime_lease=entry.lease)
+    if args.command in ('connect', 'connect-resume', 'detach-preview', 'detach', 'detach-resume'):
+        git = entry.git() if args.command.startswith('detach') else _project_git(entry)
+        setup = ProjectSetup(home, git, runtime_lease=entry.lease)
     if args.command=='connect':
         try:
             raw = home.files.read(args.plan, CONNECT_PLAN_LIMIT)

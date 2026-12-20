@@ -199,6 +199,90 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
         self.assertEqual(before, self.registry.read_bytes())
         self.assertFalse(marker.exists())
 
+    def test_reservation_rechecks_registration_and_never_relaxes_old_previews(self):
+        candidate = self.home / 'signed-git-test'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            code, outcome = self.apply(plan, receipt)
+            self.assertEqual(0, code, outcome)
+            registrations = [self.registry, self.management.root/'git-source.json']
+            before = [p.read_bytes() for p in registrations]
+            with candidate.open('ab') as program:
+                program.write(b'\0')
+            def preview():
+                code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+                self.assertEqual(0, code, raw)
+                return json.loads(raw)
+            def connect(envelope, operation):
+                return self.manager_command('connect', '--plan', envelope['plan_path'], '--receipt',
+                                            envelope['receipt'], '--statement', 'Connect fixture',
+                                            '--operation', operation)
+            envelope = preview()
+            from colvia.project_setup import ProjectSetup
+            setup = ProjectSetup(self.management, self.entry.observation_git(),runtime_lease=self.entry.lease)
+            old = setup.preview(self.root)['plan']
+            old.pop('observed_git')
+            with self.assertRaisesRegex(RecordError, 'managed-git-changed'):
+                setup._check_resume_git(old)
+            with self.assertRaisesRegex(RecordError, 'connect-review-changed'):
+                setup.start(operation='older',plan=old,receipt=hashlib.sha256(canonical_bytes(old)).hexdigest(),
+                            statement='Connect fixture')
+            self.assertFalse((self.management.root/'operations/older').exists())
+            with patch.object(ProjectSetup, '_reserve_connection',side_effect=RecordError('probe-stop')):
+                self.assertEqual(2, connect(envelope,'hold')[0])
+            with candidate.open('ab') as program:
+                program.write(b'\0')
+            code, raw = self.manager_command('connect-resume','hold')
+            self.assertEqual('managed-git-changed', json.loads(raw)['error'])
+            self.assertEqual(before, [p.read_bytes() for p in registrations])
+            self.assertFalse((self.root/'AGENTS.md').exists())
+            self.assertEqual(0, self.apply(*self.preview(candidate,'replacement.json'), '--replace')[0])
+            from colvia.updates.connection_repair import _RepairGit
+            repair = ProjectSetup(self.management, _RepairGit(self.management), runtime_lease=self.entry.lease)
+            with repair.management():
+                journal = decode_canonical((self.management.root/'operations/hold/connect.json').read_bytes())
+                repair._check_resume_git(journal['plan'])
+            code, raw = self.manager_command('connect-resume','hold')
+            self.assertEqual(0, code, raw)
+            self.assertEqual('connected', json.loads(raw)['state'])
+
+    def test_verified_replacement_connects_without_reregistering(self):
+        candidate = self.home / 'signed-git-test'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            code, outcome = self.apply(plan, receipt)
+            self.assertEqual(0, code, outcome)
+            registrations = [self.registry, self.management.root/'git-source.json']
+            before = [p.read_bytes() for p in registrations]
+            with candidate.open('ab') as program:
+                program.write(b'\0')
+            def preview():
+                code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+                self.assertEqual(0, code, raw)
+                return json.loads(raw)
+            def connect(envelope, operation):
+                return self.manager_command('connect', '--plan', envelope['plan_path'], '--receipt',
+                                            envelope['receipt'], '--statement', 'Connect fixture',
+                                            '--operation', operation)
+            first = preview()
+            self.assertEqual('verified-provider', first['readiness']['git']['continuity'])
+            with candidate.open('ab') as program:
+                program.write(b'\0')
+            code, raw = connect(first, 'stale')
+            self.assertEqual(2, code, raw)
+            self.assertEqual('connect-review-changed', json.loads(raw)['error'])
+            self.assertFalse((self.root/'AGENTS.md').exists())
+            code, raw = connect(preview(), 'current')
+            self.assertEqual(0, code, raw)
+            self.assertEqual('connected', json.loads(raw)['state'])
+            self.assertEqual(before, [p.read_bytes() for p in registrations])
+
     def test_next_work_revalidates_a_previously_verified_git_supply(self):
         from colvia.git_registration import work_git
         candidate = self.home / 'signed-git-test'
@@ -220,12 +304,14 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
             origin = registered_origin(self.entry.observation_git())
         self.assertIsNone(registered_origin(before_git))
         self.assertRegex(origin, r'^[0-9a-f]{64}$')
-        code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
-        self.assertEqual(0, code, raw)
-        preview = json.loads(raw)
-        code, raw = self.manager_command('connect', '--plan', preview['plan_path'], '--receipt',
-                                         preview['receipt'], '--statement', 'Connect fixture', '--operation', 'connect')
-        self.assertEqual(0, code, raw)
+        with patch('colvia.git_registration.observe_git_source',
+                   return_value=contextlib.nullcontext(GitSource('apple-xcode'))):
+            code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+            self.assertEqual(0, code, raw)
+            preview = json.loads(raw)
+            code, raw = self.manager_command('connect', '--plan', preview['plan_path'], '--receipt',
+                                             preview['receipt'], '--statement', 'Connect fixture', '--operation', 'connect')
+            self.assertEqual(0, code, raw)
         with candidate.open('ab') as program:
             program.write(b'\0')
 

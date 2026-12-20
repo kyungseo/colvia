@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .bodies import body_bytes, ingest_body
 from .codec import RecordError, canonical_bytes, require
+from .platforms.owned_install_files import checked_directory, directory_pin
 from .connection import PROJECT_KEY, workspace_key
 from .effects import PENDING, guard
 from .managed_inputs import eligible_workspace, git_context, metadata, read_input, digest
@@ -150,11 +151,12 @@ class ManagedWork:
         directory=self.ws.root.parent/('.colvia-'+name)
         files=self.authority.files
         files.create_directory(directory)
-        identity=list(files.directory_identity(directory))
+        live=list(files.directory_identity(directory))
+        identity=directory_pin(files, directory, live, 'managed-edit-folder-changed')
         files.create(directory/p['target'],raw)
         pair=record('managed.active',dict(folder=name,identity=identity,statement=statement),{'plan':('decision',plan.ref)})
         def validate(view):
-            require(list(files.directory_identity(directory))==identity and files.read(directory/p['target'],LIMIT)==raw,
+            require(list(files.directory_identity(directory))==live and files.read(directory/p['target'],LIMIT)==raw,
                     'managed-edit-folder-changed')
             require(self.context(self.port(),p['target'],p['dependency'])[0]==context,'managed-input-changed')
         self.publish(operation,work,plan.ref,pair,validate=validate)
@@ -163,8 +165,9 @@ class ManagedWork:
     def edited(self,plan,active):
         directory=self.folder(active)
         files=self.authority.files
+        live=checked_directory(files, directory, active.payload['identity'], 'managed-edit-folder-changed')
         def verify():
-            require(list(files.directory_identity(directory))==active.payload['identity'] and
+            require(list(files.directory_identity(directory))==live and
                     [item.name for item in directory.iterdir()]==[plan.payload['target']],'managed-edit-folder-changed')
         verify()
         raw=files.read(directory/plan.payload['target'],LIMIT)

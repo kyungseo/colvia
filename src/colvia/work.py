@@ -30,6 +30,18 @@ from .tree import read_tree, submission_tree_delta
 _CARRY_CONTEXT=object()
 
 
+def ordinary_scope(scope):
+    from .tree import logical_path
+    scope=list(scope)
+    require(0<len(scope)<=100000 and all(type(p) is str for p in scope) and len(set(scope))==len(scope),'invalid-scope')
+    require(all(logical_path(p)==p for p in scope),'invalid-scope-path')
+    scope.sort()
+    for path in scope:
+        folded=path.casefold()
+        require(not any(p in ('.git','.colvia') for p in folded.split('/')) and folded!='.colvia-link.json','managed-path-not-editable')
+    return scope
+
+
 def work_key(work):_token(work);return 'work:'+work
 
 
@@ -67,7 +79,10 @@ class WorkService:
         scope=payload['scope']
         if observed.topology.kind == 'git':
             from .git_registration import registered_origin
-            payload = dict(payload, git_basis=work_impact.git_basis(self.workspace,scope),
+            from .scoped_git_attributes import attribute_sources
+            # A direct plan must not rely on Git silently ignoring a rule directory.
+            attribute_sources(observed.topology,scope)
+            payload = dict(payload, git_basis=work_impact.git_basis(self.workspace,scope,new_plan=True,ordinary=True),
                            git_origin=registered_origin(self.workspace.git))
         payload['managed_guides'] = work_impact.managed_guides(self.workspace.root)
         return payload
@@ -213,7 +228,20 @@ class WorkService:
                                 root=baseline.payload['root']['path'])
                 require(len(items) == result.payload['outside_count'], 'excluded-changes-mismatch')
                 require(all(baseline.payload[k] == observed.payload[k]
-                            for k in ('root','common','gitdir','containers','nested')), 'excluded-context-changed')
+                            for k in ('root','common','gitdir','containers')), 'excluded-context-changed')
+                if baseline.payload['nested'] != observed.payload['nested']:
+                    # A new independent repository can coexist with another
+                    # local edit, but it cannot absorb an existing or approved file.
+                    require(plan.ref.version==4 and complete and 'git_basis' in plan.payload,
+                            'excluded-context-changed')
+                    from .rework import PathIndex
+                    paths = PathIndex(work_impact.key(p) for p in scope)
+                    for group in (entries,after):
+                        for entry in group:
+                            paths.add(work_impact.key(entry['path']))
+                    require(not any(paths.overlaps(work_impact.key(folder))
+                                    for folder in baseline.payload['nested']+observed.payload['nested']),
+                            'excluded-context-changed')
             else:
                 changed = verify_scope(entries,after,scope)
         else:
@@ -289,14 +317,7 @@ class WorkService:
     def plan(self,*,operation,work,title,goal,scope,checks,excludes=(),replace_receipt=None,
              allow_fast_plan_recheck=False):
         _token(operation);_token(work)
-        from .tree import logical_path
-        scope=list(scope)
-        require(0<len(scope)<=100000 and all(type(p) is str for p in scope) and len(set(scope))==len(scope),'invalid-scope')
-        require(all(logical_path(p)==p for p in scope),'invalid-scope-path')
-        scope.sort()
-        for path in scope:
-            folded=path.casefold()
-            require(not any(p in ('.git','.colvia') for p in folded.split('/')) and folded!='.colvia-link.json','managed-path-not-editable')
+        scope = ordinary_scope(scope)
         from . import plan_preparation as prep
         from .tree import build_tree
         payload = prep.plan_payload(work, self.workspace.workspace, title, goal, scope, checks, excludes)
@@ -348,7 +369,7 @@ class WorkService:
             remember(self.store,planref,observation,observed)
         with self.store._read_snapshot() as view:
             if view.head(work_key(work)) == head[0]:
-                return self._plan_review_result(head[0],self._object(planref,view.load))
+                return self._plan_review_result(head[0],self._object(planref,view.load),sorted(observed.structural.nested))
         return prep.replay(self,operation,payload,replace_receipt)
 
     @fresh_view_reads
@@ -356,9 +377,12 @@ class WorkService:
         ref,head=self._head(work);require(head.payload['phase']=='planned','plan-not-awaiting-approval')
         return self._plan_review_result(ref,self._object(link(head,'plan')))
 
-    def _plan_review_result(self,ref,plan):
+    def _plan_review_result(self,ref,plan,folders=None):
         work=plan.payload['work']
+        if folders is None:
+            folders = self._object(link(plan,'baseline')).payload['nested']
         return dict(work=work,title=plan.payload['title'],goal=plan.payload['goal'],scope=plan.payload['scope'],
+                    **({'excluded_repositories':folders} if folders else {}),
                     checks=plan.payload['checks'],excludes=plan.payload['excludes'],state='planned',
                     receipt=self._receipt('approve',work,ref),
                     question=('기록에만 동의했다면 여기서 멈춥니다. '
@@ -712,6 +736,9 @@ class WorkService:
         value=dict(work=work,title=head.payload['title'],state='review',summary=result.payload['summary'],
             files=result.payload['changed'],revision=result.payload['revision'],checks=result.payload['checks'],
             receipt=self._receipt('accept',work,ref),question=ui_text('이대로 마무리할까요, 아니면 고칠 부분이 있을까요?', 'Accept this revision or request changes?'))
+        folders = self._object(link(result,'observation')).payload['nested']
+        if folders:
+            value['excluded_repositories'] = folders
         try:self._compare_review(value,*self._result_expected(plan,result))
         except (OSError,RecordError) as exc:
             value['current_matches']=None

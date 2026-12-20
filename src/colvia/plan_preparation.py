@@ -71,7 +71,7 @@ def replay(service, operation, payload, replace_receipt):
             snapshot = service._object(link(plan,'baseline'), view.load)
             require(view.head(workspace_key(payload['workspace'])) == registration == link(snapshot,'workspace'),
                     'workspace-location-changed')
-            return service._plan_review_result(ref, plan)
+            return service._plan_review_result(ref, plan, snapshot.payload['nested'])
     return dict(work=payload['work'], operation=operation, recorded=True, state='superseded',
                 message='계획이 기록된 뒤 Work가 변경되었습니다. 현재 Work 상태를 확인하세요.')
 

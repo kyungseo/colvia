@@ -1018,7 +1018,8 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                 workspace = self.work(store).workspace
                 service = ScopedGitWork(store,workspace,self.authority,runner=runner)
                 agent_path = r'C:\Official\Codex\0.175.0\bin\codex.exe'
-                pins = dict(agent='c'*64,checker='d'*64,mxc='e'*64)
+                pins = dict(admission.qualified_profile(('windows',arch,'claude-code'))[1],agent='c'*64)
+                slots.verify.return_value=SimpleNamespace(manifest_sha256=original_manifest, release='0.7.0')
                 retired = False
                 expected = base
                 result = first
@@ -1077,6 +1078,7 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                     return {'exit':0,'stdout':'test independently sealed','stderr':''}
 
                 with (patch.object(admission,'profile_key',return_value=key),
+                      patch('colvia.platforms.windows_architecture.native_windows_architecture',return_value=arch),
                       patch.object(admission,'qualified_profile',return_value=(profile,pins)),
                       patch.object(admission,'_qualified_codex'),
                       patch('colvia.protected_tools.ProtectedTools') as provision,
@@ -1125,7 +1127,8 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                     recovery={'slot':'old-verified','manifest_sha256':original_manifest}
                     slots.selection.return_value=(b'protected pointer',{'recovery':recovery})
                     supply.hold_verified_codex.reset_mock()
-                    accepted=choose('accept')
+                    with patch.object(admission,'qualified_profile',side_effect=AssertionError('new release')):
+                        accepted=choose('accept')
                     with self.assertRaisesRegex(RecordError,'scoped-git-receipt-changed'):
                         accepted.apply('old-'+suffix,work,review['receipt'],'Do not apply the superseded review')
                     self.target.write_bytes(b'Changed by another editor\n')

@@ -27,11 +27,16 @@ class AttributeRefusal(RecordError):
         self.expected_eol = expected_eol
 
 
-def _attribute_rows(raw, names):
+class UnsupportedAttribute(AttributeRefusal):
+    """An effective unsupported setting, not a failed or inconsistent query."""
+
+
+def _attribute_rows(raw, names, *, effective_query=False):
     rows = raw.split(b'\0')
     require(rows[-1:] == [b''] and (len(rows)-1) % 3 == 0, _REFUSED)
     selected = {name.encode('utf-8'):name for name in names}
     effective = {}
+    unsupported = None
     for path, raw_name, raw_value in zip(rows[:-1:3], rows[1:-1:3], rows[2:-1:3], strict=True):
         require(path in selected and _ATTRIBUTE.fullmatch(raw_name) is not None, _REFUSED)
         name = raw_name.decode('ascii')
@@ -43,8 +48,8 @@ def _attribute_rows(raw, names):
             supported = raw_value in (b'lf',b'crlf')
         else:
             supported = name in _LINGUIST
-        if not supported:
-            raise AttributeRefusal(selected[path],name)
+        if not supported and unsupported is None:
+            unsupported = selected[path],name
         try:
             attrs[name] = raw_value.decode('utf-8')
         except UnicodeDecodeError:
@@ -53,7 +58,10 @@ def _attribute_rows(raw, names):
         # Git prints the boolean set and string value "set" identically.
         # Explicit eol gives both forms the same conversion action.
         if attrs.get('text') == 'set' and 'eol' not in attrs:
-            raise AttributeRefusal(path,'text')
+            unsupported = unsupported or (path,'text')
+    if unsupported:
+        refusal = UnsupportedAttribute if effective_query else AttributeRefusal
+        raise refusal(*unsupported)
     return effective
 
 
@@ -93,21 +101,27 @@ def _index_sources(git, names, *, literal_paths):
     return known
 
 
+def attribute_sources(topology, names):
+    # A directory in place of this file can be silently ignored by Git.
+    info_dirs = {Path(topology.common.path),Path(topology.gitdir.path)}
+    overrides = [bool(read_file(folder/'info'/'attributes',_POLICY_LIMIT,missing=b'')) for folder in info_dirs]
+    working = _worktree_sources(Path(topology.root.path),_attribute_paths(names))
+    return any(overrides),working
+
+
 def attribute_evidence(git, topology, base, names):
     """Bind the allowed effective attributes without invoking Git conversion."""
     options = ('check-attr','-z','--all')
-    effective = _attribute_rows(git(*options,'--',*names,limit=_POLICY_LIMIT),names)
+    raw = git(*options,'--',*names,limit=_POLICY_LIMIT)
+    overrides,working = attribute_sources(topology,names)
+    effective = _attribute_rows(raw,names,effective_query=True)
     if not effective:
         return None
 
     # Git's tree view can still see info/attributes.
-    info_dirs = {Path(topology.common.path),Path(topology.gitdir.path)}
-    overrides = {path/'info'/'attributes' for path in info_dirs}
-    require(all(not read_file(path,_POLICY_LIMIT,missing=b'') for path in overrides), _REFUSED)
-    source_names = _attribute_paths(names)
-    root = Path(topology.root.path)
+    require(not overrides, _REFUSED)
+    source_names = sorted(working)
     extended = any(attrs != {'text':'auto'} for attrs in effective.values())
-    working = _worktree_sources(root,source_names)
     staged = _index_sources(git,source_names,literal_paths=extended)
     local_options = ('-c','core.attributesFile='+os.devnull,*options)
 
@@ -127,8 +141,7 @@ def attribute_evidence(git, topology, base, names):
         compare(isolated())
         compare(isolated('--cached'))
         require(_index_sources(git,source_names,literal_paths=True) == staged,_REFUSED)
-    require(_worktree_sources(root,source_names) == working and
-            all(not read_file(path,_POLICY_LIMIT,missing=b'') for path in overrides), _REFUSED)
+    require(attribute_sources(topology,names) == (False,working), _REFUSED)
     # Leave the original version 1 evidence bytes intact for existing plans.
     if not extended:
         return {'version':1,'paths':sorted(effective),'checkout_sources':working,'index_sources':staged}

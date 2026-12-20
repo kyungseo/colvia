@@ -19,11 +19,28 @@ from .git_child import GitChild
 
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
-def file_identity(info):
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1,'git-unsafe-effect-file')
-    return dict(scheme='macos-inode-v1',value=f'{info.st_dev}:{info.st_ino}:{int(info.st_birthtime*1_000_000_000)}')
+def file_identity(fd, previous=None):
+    from .darwin_location import checked_identity
+    info = os.fstat(fd)
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'git-unsafe-effect-file')
+    if previous is not None and previous.get('scheme') == 'macos-inode-v1':
+        # Never reinterpret a pre-upgrade device number as a volume UUID.
+        return dict(scheme='macos-inode-v1', value=f'{info.st_dev}:{info.st_ino}:{int(info.st_birthtime*1_000_000_000)}')
+    volume, file = checked_identity(fd, info)
+    return dict(scheme='macos-apfs-v2', value=f'{volume}:{file}')
 
-def file_id(path):return file_identity(path.lstat())
+
+def file_id(path, previous=None):
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, 'git-unsafe-effect-file')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        result = file_identity(fd, previous)
+        require(os.path.samestat(before, os.fstat(fd)) and os.path.samestat(before, path.lstat()),
+                'git-unsafe-effect-file')
+        return result
+    finally:
+        os.close(fd)
 
 def absent(path):
     try:path.lstat()
@@ -34,6 +51,7 @@ from .git_candidate import GitCandidate
 
 class DarwinGit(GitCandidate):
     file_id=staticmethod(file_id)
+    index_id=staticmethod(file_id)
     @staticmethod
     def index_mode(path):return stat.S_IMODE(path.lstat().st_mode)
     @staticmethod
@@ -63,22 +81,31 @@ class DarwinGit(GitCandidate):
 
     def acquire_index(self,m):
         self.verify_manifest(m);require(all(absent(p) for p in self.locks(m)),'git-child-lock-present')
-        path=self.lock_path(m);fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-        try:self.files.flush_file(fd)
-        finally:os.close(fd)
-        self.files.sync_directory(path.parent)
-        return dict(native=file_id(path),pid=os.getpid(),birth=process_birth(os.getpid()))
+        return self._create_owned(self.lock_path(m))
+
+    def _create_owned(self, path):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            native = file_identity(fd)
+            self.files.flush_file(fd)
+            self.files.sync_directory(path.parent)
+            require(os.path.samestat(os.fstat(fd), path.lstat()) and file_id(path) == native,
+                    'git-index-lock-not-owned')
+        finally:
+            os.close(fd)
+        return dict(native=native, pid=os.getpid(), birth=process_birth(os.getpid()))
 
     def owned_lock(self,m,owner):
-        path=self.lock_path(m);require(not absent(path) and file_id(path)==owner['native'],'git-index-lock-not-owned')
+        path=self.lock_path(m);require(not absent(path) and file_id(path, owner['native'])==owner['native'],'git-index-lock-not-owned')
         return path
 
     def replace_index(self,m,owner,*,live):
         path=self.owned_lock(m,owner);require(self.inspect_outcome(m)==('new','old'),'git-index-preimage-changed');require(all(absent(p) for p in self.locks(m)),'git-child-lock-present')
         raw=self.files.read(self.scratch/m['operation']/'i1',LIMIT);fd=os.open(path,os.O_WRONLY|os.O_NOFOLLOW)
         try:
-            require(file_id(path)==owner['native'],'git-index-lock-not-owned')
-            require(file_identity(os.fstat(fd))==owner['native'],'git-index-lock-not-owned')
+            require(file_id(path, owner['native'])==owner['native'],'git-index-lock-not-owned')
+            require(os.path.samestat(os.fstat(fd), path.lstat()) and
+                    file_identity(fd, owner['native']) == owner['native'], 'git-index-lock-not-owned')
             os.fchmod(fd,m['context'].get('index_mode') if m['context'].get('index_mode') is not None else 0o600)
             os.ftruncate(fd,0);view=memoryview(raw)
             while view:
@@ -121,16 +148,13 @@ class DarwinGit(GitCandidate):
         require(self.inspect_outcome(m)==('new','old'),'git-index-preimage-changed');live()
         path=self.lock_path(m)
         if absent(path):
-            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-            try:self.files.flush_file(fd)
-            finally:os.close(fd)
-            self.files.sync_directory(path.parent)
-        else:self.owned_lock(m,owner)
-        # Re-adopt an exactly owned lock in place. Deleting it before reacquiring
-        # introduced an avoidable crash window; absent locks still use O_EXCL.
+            current = self._create_owned(path)
+        else:
+            self.owned_lock(m, owner)
+            current = dict(native=owner['native'], pid=os.getpid(), birth=process_birth(os.getpid()))
         require(self.inspect_outcome(m)==('new','old'),'git-index-preimage-changed')
-        return dict(native=file_id(path),pid=os.getpid(),birth=process_birth(os.getpid()))
-
+        self.owned_lock(m, current)
+        return current
 
     def finalize_index(self,m,owner,*,live):
         live();require(self.lock_absent(m),'git-index-lock-not-owned')

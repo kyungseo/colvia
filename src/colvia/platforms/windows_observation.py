@@ -180,7 +180,7 @@ class Observer:
 
     def snapshot(self,root,budget,*,admit=lambda _:True,protected=frozenset(),boundaries=None,
                  cancelled=lambda:False,reject_nested_git=False,reject_nested_colvia=False,git_algorithm=None,opaque_entries=None,modes=None,
-                 remember_inventory=False,plan_inventory=None,boundary_policy=None):
+                 remember_inventory=False,plan_inventory=None,boundary_policy=None,repositories=None):
         require(type(budget.entries) is int and 0<budget.entries<=1000000 and type(budget.read_bytes) is int and budget.read_bytes>=0,'invalid-observation-budget')
         require(git_algorithm in (None,'sha1','sha256'),'unsupported-git-object-format')
         root=Path(root);root_location=self.location(root);boundaries=dict(boundaries or {});opaque_entries=dict(opaque_entries or {});modes=dict(modes or {})
@@ -216,6 +216,24 @@ class Observer:
                 else:
                     listed_files=set() if scoped else None
                     names = self.names(directory,limit,regular_names=listed_files) if scoped else self.names(directory,limit)
+                if repositories is not None and reject_nested_git and parts:
+                    def marker(member):
+                        marker_path = directory/'.git'
+                        with self.opened(marker_path) as (_,meta):
+                            require(not meta.get('symlink'),'unsafe-git-marker')
+                            if member is not None:
+                                require(not meta['directory'] and meta['links']==1 and
+                                        (member.volume,member.file_id)==self.identity(dinfo),
+                                        'structural-boundary-changed')
+                            else:
+                                require(meta['directory'],'unsafe-git-marker')
+                                for leaf in ('HEAD','objects','refs'):
+                                    with self.opened(marker_path/leaf) as (_,child):
+                                        require(not child.get('symlink') and child['directory']==(leaf!='HEAD'),
+                                                'unsafe-git-marker')
+                            return self.identity(meta)
+                    if repositories.skip(parts,names,self.identity(dinfo),marker):
+                        return
                 for name in names:
                     require(not cancelled(),'observation-cancelled')
                     native='/'.join((*parts,name));path=directory/name;logical=logical_path(native)

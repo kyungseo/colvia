@@ -250,8 +250,8 @@ class ScopeManager:
             return dict(answer,status="unavailable")
         if direct is not None:
             current = next(iter(verified.pins.values()))
-            previous = profile["pins"][direct["id"]]["identity"]
-            if previous != current["identity"]:
+            from .knowledge import approved_document
+            if not approved_document(profile["pins"][direct["id"]],current,path):
                 return dict(answer,status="review")
         return dict(answer,status="included",source="file" if direct is not None else "folder")
 

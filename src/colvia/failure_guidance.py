@@ -9,6 +9,12 @@ def _register(codes, ko, en):
         _SPECIFIC[code] = (ko, en)
 
 
+_register('sparse-worktree-not-supported',
+          '이 저장소는 일부 경로만 체크아웃하는 sparse checkout을 사용합니다. Colvia에서 작업하려면 전체 경로를 체크아웃한 작업 폴더를 사용하세요.',
+          'This worktree uses sparse checkout. Use a full checkout for Colvia.')
+_register('partial-clone-not-supported',
+          '일부 Git 객체만 내려받은 부분 복제 저장소입니다. Colvia에서 작업하려면 모든 객체를 내려받은 일반 복제본을 사용하세요.',
+          'This repository is a partial clone. Use a full clone with all Git objects for Colvia.')
 _register('directory-observation-changed observation-inventory-changed root-observation-changed '
           'workspace-observation-changed',
           '폴더를 확인하는 동안 파일 목록이 달라졌습니다. 저장이나 동기화가 끝나면 현재 작업 상태와 파일을 다시 확인하세요.',
@@ -39,12 +45,21 @@ _register('locked-worktree-missing',
 _register('stale-or-bare-worktree',
           'Git에 등록된 작업 트리의 위치나 형태를 확인할 수 없습니다. git worktree list에서 이동하거나 사라진 폴더와 bare 저장소를 확인하세요.',
           'A registered Git worktree could not be verified. Use git worktree list to check for moved or missing folders and bare repositories.')
+_register('persistent-location-unavailable',
+          '파일이나 폴더가 원래 위치에 있는지 확인할 수 없습니다. 파일을 옮기거나 지우지 말고 Mac에 연결된 APFS 드라이브의 위치와 접근 권한을 확인하세요.',
+          'Colvia could not verify the file or folder at this location. Leave the files in place and check the local APFS drive and access permissions on your Mac.')
+_register('scoped-git-edit-identity managed-edit-folder-changed',
+          '기존 편집 폴더와 같은 폴더인지 확인하지 못했습니다. 편집 사본은 지우지 말고 원래 드라이브와 폴더 위치를 확인하세요. 폴더에 다른 파일이 생겼는지도 살펴보세요. 이전 버전에서 시작한 작업이라면 새 Work를 시작하기 전에 수정 내용을 확인하세요.',
+          'Colvia could not verify the original editing folder. Keep your edited copy and check the drive and folder location. Check for unexpected files in that folder. If you started in an earlier version, review your edits before starting a new Work.')
 _register('scoped-git-target-changed scoped-git-context-changed scoped-git-ancestor-changed',
           '보호 작업의 기준 파일이나 폴더가 달라졌습니다. 현재 원본과 검토판을 비교하고 달라진 원본으로 작업을 이어갈지 결정하세요.',
           'The original file or folder for this protected Work changed. Compare the current original with the review before continuing.')
 _register('file-in-use',
           '다른 프로그램이 파일을 사용 중입니다. 현재 상태를 확인하고 편집 내용을 저장한 뒤 해당 파일을 닫아 주세요.',
           'Another app is using the file. Check the Work status, save any edits and close that file.')
+_register('release-cleanup-home-changed',
+          '이전 정리가 끝나기 전에 설치 폴더의 식별 정보가 바뀌었습니다. 남아 있는 파일을 보존하고 원래 설치 위치와 정리 기록을 확인하세요.',
+          'The installation folder identity changed during cleanup. Keep the remaining files and check the original installation and cleanup records.')
 _register('managed-git-changed',
           '등록한 Git의 위치, 버전 또는 배포처를 확인할 수 없습니다. 기존 작업을 보존하고 설치 경로와 서명을 확인하세요. 배포처나 경로를 바꿨다면 새 Git을 확인한 뒤 등록하세요.',
           'Colvia could not verify the location, version or publisher of Git. Keep your work and check the path and signature. If you changed publishers or paths, verify and register the new Git installation.')

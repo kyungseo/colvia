@@ -7,7 +7,7 @@ import secrets
 import uuid
 
 from .ui_language import ui_text
-from .adapters.git import discover, read_file
+from .adapters.git import PENDING_OPERATIONS, discover, read_file
 from .binding import Locator, Membership, ProjectBinding, WorkspaceRegistration
 from .codec import ObjectRef, RecordError, canonical_bytes, decode_canonical, decode_envelope, require
 from .connection import Connections, PROJECT_KEY, location_key, workspace_key
@@ -48,8 +48,7 @@ def _repository(git, top, inventory):
     admin = root/'.git'
     require(top.common == top.gitdir and Path(top.common.path) == admin and
             top.members == (Membership(top.root, top.gitdir),), 'git-transition-single-root-required')
-    for name in ('index.lock', 'HEAD.lock', 'packed-refs.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD',
-                 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_LOG'):
+    for name in ('index.lock', 'HEAD.lock', 'packed-refs.lock', *PENDING_OPERATIONS):
         require(not present(admin/name), 'git-transition-git-busy')
     index = git.index(root)
     require(all(entry.mode != '160000' for entry in index.values()), 'git-transition-single-root-required')

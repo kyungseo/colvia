@@ -383,7 +383,7 @@ def review(service, work, edit, create, checks, reason):
         from . import outside_review, work_impact
         outside_review.check_basis(service.workspace, plan.payload)
         if 'git_basis' in plan.payload:
-            basis.append(work_impact.git_basis(service.workspace,plan.payload['scope'] + edit + create))
+            basis.append(work_impact.git_basis(service.workspace,plan.payload['scope'] + edit + create,ordinary=True))
     if revision is not None:
         require(service.store.root().ref == snapshot.ref, 'scope-preview-stale')
     digest = sha256(canonical_bytes(basis)).hexdigest()
@@ -415,7 +415,7 @@ def apply(service, work, operation, edit, create, checks, reason, receipt, state
         data.update(scope=sorted(data['scope']+delta['edit']+delta['create']), checks=data['checks']+checks)
         if prior.ref.version == 4 and 'git_basis' in data:
             from . import work_impact
-            data['git_basis'] = work_impact.git_basis(service.workspace, data['scope'])
+            data['git_basis'] = work_impact.git_basis(service.workspace, data['scope'],ordinary=True)
         plan = record('work.plan', data, {'baseline':('integrity',link(prior,'baseline')),
                                          'before':('integrity',merged.root)}, version=prior.ref.version)
         proof={'plan':('decision',plan[0]), 'basis':('decision',head.ref)}

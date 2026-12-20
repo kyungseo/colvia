@@ -38,7 +38,7 @@ class MacClaudeInstallMessages(unittest.TestCase):
 
 
 class ManagedPreviewTests(TextAutoCases):
-    def managed(self, *args, session_entry=None, json_output=True):
+    def managed(self, *args, session_entry=None, json_output=True, expect_error=False):
         def workspace(root, *, readonly, allow_registration=True, revalidate_git=False, observe_git=False):
             self.workspace_calls.append((readonly,allow_registration))
             self.assertEqual(root,self.root)
@@ -52,7 +52,10 @@ class ManagedPreviewTests(TextAutoCases):
         with redirect_stdout(output):
             code = main([*(['--json'] if json_output else []),'--root',str(self.root),*args],
                         entry=session_entry)
-        self.assertEqual(code,0,output.getvalue())
+        if expect_error:
+            self.assertNotEqual(code,0,output.getvalue())
+        else:
+            self.assertEqual(code,0,output.getvalue())
         return json.loads(output.getvalue()) if json_output else output.getvalue()
 
     def setUp(self):
@@ -83,6 +86,119 @@ class ManagedPreviewTests(TextAutoCases):
                               QUALIFIED={key:(WINDOWS_EXPANDED_AUDITED_PROFILES['arm64'],pins)}))
         return stack
 
+    def test_complete_attribute_diagnostics_only(self):
+        from colvia.adapters.git import _only_attribute_syntax
+        name = b'# is not a valid attribute name: .gitattributes:2\n'
+        negative = (b'warning: Negative patterns are ignored in git attributes\n'
+                    b"Use '\\!' for literal leading exclamation.\n")
+        io = b'warning: unable to access attributes: permission denied\n'
+        macro = b'[attr]example text not allowed: src/.gitattributes:3\n'
+        for ok in (name,name[1:],macro,negative,name+negative,negative.replace(b'\n',b'\r\n')):
+            self.assertTrue(_only_attribute_syntax(ok))
+        for bad in (b'',b'\n',io,io+name,negative+io,macro+io,name[:-1],negative.splitlines(True)[0],name+b'\n'):
+            self.assertFalse(_only_attribute_syntax(bad))
+
+    def test_ordinary_alternative_requires_consistent_repository_and_existing_inputs(self):
+        before = self.scope_head()
+        draft = self.root/'draft.md'
+        draft.write_bytes(b'local\n')
+        selection = list(self.selection)
+        selection[selection.index('value.ts')] = draft.name
+        with self.qualified():
+            def preview():
+                return self.managed('work','preview',self.work_name,*selection)
+            self.assertEqual(preview()['state'],'ordinary-choice-required')
+            (self.root/'.git/info/attributes').write_bytes(b'*.ts bad?=ignored\n')
+            lock = self.root/'.git/index.lock'
+            lock.touch()
+            self.assert_no_switch(preview())
+            lock.unlink()
+            draft.unlink()
+            self.assert_no_switch(preview())
+            selection[selection.index('--target')] = '--add'
+            self.assertEqual(preview()['state'],'ordinary-choice-required')
+            selection[selection.index('check.ts')] = 'missing.ts'
+            self.assert_no_switch(preview())
+        self.assertEqual(before,self.scope_head())
+
+    def test_ordinary_choice_for_unsupported_attribute_macro_does_not_hide_policy_loss(self):
+        folder = self.root/'sub'
+        folder.mkdir()
+        (folder/'draft.md').write_bytes(b'local\n')
+        rules = folder/'.gitattributes'
+        rules.write_bytes(b'[attr]example text\n')
+        selection = self.selection.copy()
+        selection[selection.index('value.ts')] = 'sub/draft.md'
+        with self.qualified():
+            def preview():
+                return self.managed('work','preview',self.work_name,*selection)
+            self.assertEqual(preview()['state'],'ordinary-choice-required')
+            rules.unlink()
+            rules.mkdir()
+            self.assert_no_switch(preview())
+
+    def test_per_worktree_settings_require_effective_policy_and_no_lock(self):
+        self.command('config','extensions.worktreeConfig','true')
+        settings = self.root/'.git/config.worktree'
+        before = self.scope_head()
+        with self.qualified():
+            def preview():
+                return self.managed('work','preview',self.work_name,*self.selection)
+            settings.write_bytes(b'[core]\n sparseCheckout=false\n')
+            self.assertEqual(preview()['state'],'ordinary-choice-required')
+            lock = self.root/'.git/HEAD.lock'
+            lock.touch()
+            self.assert_no_switch(preview())
+            lock.unlink()
+            settings.write_bytes(b'[core]\n sparseCheckout=true\n')
+            self.assert_no_switch(preview())
+        self.assertEqual(before,self.scope_head())
+
+    def test_protected_limits_are_not_git_failures(self):
+        before = self.scope_head()
+        (self.root/'local.md').write_bytes(b'local\n')
+        (self.root/'.git/info/exclude').write_bytes(b'local.md\n')
+        (self.root/'draft.ts').write_bytes(b'draft\n')
+        (self.root/'large.csv').write_bytes(b'x'*(4*1024*1024+1))
+        (self.root/'small.csv').write_bytes(b'x\n')
+        self.command('add','large.csv','small.csv')
+        self.command('update-index','--chmod=+x','value.ts')
+        self.command('commit','-qm','fixture')
+        with self.qualified():
+            for target,check in (('local.md','check.ts'),('small.csv','draft.ts'),
+                                 ('large.csv','check.ts'),('value.ts','check.ts')):
+                with self.subTest(target=target):
+                    selection = [target if v=='value.ts' else check if v=='check.ts' else v for v in self.selection]
+                    preview = self.managed('work','preview',self.work_name,*selection)
+                    self.assertEqual(preview['state'],'ordinary-choice-required',preview)
+                    self.assertIn('ordinary_command',preview)
+        self.assertEqual(before,self.scope_head())
+
+    def test_count_and_line_endings_offer_choice_only_after_git_check(self):
+        before = self.scope_head()
+        (self.root/'.gitattributes').write_bytes(b'*.txt text eol=lf\n')
+        (self.root/'memo.txt').write_bytes(b'a\n')
+        self.command('add','memo.txt','.gitattributes')
+        self.command('commit','-qm','line endings')
+        (self.root/'memo.txt').write_bytes(b'a\r\n')
+        names = [f'local-{number}.txt' for number in range(70)]
+        for name in names:
+            (self.root/name).write_bytes(b'x\n')
+        with self.qualified():
+            for paths,code in ((['memo.txt'],'scoped-git-eol-preimage-mismatch'),
+                               (names,'scoped-git-target-limit')):
+                selection = self.selection.copy()
+                i = selection.index('--target')
+                selection[i:i+2] = [arg for path in paths for arg in ('--target',path)]
+                result = self.managed('work','preview',self.work_name,*selection)
+                self.assertEqual(result['state'],'ordinary-choice-required',result)
+                self.assertEqual(result['reason']['code'],code)
+                lock = self.root/'.git/index.lock'
+                lock.touch()
+                self.assert_no_switch(self.managed('work','preview',self.work_name,*selection))
+                lock.unlink()
+        self.assertEqual(before,self.scope_head())
+
     def test_qualified_git_proposes_protected_before_first_record_without_starting(self):
         self.add_eol_fixture()
         self.set_fixture_rule(b'text=auto eol=lf')
@@ -103,6 +219,365 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertEqual(self.runner.starts,0)
         self.assertEqual(self.runner.checks,0)
         self.original_and_index()
+
+    def assert_no_switch(self, result):
+        self.assertNotIn('ordinary_command',result)
+        rendered = human(result)
+        for words in ('ordinary plan','일반 Work','ordinary Work'):
+            self.assertNotIn(words,rendered)
+
+    def test_inconclusive_or_unknown_errors_never_offer_ordinary(self):
+        from colvia.scoped_git_attributes import AttributeRefusal
+        before = self.scope_head()
+        errors = [RecordError(code) for code in (
+            'git-executable-changed','git-topology-changed','worktree-backlink-mismatch',
+            'sparse-worktree-not-supported','git-process-timeout','git-ref-unavailable',
+            'scoped-git-attribute-or-ignore-unsupported','scoped-git-unavailable-index',
+            'scoped-git-release-unqualified','scoped-git-worktree-required',
+            'scoped-git-external-network-unavailable','scoped-git-unsupported-filename',
+            'scoped-git-eol-text-required','unknown-future-error')]
+        errors.extend((OSError(),PermissionError(),AttributeRefusal('value.ts','text')))
+        with self.qualified():
+            for error in errors:
+                with (self.subTest(error=str(error)),
+                      patch('colvia.work_start_preview.managed_plan_tools',side_effect=error)):
+                    result = self.managed('work','preview',self.work_name,*self.selection)
+                    self.assertEqual(result['state'],'protected-unavailable')
+                    self.assert_no_switch(result)
+                    if isinstance(error, AttributeRefusal):
+                        self.assertIn('value.ts',human(result))
+        self.assertEqual(before,self.scope_head())
+        self.assertEqual((self.runner.starts,self.runner.checks),(0,0))
+
+    def test_pseudonym_has_no_ordinary_alternative_even_in_success(self):
+        from colvia.scoped_git_attributes import UnsupportedAttribute
+        before = self.scope_head()
+        with (self.qualified(), patch('colvia.work_start_preview.qualified_profile'),
+              patch('colvia.work_start_preview.managed_plan_tools',return_value={}),
+              patch('colvia.work_start_preview.managed_service') as service):
+            args = ['--pseudonym-grant','1'*64]
+            for opts, state in (([], 'protected-inputs-required'),
+                                (['--agent-kind','claude-code'], 'protected-inputs-required'),
+                                (['--network','external'], 'protected-unavailable')):
+                result = self.managed('work','preview',self.work_name,*args,*opts)
+                self.assertEqual(result['state'],state)
+                self.assert_no_switch(result)
+            service.assert_not_called()
+            plan = service.return_value.plan
+            plan.return_value = dict(title='Preview',changes={},renames={},new_directories=[],
+                                     check_command=['check'],check_inputs=['check.ts'])
+            proposal = self.managed('work','preview',self.work_name,*self.selection,*args)
+            self.assertEqual(proposal['state'],'protected-proposed')
+            self.assertTrue(service.call_args.kwargs['pseudonym'])
+            self.assert_no_switch(proposal)
+            plan.side_effect = UnsupportedAttribute('value.ts','filter')
+            result = self.managed('work','preview',self.work_name,*self.selection,*args)
+            self.assertEqual(result['state'],'protected-unavailable')
+            self.assert_no_switch(result)
+        self.assertEqual(before,self.scope_head())
+
+    def test_git_busy_markers_are_not_an_alternate_mode(self):
+        before = self.scope_head()
+        index = (self.root/'.git/index').read_bytes()
+        for name in ('index.lock','HEAD.lock','packed-refs.lock','MERGE_HEAD','REBASE_HEAD',
+                     'CHERRY_PICK_HEAD','REVERT_HEAD','BISECT_LOG','rebase-merge','rebase-apply','sequencer'):
+            marker = self.root/'.git'/name
+            with self.subTest(marker=name), self.qualified():
+                directory = name in ('rebase-merge','rebase-apply','sequencer')
+                if directory:
+                    marker.mkdir()
+                else:
+                    marker.touch(exist_ok=False)
+                try:
+                    preview = self.managed('work','preview',self.work_name,*self.selection)
+                    self.assertEqual(preview['state'],'protected-unavailable')
+                    self.assert_no_switch(preview)
+                finally:
+                    marker.rmdir() if directory else marker.unlink()
+        self.assertEqual(index,(self.root/'.git/index').read_bytes())
+        self.assertEqual(self.scope_head(),before)
+        self.assertEqual((self.runner.starts,self.runner.checks),(0,0))
+
+    def test_git_failure_precedes_network_and_attribute_alternatives(self):
+        self.add_eol_fixture()
+        self.set_fixture_rule(b'filter=synthetic-fixture')
+        index = self.root/'.git/index'
+        before = self.scope_head()
+        with self.qualified():
+            for case in ('index.lock','MERGE_HEAD','sparse','corrupt'):
+                marker = index.parent/case
+                if case == 'sparse':
+                    self.command('config','core.sparseCheckout','true')
+                elif case == 'corrupt':
+                    index.write_bytes(b'invalid index')
+                else:
+                    marker.touch(exist_ok=False)
+                saved = index.read_bytes()
+                try:
+                    for network in ('external','work-only'):
+                        with self.subTest(case=case,network=network):
+                            result = self.managed('work','preview',self.work_name,*self.selection,
+                                                  '--network',network)
+                            self.assertEqual(result['state'],'protected-unavailable')
+                            self.assert_no_switch(result)
+                            self.assertEqual(index.read_bytes(),saved)
+                finally:
+                    if case == 'sparse':
+                        self.command('config','--unset','core.sparseCheckout')
+                    elif case != 'corrupt':
+                        marker.unlink()
+        self.assertEqual(before,self.scope_head())
+
+    def test_folder_is_not_an_alternative_and_stage_evidence_is_stable(self):
+        from colvia.work_impact import git_basis
+        src = self.root/'src'
+        (src/'sub').mkdir(parents=True)
+        (src/'sub/b.ts').write_bytes(b'other\n')
+        (src/'a.ts').write_bytes(b'file\n')
+        (src/'.gitattributes').write_bytes(b'*.ts text\n')
+        self.command('add','--','src')
+        self.command('commit','-qm','Nested target')
+        ws = SimpleNamespace(git=self.git,root=self.root)
+        names = ['src','src/a.ts']
+        self.assertEqual(git_basis(ws,names),git_basis(ws,names,new_plan=True))
+        selection = list(self.selection)
+        selection[selection.index('value.ts')] = 'src'
+        before = self.scope_head()
+        with self.qualified():
+            for damaged in (False,True):
+                if damaged:
+                    oid = self.command('rev-parse','HEAD:src/sub').decode().strip()
+                    obj = self.root/'.git/objects'/oid[:2]/oid[2:]
+                    obj.rename(obj.with_name('fixture-held-object'))
+                result = self.managed('work','preview',self.work_name,*selection,'--network','external')
+                self.assertEqual(result['reason']['code'],'scope-entry-not-regular')
+                self.assert_no_switch(result)
+        self.assertEqual(before,self.scope_head())
+
+    def test_unmerged_outside_selection_disables_only_the_ordinary_option(self):
+        import subprocess
+
+        oid = self.command('rev-parse','HEAD:value.ts').strip()
+        rows = b''.join(b'100644 '+oid+b' '+stage+b'\telsewhere.ts\n' for stage in (b'1',b'2',b'3'))
+        subprocess.run([self.exe,'-C',str(self.root),'update-index','--index-info'],
+                       env=self.env,input=rows,check=True)
+        index = self.root/'.git/index'
+        original = index.read_bytes()
+        before = self.scope_head()
+        with self.qualified():
+            early = self.managed('work','preview',self.work_name,*self.selection,'--network','external')
+            self.assertEqual(early['state'],'protected-unavailable')
+            self.assertEqual(early['reason']['code'],'unmerged-index')
+            self.assert_no_switch(early)
+            proposal = self.managed('work','preview',self.work_name,*self.selection)
+            self.assertEqual(proposal['state'],'protected-proposed')
+            self.assert_no_switch(proposal)
+            reason = proposal['ordinary_unavailable']
+            self.assertEqual(reason['code'],'unmerged-index')
+            self.assertIn(reason['message'],human(proposal))
+            direct = self.managed('ordinary','plan',self.work_name,'--title','Test','--goal','Edit',
+                                  '--path','value.ts','--check','Check',expect_error=True)
+            self.assertEqual(direct['error'],'unmerged-index')
+        self.assertEqual(original,index.read_bytes())
+        self.assertEqual(before,self.scope_head())
+
+    def test_index_rule_descendant_is_not_part_of_target_basis(self):
+        from colvia.work_impact import git_basis
+        src = self.root/'src'
+        rules = src/'.gitattributes'
+        rules.mkdir(parents=True)
+        (src/'a.ts').write_bytes(b'target\n')
+        child = rules/'unrelated'
+        child.write_bytes(b'unrelated\n')
+        nested = rules/'child'/'.gitattributes'
+        nested.parent.mkdir()
+        nested.write_bytes(b'unrelated nested rules\n')
+        self.command('add','--','src')
+        self.command('commit','-qm','Historical directory')
+        oid = self.command('rev-parse','HEAD:src/.gitattributes/child/.gitattributes').decode().strip()
+        obj = self.root/'.git/objects'/oid[:2]/oid[2:]
+        obj.rename(obj.with_name('fixture-held-object'))
+        child.unlink()
+        nested.unlink()
+        nested.parent.rmdir()
+        rules.rmdir()
+        ws = SimpleNamespace(git=self.git,root=self.root)
+        self.assertEqual(git_basis(ws,['src/a.ts']),git_basis(ws,['src/a.ts'],new_plan=True))
+        plan = self.managed('ordinary','plan',self.work_name,'--title','Test','--goal','Edit',
+                            '--path','src/a.ts','--check','Check')
+        self.assertEqual(plan['receipt'],self.managed('ordinary','plan-review',self.work_name)['receipt'])
+
+    def test_direct_plan_rejects_attribute_directory(self):
+        (self.root/'src').mkdir()
+        (self.root/'src/a.ts').write_bytes(b'target\n')
+        (self.root/'src/.gitattributes').mkdir()
+        before = self.scope_head()
+        result = self.managed('ordinary','plan',self.work_name,'--title','Test','--goal','Edit',
+                              '--path','src/a.ts','--check','Check',expect_error=True)
+        self.assertIn('unsafe-metadata-file',json.dumps(result))
+        self.assertEqual(before,self.scope_head())
+
+    def test_selected_objects_only_and_compatible_basis(self):
+        from colvia.work_impact import git_basis
+        self.add_eol_fixture()
+        self.set_fixture_rule(b'filter=synthetic-fixture')
+        other = self.root/'unrelated.txt'
+        other.write_bytes(b'unrelated synthetic file\n')
+        self.command('add','--',other.name)
+        self.command('commit','-qm','Unrelated object')
+        ws = SimpleNamespace(git=self.git,root=self.root)
+        previous = git_basis(ws,['value.ts'])
+        def remove_object(spec):
+            oid = self.command('rev-parse',spec).decode().strip()
+            obj = self.root/'.git/objects'/oid[:2]/oid[2:]
+            obj.rename(obj.with_name('fixture-'+obj.name))
+        remove_object('HEAD:unrelated.txt')
+        with patch.object(self.git,'_run',wraps=self.git._run) as run:
+            self.assertEqual(previous,git_basis(ws,['value.ts'],new_plan=True))
+            self.assertEqual(1,sum(call.args[1][0]=='cat-file' for call in run.call_args_list))
+        with self.qualified():
+            value = self.managed('work','preview',self.work_name,*self.selection)
+            self.assertEqual(value['state'],'ordinary-choice-required')
+        self.target.write_bytes(b'new staged target\n')
+        self.command('add','--','value.ts')
+        remove_object(':value.ts')
+        with self.assertRaisesRegex(RecordError,'git-observation-unavailable'):
+            git_basis(ws,['value.ts'],new_plan=True)
+
+    def test_missing_tree_and_nested_policy_block_early_alternatives(self):
+        subdir = self.root/'src'
+        subdir.mkdir()
+        (subdir/'value.ts').write_bytes(self.target.read_bytes())
+        (self.root/'.gitattributes').write_bytes(b'*.ts filter=example\n')
+        self.command('add','--','src/value.ts','.gitattributes')
+        self.command('commit','-qm','Synthetic nested files')
+        selection = list(self.selection)
+        selection[selection.index('value.ts')]='src/value.ts'
+        before = self.scope_head()
+        with self.qualified():
+            for case, spec in (('healthy',None),('directory',None),('missing-tree','HEAD^{tree}'),
+                               ('missing-parent','HEAD:src'),('missing-blob','HEAD:src/value.ts'),
+                               ('missing-rule','HEAD:.gitattributes')):
+                if case == 'directory':
+                    (subdir/'.gitattributes').mkdir()
+                if spec:
+                    oid = self.command('rev-parse',spec).decode().strip()
+                    obj = self.root/'.git/objects'/oid[:2]/oid[2:]
+                    held = obj.with_name('fixture-held-object')
+                    if case == 'missing-rule':
+                        (self.root/'.gitattributes').unlink()
+                    obj.rename(held)
+                try:
+                    for network in ('external','work-only'):
+                        with self.subTest(case=case,network=network):
+                            result = self.managed('work','preview',self.work_name,*selection,'--network',network)
+                            if case == 'healthy':
+                                self.assertEqual(result['state'],'ordinary-choice-required')
+                            else:
+                                self.assertEqual(result['state'],'protected-unavailable',result)
+                                self.assert_no_switch(result)
+                finally:
+                    if case == 'directory':
+                        (subdir/'.gitattributes').rmdir()
+                    if spec:
+                        held.rename(obj)
+        self.assertEqual(before,self.scope_head())
+        self.assertEqual((0,0),(self.runner.starts,self.runner.checks))
+
+    def test_policy_warning_and_unreadable_override_precede_alternatives(self):
+        self.add_eol_fixture()
+        self.set_fixture_rule(b'filter=synthetic-fixture')
+        before = self.scope_head()
+        original = self.attributes.read_bytes()
+        override = self.root/'.git/info/attributes'
+        with self.qualified():
+            for case in ('directory','warning'):
+                if case == 'directory':
+                    override.mkdir()
+                else:
+                    self.attributes.write_bytes(original+b'value.ts bad?=broken\n')
+                try:
+                    for network in ('work-only','external'):
+                        with self.subTest(case=case,network=network):
+                            result = self.managed('work','preview',self.work_name,*self.selection,
+                                                  '--network',network)
+                            if case == 'warning':
+                                self.assertEqual(result['state'],'ordinary-choice-required')
+                                self.assertEqual(result['ordinary_command'],'ordinary plan')
+                                if network == 'work-only':
+                                    self.assertEqual(result['reason']['code'],'git-attributes-unavailable')
+                            else:
+                                self.assertEqual(result['state'],'protected-unavailable')
+                                self.assert_no_switch(result)
+                finally:
+                    if case == 'directory':
+                        override.rmdir()
+                    else:
+                        self.attributes.write_bytes(original)
+        self.assertEqual(before,self.scope_head())
+
+    def test_damaged_branch_blocks_direct_ordinary_plan_and_external_preview(self):
+        self.command('symbolic-ref','HEAD','refs/heads/damaged')
+        before = self.scope_head()
+        with self.qualified():
+            for broken in (b'9'*40,b'0'*40,b'bad ref'):
+                (self.root/'.git/refs/heads/damaged').write_bytes(broken+b'\n')
+                result = self.managed('work','preview',self.work_name,*self.selection,'--network','external')
+                self.assertEqual(result['state'],'protected-unavailable')
+                self.assert_no_switch(result)
+            result = self.managed('ordinary','plan',self.work_name,'--title','Work','--goal','Edit',
+                                  '--path','value.ts','--check','Check',expect_error=True)
+            self.assertIn('git-topology-changed',json.dumps(result))
+        self.assertEqual(before,self.scope_head())
+
+    def test_absence_does_not_include_unreadable_git_metadata(self):
+        import os
+        from colvia.adapters.git import discover
+        from colvia.platforms.git_candidate import absent
+        original = os.lstat
+        marker = self.root/'.git'
+        def deny(name,*args,**kwargs):
+            if str(name) == str(marker):
+                raise failure()
+            return original(name,*args,**kwargs)
+        for failure in (PermissionError, OSError, NotADirectoryError):
+            with self.subTest(failure=failure), patch.object(os,'lstat',side_effect=deny):
+                with self.assertRaises(failure):
+                    discover(self.root,self.git)
+                with self.assertRaises(failure):
+                    absent(marker)
+        self.assertEqual('git',discover(self.root,self.git).kind)
+
+    def test_first_transient_topology_failure_retries_without_switching(self):
+        once = self.git._topology_once
+        def retry(*args,**kwargs):
+            if wrapped.call_count == 1:
+                raise RecordError('git-topology-changed')
+            return once(*args,**kwargs)
+        with (self.qualified(),patch.object(self.git,'_topology_once',side_effect=retry) as wrapped,
+              patch.object(self.git,'require_unborn',side_effect=AssertionError('unexpected probe'))):
+            result = self.managed('work','preview',self.work_name,*self.selection)
+            self.assertEqual(result['state'],'protected-proposed')
+            self.assertGreaterEqual(wrapped.call_count,2)
+
+    def test_failed_observation_does_not_probe_or_infer_unborn_head(self):
+        with (self.qualified(), patch.object(self.git,'require_unborn') as probe,
+              patch('colvia.work_start_preview.managed_plan_tools',
+                    side_effect=RecordError('git-observation-unavailable'))):
+            result = self.managed('work','preview',self.work_name,*self.selection)
+            self.assertEqual(result['reason']['code'],'git-observation-unavailable')
+            self.assert_no_switch(result)
+            probe.assert_not_called()
+
+    def test_incomplete_attribute_evidence_is_not_an_unsupported_setting(self):
+        from colvia.scoped_git_attributes import _attribute_rows, UnsupportedAttribute
+        valid = b'value.ts\0filter\0example\0'
+        for data in (valid+valid, valid+b'missing\0text\0set\0', valid+b'value.ts\0text\0\xff\0'):
+            with self.assertRaises(RecordError) as raised:
+                _attribute_rows(data,['value.ts'],effective_query=True)
+            self.assertNotIsInstance(raised.exception,UnsupportedAttribute)
+        with self.assertRaises(UnsupportedAttribute):
+            _attribute_rows(valid,['value.ts'],effective_query=True)
 
     def test_windows_first_commit_is_separate_from_checkout_failure(self):
         self.command('symbolic-ref','HEAD','refs/heads/new-baseline')
@@ -134,6 +609,7 @@ class ManagedPreviewTests(TextAutoCases):
             preview = self.managed('work','preview',self.work_name,'--agent-kind','claude-code')
         self.assertEqual(preview['state'],'protected-inputs-required')
         self.assertNotIn('recommended',preview)
+        self.assert_no_switch(preview)
         self.assertIn('--input',preview['missing'])
         self.assertIn('--target / --add / --delete / --rename',preview['missing'])
         self.assertEqual(self.scope_head(),before)
@@ -249,7 +725,9 @@ class ManagedPreviewTests(TextAutoCases):
         before = self.scope_head()
         with self.qualified():
             preview = self.managed('work','preview',self.work_name,*self.selection,'--arg','unknown.ts')
-        self.assertEqual(preview['state'],'ordinary-choice-required')
+        self.assertEqual(preview['state'],'protected-unavailable')
+        self.assertNotIn('ordinary_command',preview)
+        self.assertNotIn('일반 Work',human(preview))
         self.assertEqual(preview['reason']['code'],'scoped-git-invalid-check')
         self.assertEqual(self.scope_head(),before)
 

@@ -75,7 +75,7 @@ def union_limits(before,after,scope,changes):
                      if e['path'] in selected and e['kind']=='regular'])
     # Conservative macOS stat identity widths exceed the native 64-bit values.
     # Include full envelope/ancestor/item overhead before preparing any stage.
-    native=dict(volume='9'*32,inode='9'*32,birth_ns=10**32-1)
+    native=dict(volume='9'*39,inode='9'*32,birth_ns=10**32-1)
     ancestors={}
     items=[]
     for i,item in enumerate(changes):

@@ -27,6 +27,10 @@ grant no permission to write a plan, install tools or start a Work.
   a separate choice. Proceed with ordinary Work only after the person chooses
   it and authorizes the presented plan. A failed or declined protected route,
   a closed owner window and missing data grant no ordinary start.
+  Never suggest switching modes for a pseudonymous copy, a failed Git or
+  policy check, or an unknown error. Keep the original request and preview
+  again after the problem is resolved. Offer an ordinary alternative only
+  when the preview explicitly supplies `ordinary_command`.
 
 On macOS, propose ordinary Work for normal requests. For an explicitly
 requested protected flow, use its read-only preview and verify support. An

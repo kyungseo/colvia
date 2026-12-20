@@ -43,6 +43,14 @@ class ApprovedGoal:
         return digest({'plan': self.plan_sha256, 'approval': self.approval_sha256, 'revision': self.revision_sha256, 'text': self.text})
 
 
+def approved_work_goal_v1(plan_sha256, approval_sha256, revision_sha256, title, revision_statement):
+    require((revision_sha256 is None)==(revision_statement is None), _ERROR)
+    if revision_statement is not None:
+        require(type(revision_statement) is str and bool(revision_statement), _ERROR)
+        title = 'Owner revision request: '+revision_statement+'\nOriginal Work: '+title
+    return ApprovedGoal(plan_sha256,approval_sha256,revision_sha256,title)
+
+
 @dataclass(frozen=True)
 class BoundGoal:
     launch: object

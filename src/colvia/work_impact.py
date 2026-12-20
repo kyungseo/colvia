@@ -66,7 +66,40 @@ def _batches(paths):
         yield batch
 
 
-def git_basis(workspace, paths, *, expected_head=None, policy=''):
+def _collect_objects(data, objects, *, staged, rule_paths=None):
+    # -v --stage: status mode oid stage; ls-tree: mode type oid.
+    for row in data.split(b'\0'):
+        if not row:
+            continue
+        header, sep, name = row.partition(b'\t')
+        fields = header.split()
+        require(sep and len(fields) == (4 if staged else 3), 'git-observation-unavailable')
+        # ls-files also returns descendants of a directory pathspec.
+        if rule_paths is not None:
+            path = unicodedata.normalize('NFC',name.decode('utf-8','surrogateescape'))
+            if path not in rule_paths:
+                continue
+        if staged:
+            require(fields[3] == b'0','ordinary-git-basis-changed')
+        mode = fields[1] if staged else fields[0]
+        if mode == b'160000':
+            continue  # An opaque gitlink's commit belongs to another repository.
+        oid = fields[2]
+        require(re.fullmatch(rb'[0-9a-f]{40}|[0-9a-f]{64}',oid), 'git-observation-unavailable')
+        objects[oid] = b'tree' if mode == b'040000' else b'blob'
+
+
+def _check_objects(git, root, objects):
+    if not objects:
+        return
+    # One metadata query for all distinct objects. Never read file contents.
+    query = b''.join(oid+b'\n' for oid in objects)
+    expected = b''.join(oid+b' '+kind+b'\n' for oid,kind in objects.items())
+    result = git._run(root,('cat-file','--batch-check=%(objectname) %(objecttype)'),input_bytes=query)
+    require(not result.stderr and result.stdout == expected,'git-observation-unavailable')
+
+
+def git_basis(workspace, paths, *, expected_head=None, policy='', new_plan=False, ordinary=False):
     """A branch identifies the destination. Detached checkouts require the exact commit."""
     git, root = workspace.git, workspace.root
     ref = git.review_ref(root)
@@ -82,18 +115,43 @@ def git_basis(workspace, paths, *, expected_head=None, policy=''):
     add(policy.encode())
     paths = sorted(set(paths))
     require(paths, 'invalid-scope')
+    objects = {}
     for batch in _batches(paths):
         raw = b''.join(p.encode() + b'\0' for p in batch)
         add(raw)
-        stage = git._run(root,('--literal-pathspecs','ls-files','--stage','-v','-z','--',*batch)).stdout
+        listed = git._run(root,('--literal-pathspecs','ls-files','--stage','-v','-z','--',*batch))
+        stage = listed.stdout
+        if new_plan:
+            require(not listed.stderr,'git-observation-unavailable')
+            _collect_objects(stage,objects,staged=True)
         for row in stage.split(b'\0'):
             if row:
                 require(row.partition(b'\t')[0].endswith(b' 0'), 'ordinary-git-basis-changed')
         add(stage)
-        add(git._run(root,('--literal-pathspecs','ls-tree','-z',head,'--',*batch)).stdout
-            if head.strip('0') else b'')
-        add(git._run(root,('check-attr','--all','-z','--stdin'),input_bytes=raw).stdout)
+        tree = b''
+        if head.strip('0'):
+            revision = head+'^{commit}' if new_plan else head
+            listing = git._run(root,('--literal-pathspecs','ls-tree','-z',revision,'--',*batch))
+            tree = listing.stdout
+            if new_plan:
+                require(not listing.stderr,'git-observation-unavailable')
+                _collect_objects(tree,objects,staged=False)
+        add(tree)
+        # Only ordinary file observation can use Git's effective attributes
+        # after a grammar warning. Keep hashing the actual output, also on resume.
+        options = {'ordinary_attributes':True} if ordinary else {}
+        add(git._run(root,('check-attr','--all','-z','--stdin'),input_bytes=raw,**options).stdout)
     add(b''.join(p.encode()+b'\0' for p in sorted(git.ignored(root,paths))))
+    if new_plan:
+        # Never mix supplemental index rows into historical Work digests.
+        # Git can use an indexed rule file even when its working copy is absent.
+        from .scoped_git_attributes import _attribute_paths
+        for group in _batches(_attribute_paths(paths)):
+            rules = git._run(root,('--literal-pathspecs','ls-files','--stage','-v','-z','--',*group))
+            require(not rules.stderr,'git-observation-unavailable')
+            _collect_objects(rules.stdout,objects,staged=True,
+                             rule_paths={unicodedata.normalize('NFC',p) for p in group})
+        _check_objects(git, root, objects)
     require(ref == git.review_ref(root), 'git-observation-changed')
     return evidence.hexdigest()
 

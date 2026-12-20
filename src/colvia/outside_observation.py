@@ -8,6 +8,59 @@ from .work_impact import key, managed
 from .rework import PathIndex, boundary_error
 
 
+class NestedRepositories:
+    """Opaque directories for one ordinary Git observation, never a policy exemption."""
+    def __init__(self, scope, protected, index, topology, registrations):
+        from pathlib import Path
+        root = Path(topology.root.path)
+        known = {(row.root,row.gitdir) for row in registrations}
+        self.opaque_roots = set()
+        self.members = {}
+        for member in topology.members:
+            directory = Path(member.root.path)
+            if directory != root and directory.is_relative_to(root):
+                relative = directory.relative_to(root).as_posix()
+                if (member.root, member.gitdir) in known:
+                    self.opaque_roots.add(relative)
+                else:
+                    self.members[relative] = member.root
+        self.sources = (scope, protected, index)
+        self.required = None
+        self.current = {}
+        self.previous = None
+
+    def skip(self, parts, names, identity, inspect):
+        if not parts:
+            return False
+        path = '/'.join(parts)
+        markers = [n for n in names if n.casefold()=='.git']
+        if not markers:
+            require(path not in self.members and (self.previous is None or path not in self.previous),
+                    'structural-boundary-changed')
+            return False
+        require(markers==['.git'],'unsafe-git-marker')
+        require(not any(n.casefold() in ('.colvia-link.json','.colvia') for n in names),
+                'workspace-nested-project')
+        require(logical_path(path)==path and not managed(path),'noncanonical-structural-path')
+        if self.required is None:
+            self.required = PathIndex(key(p) for paths in self.sources for p in paths)
+        require(not self.required.overlaps(key(path)),'boundary-swallows-protected')
+        token = (identity, inspect(self.members.get(path)))
+        require(self.previous is None or self.previous.get(path)==token,'structural-boundary-changed')
+        self.current[path] = token
+        return True
+
+    def finish_pass(self):
+        # Never descend through an opaque root to rediscover a deeper worktree.
+        # Only an exact path component ancestor can cover a missing member.
+        from pathlib import PurePosixPath
+        for path in self.members.keys() - self.current.keys():
+            require(any(parent.as_posix() in self.opaque_roots or parent.as_posix() in self.current
+                        for parent in PurePosixPath(path).parents), 'structural-boundary-changed')
+        require(self.previous is None or self.previous==self.current,'structural-boundary-changed')
+        self.previous,self.current = self.current,{}
+
+
 class ReadBoundary:
     """One scan, no ambient process state. Never passed to a check or export."""
     def __init__(self, scope):

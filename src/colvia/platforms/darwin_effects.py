@@ -16,7 +16,21 @@ from .posix import open_directory
 from .exclusive import available,rename
 
 
-from .darwin_location import filesystem
+from .darwin_location import checked_identity, filesystem
+
+
+def effect_volume(volume):
+    """Keep the decimal journal format. Bit 128 distinguishes UUIDs from dev_t."""
+    from uuid import UUID
+    from ..binding import DARWIN_VOLUME
+    require(volume.startswith(DARWIN_VOLUME), 'effect-staging-volume-mismatch')
+    number = UUID(volume[len(DARWIN_VOLUME):]).int
+    require(number != 0, 'effect-staging-volume-mismatch')
+    return str((1 << 128) | number)
+
+
+def legacy_effect_volume(value):
+    return value.isdecimal() and len(value) <= 20
 
 
 def local_apfs(fd):
@@ -85,16 +99,37 @@ def _flush(fd):
 
 
 class DarwinEffects:
-    def __init__(self,root,authority,*,exact_names=False,grouped=False):
+    def __init__(self,root,authority,*,exact_names=False,grouped=False,legacy=False):
         self.root=Path(root);self.authority=Path(authority);self.locked=False
         self.exact_names=exact_names
         self.grouped=grouped
         with self._root() as fd,self._authority() as other:
             local_apfs(fd);local_apfs(other)
             require(os.fstat(fd).st_dev==os.fstat(other).st_dev,'effect-staging-volume-mismatch')
-            self.root_identity=identity(os.fstat(fd));self.authority_identity=identity(os.fstat(other))
+            self.device = os.fstat(fd).st_dev
+            self.volume = str(self.device) if legacy else effect_volume(checked_identity(fd, os.fstat(fd))[0])
+            if not legacy:
+                require(self.volume == effect_volume(checked_identity(other, os.fstat(other))[0]), 'effect-staging-volume-mismatch')
+            self.root_identity=self._pin(os.fstat(fd));self.authority_identity=self._pin(os.fstat(other))
             # Staging must not become part of the project's observed content tree.
             require(not self.authority.is_relative_to(self.root) and not self.root.is_relative_to(self.authority),'effect-staging-overlaps-workspace')
+
+    def _pin(self, info):
+        require(info.st_dev == self.device, 'effect-staging-volume-mismatch')
+        return dict(identity(info), volume=self.volume)
+
+    def _inspect(self, directory, name, path, **options):
+        item, live = inspect(directory, name, path, **options)
+        if live is None:
+            return item, None
+        require(live['volume'] == str(self.device), 'effect-staging-volume-mismatch')
+        return item, dict(live, volume=self.volume)
+
+    def _verify_root(self, fd, expected, error):
+        info = os.fstat(fd)
+        require(self._pin(info) == expected, error)
+        if not legacy_effect_volume(self.volume):
+            require(effect_volume(checked_identity(fd, info)[0]) == self.volume, error)
 
     @contextmanager
     def _root(self):
@@ -102,7 +137,7 @@ class DarwinEffects:
         try:
             if self.exact_names:
                 _exact_path(fd,self.root)
-            if hasattr(self,'root_identity'):require(identity(os.fstat(fd))==self.root_identity,'effect-root-changed')
+            if hasattr(self,'root_identity'):self._verify_root(fd,self.root_identity,'effect-root-changed')
             yield fd
         finally:os.close(fd)
 
@@ -111,7 +146,7 @@ class DarwinEffects:
         fd=open_directory(self.authority)
         try:
             _private(os.fstat(fd))
-            if hasattr(self,'authority_identity'):require(identity(os.fstat(fd))==self.authority_identity,'effect-authority-changed')
+            if hasattr(self,'authority_identity'):self._verify_root(fd,self.authority_identity,'effect-authority-changed')
             yield fd
         finally:os.close(fd)
 
@@ -155,7 +190,7 @@ class DarwinEffects:
                     os.fsync(area)
                 directory=os.open(application,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=area)
                 try:
-                    _private(os.fstat(directory));current=identity(os.fstat(directory))
+                    _private(os.fstat(directory));current=self._pin(os.fstat(directory))
                     if expected is not None:require(current==expected,'effect-staging-replaced')
                     yield directory,current
                 finally:os.close(directory)
@@ -178,7 +213,7 @@ class DarwinEffects:
                         os.mkdir(name,0o755,dir_fd=directory);os.fsync(directory)
                         current=os.stat(name,dir_fd=directory,follow_symlinks=False)
                     require(stat.S_ISDIR(current.st_mode),'unsafe-effect-ancestor')
-                    if check_identity and expected is not None:require(identity(current)==expected,'effect-ancestor-changed')
+                    if check_identity and expected is not None:require(self._pin(current)==expected,'effect-ancestor-changed')
                     child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=directory)
                     os.close(directory);directory=child
                     if self.exact_names:
@@ -199,17 +234,17 @@ class DarwinEffects:
                         name=_name(directory,part,exact=self.exact_names);info=_stat(directory,name)
                         if info is None:missing=True;result[logical]=None;continue
                         require(stat.S_ISDIR(info.st_mode),'unsafe-effect-ancestor')
-                        result[logical]=identity(info)
+                        result[logical]=self._pin(info)
                         child=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=directory)
                         os.close(directory);directory=child
                         if self.exact_names:
                             _exact_path(directory,self.root/logical)
-                        require(identity(os.fstat(directory))==result[logical],'effect-ancestor-changed')
+                        require(self._pin(os.fstat(directory))==result[logical],'effect-ancestor-changed')
                 finally:os.close(directory)
         return result
 
     def _inspect_target(self,directory,name,path):
-        return inspect(directory,name,path,physical=self.root/path if self.exact_names else None)
+        return self._inspect(directory,name,path,physical=self.root/path if self.exact_names else None)
 
     def inspect_target(self,path,ancestors):
         with self.destination(path,ancestors) as (directory,name):
@@ -275,7 +310,7 @@ class DarwinEffects:
                         _exact_path(created,self.root/path)
                         require(identity(os.fstat(created))==identity(os.stat(name,dir_fd=directory,follow_symlinks=False)),
                                 'effect-ancestor-changed')
-                        resolved[path] = identity(info)
+                        resolved[path] = self._pin(info)
                     finally:
                         os.close(created)
         require(self._ancestors(manifest['items'])==resolved,'effect-ancestor-changed')
@@ -306,7 +341,7 @@ class DarwinEffects:
                             os.fchmod(fd,0o755 if item['post']['mode']=='100755' else 0o644)
                         _flush(fd)
                     finally:os.close(fd)
-                    actual,post_native=inspect(stage,post_name,path)
+                    actual,post_native=self._inspect(stage,post_name,path)
                     require(actual==item['post'],'effect-staged-body-mismatch');os.fsync(stage)
                 items.append({**item,'post_name':post_name,'evacuated_name':evacuated,'pre_native':pre_native,'post_native':post_native})
             os.fsync(stage)
@@ -326,8 +361,8 @@ class DarwinEffects:
         with self._stage(manifest['application'],expected=manifest['stage']) as (stage,_):
             with self.destination(path,manifest['ancestors']) as (directory,name):
                 current,native=self._inspect_target(directory,name,path) if directory is not None else (None,None)
-            saved,saved_native=inspect(stage,item['evacuated_name'],path)
-            staged,staged_native=inspect(stage,item['post_name'],path)
+            saved,saved_native=self._inspect(stage,item['evacuated_name'],path)
+            staged,staged_native=self._inspect(stage,item['post_name'],path)
             if saved is not None:require(saved_native==item['pre_native'],'effect-evacuated-file-changed')
             modified=saved is not None and saved!=item['pre']
             if staged is not None:require(staged==item['post'] and staged_native==item['post_native'],'effect-staged-file-changed')
@@ -346,7 +381,7 @@ class DarwinEffects:
         require(self.locked,'effect-lock-required');item=manifest['items'][index]
         require(manifest['root']==self.root_identity and manifest['authority']==self.authority_identity,'effect-port-identity-mismatch')
         with self._stage(manifest['application'],expected=manifest['stage']) as (stage,_):
-            saved,native=inspect(stage,item['evacuated_name'],item['path'])
+            saved,native=self._inspect(stage,item['evacuated_name'],item['path'])
             return saved==item['pre'] and native==item['pre_native']
 
     def _attached(self,path,ancestors,directory,*,check_identity=True):
@@ -366,7 +401,7 @@ class DarwinEffects:
                     before_effect();event('before-evacuate');self._attached(path,manifest['ancestors'],directory)
                     rename(directory,name,stage,item['evacuated_name']);event('after-evacuate')
                     self._attached(path,manifest['ancestors'],directory)
-                    saved,native=inspect(stage,item['evacuated_name'],path)
+                    saved,native=self._inspect(stage,item['evacuated_name'],path)
                     if saved!=item['pre'] or native!=item['pre_native']:
                         # Preserve a racing edit. Return only into a vacant name.
                         try:rename(stage,item['evacuated_name'],directory,name)
@@ -410,6 +445,6 @@ class DarwinEffects:
         with self._stage(manifest['application'],expected=manifest['stage']) as (stage,_):
             require(_stat(stage,item['evacuated_name']) is None,'worker-cancel-requires-all-pre')
             with self.destination(item['path'],manifest['ancestors'],check_identity=False) as (directory,name):
-                current,native=inspect(directory,name,item['path']) if directory is not None else (None,None)
+                current,native=self._inspect(directory,name,item['path']) if directory is not None else (None,None)
                 if directory is not None:self._attached(item['path'],manifest['ancestors'],directory,check_identity=False)
             return current==item['pre']

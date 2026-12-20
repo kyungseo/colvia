@@ -124,7 +124,8 @@ class ManagerHome:
                             authority=self.authority(row['project']);scratch=area/row['project'];self.files.create_directory(scratch)
                             result=export_backup(authority,destination=destination/(row['project']+'.colvia-export'),scratch=scratch,
                                 operation=operation+'-'+row['project'],graph_budget=BACKUP_GRAPH,
-                                registry=application_registry(),retire_audit=self.os_name in ('windows','macos'))
+                                registry=application_registry(),retire_audit=self.os_name in ('windows','macos'),
+                                **({'apfs_retention': True} if self.os_name == 'macos' else {}))
                             require(result['published'] and result['root']==row['root'],'manager-backup-unconfirmed');backups.append(result)
                         require(self.requirements()==(read,write,states),'manager-project-state-changed')
                         self.files.create(area/'prepared.json',canonical_bytes(dict(version=1,states=states,backups=backups)))

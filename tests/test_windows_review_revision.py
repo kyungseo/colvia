@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from colvia.codec import RecordError, canonical_bytes
+from colvia import managed_scoped_git as admission
 from colvia.managed_scoped_git import claude_installed_policy
 from colvia.platforms import windows_codex_managed_start as managed
 from colvia.platforms.windows_codex_edit_calls import FileEditCalls, PlannedFileEdits
@@ -39,18 +40,23 @@ class RevisionProjectionTest(TestCase):
             with self.subTest(arch=arch):
                 self.run_lifecycle(arch, expanded=True, agent='claude-code')
 
-    def run_lifecycle(self, arch, *, expanded, agent):
+    def test_fixed_release_image_after_retirement(self):
+        for arch in ('x64','arm64'):
+            with self.subTest(arch=arch):
+                self.run_lifecycle(arch,expanded=True,agent='claude-code',fixed=True)
+
+    def run_lifecycle(self, arch, *, expanded, agent, fixed=False):
         trial = fixture.ScopedGitTests()
         try:
             trial.setUp()
             with closing(trial.authority.store()) as store:
                 service = ScopedGitWork(store, trial.work(store).workspace, trial.authority)
-                self.exercise(trial, service, arch, expanded, agent)
+                self.exercise(trial, service, arch, expanded, agent, fixed)
         finally:
             trial.tearDown()
             trial.doCleanups()
 
-    def exercise(self, trial, service, arch, expanded, agent):
+    def exercise(self, trial, service, arch, expanded, agent, fixed):
         root = trial.root
         project_files = {'value.ts':trial.target.read_bytes()}
         create, remove, rename = (), (), ()
@@ -85,11 +91,16 @@ class RevisionProjectionTest(TestCase):
         service.tool_inspector = lambda path,role: dict(
             tool_identity(str(trial.git.executable),role=role),
             **({'sha256':engine,'path':r'C:\Tools\bin\codex.exe'} if role=='agent' and agent=='codex' else {}))
+        if agent=='claude-code':
+            _, pins = admission.qualified_profile(('windows',arch,agent))
+            service.tool_inspector = lambda path,role: dict(
+                tool_identity(str(trial.git.executable),role=role),sha256=pins[role])
         service.runner = Mock(supports_expanded_plan=True, expands_multiple_edits=agent=='codex')
-        claude_version = ('2.1.333' if arch=='x64' else '2.1.340') + ' (Claude Code)'
+        claude_version = ('2.1.333' if fixed or arch=='x64' else '2.1.340') + ' (Claude Code)'
         auth_root = Path('/separate-test-login')
         if agent=='claude-code':
-            service.approved_agent_policy = lambda _: (claude_installed_policy(),claude_version)
+            if not fixed:
+                service.approved_agent_policy = lambda _: (claude_installed_policy(),claude_version)
         current = 0
         code_scope = PureWindowsPath(r'C:\Trial\editing')
         entry = SimpleNamespace(pointer={'manifest_sha256':manifest},lease=Mock())
@@ -135,16 +146,22 @@ class RevisionProjectionTest(TestCase):
                 check_projection(directory/'editing')
                 for name, body in edits[current].items():
                     (directory/'editing'/name).write_bytes(body)
-                executable = {'path':'C:/Tools/claude.exe','sha256':'a'*64}
+                executable = payload['tools']['agent'] if fixed else {'path':'C:/Tools/claude.exe','sha256':'a'*64}
                 config = {'tools':dict(payload['tools'],agent=executable),'session':f'fixture-{current}',
-                          'agent_version':claude_version,'auth_root':str(auth_root)}
+                          'agent_version':claude_version,'auth_root':str(auth_root),'file_audit':True}
                 raw = canonical_bytes(config)
                 files.create(directory/'session.json',raw)
                 files.create(directory/'prompt-admission.json',_prompt_guard(config))
-                return {'closed':True,'protected':True,'child':'closed','profile':profile,'probe_sha256':'c'*64,
+                proof = {'result_sha256':'3'*64,'file_hooks_sha256':'4'*64}
+                files.create(directory/'headless-result.json',canonical_bytes(proof))
+                report={'closed':True,'protected':True,'child':'closed','profile':profile,'probe_sha256':'c'*64,
+                        'policy_sha256':'2'*64,'claude_headless':proof,
                         'session':config['session'],'agent_version':claude_version,
                         'mxc_sha256':payload['tools']['mxc']['sha256'],'shell_calls':{'count':0,'sha256':'d'*64},
                         'claude_launch':dict(executable,version=claude_version,config_sha256=digest(raw))}
+                if fixed:
+                    del report['claude_launch']
+                return report
             check = lambda _files, launch, *_: ApprovedCheck('test',launch.work_sha256,manifest,'b'*64,'c'*64,lambda: None)
             return managed.start_reserved_codex(entry,service,directory,payload,payload['tools'],released,
                 home=r'C:\Trial\home',host_environment={},observe=lambda: None,
@@ -277,6 +294,41 @@ class RevisionProjectionTest(TestCase):
                 self.assertEqual({name:(root/name).read_bytes() for name in project_files},project_files)
                 self.assertTrue(all(not (root/name).exists() for name in (*create,'nested/renamed.js')))
                 trial.original_and_index()
+            if agent=='claude-code':
+                # A new process has the same project and an updated Colvia. The
+                # old runner, edit folder and installed CLI are not evidence.
+                entry.home=SimpleNamespace(os_name='windows',slots=Mock())
+                entry.pointer={'manifest_sha256':'9'*64}
+                recovery={'manifest_sha256':manifest,'slot':'previous'}
+                entry.home.slots.selection.return_value=(b'protected',{'recovery':recovery})
+                entry.home.slots.verify.return_value=SimpleNamespace(release='0.7.0',manifest_sha256=manifest)
+                def select(action):
+                    return admission.managed_service(entry,trial.authority,service.store,service.ws,
+                                                     action,'review',agent,service=service)
+                service=ScopedGitWork(service.store,service.ws,trial.authority)
+                with (patch.object(admission,'current_platform',return_value=('windows',arch)),
+                      patch('colvia.protected_tools.ProtectedTools') as provision):
+                    provision.return_value.verify_foundation.side_effect=RecordError('missing-live-foundation')
+                    select('view')
+                    select('accept')
+                    self.assertIsNotNone(service.verify_sealed_review)
+                    select('recovery-preview')
+                    self.assertIsNone(service.verify_sealed_review)
+                    select('accept')
+                    provision.assert_not_called()
+                    _, verified_chain=service.get('review')
+                    callback=service.verify_sealed_review
+                    with self.assertRaisesRegex(RecordError,'recorded-review-unproven'):
+                        callback(dict(verified_chain,submission=service.revision_predecessor(
+                            verified_chain['revision'],verified_chain['approval'])[0]))
+                    with patch.object(entry.home.slots,'verify',return_value=SimpleNamespace(
+                            release='0.7.0',manifest_sha256='6'*64)):
+                        with self.assertRaisesRegex(RecordError,'recorded-review-unproven'):
+                            callback(verified_chain)
+                    with self.assertRaisesRegex(RecordError,'scoped-git-.*unproven'):
+                        with patch.object(service,'input_bytes',return_value={'check.ts':b'changed'}):
+                            service.apply('bad-check','review',reviews[-1]['receipt'],'Reject changed check')
+                    self.assertEqual(service.view('review')['state'],'submission')
             for number, review in enumerate(reviews,1):
                 self.assertEqual(service.view('review',number)['submission'],review['submission'])
             with self.assertRaisesRegex(RecordError,'scoped-git-receipt-changed'):
@@ -286,6 +338,20 @@ class RevisionProjectionTest(TestCase):
                 service.apply('drift','review',reviews[-1]['receipt'],'Reject changed project')
             self.assertEqual(trial.target.read_bytes(),b'external project edit\n')
             trial.target.write_bytes(project_files['value.ts'])
+            if agent=='claude-code':
+                publish = service.publish
+                def stop(operation, *args, **kwargs):
+                    if operation.endswith('-complete'):
+                        raise OSError('interrupted before acceptance')
+                    return publish(operation,*args,**kwargs)
+                with patch.object(service,'publish',side_effect=stop), self.assertRaises(OSError):
+                    service.apply('stopped','review',reviews[-1]['receipt'],'Apply only the third review')
+                service=ScopedGitWork(service.store,service.ws,trial.authority)
+                with (patch.object(admission,'current_platform',return_value=('windows',arch)),
+                      patch.object(admission,'qualified_profile',side_effect=AssertionError('live profile'))):
+                    select('recovery-preview')
+                    self.assertEqual(service.view('review')['state'],'effect')
+                    select('accept')
             result=service.apply('latest','review',reviews[-1]['receipt'],'Apply only the third review')
             self.assertEqual(result['submission'],reviews[-1]['submission'])
             self.assertEqual({name:(root/name).read_bytes() for name in expected},expected)

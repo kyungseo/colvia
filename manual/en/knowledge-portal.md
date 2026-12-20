@@ -128,6 +128,8 @@ Current sources shows the folder, its location and the selected formats. Choose 
 
 ### Manage the sources you added
 
+If a file you selected in an earlier version on Mac disappears from search after a restart or edit, select it again. Colvia leaves it out when it cannot verify that it is the same file. On Mac, select individual files on a local APFS volume.
+
 Manage search scope lists the count and refresh state for each source. Select Check now to refresh the view. Select Pause to stop searching a folder temporarily or Remove from list to stop tracking it. Review the change before you confirm. A separately selected file can stay in scope. To keep a parent folder and omit one of its subfolders, choose the subfolder under Subfolder exclusions and preview the exclusion.
 
 After reviewing scope, select Back to search to search all included sources with the same query. Use Tab and Shift+Tab to move, Enter to search or open a link, and Space to expand a section.

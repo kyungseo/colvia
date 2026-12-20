@@ -106,9 +106,10 @@ def _version_number(version):
 
 
 class _RegisteredGit(Git):
-    def __init__(self, path, *, source, receipts, expected_stamp, expected_sha256):
+    def __init__(self, path, *, source, receipts, expected_stamp, expected_sha256, changed=False):
         self._source = source
         self._receipts = receipts
+        self.changed_since_registration = changed
         super().__init__(path, expected_stamp=expected_stamp, expected_sha256=expected_sha256)
 
     @contextmanager
@@ -151,46 +152,52 @@ def work_git(home, lease, *, publish, _setup_stack=None):
         owner.enter_context(home.files.exclusion(home.root / 'management.lock',
                                                  shared=not publish and _setup_stack is None))
         local.enter_context(lease.hold())
-        raw, previous = read_git_registration(home)
-        if previous is None:
-            return None
+        return _registered_git_locked(home, publish=publish)
+
+
+def _registered_git_locked(home, *, publish=False):
+    """Caller holds management then runtime. Never acquire those locks recursively."""
+    raw, previous = read_git_registration(home)
+    if previous is None:
+        return None
+    try:
+        path, stamp, sha256 = inspect_executable(previous['path'])
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise RecordError('managed-git-missing') from error
+    require(path == Path(previous['path']), 'managed-git-path-changed')
+    unchanged = sha256 == previous['sha256']
+    saved = read_git_sources(home)
+    provider = saved[2].get(_sha256(canonical_bytes(previous)))
+    require(unchanged or provider is not None, 'managed-git-source-unverified')
+    source_guard = (observe_git_source(path, stamp, sha256, strict=provider is not None)
+                    if provider is not None or publish else nullcontext())
+    with source_guard as source:
+        if provider is not None:
+            require(source is not None, 'managed-git-source-unverified')
+            require(source.provider == provider, 'managed-git-provider-mismatch')
         try:
-            path, stamp, sha256 = inspect_executable(previous['path'])
-        except (FileNotFoundError, NotADirectoryError) as error:
-            raise RecordError('managed-git-missing') from error
-        require(path == Path(previous['path']), 'managed-git-path-changed')
-        unchanged = sha256 == previous['sha256']
-        saved = read_git_sources(home)
-        provider = saved[2].get(_sha256(canonical_bytes(previous)))
-        require(unchanged or provider is not None, 'managed-git-source-unverified')
-        source_guard = (observe_git_source(path, stamp, sha256, strict=provider is not None)
-                        if provider is not None or publish else nullcontext())
-        with source_guard as source:
-            if provider is not None:
-                require(source is not None, 'managed-git-source-unverified')
-                require(source.provider == provider, 'managed-git-provider-mismatch')
-            try:
-                if source is not None:
-                    git = _RegisteredGit(path, source=source, receipts=saved[2],
-                                         expected_stamp=stamp, expected_sha256=sha256)
-                else:
-                    git = Git(path, expected_stamp=stamp, expected_sha256=sha256)
-            except RecordError as error:
-                if not unchanged and error.code == 'git-version-unavailable':
-                    raise RecordError('managed-git-version-unsupported') from error
-                raise
-            if unchanged:
-                require(git.version == previous['version'], 'managed-git-changed')
+            if source is not None:
+                git = _RegisteredGit(path, source=source, receipts=saved[2], changed=not unchanged,
+                                     expected_stamp=stamp, expected_sha256=sha256)
             else:
-                require(_version_number(git.version) >= _version_number(previous['version']),
-                        'managed-git-version-unsupported')
-            if publish and (not unchanged or (source is not None and provider is None)):
-                tool = dict(path=str(git.executable), version=git.version, sha256=git.sha256)
-                with git.guard_executable():
-                    _publish_source(home, saved, previous, tool, source.provider if source else None)
-                    if not unchanged:
-                        _publish_git(home, raw, tool)
-            return git
+                git = Git(path, expected_stamp=stamp, expected_sha256=sha256)
+        except RecordError as error:
+            if not unchanged and error.code == 'git-version-unavailable':
+                raise RecordError('managed-git-version-unsupported') from error
+            raise
+        if unchanged:
+            require(git.version == previous['version'], 'managed-git-changed')
+        else:
+            require(_version_number(git.version) >= _version_number(previous['version']),
+                    'managed-git-version-unsupported')
+        if publish and (not unchanged or (source is not None and provider is None)):
+            tool = dict(path=str(git.executable), version=git.version, sha256=git.sha256)
+            with git.guard_executable():
+                _publish_source(home, saved, previous, tool, source.provider if source else None)
+                if not unchanged:
+                    _publish_git(home, raw, tool)
+        return git
+
 
 def preview_registration(home, lease, executable):
     with lease.hold():
@@ -206,6 +213,10 @@ def preview_registration(home, lease, executable):
 
 def registration_readiness(home, git, *, code=None, connection_plan=None):
     """Explain existing identity and replacement without launching a changed executable."""
+    if isinstance(git, _RegisteredGit) and git.changed_since_registration:
+        return dict(state='ready', continuity='verified-provider', version=git.version,
+                    message=ui_text('기존 경로에서 같은 배포처의 Git 업데이트를 확인했습니다.',
+                                    'Verified a Git update from the same publisher at the registered path.'))
     if git is not None:
         return dict(state='ready', continuity='exact-executable', version=git.version,
                     message=git.version + ui_text(' 등록 확인됨', ' registration verified'))

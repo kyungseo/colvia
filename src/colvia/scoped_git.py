@@ -13,9 +13,10 @@ from subprocess import TimeoutExpired
 import sys
 from uuid import uuid4
 
-from .adapters.git import inspect_executable, read_file
+from .adapters.git import HeadUnavailable, PENDING_OPERATIONS, inspect_executable, read_file
 from .bodies import body_bytes, ingest_body
 from .codec import RecordError, canonical_bytes, require
+from .platforms.owned_install_files import checked_directory, directory_pin, present
 from .connection import PROJECT_KEY, workspace_key
 from .effects import PENDING, ExternalEffectPending, guard
 from .managed_inputs import metadata, read_input
@@ -96,6 +97,33 @@ def _require_codex_namespace_proof(plan, session):
         require_digest(session['namespace_proof_sha256'])
 
 
+class ProtectedLayoutLimit(RecordError):
+    """A known protected-mode limitation, not missing Git evidence."""
+
+
+def _require_tracked_blob(entry):
+    if entry is None or entry[:2] == [b'100755',b'blob']:
+        raise ProtectedLayoutLimit('scoped-git-tracked-regular-required')
+
+
+def require_available_index(topology, registrations, *, ordinary=False):
+    gitdir = Path(topology.gitdir.path)
+    common = Path(topology.common.path)
+    primary = gitdir == common == Path(topology.root.path)/'.git'
+    linked = gitdir != common and gitdir.parent == common/'worktrees'
+    require((primary or linked) and sum(item.gitdir == topology.gitdir for item in registrations)==1,
+            'scoped-git-unavailable-index')
+    for name in (*PENDING_OPERATIONS,'index.lock','HEAD.lock'):
+        require(not present(gitdir/name),'scoped-git-unavailable-index')
+    require(not present(common/'packed-refs.lock'),'scoped-git-unavailable-index')
+    if present(gitdir/'config.worktree'):
+        if not ordinary:
+            raise ProtectedLayoutLimit('scoped-git-unavailable-index')
+        # Ordinary observation also checks the effective configuration via Git.policy.
+        from .adapters.git import read_file
+        read_file(gitdir/'config.worktree',4*1024*1024)
+
+
 class ScopedGitWork:
     def __init__(self, store, workspace, authority, *, runner=None, tool_inspector=None):
         self.store, self.ws, self.authority = store, workspace, authority
@@ -114,14 +142,7 @@ class ScopedGitWork:
     def current_binding(self):
         registration, topology, registrations = self.ws.verify()
         require(self.ws.git is not None and topology.kind == 'git','scoped-git-worktree-required')
-        gitdir = Path(topology.gitdir.path)
-        common = Path(topology.common.path)
-        primary = gitdir == common == Path(topology.root.path)/'.git'
-        linked = gitdir != common and gitdir.parent == common/'worktrees'
-        require((primary or linked) and sum(item.gitdir == topology.gitdir for item in registrations)==1,
-                'scoped-git-unavailable-index')
-        for name in ('MERGE_HEAD','rebase-merge','rebase-apply','config.worktree','index.lock'):
-            require(not os.path.lexists(gitdir/name),'scoped-git-unavailable-index')
+        require_available_index(topology,registrations)
         return registration, topology
 
     def git_index_path(self, topology):
@@ -147,9 +168,19 @@ class ScopedGitWork:
         return self.ws.git._run(self.ws.root, ('-c','core.hooksPath='+os.devnull,'--literal-pathspecs',*args),
                                 limit=limit,**options).stdout
 
+    def head_query(self, *args, limit):
+        try:
+            return self.git(*args,limit=limit)
+        except RecordError as error:
+            if error.code != 'git-observation-unavailable':
+                raise
+            raise HeadUnavailable(error.code) from error
+
     def entry(self, base, name):
         row = self.git('ls-tree','-z',base,'--',name,limit=4096).decode('utf-8')
         match = re.fullmatch('100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t'+re.escape(name)+'\x00', row)
+        if not row or re.fullmatch('100755 blob (?:[0-9a-f]{40}|[0-9a-f]{64})\t'+re.escape(name)+'\x00',row):
+            raise ProtectedLayoutLimit('scoped-git-tracked-regular-required')
         require(match is not None,'scoped-git-tracked-regular-required')
         return match[1]
 
@@ -230,6 +261,7 @@ class ScopedGitWork:
                 stages[name] = None
                 continue
             entry = entries.get(name)
+            _require_tracked_blob(entry)
             row, flags = observed.get(name,('',None))
             require(entry is not None and entry[:2]==[b'100644',b'blob'] and
                     re.fullmatch(rb'[0-9a-f]{40}|[0-9a-f]{64}',entry[2]) is not None and
@@ -252,7 +284,7 @@ class ScopedGitWork:
         index = self.git_index_path(topology)
         if check_paths:
             self.require_work_paths(target,inputs,index,expanded=expanded)
-        base = self.git('rev-parse','--verify','HEAD^{commit}',limit=256).strip().decode('ascii')
+        base = self.head_query('rev-parse','--verify','HEAD^{commit}',limit=256).strip().decode('ascii')
         require(re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}',base) is not None,'scoped-git-invalid-oid')
         targets = [target] if isinstance(target,str) else sorted(target)
         names = [*targets,*inputs]
@@ -269,7 +301,8 @@ class ScopedGitWork:
                         re.findall(r'flags: (\S+)',stage)==['0'],'scoped-git-tracked-regular-required')
                 stages[name] = row
         attrs = attribute_evidence(self.git,topology,base,names)
-        require(not self.ws.git.ignored(self.ws.root,names),'scoped-git-attribute-or-ignore-unsupported')
+        if self.ws.git.ignored(self.ws.root,names):
+            raise ProtectedLayoutLimit('scoped-git-attribute-or-ignore-unsupported')
         options = {'checkout_eol':True} if attrs is not None else {}
         policy = self.ws.git.policy(topology,(),**options).digest
         if attrs is not None:
@@ -279,7 +312,7 @@ class ScopedGitWork:
         # an old approval to scoped evidence. New digests bind the ref as well.
         if prior is None or prior['policy'] != policy:
             from .work_impact import git_basis
-            policy = git_basis(self.ws, names, expected_head=base, policy=policy)
+            policy = git_basis(self.ws, names, expected_head=base, policy=policy, new_plan=prior is None)
             if prior is not None and prior['policy'] == policy:
                 base = prior['base']
         context = {'base':base,'policy':policy}
@@ -348,13 +381,14 @@ class ScopedGitWork:
         require(plan.ref.version in (2,4,WINDOWS_CLAUDE_FLAT_PLAN) and set(paths)<=self.preimages(plan).keys(),'scoped-git-invalid-reviewed-paths')
         return linked_files(submission,'body',paths)
 
-    def port(self):
+    def port(self, plan=None):
         if sys.platform=='win32':
             from .platforms.windows_scoped_effects import ScopedWindowsEffects
             return ScopedWindowsEffects(self.ws.root,self.authority.root)
         if sys.platform=='darwin':
-            from .platforms.darwin_effects import DarwinEffects
-            return DarwinEffects(self.ws.root,self.authority.root,exact_names=True)
+            from .platforms.darwin_effects import DarwinEffects, legacy_effect_volume
+            legacy = plan is not None and legacy_effect_volume(next(iter(self.preimages(plan).values()))['root']['volume'])
+            return DarwinEffects(self.ws.root,self.authority.root,exact_names=True,legacy=legacy)
         from .platforms.effects_port import effects
         return effects(self.ws.root,self.authority.root)
 
@@ -517,7 +551,7 @@ class ScopedGitWork:
             output, = requested
             # Existing tracked edits use the legacy plan. Absent tree entries
             # use the established namespace-add validation, including the index.
-            new_pseudonym = not self.git('ls-tree','-z','HEAD','--',output,limit=4096)
+            new_pseudonym = not self.head_query('ls-tree','-z','HEAD','--',output,limit=4096)
         expand_multiple = getattr(self.runner, 'expands_multiple_edits', False) is True
         expanded = new_pseudonym or (pseudonym_grant is None and
             uses_expanded_paths(requested, inputs, add, delete, rename, expand_multiple=expand_multiple))
@@ -613,7 +647,8 @@ class ScopedGitWork:
                 projected += sum(len(originals[source][1]) for source in renames)
             for oid in tracked.values():
                 size = self.git('cat-file','-s',oid,limit=64).strip()
-                require(size.isdigit() and int(size)<=LIMIT,'scoped-git-file-bytes')
+                require(size.isdigit(),'git-observation-unavailable')
+                require(int(size)<=LIMIT,'scoped-git-file-bytes')
                 projected += int(size)
             require(projected<=TOTAL_LIMIT,'scoped-git-total-bytes')
         else:
@@ -704,7 +739,7 @@ class ScopedGitWork:
         head,c = self.get(work)
         self.require_managed_admission(c['plan'])
         require(head is c['plan'] and self.receipt('approve',work,head.ref)==receipt,'scoped-git-plan-receipt-changed')
-        port = self.port()
+        port = self.port(head)
         pair = record('scoped-git.approval',{'statement':statement},{'previous':('decision',head.ref)})
         self.publish(operation,work,head.ref,pair,verify=lambda _:self.verify_preimage(head,port))
         return self.view(work)
@@ -725,10 +760,12 @@ class ScopedGitWork:
         return self.view(work)
 
     def edit_root(self, started):
+        return self.edit_binding(started)[0]
+
+    def edit_binding(self, started):
         root = self.authority.root/started.payload['folder']
-        require(list(self.authority.files.directory_identity(root))==started.payload['identity'],
-                'scoped-git-edit-identity')
-        return root
+        return root, checked_directory(self.authority.files, root, started.payload['identity'],
+                                       'scoped-git-edit-identity')
 
     def input_bytes(self, plan):
         inputs = {name:self.git('cat-file','blob',oid,limit=LIMIT) for name,oid in plan.payload['inputs'].items()}
@@ -852,13 +889,14 @@ class ScopedGitWork:
         require(plan.ref.version==1 or sys.platform=='darwin' or
                 getattr(self.runner,'supports_expanded_plan',False) is True,
                 'scoped-git-multiple-targets-unqualified')
-        port = self.port()
+        port = self.port(plan)
         self.verify_preimage(plan,port,check_paths=True)
         files = self.authority.files
         files.private_directory(self.authority.root)
         directory = self.authority.root/('scope-'+uuid4().hex)
         files.create_directory(directory)
-        pair = record('scoped-git.start',{'folder':directory.name,'identity':list(files.directory_identity(directory))},
+        pin = directory_pin(files, directory, list(files.directory_identity(directory)), 'scoped-git-edit-identity')
+        pair = record('scoped-git.start',{'folder':directory.name,'identity':pin},
                       {'previous':('decision',head.ref)},version=1 if revision is None else 2)
         self.publish(operation+'-reserve',work,head.ref,pair,verify=lambda _:self.verify_preimage(plan,port))
         started = self.obj(pair[0])
@@ -975,8 +1013,8 @@ class ScopedGitWork:
                     'scoped-git-invalid-reviewed-paths')
             _require_codex_namespace_proof(plan,session)
         p=plan.payload
-        directory=self.edit_root(c['start'])
-        port=self.port()
+        directory, edit_live = self.edit_binding(c['start'])
+        port=self.port(plan)
         endings=self.verify_preimage(plan,port,check_paths=True)
         files=self.authority.files
         pins=self.preimages(plan)
@@ -992,23 +1030,25 @@ class ScopedGitWork:
             return files.read(root/name,LIMIT,size_error='scoped-git-file-bytes')
 
         def edits():
+            require(self.edit_binding(c['start']) == (directory, edit_live), 'scoped-git-edit-identity')
             if codex_expanded:
                 from .platforms.windows_codex_managed_start import require_projection_layout
 
                 require_projection_layout(files,directory/'editing',[*fixed_inputs,*(pins.keys()-removed)])
-                require(all(read_input_file(directory,'editing/'+name,c['start'].payload['identity'])==raw
+                require(all(read_input_file(directory,'editing/'+name,edit_live)==raw
                             for name,raw in fixed_inputs.items()),'scoped-git-check-input-changed')
             captured = {}
             size = fixed_size
             for name in pins:
                 if name in removed:
                     continue
-                raw = read_input_file(directory,'editing/'+name,c['start'].payload['identity'])
+                raw = read_input_file(directory,'editing/'+name,edit_live)
                 size += len(raw)
                 require(size<=TOTAL_LIMIT,'scoped-git-total-bytes')
                 captured[name] = raw
             if namespace:
                 require(captured == self.projection_bytes(plan),'scoped-git-codex-namespace-plan-unproven')
+            require(list(files.directory_identity(directory)) == edit_live, 'scoped-git-edit-identity')
             return captured
 
         editing = edits()
@@ -1370,6 +1410,7 @@ class ScopedGitWork:
                 return port.describe_recovery_target(manifest,recovery,pin['metadata'])
             if preparing and sys.platform=='win32':
                 return port.describe_parent_preparation_target(manifest,item,pin['metadata'])
+            require(sys.platform == 'darwin', 'scoped-git-reservation-invalid')
             current,native=port.inspect_target(name,manifest['ancestors'])
             if current is None:
                 state='missing'
@@ -1382,7 +1423,7 @@ class ScopedGitWork:
                 def stat_key(st):
                     return [st.st_dev,st.st_ino,st.st_ctime_ns,st.st_uid,st.st_gid,st.st_mode,st.st_flags]
                 protection=stat_key(path.lstat())
-                require(str(protection[0])==native['volume'] and str(protection[1])==native['inode'],
+                require(protection[0]==port.device and port.volume==native['volume'] and str(protection[1])==native['inode'],
                         'effect-file-changed')
                 try:
                     observed_metadata=metadata(path,port,creation_mode=pin['entry'] is None)
@@ -1417,7 +1458,7 @@ class ScopedGitWork:
         effect=c.get('effect')
         require(effect is not None and 'acceptance' not in c,'scoped-git-effect-resolution-unavailable')
         manifest=self.effect_manifest(effect)
-        port=self.port()
+        port=self.port(c['plan'])
         with port.exclusion(create=False):
             if 'released' not in c:
                 guard(self.store,expected_effect=effect.ref)
@@ -1445,7 +1486,7 @@ class ScopedGitWork:
         require(head is c.get('effect'),'scoped-git-effect-resolution-unavailable')
         plan=c['plan']
         manifest=self.effect_manifest(head)
-        port=self.port()
+        port=self.port(plan)
         with port.exclusion(create=False):
             paths=self.recovery_state(plan,head,manifest,port)
             require(self.recovery_receipt(work,head,paths)==receipt,'scoped-git-recovery-preview-changed')
@@ -1535,7 +1576,7 @@ class ScopedGitWork:
                 after={'path':name,'kind':'regular','mode':'100644','sha256':body['sha256'],'size':body['size']}
             require(after!=before,'scoped-git-no-change')
             changes.append({'path':name,'pre':before,'post':after})
-        port=self.port()
+        port=self.port(plan)
         def git_unchanged():
             require(self.plan_context(plan)[0]==plan.payload['git'],'scoped-git-context-changed')
         batch='changes' in plan.payload or (sys.platform=='win32' and plan.ref.version>1)

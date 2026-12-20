@@ -8,27 +8,13 @@ from ..scoped_git_records import (CODEX_PROVIDER_POLICY_STATES, PSEUDONYM_PLANS,
                                   validate_codex_launch)
 from .windows_codex_scoped_startup import local
 from .windows_codex_sealed_check import sealed_input_digest
-from .windows_codex_versions import MINIMUM_INSTALLED_VERSION
 
 _ERROR = 'scoped-git-codex-recorded-seal-unproven'
 
 
-def _require_activation(entry, manifest):
-    digest(manifest)
-    if manifest == entry.pointer['manifest_sha256']:
-        return
-    _, selection = entry.home.slots.selection()
-    if (recovery := selection['recovery']) is not None and recovery['manifest_sha256'] == manifest:
-        entry.home.slots.verify(recovery)
-        return
-    from ..updates.release_cleanup import completed_release_manifest
-
-    require(completed_release_manifest(entry.home, manifest), _ERROR)
-
-
 def verify_recorded_review(entry, service, chain, *, key, profile, pins):
-    plan, approval = chain['plan'], chain['approval']
-    start, sealed, submission = (chain[name] for name in ('start','session','submission'))
+    plan = chain['plan']
+    sealed, submission = chain['session'], chain['submission']
     admitted = plan.payload['admission']
     tools = plan.payload['tools']
     require(plan.ref.version in (4,5,*PSEUDONYM_PLANS) and
@@ -38,14 +24,6 @@ def verify_recorded_review(entry, service, chain, *, key, profile, pins):
             set(tools) == {'agent','checker','mxc'} and
             all(tools[role]['sha256'] == pins[role] for role in ('checker','mxc')),
             _ERROR)
-    decision = chain.get('revision',approval)
-    require(link(approval,'previous') == plan.ref and link(start,'previous') == decision.ref and
-            link(sealed,'previous') == start.ref and link(submission,'previous') == sealed.ref, _ERROR)
-    if decision is not approval:
-        require(link(decision,'approval') == approval.ref, _ERROR)
-
-    entry.lease.check()
-    _require_activation(entry, admitted['runtime_manifest_sha256'])
     session = sealed.payload['session']
     require(session.get('protected') is True and session.get('closed') is True and
             session.get('child') == 'closed' and session.get('profile') == profile and
@@ -58,7 +36,7 @@ def verify_recorded_review(entry, service, chain, *, key, profile, pins):
     require(local(launch['path']) == local(tools['agent']['path']) and
             launch['sha256'] == tools['agent']['sha256'] and
             launch['version'] == session.get('agent_version') and
-            tuple(map(int,launch['version'].split('.'))) >= MINIMUM_INSTALLED_VERSION and
+            tuple(map(int,launch['version'].split('.'))) >= pins['minimum'] and
             'search_identity_sha256' in launch and 'bin/codex.exe' in job.get('observed_package_executables', ()) and
             job.get('unobserved_children') == 0, _ERROR)
 
@@ -76,4 +54,3 @@ def verify_recorded_review(entry, service, chain, *, key, profile, pins):
             check['output'] == sha256(output).hexdigest() and
             check['input'] == session.get('sealed_input_sha256') ==
             sealed_input_digest(dict(service.input_bytes(plan),**edited)), _ERROR)
-    entry.lease.check()

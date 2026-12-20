@@ -590,12 +590,12 @@ def human(value):
             return '\n'.join([ui_text('이미 기록한 Work입니다. 아래 명령으로 기존 Work를 확인하세요.', 'This Work already exists. Use the commands below to check it.'), *commands])
         if state=='pseudonym-owner-selection-required':
             return value['reason']['message']
-        if state=='protected-unavailable':
-            return ui_text('보호 Work를 시작할 수 없습니다. ', 'Protected Work cannot start. ')+value['reason']['message']
-        if state=='ordinary-choice-required':
+        if state in ('protected-unavailable','ordinary-choice-required'):
             reason = value['reason']
             detail = (' · '+display_path(reason['path'])+' · '+_printable(reason['attribute'])
                       if 'path' in reason else '')
+            if state=='protected-unavailable':
+                return ui_text('보호 Work를 시작할 수 없습니다. ', 'Protected Work cannot start. ')+reason['message']+detail
             return ui_text('보호 Work를 제안할 수 없습니다. ', 'Colvia cannot propose protected Work here. ')+reason['message']+detail+(
                 ui_text('\n일반 Work를 명시적으로 선택한 경우에만 ordinary plan으로 계획을 쓰세요.', '\nUse ordinary plan only if you choose ordinary Work.'))
         if state=='protected-tools-setup-required':
@@ -603,8 +603,7 @@ def human(value):
 
             return tool_setup_message(value['setup'])
         if state=='protected-inputs-required':
-            return (ui_text('보호 Work를 확인할 정보가 필요합니다. ', 'Colvia needs the following information for protected Work. ')+', '.join(value['missing'])+
-                    ui_text('\n일반 Work를 명시적으로 선택할 수도 있습니다.', '\nYou can also choose ordinary Work.'))
+            return ui_text('보호 Work를 확인할 정보가 필요합니다. ', 'Colvia needs the following information for protected Work. ')+', '.join(value['missing'])
         plan = value['proposal']
         labels = {'modify':ui_text('수정', 'Modify'),'add':ui_text('추가', 'Add'),'delete':ui_text('삭제', 'Delete')}
         lines = [ui_text('기본 제안 · 보호 Work', 'Default proposal · Protected Work'), _printable(plan['title']), ui_text('승인할 파일 변경', 'File changes to approve')]
@@ -624,8 +623,12 @@ def human(value):
             lines.append(ui_text('읽기 전용 Prettier 입력 · ', 'Read-only Prettier inputs · ')+display_path(plan['readonly_node_inputs']))
         lines.extend([ui_text('통신 · 작업 도구는 Work 내부 정책을 따릅니다. 봉인 검사에는 네트워크를 허용하지 않습니다.', 'Network · Work tools follow the Work policy. The sealed check runs without network access.'),
                       ui_text('이 프로젝트에서 첫 보호 Work를 기록하면 이전 버전은 이 프로젝트에 기록할 수 없습니다.', 'Recording this project’s first protected Work prevents earlier Colvia versions from writing its records.'),
-                      ui_text('이 조건을 선택한 뒤 scoped-git plan으로 기록하세요. 파일과 검사를 승인하기 전에는 시작하지 않습니다.', 'If you choose these conditions, record them with scoped-git plan. The Work starts after approval of the files and check.'),
-                      ui_text('일반 Work가 필요하면 명시적으로 선택하세요.', 'Choose ordinary Work explicitly if you need it.')])
+                      ui_text('이 조건을 선택한 뒤 scoped-git plan으로 기록하세요. 파일과 검사를 승인하기 전에는 시작하지 않습니다.', 'If you choose these conditions, record them with scoped-git plan. The Work starts after approval of the files and check.')])
+        if 'ordinary_unavailable' in value:
+            lines.append(ui_text('다른 작업 방식은 선택할 수 없습니다. ', 'The alternative mode is unavailable. ')
+                         +value['ordinary_unavailable']['message'])
+        if 'ordinary_command' in value:
+            lines.append(ui_text('일반 Work가 필요하면 명시적으로 선택하세요.', 'Choose ordinary Work explicitly if you need it.'))
         return '\n'.join(lines)
     if value.get('kind')=='scoped-git-recovery':
         stopped=value['state']=='effect-pending'
@@ -944,6 +947,7 @@ def human(value):
         return '\n'.join([title,value.get('goal',''),'대상: '+', '.join(value.get('scope',[])),
             '확인할 것: '+', '.join(value.get('checks',[])),
             *(['제외: '+', '.join(value['excludes'])] if value.get('excludes') else []),
+            *_repository_exclusions(value),
             value.get('question','이 범위로 진행할까요?')])
     if state=='approved':return '이 범위로 진행하겠습니다. 검사가 끝나면 검토할 결과를 보여드리겠습니다.'
     if state=='active':
@@ -1003,6 +1007,7 @@ def human(value):
         if ui_language() == 'en':
             heading = f'Revision {revision} is ready for review.' if revision is not None else 'Ready for review.'
         lines = [title + ' — ' + heading]
+        lines.extend(_repository_exclusions(value))
         if excluded := value.get('excluded_changes'):
             count = excluded['count']
             lines.append(ui_text(f'제출에서 제외한 변경 {count}건 · 출처 미확인',
@@ -1157,11 +1162,11 @@ MESSAGES={
  'effect-busy':'다른 처리가 파일 적용 상태를 확인하고 있습니다. 잠시 뒤 현황을 확인해 주세요.',
  'external-effect-pending':'중단되거나 진행 중인 파일 적용을 먼저 확인해야 합니다. 기록과 파일은 보존돼 있으며, 상태 조회로 이어갈 수 있습니다.',
  'scoped-git-revision-receipt-changed':'지금 표시되는 제출판의 수정 영수증을 확인한 뒤 수정 요청을 다시 보내세요.',
- 'scoped-git-unsupported-filename':'이 파일 경로에는 보호 Work를 사용할 수 없습니다. 파일 경로를 확인하거나 일반 Work를 선택해 주세요.',
- 'scoped-git-attribute-or-ignore-unsupported':'이 Git 속성이나 제외 경로에는 보호 Work를 사용할 수 없습니다. 일반 Work를 선택해 주세요.',
- 'scoped-git-eol-preimage-mismatch':'현재 파일의 줄바꿈이 지정한 Git 속성에 맞지 않습니다. 기존 파일을 보존하고 일반 Work에서 줄바꿈을 맞춘 뒤 새 계획을 확인해 주세요.',
- 'scoped-git-eol-text-required':'명시한 줄바꿈을 적용하려면 파일을 일반 텍스트로 확인할 수 있어야 합니다. 파일을 확인하거나 일반 Work를 선택해 주세요.',
- 'scoped-git-eol-mismatch':'제출한 파일의 줄바꿈이 지정한 Git 속성에 맞지 않습니다. 파일의 줄바꿈을 확인한 뒤 다시 제출하거나 일반 Work를 선택해 주세요.',
+ 'scoped-git-unsupported-filename':'이 파일 경로에는 보호 Work를 사용할 수 없습니다. 대상 파일의 경로를 확인해 주세요.',
+ 'scoped-git-attribute-or-ignore-unsupported':'Git 속성 또는 제외 규칙을 확인할 수 없거나 지원하지 않는 설정이 있습니다. 대상 경로와 규칙을 확인해 주세요.',
+ 'scoped-git-eol-preimage-mismatch':'현재 파일의 줄바꿈이 지정한 Git 속성에 맞지 않습니다. 기존 파일을 보존하고 줄바꿈을 확인한 뒤 새 계획을 확인해 주세요.',
+ 'scoped-git-eol-text-required':'명시한 줄바꿈을 적용하려면 파일을 일반 텍스트로 확인할 수 있어야 합니다. 파일 형식과 줄바꿈 설정을 확인해 주세요.',
+ 'scoped-git-eol-mismatch':'제출한 파일의 줄바꿈이 지정한 Git 속성에 맞지 않습니다. 파일의 줄바꿈을 확인한 뒤 다시 제출해 주세요.',
  'scoped-git-invalid-check':'보호 Work의 검사는 승인한 입력 파일을 검사 명령으로 사용해야 합니다. 검사 입력과 명령을 확인해 주세요.',
  'scoped-git-unsupported-check-option':'이 검사 옵션은 보호 Work에서 허용되지 않습니다.',
  'scoped-git-unqualified-tool':'이 보호 실행 도구의 종류·버전·확인 파일이 현재 설치의 승인 조건과 다릅니다.',
@@ -1194,7 +1199,6 @@ MESSAGES={
  'protected-tool-codex-rg-verification-required':'설치된 검색 도구의 출처를 아직 확인하지 않았습니다. 보호 도구 미리보기에서 필요한 다운로드를 확인하고 도구 준비를 승인해 주세요.',
  'work-selection-ambiguous':'일반 Work와 보호 Work에 같은 ID가 있습니다. 해당 유형을 지정해 Work를 열어 주세요.',
  'protected-tool-codex-search-path-unverified':'기존 Codex의 실행 검색 폴더를 검증할 수 없습니다. 공식 설치를 확인한 뒤 보호 Work 미리보기를 다시 실행해 주세요.',
- 'scoped-git-codex-recorded-seal-unproven':'기록된 Codex 실행과 봉인 결과가 이 검토판을 증명하는지 확인하지 못했습니다.',
  'scoped-git-codex-runtime-changed':'기록한 Codex 경로에서 같은 공식 실행 묶음을 확인하지 못했습니다.',
  'scoped-git-codex-runtime-version-unqualified':'실행한 Codex의 버전 응답이 이 설치판의 검증 버전과 다릅니다.',
  'scoped-git-codex-runtime-image-unproven':'시작과 봉인에서 같은 Codex 실행 파일을 확인하지 못했습니다. Work를 조회하세요.',
@@ -1618,6 +1622,9 @@ GUIDE_ERRORS = {
     'guide-needs-regular-file': (
         'AGENTS.md와 CLAUDE.md에 링크나 특수 파일이 있는지 확인하세요. 연결하려면 각각 독립된 일반 파일이어야 합니다.',
         'Check AGENTS.md and CLAUDE.md for links or special files. Each must be a separate regular file.'),
+    'scope-entry-not-regular': (
+        '작업할 파일을 하나씩 지정하세요. 폴더나 링크는 파일 대신 선택할 수 없습니다.',
+        'Select individual files for this Work. Folders and links cannot be used as files.'),
     'unsafe-metadata-file': (
         '파일 형식이나 크기를 확인할 수 없습니다. 링크, 공유된 파일 또는 크기 제한을 확인하세요.',
         'Check for linked, shared, oversized or non-regular files.'),
@@ -1709,7 +1716,24 @@ _GROUP_WORKER_FAILURES = {
 }
 
 
+def _repository_exclusions(value):
+    folders = value.get('excluded_repositories')
+    if not folders:
+        return []
+    return [ui_text('이 작업에서 제외한 별도 Git 폴더 · ', 'Separate Git folders excluded from this Work · ')
+            + ', '.join(display_path(p) for p in folders)]
+
+
 def failure(code):
+    if code in ('scoped-git-recorded-review-unproven', 'scoped-git-mac-pseudonym-recorded-seal-unproven',
+                'scoped-git-codex-recorded-seal-unproven'):
+        return ui_text('제출 당시의 실행 기록과 검토판을 대조하지 못해 수락을 멈췄습니다. '
+                       'Work에서 제출한 판과 반영 상태를 확인하세요. 반영을 시작했다면 복구 미리보기를 먼저 여세요. 반영 전이라면 새 검토판을 요청하세요.',
+                       'Acceptance stopped because the execution record could not be matched to the submitted review. '
+                       'Check the submitted revision and file status in Work. If changes started, open the recovery preview first. Otherwise, request a new review.')
+    if code == 'git-attributes-unavailable':
+        return ui_text('Git 속성 또는 제외 규칙을 모두 읽지 못했습니다. 규칙 파일의 문법과 읽기 권한을 확인한 뒤 다시 시도하세요.',
+                       'Git could not read all attribute or ignore rules. Check their syntax and read permissions, then retry.')
     if code == 'plan-baseline-changed':
         return ui_text('계획을 승인한 뒤 작업 기준이 바뀌었습니다. 편집 내용을 보존하고 원래 상태로 복원한 뒤 다시 시작하거나, 바뀐 상태에서 새 이름으로 Work를 계획하세요.',
                        'The project changed after approval. Keep your edits. Restore the original state and retry, or plan a new Work with a different name from the current state.')
@@ -1734,8 +1758,8 @@ def failure(code):
         return ui_text('제출본에서 제외한 변경 목록을 검토하고 승인 범위의 결과만 수락할지 확인해 주세요.',
                        'Review the excluded changes and confirm acceptance of only the approved files.')
     if code == 'ordinary-git-basis-changed':
-        return ui_text('작업 기준이 달라졌습니다. 파일을 보존하고 브랜치, 스테이징 상태와 폴더 구성을 확인해 주세요.',
-                       'The project changed. Keep your files and check the branch, staged changes and folder structure.')
+        return ui_text('작업 기준이 달라졌습니다. 파일을 보존하고 브랜치, 스테이징 상태와 폴더 구성을 확인해 주세요. 승인 파일을 실수로 스테이징했다면 해당 파일의 스테이징만 해제한 뒤 다시 시도하세요.',
+                       'The project changed. Keep your files and check the branch, staged changes and folder structure. If you accidentally staged an approved file, unstage only that file and try again.')
     if code == 'observation-unstable':
         return ui_text('파일을 확인하는 동안 폴더가 계속 바뀌었습니다. 저장이나 동기화가 끝난 뒤 다시 시도해 주세요.',
                        'The folder kept changing during the check. Retry after saving or syncing finishes.')

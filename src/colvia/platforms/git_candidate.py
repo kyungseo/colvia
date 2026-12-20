@@ -8,7 +8,8 @@ from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 import json
 import hashlib,os,stat
-from ..adapters.git import read_file,_absolute
+from .owned_install_files import present
+from ..adapters.git import PENDING_OPERATIONS,read_file,_absolute
 from ..codec import RecordError,canonical_bytes,decode_canonical,require
 from ..credentials import GitContentRefusal, asset_review_prefix, inspect_chunks, opaque_review_path, protected_git_path, screen_candidate
 from ..git_index import Entry,Index,parse,emit,integrate,LIMIT
@@ -16,7 +17,7 @@ from .observation_port import location,selected
 from ..storage.sqlite import _token
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
-def absent(path):return not os.path.lexists(path)
+def absent(path):return not present(path)
 
 def validate_git_author(identity):
     require(type(identity) is dict and set(identity)=={'name','email','date'},'git-author-required')
@@ -252,7 +253,7 @@ class GitCandidate:
         require(not drivers.intersection({'unset','unspecified'}),'git-transform-not-supported')
         require('attr.tree' not in conf and 'GIT_ATTR_SOURCE' not in self.env,'git-attributes-unavailable')
         common=Path(top.common.path)
-        for name in ('MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','REBASE_HEAD','BISECT_LOG','rebase-apply','rebase-merge','sequencer'):
+        for name in PENDING_OPERATIONS:
             require(absent(Path(top.gitdir.path)/name),'git-operation-in-progress')
         for name in ('info/grafts','shallow','objects/info/alternates','objects/info/http-alternates'):
             require(absent(common/name),'git-alternate-history-not-supported')
@@ -298,10 +299,14 @@ class GitCandidate:
         # must not be confused with an unborn branch.
         top=self.git.topology(self.root);loose=Path(top.common.path)/branch
         require(absent(loose),'git-ref-unavailable')
-        raw=self.command(['for-each-ref','--format=%(refname)',branch]).stdout
-        require(not raw,'git-ref-unavailable');return None
+        listed=self.command(['for-each-ref','--format=%(refname)',branch])
+        require(not listed.stdout and not listed.stderr,'git-ref-unavailable')
+        return None
 
-    def snapshot(self,paths,*,line_endings=None):
+    def index_id(self, path, previous):
+        return self.file_id(path)
+
+    def snapshot(self,paths,*,line_endings=None,previous_index=None):
         require(self.locked,'git-integration-lock-required')
         top=self.git.topology(self.root);require(top.root.path==str(self.root),'git-root-required')
         algorithm=self.command(['rev-parse','--show-object-format']).stdout.strip().decode('ascii')
@@ -324,7 +329,7 @@ class GitCandidate:
         topology=asdict(top);topology['members']=list(topology['members'])
         return dict(topology=topology,algorithm=algorithm,branch=branch,head=rawhead.hex(),
             ref=ref,index=None if i0 is None else digest(i0),
-            index_native=None if i0 is None else self.file_id(index),index_mode=None if i0 is None else self.index_mode(index),config=config,hooks=hooks,
+            index_native=None if i0 is None else self.index_id(index, previous_index),index_mode=None if i0 is None else self.index_mode(index),config=config,hooks=hooks,
             selected=list(selected(self.root,paths,byte_limit=2*1024*1024*1024,
                 modes={path:format(e.mode,'o') for path,e in parsed.by_path().items()})),tool=self.git.identity),i0,parsed
 
@@ -517,7 +522,9 @@ class GitCandidate:
         return area
 
     def check(self,m,*,index='old',ref='old'):
-        self.verify_manifest(m);now,_,_=self.snapshot(m['paths']);expected=dict(m['context'])
+        self.verify_manifest(m)
+        expected = dict(m['context'])
+        now, _, _ = self.snapshot(m['paths'], previous_index=expected['index_native'])
         expected['ref']=m['new'] if ref=='new' else expected['ref']
         if index=='new':
             expected['index']=m['i1'];expected['index_mode']=expected['index_mode'] if expected['index_mode'] is not None else 0o600
@@ -552,7 +559,7 @@ class GitCandidate:
         self.verify_manifest(m,objects=False);top=self.placement(m);old=m['context']
         actual_ref=self.ref(old['branch'],old['algorithm']);path=Path(top.gitdir.path)/'index'
         raw=None if absent(path) else read_file(path,LIMIT)
-        index=None if raw is None else digest(raw);native=None if raw is None else self.file_id(path)
+        index=None if raw is None else digest(raw);native=None if raw is None else self.index_id(path, old['index_native'])
         mode=None if raw is None else self.index_mode(path)
         r='old' if actual_ref==old['ref'] else 'new' if actual_ref==m['new'] else 'other'
         i='old' if index==old['index'] and native==old['index_native'] and mode==old['index_mode'] else 'new' if index==m['i1'] and mode==(old['index_mode'] if old['index_mode'] is not None else 0o600) else 'other'

@@ -70,6 +70,89 @@ class ReleaseCleanupTests(TestCase):
         fetcher.return_value.close.assert_called_once_with()
         return result
 
+    def test_update_does_not_construct_git(self):
+        with patch('colvia.manager_entry.ProjectSetup', side_effect=AssertionError('unused setup')):
+            result = self.manager(self.download(4), 'update', '--operation', 'fourth')
+        self.assertEqual('updated', result['state'])
+
+    def test_release_commands_never_read_git(self):
+        entry = SimpleNamespace(home=self.home, lease=RuntimeLease(self.home.slots),
+                                git=lambda: self.fail('release flow ran Git'))
+        for argv in (['update'], ['update-resume','step','--receipt','r'],
+                     ['update-refresh','step','--receipt','r','--renewal','n'],
+                     ['update-rollback-preview','step','--receipt','r'],
+                     ['update-rollback','step','--receipt','r','--rollback-receipt','s']):
+            with self.subTest(argv=argv), patch('colvia.manager_entry.update_configuration',
+                                               side_effect=InterruptedError('release dispatch')):
+                with self.assertRaisesRegex(InterruptedError, 'release dispatch'):
+                    run(parser(bound=True).parse_args(argv), entry)
+
+    def test_batch_limit_never_leaves_the_new_download_behind(self):
+        from colvia.codec import canonical_bytes
+        def bounded(value):
+            if isinstance(value, dict) and len(value.get('targets', [])) > 1:
+                raise RecordError('metadata-structure-limit')
+            return canonical_bytes(value)
+        with patch('colvia.updates.release_cleanup.canonical_bytes', side_effect=bounded):
+            result = self.manager(self.download(4), 'update', '--operation', 'z-last')
+        self.assertEqual('updated', result['state'])
+        self.assertEqual(['z-last'], result['cleanup']['archives'])
+        self.assertFalse((self.home.root/'operations/z-last/release.zip').exists())
+        self.assertEqual('release-cleanup-preview', self.cleanup.preview()['state'])
+
+    def test_device_drift_in_completed_history_only(self):
+        from colvia.codec import canonical_bytes, decode_canonical
+        from colvia.updates.release_cleanup import digest
+
+        def reseal(area, change):
+            plan = decode_canonical((area/'plan.json').read_bytes())
+            change(plan)
+            raw = canonical_bytes(plan)
+            receipt = digest(raw)
+            seal = canonical_bytes(dict(version=1, receipt=receipt))
+            for name, data in [('plan', raw), ('delete', seal), ('completed', seal)]:
+                (area/(name+'.json')).write_bytes(data)
+            return area.rename(area.with_name('release-cleanup-'+receipt))
+
+        def remount(plan):
+            plan['home'][0] += 1
+            for row in plan['targets']:
+                nodes = (row['slot'] or {}).get('nodes', {})
+                for node in [row['archive'], *nodes.values()]:
+                    if node:
+                        node['identity'][0] += 1
+
+        receipt = self.cleanup.preview()['receipt']
+        self.cleanup.apply(receipt)
+        old = self.home.root/'operations'/('release-cleanup-'+receipt)
+        area = reseal(old, remount)
+        released = {p.name:p.read_bytes() for p in area.iterdir()}
+        self.assertEqual('nothing-to-clean', self.cleanup.preview()['state'])
+        with self.assertRaisesRegex(RecordError, 'release-cleanup-unverified'):
+            self.cleanup.apply(area.name.removeprefix('release-cleanup-'))
+        result = self.manager(self.download(4), 'update', '--operation', 'fourth')
+        self.assertEqual('release-cleanup-complete', result['cleanup']['state'])
+        self.assertEqual(['fourth'], result['cleanup']['archives'])
+        self.assertEqual(['second'], result['cleanup']['slots'])
+        self.assertIn('backup_retention', result)
+        self.assertEqual(released, {p.name:p.read_bytes() for p in area.iterdir()})
+        self.assertEqual({'third','fourth'}, {p.name for p in (self.home.slots.root/'slots').iterdir()})
+
+        for change in (
+                lambda plan: plan['home'].__setitem__(1, plan['home'][1]+1),
+                lambda plan: plan['home'].__setitem__(0, True),
+                lambda plan: plan['targets'][0]['archive']['identity'].__setitem__(0, 0),
+                lambda plan: plan['targets'][0].__setitem__('release_sha256', '0'*64)):
+            area = reseal(area, change)
+            with self.assertRaisesRegex(RecordError, 'release-cleanup-unverified'):
+                self.cleanup.preview()
+            for name, data in released.items():
+                (area/name).write_bytes(data)
+            area = area.rename(old.with_name('release-cleanup-'+digest(released['plan.json'])))
+        (area/'completed.json').unlink()
+        with self.assertRaisesRegex(RecordError, 'release-cleanup-home-changed'):
+            self.cleanup.preview()
+
     def test_ordinary_update_automatically_cleans_with_durable_receipt(self):
         _, before = self.home.slots.selection()
         retired_manifest = before['recovery']['manifest_sha256']

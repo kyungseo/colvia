@@ -11,7 +11,7 @@ from ..protected_tools import _mac_sign
 from ..scoped_git_records import pseudonym_target
 from ..release_protected_tools import APPLE_SANDBOX_PATH, APPLE_SANDBOX_REQUIREMENT, MAC_PPTX_INSTALLED_NODE
 from .darwin_runtime_policy import overlaps
-from .darwin_scoped_git import inspect_darwin_tool
+from .darwin_scoped_git import inspect_approved_darwin_tool
 from .darwin_scoped_goal import _write_bytes
 from .darwin_scoped_native import BoundChild, NativePolicy, directory_pin
 from .darwin_scoped_process import AppliedPolicy
@@ -75,9 +75,10 @@ def inspect_apple_sandbox(tool):
         require(tool['path'] == SANDBOX and path.resolve(strict=True) == path
                 and stat.S_ISREG(info.st_mode) and info.st_uid == 0
                 and not info.st_mode & 0o022, ERROR)
-        require(inspect_darwin_tool(SANDBOX, role='mxc') == tool, ERROR)
+        before = inspect_approved_darwin_tool(tool, role='mxc')
+        require(before is not None, ERROR)
         _mac_sign(path, APPLE_SANDBOX_REQUIREMENT)
-        require(inspect_darwin_tool(SANDBOX, role='mxc') == tool, ERROR)
+        require(inspect_approved_darwin_tool(tool, role='mxc') == before, ERROR)
     except (OSError, RecordError, TimeoutExpired):
         raise RecordError(ERROR) from None
 
@@ -102,7 +103,7 @@ class SealedPptxChecker:
         for name,limit in (('source.pptx',SOURCE_LIMIT),('names.json',NAMES_LIMIT)):
             require(bool(self.files.read(root/name,limit)),ERROR)
         require(directory_pin(sealed)==request.sealed and directory_pin(scratch)==request.scratch
-                and inspect_darwin_tool(checker,role='checker')==tools['checker'], ERROR)
+                and inspect_approved_darwin_tool(tools['checker'],role='checker') is not None, ERROR)
         inspect_apple_sandbox(tools['mxc'])
         argv=[SANDBOX,'-D','BIN='+checker,'-D','SEALED='+str(sealed),'-D','SCRATCH='+str(scratch),
               '-p',_POLICY,checker,'--no-addons','-e',_WRAPPER,str(sealed),str(scratch),str(root),self.target]

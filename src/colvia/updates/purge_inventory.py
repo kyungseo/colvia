@@ -25,7 +25,40 @@ PROTECTED_TOOL_CACHE = 'protected-tools'
 DEDICATED_PROVIDER_HOMES = frozenset(('claude-home','codex-home'))
 
 
+class RemovalVolume:
+    """Bind one removal invocation to a live device, never a saved device number."""
+    def __init__(self, files, parent):
+        from ..platforms.posix import directory_location
+        self.files = files
+        location, live = directory_location(parent)
+        self.volume, self.device = location.volume, int(live[0])
+
+    def __getattr__(self, name):
+        return getattr(self.files, name)
+
+    def pin(self, identity):
+        require(identity[0] == self.device, 'purge-parent-changed')
+        return [self.volume, *identity[1:]]
+
+    def live(self, identity):
+        require(identity[0] == self.volume, 'purge-parent-changed')
+        return [self.device, *identity[1:]]
+
+
+def durable(files, identity):
+    return files.pin(identity) if isinstance(files, RemovalVolume) else identity
+
+
+def live(files, identity):
+    return files.live(identity) if isinstance(files, RemovalVolume) else identity
+
+
 def fingerprint(files, path, expected=None):
+    node = _fingerprint(files, path, expected)
+    return dict(node, identity=durable(files, node['identity']))
+
+
+def _fingerprint(files, path, expected=None):
     if expected and expected.get('cache_directory'):
         # TUF creates root_history with the parent metadata directory's
         # owner-only inheritable ACE. Verify its effective owner and every ACE.
@@ -220,7 +253,7 @@ def _verified_bindings(store, pending):
                 [(item['role'],item['root'],item['path']) for item in saved['changes']], 'purge-restore-unverified')
 
 
-def _restore_history(home, authority, pointer, claim, record, bindings, moves):
+def _restore_history(home, authority, pointer, claim, record, bindings, moves, previous_home):
     """Walk authenticated generation transitions backwards. Never consume a pending restore."""
     from ..backup_service import backup_audit_paths
     from ..storage.sqlite import _token
@@ -284,23 +317,43 @@ def _restore_history(home, authority, pointer, claim, record, bindings, moves):
     for op, old, source, before in historical:
         with closing(authority.historical_store(op+'-switch')) as retired:
             _verified_bindings(retired, bindings.pop((authority.project,old['instance']), ()))
-            _verified_effects(files, authority.root, retired, instances.get(old['instance']), claim)
+            _verified_effects(files, authority.root, retired, instances.get(old['instance']), claim, previous_home)
             _verified_moves(home, retired, old, moves)
         require(claim(source) == before, error)
     return instances
 
 
-def _effect_identity(files, directory):
+def _effect_identity(files, directory, reference):
     if hasattr(files, 'api'):
         return files.directory_identity(directory)
-    from ..platforms.darwin_effects import identity
-    return identity(directory.lstat())
+    from ..platforms.darwin_effects import identity, legacy_effect_volume, effect_volume
+    from ..platforms.posix import directory_location
+    info = directory.lstat()
+    result = identity(info)
+    if not legacy_effect_volume(reference['volume']):
+        persistent, live = directory_location(directory)
+        require(live == (result['volume'],result['inode']), 'purge-managed-effect-changed')
+        result['volume'] = effect_volume(persistent.volume)
+    return result
 
 
-def _verified_effects(files, base, store, imported, claim):
+def _same_effect(files, recorded, current, previous_home):
+    if recorded == current:
+        return True
+    # Historical connection records are evidence for a new inventory only.
+    # A connection can postdate the first installation by several mounts.
+    # Its authority and stage must agree with each other, not the first mount.
+    return (isinstance(files, RemovalVolume) and previous_home is not None and
+            current['volume'] == str(files.device) and
+            len(recorded['volume']) <= 20 and recorded['volume'].isascii() and recorded['volume'].isdecimal() and
+            0 < int(recorded['volume']) < 2**64 and
+            dict(recorded, volume=current['volume']) == current)
+
+
+def _verified_effects(files, base, store, imported, claim, previous_home):
     registry = application_registry()
     imported_heads = None
-    local_owner = _effect_identity(files, base)
+    owners = {}
     for key, ref in scan_map(store.root().heads, store.load):
         if not key.startswith(('connect:', 'detach:')):
             continue
@@ -310,7 +363,14 @@ def _verified_effects(files, base, store, imported, claim):
         for step in plan.payload['manifest']['steps']:
             native = step['native']
             stage = base / 'effects' / native['application']
-            if native['authority'] != local_owner:
+            reference = native['authority']
+            legacy = False
+            if not hasattr(files,'api'):
+                from ..platforms.darwin_effects import legacy_effect_volume
+                legacy = legacy_effect_volume(reference['volume'])
+            if legacy not in owners:
+                owners[legacy] = _effect_identity(files, base, reference)
+            if not _same_effect(files, reference, owners[legacy], previous_home):
                 # A restored ledger can refer to the previous device.
                 # Its absent directory is not a local deletion target.
                 require(imported is not None and not present(stage), 'purge-managed-effect-changed')
@@ -319,7 +379,9 @@ def _verified_effects(files, base, store, imported, claim):
                     imported_heads = link(origin, 'heads')
                 require(map_get(imported_heads, key, store.load) == ref, 'purge-managed-effect-missing')
                 continue
-            require(present(stage) and _effect_identity(files, stage) == native['stage'],
+            require(present(stage) and _same_effect(files, native['stage'],
+                    _effect_identity(files, stage, reference), previous_home) and
+                    (not legacy or native['stage']['volume'] == reference['volume']),
                     'purge-managed-effect-missing')
             claim(stage)
             for item in native['items']:
@@ -392,10 +454,24 @@ def inventory(home):
 
         source_path, _, _ = read_git_sources(home)
         claim(source_path)
+    previous_home = None
     if present(root/'initial-install.json'):
         initial = record(root/'initial-install.json')
-        require(initial['final_root'] == str(root) and
-                initial['identity'] == files.directory_identity(root), 'purge-initial-home-changed')
+        from .initial_home import matches_home
+        require(initial['final_root'] == str(root), 'purge-initial-home-changed')
+        old = initial['identity']
+        legacy = (isinstance(files, RemovalVolume) and type(old) is list and len(old) == 2
+                  and all(type(x) is int and x > 0 for x in old))
+        if not matches_home(files, root, old) or (legacy and 'anchor_sha256' in initial):
+            # A legacy marker describes the original installation only. Build
+            # fresh deletion authority from today's inventory, never this pair.
+            anchor = initial.get('anchor_sha256')
+            require(legacy and initial.get('version') == 1 and
+                    old[1] == files.directory_identity(root)[1] and
+                    type(anchor) is str and re.fullmatch('[a-f0-9]{64}', anchor) and
+                    anchor == record(root/'trust/state.json').get('anchor_sha256') and
+                    initial.get('config') == record(root/'updates.json'), 'purge-initial-home-changed')
+            previous_home = old
     from ..auto_notice import MODE_FILE, preference
     if present(root / MODE_FILE):
         preference(home)
@@ -487,14 +563,14 @@ def inventory(home):
             if present(base / name):
                 known_regular(base / name, b'')
         claim(base / 'lifecycle')
-        restored[project] = _restore_history(home, authority, pointer, claim, record, bindings, moves)
+        restored[project] = _restore_history(home, authority, pointer, claim, record, bindings, moves, previous_home)
         if present(base / 'last-export.json'):
             record(base / 'last-export.json')
         with closing(authority.store(readonly=True)) as store:
             imported = restored[project].get(store.instance)
             if imported is not None:
                 _verified_bindings(store, bindings.pop((project,store.instance), ()))
-            _verified_effects(files, base, store, imported, claim)
+            _verified_effects(files, base, store, imported, claim, previous_home)
             _verified_moves(home, store, pointer, moves)
     require(not bindings, 'purge-restore-unverified')
     require(not moves, 'purge-move-unverified')
@@ -524,7 +600,16 @@ def inventory(home):
                     continue
             snapshot = dict(item['snapshot'])
             snapshot.pop('size', None)
-            require(claim(path, snapshot.get('sha256')) == snapshot, 'purge-retired-file-changed')
+            actual = claim(path, snapshot.get('sha256'))
+            if actual != snapshot:
+                # Inventory also runs outside a purge session. Verify either
+                # receipt format against a fresh capture, then bind it to the
+                # exact node already claimed. Never change the purge plan.
+                from ..platforms.owned_install_files import checked_capture
+                native = checked_capture(files, path, item['snapshot'], 'purge-retired-file-changed')
+                native.pop('size', None)
+                snapshot = dict(native, identity=durable(files, native['identity']))
+            require(actual == snapshot, 'purge-retired-file-changed')
             if pointer is not None:
                 verify_payload(path, pointer['slot'], pointer['manifest_sha256'], files=files,
                                os_name=home.os_name, architecture=home.architecture)
@@ -631,8 +716,12 @@ def inventory(home):
                     info = record(path)
                     if n == 'publication.json':
                         stage = area/info['stage']
-                        require(stage.parent == area and files.directory_identity(stage) == info['stage_identity'],
-                                'purge-publication-changed')
+                        from .initial_home import matches_home
+                        require(stage.parent == area, 'purge-publication-changed')
+                        if not matches_home(files,stage,info['stage_identity']):
+                            require(previous_home is not None and info['home'] == previous_home and
+                                    info['stage_identity'] == [previous_home[0],files.directory_identity(stage)[1]],
+                                    'purge-publication-changed')
                         claim(stage)
         if present(area/'intent.json') and present(area/'completed.json'):
             intent = decode_canonical(files.read(area/'intent.json', LIMIT))

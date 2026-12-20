@@ -24,10 +24,22 @@ _READINESS_REASONS = {
         '선택한 파일 형식을 이 보호 Work 경로에서 처리할 수 없어 작업을 시작하지 않았습니다. 기존 계획과 선택한 대상 파일을 확인한 뒤 다시 미리보세요.',
         'This protected Work path cannot process the selected file type. No Work was started. Check the existing plan and selected targets, then preview again.',
     ),
+    'scoped-git-invalid-check': (
+        '검사 명령의 대상이 검사 입력과 일치하지 않습니다. 검사 입력과 명령을 확인한 뒤 다시 미리보세요.',
+        'The check command does not match the check inputs. Check both and preview again.'),
+    'scoped-git-unavailable-index': (
+        'Git 인덱스를 확인하지 못했습니다. 진행 중인 Git 작업과 프로젝트 연결을 확인한 뒤 다시 미리보세요.',
+        'Colvia could not verify the Git index. Check pending Git operations and the project connection, then preview again.'),
+    'scoped-git-attribute-or-ignore-unsupported': (
+        'Git 속성 또는 제외 규칙을 확인할 수 없거나 지원하지 않는 설정이 있습니다. 대상 경로와 규칙을 확인해 주세요.',
+        'A Git attribute or ignore rule is unsupported or could not be verified. Check the target path and rules.'),
     'scoped-git-first-commit-required': (
-        '보호 Work의 기준 커밋이 필요합니다. 첫 커밋에 넣을 파일을 확인하고 별도로 승인한 뒤 다시 미리보세요.',
-        'Protected Work needs a base commit. Review the files for the first commit, approve it separately, then preview again.',
+        '현재 브랜치의 기준 커밋을 찾지 못했습니다. 기존 브랜치라면 참조를 확인하세요. 새 브랜치라면 첫 커밋에 넣을 파일을 확인하고 별도로 승인한 뒤 다시 미리보세요.',
+        'No base commit was found. Check the ref for an existing branch. For a new branch, review the files for the first commit, approve it separately, then preview again.',
     ),
+    'unmerged-index': (
+        'Git에 해결하지 않은 충돌이 있습니다. 충돌을 해결한 뒤 작업을 다시 미리 보세요.',
+        'Git has unresolved conflicts. Resolve them, then preview the Work again.'),
     'git-observation-unavailable': (
         'Git 상태를 확인할 수 없습니다. 저장소와 현재 브랜치를 확인한 뒤 같은 Work를 다시 미리보세요.',
         'Colvia could not verify the Git state. Check the repository and branch, then preview the same Work again.',

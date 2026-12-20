@@ -50,6 +50,8 @@ Before updating, Colvia creates recovery copies of registered records and compar
 
 Ask “Show me which old Colvia installation files I can clean up.” If an update stopped, [check its status and operation ID](#update-recovery) first. If it’s still running, wait for it to finish.
 
+After an update, Colvia gives priority to cleaning up the ZIP it just downloaded. If many old installations remain, check the preview again after cleanup. If Colvia reports that the installation folder identity changed during cleanup, leave the files in place and check the original installation and cleanup records.
+
 1. To preview the cleanup yourself, use the [manager command for your system](#update) above. Replace only the final `update` with `update-cleanup-preview`. Check the counts and total size of eligible ZIP downloads and earlier installations.
 2. If you decide to proceed, run the displayed command with the receipt exactly as shown. If prompted to resume cleanup, use the same cleanup receipt. If the state changed before you could apply the cleanup, review a fresh preview.
 3. If nothing is eligible or you cannot run the preview, free space elsewhere. Leave the files in Colvia’s management folder in place.

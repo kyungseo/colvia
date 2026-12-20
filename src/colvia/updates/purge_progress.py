@@ -4,7 +4,7 @@ import os
 
 from ..codec import METADATA_LIMIT, canonical_bytes, decode_canonical, require
 from ..platforms.owned_install_files import _info, present
-from .purge_inventory import fingerprint
+from .purge_inventory import durable, fingerprint
 
 
 def pending_path(directory, receipt, role):
@@ -22,7 +22,7 @@ def file_owner(files, path, receipt, stream=None):
         info = os.fstat(stream.fileno())
         birth = getattr(info, 'st_birthtime_ns', round(info.st_birthtime * 1_000_000_000))
         identity = [info.st_dev, info.st_ino, birth]
-    return {'receipt': receipt, 'identity': identity}
+    return {'receipt': receipt, 'identity': durable(files, identity)}
 
 
 def read_record(files, path, receipt):

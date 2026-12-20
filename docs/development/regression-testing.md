@@ -23,6 +23,15 @@ For changes to project guidance, prompts or required checks, apply the [product 
 
 In both cases, try an out-of-scope change and a changed revision after review. Verify that project preferences cannot expand the approved scope or transfer acceptance to a different revision. If an isolated worker cannot read a rule or run a required check, verify that the restriction holds, the missing evidence is visible and no one reports the check as passed. Use the existing test report to note unexpected prompts or new required steps.
 
+## Replay a decision across a change of environment
+
+Trace each stored value from the writer to every reader. For each supported Work type, identify which steps can publish files, which can start an agent, and which only read a previous decision. Cover ordinary and delegated Work, protected and pseudonym reviews, grouped and managed changes, and Git recovery. Group cases only when the reader, evidence format and effects match.
+
+1. Save a control run. Submit a revision and leave it pending. In separate runs, update or remove the provider, activate a new runtime, remount the volume or restart the machine. Use the installed entry with default paths. Identify any test double that substitutes for a real tool lookup.
+2. Reopen the exact revision. Verify the original approval, session closure, check inputs and outputs. For a completed submission, verify the original release through its authenticated manifest and supported reader. Keep current target, Git, permissions and recovery checks. New execution, edits and checks still need live qualification.
+3. Interrupt before a write, after the first file and before final acceptance. Retry the same request from a fresh process. Compare original and reviewed content, index, HEAD, journal, receipt, approval count and retained recovery data. Try another Work’s session or output, a superseded receipt and a changed destination. Verify that each refusal preserves the outstanding decision.
+4. Exercise the same transitions through the public command and packaged modules. Check actual call counts, including child processes. A successful test that missed the injected transition provides no evidence for that transition. Compare individual outcomes with the baseline, including missing tests, skips, timeouts and harness failures. Preserve the first failure and the corrected rerun. Report simulated identity changes, real remounts and operating system restarts separately.
+
 ## Check for the same failure elsewhere
 
 Run the inventory once on a complete snapshot, then compare the next snapshot with the previous one using the same script and Python 3.14. Use trusted local source directories. The scanner reads Python files under `src/colvia` and `distribution`, including shipped modules. It skips bytecode caches and rejects linked subdirectories and linked Python files. It never imports the target. Run from the source root.

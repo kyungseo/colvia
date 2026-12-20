@@ -5,7 +5,7 @@ with index and HEAD, and freeze submodule policy separately from its commit OID.
 """
 from dataclasses import replace
 from pathlib import Path
-import base64,hashlib,os,stat
+import base64,hashlib,stat
 
 from ..codec import require
 from ..platforms.posix import ObservationBudget
@@ -33,11 +33,12 @@ def inspect_gitlink(git,parent,indexed,budget):
     here,directory_id=directory_location(path)
     entry=dict(path=indexed.path,kind='gitlink',mode='160000',algorithm='sha1' if len(indexed.oid)==40 else 'sha256',oid=indexed.oid)
     marker=path/'.git'
-    if not os.path.lexists(marker):
+    try:
+        info=marker.lstat()
+    except FileNotFoundError:
         require(not any(path.iterdir()),'uninitialized-gitlink-not-empty')
         require(directory_location(path)==(here,directory_id),'opaque-entry-changed')
         return (directory_id,entry),('uninitialized',),0
-    info=marker.lstat()
     require(not stat.S_ISLNK(info.st_mode),'unsafe-git-marker')
     root=git._run(path,('rev-parse','--path-format=absolute','--show-toplevel'),limit=32768).stdout.rstrip(b'\n')
     require(Path(_text(root))==path,'foreign-gitlink-root')

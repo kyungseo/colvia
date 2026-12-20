@@ -7,8 +7,9 @@ starts an OS developer-tools installer to discover it.
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib,os,stat,sys
+import hashlib,os,re,stat,sys
 
+from ..platforms.owned_install_files import present
 from ..binding import Membership,Topology
 from ..codec import RecordError,require
 from ..tree import logical_path
@@ -89,6 +90,31 @@ def inspect_executable(executable):
     return path, before, hashlib.sha256(raw).hexdigest()
 
 
+class AttributeSyntaxWarning(RecordError):
+    """Git returned an effective policy, skipping only malformed rules."""
+
+
+def _only_attribute_syntax(data):
+    # Match the entire C-locale diagnostic stream, never individual substrings.
+    # In particular, an accompanying I/O warning invalidates the observation.
+    if not data or not data.endswith(b'\n'):
+        return False
+    lines = iter(data.splitlines())
+    for line in lines:
+        if line == b'warning: Negative patterns are ignored in git attributes':
+            if next(lines,None) != rb"Use '\!' for literal leading exclamation.":
+                return False
+        elif not re.fullmatch(
+                rb'(?:[^ \t\r\n]* is not a valid attribute name|\[attr\][^\r\n]+ not allowed): [^\r\n]+:[0-9]+',
+                line):
+            return False
+    return True
+
+
+class HeadUnavailable(RecordError):
+    """Only errors reading HEAD are candidates for the first-commit hint."""
+
+
 class Git:
     def __init__(self,executable:Path,*,environment=None,expected_sha256=None,expected_stamp=None):
         self.executable, self.stamp, self.sha256 = inspect_executable(executable)
@@ -123,7 +149,8 @@ class Git:
             yield
             require(file_stamp(self.executable) == self.stamp, 'git-executable-changed')
 
-    def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024,isolate_attributes=False):
+    def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024,isolate_attributes=False,
+             ordinary_attributes=False):
         environment = dict(self.env,GIT_ATTR_NOSYSTEM='1') if isolate_attributes else self.env
         options = {}
         if sys.platform == 'darwin':
@@ -135,6 +162,16 @@ class Git:
                         '-c','core.untrackedCache=false','-C',str(root),*args],cwd=root,env=environment,
                        input_bytes=input_bytes,output_limit=limit,**options)
         require(result.code in allowed,'git-observation-unavailable')
+        # Git can return a partial policy with exit 0 (or 1 for check-ignore).
+        # Skip only our global options, never search user path arguments.
+        i = 0
+        while i < len(args) and args[i] in ('-c','--literal-pathspecs'):
+            i += 2 if args[i] == '-c' else 1
+        if i < len(args) and args[i] in ('check-attr','check-ignore') and result.stderr:
+            if args[i] != 'check-attr' or result.code != 0 or not _only_attribute_syntax(result.stderr):
+                raise RecordError('git-attributes-unavailable')
+            if not ordinary_attributes:
+                raise AttributeSyntaxWarning('git-attributes-unavailable')
         return result
 
     def topology(self,target:Path):
@@ -229,6 +266,29 @@ class Git:
         require(raw==self._run(root,('worktree','list','--porcelain','-z'),limit=8*1024*1024).stdout,'git-topology-changed')
         return Topology('git',rootloc,commonloc,gitloc,tuple(members)),exclude
 
+    def require_unborn(self, root, *, expected=None):
+        """A failed HEAD read alone cannot establish an empty branch."""
+        error = 'git-observation-unavailable'
+        def branch():
+            result = self._run(root, ('symbolic-ref','--no-recurse','-q','HEAD'), limit=32768)
+            require(not result.stderr and result.stdout.endswith(b'\n'), error)
+            ref = _text(result.stdout[:-1])
+            require(ref.startswith('refs/heads/') and ref != 'refs/heads/', error)
+            require(expected is None or ref == expected, error)
+            return ref
+
+        ref = branch()
+        self._run(root, ('check-ref-format',ref), limit=32768)
+        result = self._run(root, ('show-ref','--exists',ref), allowed=(2,129), limit=32768)
+        require(not result.stdout, error)
+        if result.code == 129:
+            # Older Git uses loose/packed refs. A warning can mean a broken ref.
+            common = Path(self.topology(root).common.path)
+            require(not present(common/ref), error)
+            listed = self._run(root, ('for-each-ref','--format=%(refname)',ref), limit=32768)
+            require(not listed.stdout and not listed.stderr, error)
+        require(branch() == ref, error)
+
     def review_ref(self, root):
         """Bind this worktree's ref, commit and staged entries, including unborn HEAD."""
         raw = self._run(root, ('worktree','list','--porcelain','-z'), limit=8*1024*1024).stdout
@@ -245,6 +305,9 @@ class Git:
                 require(len(heads) == len(refs) == 1, 'invalid-worktree-list')
                 matches.append(heads[0] + b'\0' + refs[0])
         require(len(matches) == 1, 'invalid-worktree-list')
+        head, ref = matches[0].split(b'\0',1)
+        if head in (b'HEAD '+b'0'*40,b'HEAD '+b'0'*64):
+            self.require_unborn(root, expected=_text(ref.removeprefix(b'branch ')))
         return matches[0]
 
     def review_basis(self, root):
@@ -346,6 +409,9 @@ class Git:
             require(len(tree) in (40,64) and all(c in '0123456789abcdef' for c in tree), 'invalid-git-tree')
             files = self._run(root, ('ls-tree','-rz','--name-only',tree)).stdout
             paths.update(logical_path(_text(raw)) for raw in files.split(b'\0') if raw)
+        else:
+            require(not head.stdout and not head.stderr, 'git-observation-unavailable')
+            self.require_unborn(root)
         return paths
 
     def ignored(self,root:Path,native_paths):
@@ -363,16 +429,28 @@ class Git:
         flush();return frozenset(result)
 
 
+PENDING_OPERATIONS = ('MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','REBASE_HEAD',
+                      'BISECT_LOG','rebase-apply','rebase-merge','sequencer')
+
+
+def _matches_kind(path, test):
+    try:
+        return test(path.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
 def discover(target:Path,git:Git|None,*,with_exclude=False):
     """Plain folders need no Git executable. Ambiguous markers never become plain."""
     target=Path(target);location(target)
     for parent in (target,*target.parents):
         marker=parent/'.git'
-        if os.path.lexists(marker):
+        if present(marker):
             require(git is not None,'git-prerequisite-required')
             if with_exclude:return git._topology(target,with_exclude=True)
             return git.topology(target)
-        if (parent/'HEAD').is_file() and (parent/'objects').is_dir() and (parent/'refs').is_dir():
+        if (_matches_kind(parent/'HEAD',stat.S_ISREG) and _matches_kind(parent/'objects',stat.S_ISDIR)
+                and _matches_kind(parent/'refs',stat.S_ISDIR)):
             raise RecordError('bare-or-ambiguous-git-root')
     topology=Topology('plain',location(target))
     return (topology,None) if with_exclude else topology

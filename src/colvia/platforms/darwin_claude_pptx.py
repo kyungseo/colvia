@@ -30,6 +30,25 @@ EDITOR_POLICY=NativePolicy(sha256(_EDITOR).hexdigest(),
                            sha256(b'colvia-mac-pptx-owner-edit/v1\n'+_EDITOR).hexdigest())
 
 
+def approved_pseudonym_goal_v1(goal, target, *, result_limit):
+    """The exact prompt used by the r149/r150 Mac pseudonym release policy."""
+    require(type(goal) is ApprovedGoal and type(result_limit) is int and
+            result_limit>0 and result_limit%1024==0, ERROR)
+    pseudonym_target([target])
+    safe_path='../editing/'+target
+    instructions=(goal.text+'\n가명 사본은 prepare_copy로 받으세요. '
+                  'pending_review이면 작업을 종료하세요. ready 뒤에는 prepare_copy의 part로 원본 쪽이나 '
+                  '슬라이드가 속한 승인 구간을 다시 확인할 수 있습니다. ready 뒤에만 edit_copy로 '
+                  f'승인된 사본 {safe_path}를 편집하세요. 긴 문서는 첫 구간 뒤에 유일한 이어쓰기 표지를 넣고 '
+                  '다음 호출부터 old_text에 그 표지와 before_sha256에 직전 응답의 after_sha256을 사용하세요. '
+                  '구간당 UTF-8 20 KiB 이내로 보내고 마지막 교체에서는 표지를 제거하세요. '
+                  f'완성 Markdown의 한도는 {result_limit // 1024} KiB입니다. '
+                  '작성 결과는 편집 응답의 최신 after_sha256을 read_result의 sha256으로 전달해 검토하세요. '
+                  '검토가 끝나면 Colvia가 검토판을 발행할 수 있게 턴을 종료하세요. '
+                  '가림 창이 닫히거나 취소되면 편집하지 마세요.')
+    return ApprovedGoal(goal.plan_sha256,goal.approval_sha256,goal.revision_sha256,instructions)
+
+
 def environment(scratch):
     account=pwd.getpwuid(os.getuid())
     env={'PATH':'/usr/bin:/bin','HOME':account.pw_dir,'USER':account.pw_name,'LOGNAME':account.pw_name,
@@ -100,20 +119,9 @@ class PptxPort(DarwinClaudeInstalledPort):
                     env['CLAUDE_CONFIG_DIR'] = str(provisioned)
             self.backend.bind(owner, path, env, in_place=in_place, project=self.service.ws.root)
             try:
-                safe_path='../editing/'+target
-                instructions=(goal.text+'\n가명 사본은 prepare_copy로 받으세요. '
-                              'pending_review이면 작업을 종료하세요. ready 뒤에는 prepare_copy의 part로 원본 쪽이나 '
-                              '슬라이드가 속한 승인 구간을 다시 확인할 수 있습니다. ready 뒤에만 edit_copy로 '
-                              f'승인된 사본 {safe_path}를 편집하세요. 긴 문서는 첫 구간 뒤에 유일한 이어쓰기 표지를 넣고 '
-                              '다음 호출부터 old_text에 그 표지와 before_sha256에 직전 응답의 after_sha256을 사용하세요. '
-                              '구간당 UTF-8 20 KiB 이내로 보내고 마지막 교체에서는 표지를 제거하세요. '
-                              f'완성 Markdown의 한도는 {PSEUDONYM_RESULT_LIMIT // 1024} KiB입니다. '
-                              '작성 결과는 편집 응답의 최신 after_sha256을 read_result의 sha256으로 전달해 검토하세요. '
-                              '검토가 끝나면 Colvia가 검토판을 발행할 수 있게 턴을 종료하세요. '
-                              '가림 창이 닫히거나 취소되면 편집하지 마세요.')
-                require(owner.driver.safe_for_agent(instructions),ERROR)
-                yield {'tools':HOST_TOOLS,'deny_read':(*READ_DENY,path.parent),'allow_read':(scratch,),'in_place':in_place}, ApprovedGoal(
-                        goal.plan_sha256,goal.approval_sha256,goal.revision_sha256,instructions)
+                bound_goal = approved_pseudonym_goal_v1(goal,target,result_limit=PSEUDONYM_RESULT_LIMIT)
+                require(owner.driver.safe_for_agent(bound_goal.text),ERROR)
+                yield {'tools':HOST_TOOLS,'deny_read':(*READ_DENY,path.parent),'allow_read':(scratch,),'in_place':in_place}, bound_goal
             finally:
                 self.backend.close()
 

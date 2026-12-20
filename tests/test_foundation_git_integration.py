@@ -253,7 +253,7 @@ class IntegrationTests(IntegrationFixture,unittest.TestCase):
             if phase=='locked':raise RuntimeError('synthetic stop')
         with self.assertRaises(RuntimeError):self.integration.apply('integrate',receipt=preview['receipt'],statement='기록',event=fail)
         _,state,plan=self.integration._state('integrate');owner=dict(state.payload['owner'])
-        self.assertEqual('macos-inode-v1',owner['native']['scheme'])
+        self.assertEqual('macos-apfs-v2',owner['native']['scheme'])
         owner['native']=dict(scheme='windows-file-id-v1',value=owner['native']['value'])
         with self.assertRaisesRegex(RecordError,'lock-not-owned'):self.port.owned_lock(plan.payload['manifest'],owner)
         self.assertTrue((self.root/'.git/index.lock').exists())

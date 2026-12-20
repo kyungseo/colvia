@@ -5,7 +5,7 @@ native protection or closure from provider output. The installed factory must
 select the port from the qualified release, never from a project setting.
 """
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 import os
@@ -18,6 +18,7 @@ from uuid import uuid4
 from colvia.codec import RecordError, canonical_bytes, require
 from colvia.execution import schema
 from colvia.platforms.posix import open_directory, stamp
+from .darwin_location import checked_identity
 from colvia.release_protected_tools import CLAUDE_STREAM_IMAGE_SHA256
 from colvia.scoped_git_records import LIMIT, TOTAL_LIMIT, scoped_paths, validate_changes
 
@@ -64,8 +65,8 @@ def _arm64_image(raw):
         int.from_bytes(raw[i:i+4],'big')==_ARM64 for i in range(8,8+width*count,width))
 
 
-def inspect_darwin_tool(path, *, role):
-    """Read a native image in bounded chunks without starting it."""
+def _observe_darwin_tool(path, *, role):
+    """Read the image and capture both durable and current mount identity."""
     path = Path(path)
     limit = _IMAGE_LIMIT.get(role)
     code = 'scoped-git-mac-tool-unqualified'
@@ -86,13 +87,32 @@ def inspect_darwin_tool(path, *, role):
                 digest.update(block)
                 size += len(block)
             require(not stream.read(1),'scoped-git-tool-changed')
-            identity = stamp('',before)
+            live = stamp('',before)
+            volume, file_id = checked_identity(stream.fileno(), before)
             named = os.stat(path.name,dir_fd=folder,follow_symlinks=False)
-            require(identity==stamp('',os.fstat(stream.fileno()))==stamp('',named),
+            require(live==stamp('',os.fstat(stream.fileno()))==stamp('',named),
                     'scoped-git-tool-changed')
-            return {'path':str(path),'sha256':digest.hexdigest(),'identity':asdict(identity)}
+            durable = replace(live, volume=volume, file_id=file_id)
+            tool = {'path':str(path),'sha256':digest.hexdigest(),'identity':asdict(durable)}
+            return tool, asdict(live)
     finally:
         os.close(folder)
+
+
+def inspect_darwin_tool(path, *, role):
+    """Read a native image in bounded chunks without starting it."""
+    tool, _ = _observe_darwin_tool(path, role=role)
+    return tool
+
+
+def inspect_approved_darwin_tool(tool, *, role):
+    """Match the approved record and return the live stamp for in-operation checks."""
+    observed, live = _observe_darwin_tool(tool['path'], role=role)
+    # A historic record has only its original mount number and inode. Accept
+    # it only if the entire old stamp still matches; do not infer a UUID.
+    if tool == observed or tool == dict(observed, identity=live):
+        return live
+    return None
 
 
 def _relative_scope(plan):
@@ -430,8 +450,13 @@ class DarwinScopedRunner:
 
     def inspect_tools(self, tools):
         require(set(tools)==set(_IMAGE_LIMIT),'scoped-git-mac-tool-unqualified')
-        observed = {role:self.inspect(tool['path'],role=role) for role,tool in tools.items()}
-        require(observed==tools,'scoped-git-tool-changed')
+        if self.inspect is inspect_darwin_tool:
+            require(all(inspect_approved_darwin_tool(tool,role=role) is not None
+                        for role,tool in tools.items()),'scoped-git-tool-changed')
+            observed = {role:dict(tool, identity=dict(tool['identity'])) for role,tool in tools.items()}
+        else:
+            observed = {role:self.inspect(tool['path'],role=role) for role,tool in tools.items()}
+            require(observed==tools,'scoped-git-tool-changed')
         with self.gate(self.entry,self.provider,observed,approved=self.approved_scope):
             self.port.inspect(observed)
         return observed
@@ -442,16 +467,10 @@ class DarwinScopedRunner:
 
     def prepare_approved_start(self, plan, *, plan_sha256, approval_sha256, revision_sha256,
                                revision_statement, verify_reservation):
-        from .darwin_scoped_goal import ApprovedGoal
+        from .darwin_scoped_goal import approved_work_goal_v1
 
-        require(callable(verify_reservation) and (revision_sha256 is None)==(revision_statement is None),
-                'scoped-git-approved-goal-unproven')
-        title = plan['title']
-        if revision_statement is not None:
-            require(type(revision_statement) is str and bool(revision_statement),
-                    'scoped-git-approved-goal-unproven')
-            title = 'Owner revision request: '+revision_statement+'\nOriginal Work: '+title
-        goal = ApprovedGoal(plan_sha256,approval_sha256,revision_sha256,title)
+        require(callable(verify_reservation), 'scoped-git-approved-goal-unproven')
+        goal = approved_work_goal_v1(plan_sha256,approval_sha256,revision_sha256,plan['title'],revision_statement)
         goal.digest()
         consumed = False
         attempt = Lock()

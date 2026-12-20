@@ -30,6 +30,7 @@ _PPTX_MAC = (
     'platforms/darwin_claude_pptx_backend.py',
     'platforms/darwin_pptx_in_place.py',
     'platforms/darwin_pseudonym_review.py',
+    'platforms/darwin_pseudonym_recorded_review.py',
     'platforms/darwin_pptx_sealed.py',
 )
 _PPTX_PLATFORM_MODULES = {
@@ -267,6 +268,16 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
         identity = _identity(original)
         generated[VERIFICATION_PROOF_PATH] = package_proof(original, x64_codex_verification_package())
         require(_identity(original) == identity, 'bundle-input-changed')
+    if (source/'src/colvia/recorded_review.py').is_file():
+        # A new release needs a reader for the records it writes itself.
+        from colvia.recorded_review import _policy
+
+        from colvia.updates.completion import VERSION
+
+        # Local fixture bundles also use opaque labels without a version.
+        if VERSION.fullmatch(release):
+            for provider in (('claude-code', 'codex') if os_name == 'windows' else ('claude-code',)):
+                _policy(release, (os_name, architecture, provider))
     if (source/'src/colvia/updates/completion.py').is_file():
         from colvia.updates.completion import HIGHLIGHTS_PATH, package_highlights
 

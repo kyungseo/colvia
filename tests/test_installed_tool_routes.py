@@ -161,7 +161,15 @@ class InstalledToolRouteTests(TestCase):
         request = project_parser(managed=True).parse_args(['work', 'preview', 'example'])
         with (patch('colvia.work_start_preview.profile_key', return_value=('macos', 'arm64', None)),
               patch('colvia.work_start_preview.guard')):
-            preview = preview_work_start(entry, object(), store, SimpleNamespace(git=None), request)
+            workspace = SimpleNamespace(root=self.root, git=None, verify=lambda: (None,SimpleNamespace(kind='plain'),()))
+            preview = preview_work_start(entry, object(), store, workspace, request)
+            workspace.git = object()
+            with patch('colvia.work_start_preview.present',return_value=True):
+                self.assertEqual(preview,preview_work_start(entry, object(), store, workspace, request))
+                workspace.verify = Mock(side_effect=PermissionError())
+                blocked = preview_work_start(entry, object(), store, workspace, request)
+                self.assertEqual(blocked['state'],'protected-unavailable')
+                self.assertNotIn('ordinary_command',blocked)
         self.assertEqual((preview['state'], preview['ordinary_command'], preview['writes_records']),
                          ('ordinary-choice-required', 'ordinary plan', False))
         from colvia.platforms.darwin_pptx_in_place import InPlaceSetup

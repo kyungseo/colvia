@@ -52,6 +52,8 @@ After an interruption, ask the agent to resume the Git conversion. It uses the s
 
 Git registration applies to the account’s Colvia installation, so you do not need to repeat it for each project. If Git is already registered, ask to [connect the repository root](install.md#connect). A folder that stays without Git does not need registration.
 
+After Git updates, you can still connect a project if Colvia verifies the same path and publisher and the version is at least the registered version. If Git changes after you preview a repository connection, ask for a fresh preview. If an older Colvia release blocks an update because Git changed, check the path and publisher, register only the verified Git installation again, then resume the update.
+
 If the connection preview asks you to register Git, or you want to register it in advance, ask:
 
 > Register the Git executable I use for this project with Colvia.

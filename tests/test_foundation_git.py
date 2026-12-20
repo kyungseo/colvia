@@ -34,6 +34,51 @@ class GitFixture:
 
 
 class GitTests(GitFixture,unittest.TestCase):
+    def test_unborn_requires_missing_ref_even_on_older_git(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        real = self.git._run
+        def legacy(root,args,**kwargs):
+            if args[:2] == ('show-ref','--exists'):
+                return SimpleNamespace(code=129,stdout=b'',stderr=b'usage')
+            return real(root,args,**kwargs)
+        self.command('symbolic-ref','HEAD','refs/heads/fresh')
+        loose = self.root/'.git/refs/heads/fresh'
+        for run in (real,legacy):
+            with self.subTest(legacy=run is legacy), patch.object(self.git,'_run',side_effect=run):
+                self.assertIn('report.md',self.git.tracked_for_creation(self.root))
+                for value in (b'invalid\n',b'0'*40+b'\n',b'9'*40+b'\n'):
+                    loose.write_bytes(value)
+                    try:
+                        with self.assertRaises(RecordError):
+                            self.git.tracked_for_creation(self.root)
+                    finally:
+                        loose.unlink()
+                with self.assertRaises(RecordError):
+                    self.git.require_unborn(self.root,expected='refs/heads/other')
+                packed = self.root/'.git/packed-refs'
+                self.assertFalse(packed.exists())
+                packed.write_bytes(b'9'*40+b' refs/heads/fresh\n')
+                try:
+                    with self.assertRaises(RecordError):
+                        self.git.tracked_for_creation(self.root)
+                finally:
+                    packed.unlink()
+
+    def test_linked_unborn_uses_common_refs_and_no_extra_probe_for_valid_head(self):
+        from unittest.mock import patch
+        with patch.object(self.git,'require_unborn',side_effect=AssertionError('unexpected probe')):
+            self.assertIn('report.md',self.git.tracked_for_creation(self.root))
+            self.git.review_ref(self.root)
+        other = self.home/'other'
+        self.command('worktree','add','-q','-b','other',str(other))
+        self.command('symbolic-ref','HEAD','refs/heads/empty',root=other)
+        self.assertIn('report.md',self.git.tracked_for_creation(other))
+        self.assertIn(b'branch refs/heads/empty',self.git.review_ref(other))
+        (self.root/'.git/refs/heads/empty').write_bytes(b'invalid\n')
+        with self.assertRaises(RecordError):
+            self.git.tracked_for_creation(other)
+
     def test_root_subfolder_and_sibling_resolve_same_common_distinct_workspace(self):
         (self.root/'sub').mkdir();primary=self.git.topology(self.root/'sub')
         self.assertEqual(str(self.root),primary.root.path)

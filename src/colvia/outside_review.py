@@ -22,7 +22,7 @@ def check_basis(workspace, payload):
         if payload.get('git_origin') is not None:
             from .git_registration import registered_origin
             require(registered_origin(workspace.git) == payload['git_origin'],'managed-git-source-unverified')
-        digest = work_impact.git_basis(workspace,payload['scope']) if scoped else git_basis(workspace)
+        digest = work_impact.git_basis(workspace,payload['scope'],ordinary=True) if scoped else git_basis(workspace)
         require(digest == payload['git_basis'], 'ordinary-git-basis-changed')
 
 

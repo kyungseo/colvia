@@ -9,6 +9,59 @@ from ..codec import require
 
 LIMIT=64*1024*1024
 
+def directory_pin(files, path, live, error):
+    """Persist a volume-qualified identity, keeping live handles device-bound."""
+    import sys
+    if sys.platform == 'darwin' and not hasattr(files, 'api'):
+        from .posix import directory_location
+        location, pair = directory_location(path)
+        require(tuple(map(str, live)) == pair, error)
+        return [location.volume, location.file_id]
+    return live
+
+
+def checked_directory(files, path, saved, error):
+    live = list(files.directory_identity(path))
+    # Historical receipts without a volume UUID must match exactly.
+    require(saved == live or saved == directory_pin(files, path, live, error), error)
+    return live
+
+
+def saved_directory(files, path, error):
+    return directory_pin(files, path, files.directory_identity(path), error)
+
+
+def _saved_node(files, path, node):
+    """Pin a verified capture to its own volume, never to an inferred path."""
+    import sys
+    if sys.platform != 'darwin' or hasattr(files, 'api'):
+        return node
+    from .darwin_location import checked_identity
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        birth = getattr(info, 'st_birthtime_ns', round(info.st_birthtime * 1_000_000_000))
+        require(node['identity'] == [info.st_dev, info.st_ino, birth], 'initial-node-changed')
+        volume, _ = checked_identity(fd, info)
+        require(os.path.samestat(info, os.lstat(path)), 'initial-node-changed')
+        return dict(node, identity=[volume, info.st_ino, birth])
+    finally:
+        os.close(fd)
+
+
+def saved_capture(files, path, *previous):
+    """Record durable IDs. Read a legacy capture only on an exact live match."""
+    node = capture(files, path)
+    return node if node in previous else _saved_node(files, path, node)
+
+
+def checked_capture(files, path, saved, error):
+    """Return only the verified native capture to the live file operations."""
+    node = capture(files, path)
+    require(node == saved or _saved_node(files, path, node) == saved, error)
+    return node
+
+
 def present(path):
     """Only actual not-found is absence; denied/indeterminate lookups propagate."""
     try:os.lstat(path)

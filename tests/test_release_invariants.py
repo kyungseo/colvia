@@ -26,6 +26,14 @@ ROLES = {
         release_protected_tools._WINDOWS_MXC_SIGNERS:2 release_protected_tools._WINDOWS_ARM64_NODE_SIGNER
         release_protected_tools._WINDOWS_X64_NODE_SIGNER
     """,
+    # These values authenticate already submitted 0.7 reviews only. They
+    # must never qualify a currently installed CLI for a new execution.
+    'historical submission checker, editor policy and sandbox': '''
+        recorded_review._MAC_070:2 recorded_review._WINDOWS_070:4
+    ''',
+    'historical submission legacy fixed agents and installed-agent publisher': '''
+        recorded_review._FIXED_070:2 recorded_review._CLAUDE_070
+    ''',
     'qualification evidence and old receipts': """
         managed_scoped_git.QUALIFIED_ARM64_FILE managed_scoped_git.QUALIFIED_ARM64_PSEUDONYM
         managed_scoped_git.QUALIFIED_MAC_PPTX:2 windows_claude_qualification._A_TRIAL_TOOLS:6

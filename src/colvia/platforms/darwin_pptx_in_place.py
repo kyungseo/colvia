@@ -65,7 +65,7 @@ def _bundle_install_binding(home, selected, version_link, agent):
 def verify_claude(tool):
     """Return the version and CodeDirectory hash of the approved installed image."""
     from ..protected_tools import _mac_sign
-    from .darwin_scoped_git import inspect_darwin_tool
+    from .darwin_scoped_git import inspect_approved_darwin_tool
 
     home = Path.home()
     agent = Path(tool['path'])
@@ -77,13 +77,15 @@ def verify_claude(tool):
     require(tuple(map(int, version.split('.'))) >= MAC_PPTX_CLAUDE_MINIMUM,
             'scoped-git-mac-claude-version-unsupported')
 
-    def same_image():
-        return (agent == selected.resolve(strict=True)
-                and (app is None or _bundle_install_binding(home, selected, versions / version, agent))
-                and inspect_darwin_tool(str(agent), role='agent') == tool)
+    def current_image():
+        if (agent == selected.resolve(strict=True)
+                and (app is None or _bundle_install_binding(home, selected, versions / version, agent))):
+            return inspect_approved_darwin_tool(tool, role='agent')
+        return None
 
     try:
-        require(same_image(), ERROR)
+        before = current_image()
+        require(before is not None, ERROR)
         if app is not None:
             _mac_sign(app, _ANTHROPIC)
         _mac_sign(agent, _ANTHROPIC)
@@ -106,7 +108,7 @@ def verify_claude(tool):
                         env={'PATH':'/usr/bin:/bin','LANG':'C'},stdin=DEVNULL,stdout=DEVNULL,stderr=PIPE,timeout=10)
         details = re.findall(rb'^CDHash=([0-9a-f]{40})$',signature.stderr,re.MULTILINE)
         require(signature.returncode == 0 and len(details)==1
-                and same_image(), ERROR)
+                and current_image() == before, ERROR)
         return version, details[0].decode('ascii')
     except (OSError, TimeoutExpired):
         raise RecordError(ERROR) from None
@@ -115,16 +117,17 @@ def verify_claude(tool):
 def verify_tools(tools):
     """A plan names exact paths and image digests for this Work."""
     from ..protected_tools import _mac_sign
-    from .darwin_scoped_git import inspect_darwin_tool
+    from .darwin_scoped_git import inspect_approved_darwin_tool
     from .darwin_pptx_sealed import inspect_apple_sandbox
 
     require(tools.keys() == {'agent', 'checker', 'mxc'}, ERROR)
     version, _ = verify_claude(tools['agent'])
     node = tools['checker']
-    require(node['sha256'] == MAC_PPTX_INSTALLED_NODE
-            and inspect_darwin_tool(node['path'], role='checker') == node, ERROR)
+    require(node['sha256'] == MAC_PPTX_INSTALLED_NODE, ERROR)
+    before = inspect_approved_darwin_tool(node, role='checker')
+    require(before is not None, ERROR)
     _mac_sign(node['path'], _NODE)
-    require(inspect_darwin_tool(node['path'], role='checker') == node, ERROR)
+    require(inspect_approved_darwin_tool(node, role='checker') == before, ERROR)
     inspect_apple_sandbox(tools['mxc'])
     return version
 

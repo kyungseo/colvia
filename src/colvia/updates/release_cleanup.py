@@ -167,14 +167,40 @@ def _slot_plan(home, target, *, retired=None):
     return {'manifest': manifest, 'nodes': nodes}
 
 
-def _record(home, area, completed):
+def _retired_matches(home, plan, captured, saved):
+    if captured == saved:
+        return True
+    # Cleanup moves use native identities. A retired slot has an independent
+    # removal receipt bound to the verified home volume. Compare in that
+    # namespace only if the capture belongs to the cleanup plan's device.
+    if home.os_name != 'macos' or captured['identity'][0] != plan['home'][0]:
+        return False
+    from ..platforms.owned_install_files import saved_directory
+    volume = saved_directory(home.files, home.root, _ERROR)[0]
+    return dict(captured, identity=[volume, *captured['identity'][1:]]) == saved
+
+
+def _past_device(home, saved, current, rows):
+    # st_dev is a mount identifier. Legacy completed plans carry no volume
+    # UUID. Accept them as evidence of absence only, never for further I/O.
+    require(home.os_name == 'macos' and type(saved) is list and len(saved) == 2 and
+            all(type(v) is int and v > 0 for v in saved) and saved[1] == current[1], _ERROR)
+    for row in rows:
+        nodes = row['slot']['nodes'].values() if row['slot'] is not None else ()
+        for node in (row['archive'], *nodes):
+            if node is not None:
+                identity = node['identity']
+                require(type(identity) is list and len(identity) == 3 and
+                        all(type(v) is int for v in identity) and identity[0] == saved[0], _ERROR)
+
+
+def _record(home, area, completed, *, history=False):
     files = home.files
     match = _JOURNAL.fullmatch(area.name)
     receipt = match.group(1)
     raw = files.read(area/'plan.json', METADATA_LIMIT)
     plan = decode_canonical(raw)
     require(digest(raw) == receipt and plan['version'] == 1 and
-            plan['home'] == files.directory_identity(home.root) and
             type(plan['targets']) is list and plan['targets'], _ERROR)
     seen = set()
     retired = None
@@ -194,10 +220,10 @@ def _record(home, area, completed):
             if retired is None:
                 retired = retired_slots(home)
             require(operation in retired and row['slot'] is not None, _ERROR)
-            history, index, node = retired[operation]
-            require(row['retired'] == [history.operation, index] and
-                    node['slot'] == pointer and history.reinstall in completed and
-                    row['slot']['nodes']['.'] == node['snapshot'], _ERROR)
+            retirement, index, node = retired[operation]
+            require(row['retired'] == [retirement.operation, index] and
+                    node['slot'] == pointer and retirement.reinstall in completed and
+                    _retired_matches(home, plan, row['slot']['nodes']['.'], node['snapshot']), _ERROR)
         if row['slot'] is not None:
             hashes, dirs = _slot_members(row['slot']['manifest'], pointer)
             nodes = row['slot']['nodes']
@@ -211,6 +237,13 @@ def _record(home, area, completed):
         if exists:
             require(files.read(area/name) == seal, _ERROR)
     require(not done or deleting, _ERROR)
+    current = files.directory_identity(home.root)
+    if canonical_bytes(plan['home']) != canonical_bytes(current):
+        require(done, 'release-cleanup-home-changed')
+        require(history, _ERROR)
+        _past_device(home, plan['home'], current, plan['targets'])
+        # This record cannot supply a receipt or a seal to the apply path.
+        return None, plan, None, True, True
     return receipt, plan, seal, deleting, done
 
 
@@ -273,7 +306,7 @@ def _journals(home, completed):
         if not any(area.iterdir()):
             pending.append(_JOURNAL.fullmatch(area.name).group(1))
             continue
-        receipt, plan, _, _, done = _record(home, area, completed)
+        receipt, plan, _, _, done = _record(home, area, completed, history=True)
         if not done:
             pending.append(receipt)
             continue
@@ -301,10 +334,17 @@ def require_finished_cleanup(home):
                     _ERROR)
 
 
-def completed_release_manifest(home, manifest_sha256):
-    """Read protected activation receipts independently of cleanup progress."""
+def completed_release_version(home, manifest_sha256):
+    """Identify the release that wrote the record, even after its slot retired."""
     completed, _ = _release_records(home, _areas(home))
-    return any(target['manifest_sha256'] == manifest_sha256 for target, _, _ in completed.values())
+    versions = {download['custom']['colvia']['release'] for target, _, download in completed.values()
+                if target['manifest_sha256'] == manifest_sha256}
+    require(len(versions) <= 1, _ERROR)
+    return next(iter(versions), None)
+
+
+def completed_release_manifest(home, manifest_sha256):
+    return completed_release_version(home, manifest_sha256) is not None
 
 
 def retirement_evidence(home):
@@ -354,7 +394,10 @@ class ReleaseCleanup:
                     selection=home.slots.selection()[1], targets=targets)
         selected = plan['selection']['selected']
         retired = _retired_for_cleanup(home) if selected is not None else {}
-        for operation, (pointer, record_hash, download) in sorted(completed.items()):
+        # Fit the active download before older slots can exhaust the plan
+        # budget. Preserve the existing canonical order of the resulting set.
+        ordered = sorted(completed.items(), key=lambda item: (item[1][0] != selected, item[0]))
+        for operation, (pointer, record_hash, download) in ordered:
             unselected = pointer['slot'] not in (protected | slots.keys())
             held = None
             if unselected and operation in retired:
@@ -378,7 +421,7 @@ class ReleaseCleanup:
                         path.stat().st_size == download['length'], _ERROR)
             if held is not None:
                 slot = _slot_plan(home, pointer, retired=held)
-                require(slot['nodes']['.'] == node['snapshot'], _ERROR)
+                require(_retired_matches(home, plan, slot['nodes']['.'], node['snapshot']), _ERROR)
             elif archive_operation is None and unselected:
                 slot = _slot_plan(home, pointer)
             if archive or slot:
@@ -395,6 +438,7 @@ class ReleaseCleanup:
                     require(len(targets) > 1, 'release-cleanup-plan-limit')
                     targets.pop()
                     break
+        targets.sort(key=lambda row: row['operation'])
         return plan
 
     def _result(self, plan, *, state, receipt):
@@ -410,6 +454,7 @@ class ReleaseCleanup:
     def preview(self, *, completed_operation=None, archive_only=False):
         with self._locked() as (completed, protected):
             archives, slots, pending, _ = _journals(self.home, completed)
+            require(not slots.keys() & protected, _ERROR)
             if pending:
                 require(len(pending) == 1, _ERROR)
                 return dict(state='release-cleanup-resume-required', receipt=pending[0])
@@ -494,6 +539,7 @@ class ReleaseCleanup:
         area = home.root/'operations'/('release-cleanup-'+receipt)
         with self._locked() as (completed, protected):
             archives, slots, pending, _ = _journals(home, completed)
+            require(not slots.keys() & protected, _ERROR)
             require(not pending or pending == [receipt], 'release-cleanup-resume-required')
             if not present(area/'plan.json'):
                 require(not present(area) or not any(area.iterdir()), _ERROR)
