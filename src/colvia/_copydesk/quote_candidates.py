@@ -11,10 +11,22 @@ COMPANY = r"(?:[㈜가-힣A-Za-z0-9][가-힣A-Za-z0-9㈜&.’' -]{0,64}?)"
 PERSON = r"(?:[가-힣]{2,4}|[A-Z][A-Za-z’'-]+(?: [A-Z][A-Za-z’'-]+){1,2})"
 KO_TITLES = {'대표이사', '대표', '이사', '본부장', '부장', '차장', '과장', '대리', '실장', '팀장', '사원'}
 TITLE_AFTER_NAME = r'(?:[ \t]+(?:' + '|'.join(sorted(KO_TITLES, key=len, reverse=True)) + r')(?:님)?|[ \t]+님)?'
+# Use the same role grammar for inline fields and column headings.
+BASE_PERSON_FIELD = r'담당자(?:명)?|승인자|통보[ \t]*대상|Contact|Approver|Notify(?:[ \t]+only)?'
+PERSON_FIELD = re.compile(
+    r'(?:' + BASE_PERSON_FIELD + r'|'
+    r'Project[ \t]+(?:manager|lead)|프로젝트[ \t]*(?:담당자(?:명)?|관리자|책임자)|책임자)', re.I)
+PERSON_END = r'(?:[|,;\n(]|\[(?:각주|Footnote) \d+\]|[.。!?！？](?=[ \t]*(?:\||$))|$)'
+NON_NAMES = {'미정', '미지정', '미배정', '미확정', '없음', 'not assigned', 'pending review',
+             'not applicable', 'to be determined', 'due date', 'start date', 'end date'}
+PREVIOUS_PERSON = re.compile(
+    r'(?<!\w)(?:' + BASE_PERSON_FIELD + r')[ \t]*[:：|][ \t]*(' + PERSON + r')(?=' +
+    TITLE_AFTER_NAME + r'[ \t]*(?:[|,;\n(]|\[(?:각주|Footnote) \d+\]|$))', re.M | re.I)
 SEEDS = (
     ('vendor', re.compile(r'(?:^|(?<=\|))[ \t]*(?:업체명|공급업체|Vendor|Supplier)[ \t]*[:：|][ \t]*('+COMPANY+r')[ \t]*(?=\||$)',re.I|re.M)),
     ('vendor', re.compile(r'^('+COMPANY+r')[ \t]+(?:견적서|[Qq]uotation|[Qq]uote)[ \t]*$',re.M)),
-    ('person', re.compile(r'(?<!\w)(?i:담당자(?:명)?|승인자|통보[ \t]*대상|Contact|Approver|Notify(?:[ \t]+only)?)[ \t]*[:：|][ \t]*('+PERSON+r')(?='+TITLE_AFTER_NAME+r'[ \t]*(?:[|,;\n(]|\[(?:각주|Footnote) \d+\]|$))',re.M|re.I)),
+    ('person', re.compile(r'(?<!\w)' + PERSON_FIELD.pattern + r'[ \t]*[:：|][ \t]*(' + PERSON +
+                          r')(?=' + TITLE_AFTER_NAME + r'[ \t]*' + PERSON_END + r')', re.M | re.I)),
 )
 EMAIL = re.compile(r"(?<![\w.+-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+",re.I|re.ASCII)
 PHONE = re.compile(r"(?<![\d-])(?:\+82[ -]?(?:0?[1-9]\d?)|0(?:2|[1-9]\d))[ -]\d{3,4}[ -]\d{4}(?![\d-])")
@@ -78,6 +90,7 @@ def numbered_fields(text):
     return hits,labelled
 
 def collect_names(text, seeds):
+    person = False
     for kind,pattern in SEEDS:
         for match in pattern.finditer(text):
             # A department remains part of the approval condition.
@@ -86,6 +99,11 @@ def collect_names(text, seeds):
                 continue
             if kind == 'person' and match[1] in KO_TITLES:
                 continue
+            if kind == 'person' and (PERSON_FIELD.fullmatch(match[1]) or
+                                     match[1].casefold() in NON_NAMES):
+                # Do not drop a mask that older versions already applied.
+                if not PREVIOUS_PERSON.match(text, match.start()):
+                    continue
             if kind == 'person' and re.search(
                 r'(?:팀|부서|위원회|본부|담당자|책임자|센터장|부서장|팀장)$|'
                 r'\b(?:team|department|committee|manager|director|officer|head|purchasing|procurement)\b',
@@ -94,6 +112,8 @@ def collect_names(text, seeds):
                 continue
             spelling=key(match[1])
             seeds.setdefault(spelling,set()).add(kind)
+            person |= kind == 'person'
+    return person
 
 
 def name_matcher(seeds):
@@ -133,8 +153,10 @@ def candidates(text, names=None):
                 if right+1<len(view) and view[right] in "-'" and view[right+1].isalpha() and not re.match(r"'s(?!\w)",view[right:]):
                     continue
             kinds=seeds[match[0]]
-            if len(kinds)==1 and particle_fits(match[0],match['particle']):
-                hits.append(Hit(boundaries[match.start()],boundaries[match.end()],next(iter(kinds))))
+            # A second role cannot cancel an existing mask for the same spelling.
+            if particle_fits(match[0],match['particle']):
+                kind = 'person' if 'person' in kinds else next(iter(kinds))
+                hits.append(Hit(boundaries[match.start()],boundaries[match.end()],kind))
     # A vendor spelled in an email belongs to the whole email candidate.
     ordered=sorted(hits,key=lambda h:(h.start,-h.end))
     result=[]

@@ -37,6 +37,35 @@ class AppliedPolicy:
     seatbelt_memory_sha256: str | None = None
 
 
+class _ObservedGroup(dict):
+    """Keep the first group violation even if a later stop scan replaces the row."""
+
+    def __init__(self, leader):
+        super().__init__()
+        self.leader = leader
+        self.mismatch = False
+
+    def __setitem__(self, pid, row):
+        # Only the first leader seed comes from a handle before a process scan.
+        seed = not self and pid==self.leader and set(row)=={'birth'}
+        if not seed and row.get('pgid') != self.leader:
+            self.mismatch = True
+        super().__setitem__(pid, row)
+
+    def update(self, *args, **kwargs):
+        for pid, row in dict(*args, **kwargs).items():
+            self[pid] = row
+
+    def setdefault(self, pid, default=None):
+        if pid not in self:
+            self[pid] = default
+        return self[pid]
+
+    def __ior__(self, rows):
+        self.update(rows)
+        return self
+
+
 class DarwinScopedProcess:
     def __init__(self, processes, process, policy):
         require(type(policy) is ProcessPolicy,'scoped-git-launch-policy-unproven')
@@ -44,7 +73,7 @@ class DarwinScopedProcess:
         self._processes = processes
         self._process = process
         self._policy = policy
-        self._known = {}
+        self._known = _ObservedGroup(process.pid)
         self._owned = False
         self._bound = False
         self._observations_ok = True
@@ -52,7 +81,7 @@ class DarwinScopedProcess:
 
     def _check_group(self):
         root_pid = self._process.pid
-        require(all(row['pgid'] == root_pid for row in self._known.values()),
+        require(not self._known.mismatch and all(row.get('pgid') == root_pid for row in self._known.values()),
                 'scoped-git-process-group-mismatch')
 
     def observe(self):
@@ -107,10 +136,13 @@ class DarwinScopedProcess:
             try:
                 require(pid in self._known,'scoped-git-process-identity-unavailable')
                 outcome = self._processes.stop(self._process,self._known,seconds=seconds)
-            except BaseException:
+            except BaseException as stop_error:
                 # Reap the owned child if possible. This never certifies group
                 # or descendant closure when scan-based cleanup failed.
-                self._processes.abort_owned(self._process,seconds=2)
+                try:
+                    self._processes.abort_owned(self._process,seconds=2)
+                except Exception as abort_error:
+                    raise stop_error from abort_error
                 raise
         finally:
             self._processes.close_io(self._process)

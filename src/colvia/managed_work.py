@@ -110,11 +110,16 @@ class ManagedWork:
             return ManagedWindowsEffects(self.ws.root,self.authority.root)
         return effects(self.ws.root,self.authority.root)
 
-    def context(self,port,target,dependency):
-        policy=git_context(self.ws,target,dependency)
+    def context(self,port,target,dependency,*,prior=None):
+        from .git_registration import captured_git
+        policy=git_context(self.ws,target,dependency,prior=prior)
+        tool = captured_git(self.ws.git) if prior is None else prior.get('git_tool')
         dep,dep_bytes=read_input(port,dependency)
         item,raw=read_input(port,target,retained_original=sys.platform != 'win32')
-        return dict(policy=policy,root=port.root_identity,dependency=dep,target=item),raw,dep_bytes
+        context = dict(policy=policy,root=port.root_identity,dependency=dep,target=item)
+        if tool and 'git_origin' in tool:
+            context['git_tool'] = tool
+        return context,raw,dep_bytes
 
     def plan(self,operation,work,target,dependency,title,check):
         _token(work)
@@ -145,7 +150,7 @@ class ManagedWork:
         text(statement)
         require(len(chain)==1 and receipt==self.receipt('approve',work,plan.ref),'managed-plan-receipt-changed')
         p=plan.payload
-        context,raw,_=self.context(self.port(),p['target'],p['dependency'])
+        context,raw,_=self.context(self.port(),p['target'],p['dependency'],prior=p['context'])
         require(context==p['context'],'managed-input-changed')
         name='edit-'+uuid.uuid4().hex
         directory=self.ws.root.parent/('.colvia-'+name)
@@ -158,7 +163,7 @@ class ManagedWork:
         def validate(view):
             require(list(files.directory_identity(directory))==live and files.read(directory/p['target'],LIMIT)==raw,
                     'managed-edit-folder-changed')
-            require(self.context(self.port(),p['target'],p['dependency'])[0]==context,'managed-input-changed')
+            require(self.context(self.port(),p['target'],p['dependency'],prior=p['context'])[0]==context,'managed-input-changed')
         self.publish(operation,work,plan.ref,pair,validate=validate)
         return self.view(work)
 
@@ -188,7 +193,7 @@ class ManagedWork:
         def validate(view):
             require(self.edited(plan,active)==raw,'managed-edit-changed')
             p=plan.payload
-            require(self.context(self.port(),p['target'],p['dependency'])[0]==p['context'],'managed-input-changed')
+            require(self.context(self.port(),p['target'],p['dependency'],prior=p['context'])[0]==p['context'],'managed-input-changed')
         self.publish(operation,work,active.ref,pair,objects=[body],validate=validate,imported=True)
         return self.view(work)
 
@@ -303,7 +308,7 @@ class ManagedWork:
             pre=ctx['target']['entry']
             post=dict(pre,sha256=descriptor['sha256'],size=descriptor['size'])
             def dependencies():
-                require(port.root_identity==ctx['root'] and git_context(self.ws,target,dep)==ctx['policy']
+                require(port.root_identity==ctx['root'] and git_context(self.ws,target,dep,prior=ctx)==ctx['policy']
                         and read_input(port,dep)[0]==ctx['dependency'],'managed-input-changed')
 
             if 'reservation' not in chain:

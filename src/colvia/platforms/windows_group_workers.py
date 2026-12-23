@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from ..codec import RecordError, require
+from ..codec import RecordError, require, _pairs, _constant
 
 
 def native_required():
@@ -93,7 +93,7 @@ def claude_managed_absent(env):
             raise RecordError('group-worker-claude-managed-policy-unverified')
 
 
-def examine(provider, cli, scratch, env, cancelled, *, architecture=None):
+def examine(provider, cli, scratch, env, cancelled, *, architecture=None, expected_login=None):
     from .windows_process import run
     if provider=='claude':
         from .windows_claude_worker import ClaudeWorkerFailure, LOGIN_REQUIRED
@@ -110,6 +110,11 @@ def examine(provider, cli, scratch, env, cancelled, *, architecture=None):
             require(proof.code==0 and auth.get('loggedIn') is True and
                     (auth.get('authMethod'),auth.get('apiProvider')) == ('claude.ai','firstParty')
                     and auth.get('subscriptionType') in ('pro','max'),'group-worker-subscription-unavailable')
+            location=auth.get('configDirectory')
+            require(type(location) is str and Path(location).is_absolute(),'group-worker-subscription-unavailable')
+            login=Path(location)
+            require(expected_login is None or login==expected_login,'group-worker-subscription-unavailable')
+            return login
         except (OSError, ValueError, RecursionError) as error:
             code = getattr(error,'code','group-worker-subscription-unavailable')
             raise ClaudeWorkerFailure(code,'executable-check','login-check','not-started') from error
@@ -252,6 +257,7 @@ def isolated_prefix(cli, approved, launch, scratch, home, instruction, canary):
     return [str(cli), '-c','windows.sandbox=mxc',
             '-c','permissions.colvia_worker={filesystem={'+fields+'},network={enabled=false}}',
             '-c','project_doc_max_bytes=0','-c','features.skip_host_skill_discovery=true',
+            '-c','suppress_unstable_features_warning=true',
             '-c','notify=[]','-c','history.persistence="none"',
             '-c','cli_auth_credentials_store="file"']
 
@@ -266,6 +272,9 @@ _CODEX_EVENTS = frozenset({
     'thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'error',
     'item.started', 'item.updated', 'item.completed',
 })
+# Only these events prove activity. New output needs no registration.
+_CODEX_ACTIVITY = ('command_execution', 'file_change')
+_CODEX_PROGRESS = _CODEX_ACTIVITY + ('agent_message', 'reasoning', 'todo_list')
 _CODEX_COUNTS = (
     'nonempty_lines', 'malformed_lines', 'unknown_events', 'threads', 'valid_threads',
     'completed_turns', 'failure_events', 'activity_events',
@@ -332,9 +341,12 @@ def codex_exec_identity(result, starts, stream=None):
 class CodexProgress:
     """Reduce each frame once. A terminal event stops progress, not validation."""
 
-    def __init__(self):
+    def __init__(self, *, version=None):
+        # Keep the launcher's version keyword, but interpret the same evidence
+        # identically across releases. Only fixed diagnostic labels are retained.
         self.pending = bytearray()
         self.seen = set()
+        self.notices = set()
         self.finished = False
         self.counts = dict.fromkeys(_CODEX_COUNTS, 0)
         self.thread = None
@@ -363,7 +375,9 @@ class CodexProgress:
         counts = self.counts
         counts['nonempty_lines'] += 1
         try:
-            event = json.loads(raw)
+            event = json.loads(raw, object_pairs_hook=_pairs, parse_constant=_constant)
+        except RecordError as exc:
+            raise RecordError('group-worker-turn-incomplete') from exc
         except (ValueError, RecursionError):
             counts['malformed_lines'] += 1
             return False
@@ -372,9 +386,14 @@ class CodexProgress:
             counts['malformed_lines'] += 1
             return False
         self.last = kind if kind in _CODEX_EVENTS else 'other'
+        # exec --json is one-way output. Do not grant progress or infer a
+        # request, a policy decision or an edit from arbitrary extra fields.
         if self.last == 'other':
             counts['unknown_events'] += 1
-        elif kind == 'thread.started':
+            return False
+        if kind == 'turn.started':
+            require(not self.finished, 'group-worker-turn-incomplete')
+        if kind == 'thread.started':
             counts['threads'] += 1
             thread = event.get('thread_id')
             if type(thread) is str and 0 < len(thread) <= 128:
@@ -384,12 +403,25 @@ class CodexProgress:
             counts['completed_turns'] += 1
         elif kind in ('turn.failed', 'error'):
             counts['failure_events'] += 1
-        elif kind == 'item.completed':
+        elif kind in ('item.started', 'item.updated', 'item.completed'):
             item = event.get('item')
-            if type(item) is not dict:
+            if type(item) is not dict or type(item.get('type')) is not str:
                 counts['malformed_lines'] += 1
-            elif not self.finished and item.get('type') in ('file_change', 'command_execution'):
-                counts['activity_events'] += 1
+                return False
+            tag = item['type']
+            if tag in _CODEX_ACTIVITY:
+                require(not self.finished, 'group-worker-turn-incomplete')
+                if kind == 'item.completed':
+                    counts['activity_events'] += 1
+            elif tag not in _CODEX_PROGRESS:
+                # A tool label may describe a rejected attempt. Only the
+                # top-level error and turn.failed events report turn failure.
+                if tag == 'tool_call':
+                    self.notices.add('item.tool_call')
+                elif tag == 'error':
+                    self.notices.add('item.error.warning' if item.get('severity') == 'warning'
+                                     else 'item.error')
+                return False
         if self.finished:
             return False
         if kind in ('turn.completed', 'turn.failed'):
@@ -398,9 +430,7 @@ class CodexProgress:
             return True
         if kind not in ('item.started', 'item.completed'):
             return False
-        item = event.get('item')
-        if (type(item) is not dict or type(item.get('id')) is not str or not 0 < len(item['id']) <= 128
-                or item.get('type') not in ('agent_message','reasoning','command_execution','file_change','todo_list')):
+        if type(item.get('id')) is not str or not 0 < len(item['id']) <= 128:
             return False
         identity = kind, sha256(item['id'].encode('utf-8', 'surrogatepass')).digest()
         if identity in self.seen:
@@ -471,7 +501,10 @@ class _NativeWorkers:
                 except (OSError, RecordError) as error:
                     raise ClaudeWorkerFailure('group-worker-executable-changed',None,
                                               'executable-check','not-started') from error
-                examine(provider, cli, scratch, env, self.cancelled, architecture=self.architecture)
+                from .claude_extensions import windows_feature_environment
+                login = examine(provider, cli, scratch, env, self.cancelled, architecture=self.architecture)
+                env = windows_feature_environment(env)
+                examine(provider, cli, scratch, env, self.cancelled, architecture=self.architecture,expected_login=login)
                 return run(cli,root,approved,session,env,prompt,cancelled=self.cancelled,startup_seconds=90,architecture=self.architecture)
         approval = item.get('login')
         require(type(approval) is dict and approval.get('source') == 'protected-work-codex',
@@ -534,7 +567,7 @@ class _NativeWorkers:
         verify_login()
         remaining(20)
         stamps=[]
-        stream = CodexProgress()
+        stream = CodexProgress(version=self.executables.get('codex', {}).get('version'))
         try:
             result=run_provider([*prefix,'-c','default_permissions="colvia_worker"','-c','web_search="disabled"',
                         '-c','mcp_servers={}','-a','never','exec','--ignore-user-config','--ignore-rules',
@@ -550,7 +583,8 @@ class _NativeWorkers:
         thread = codex_exec_identity(result, len(stamps), stream)
         verify_login()
         return dict(identity=thread,provider='codex',started_ns=stamps[0],closed_ns=time.monotonic_ns(),
-                    job_closed=True,exit=0)
+                    job_closed=True,exit=0,
+                    **({'informational_events':sorted(stream.notices)} if stream.notices else {}))
 
     def _probe_isolated(self, prefix, launch, env, remaining, approved, instruction,
                         canary, probe_source, allowed_copy, write_canary):

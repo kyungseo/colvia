@@ -64,11 +64,11 @@ def _section(data):
 
 
 def recognized(data: bytes) -> bool:
-    from .project_setup import LEGACY_BLOCK, PORTAL_BLOCK, PREVIOUS_BLOCK, BLOCK
+    from .project_setup import LEGACY_BLOCK, PORTAL_BLOCK, PREVIOUS_BLOCK, SIGNED_BLOCK, BLOCK
     section = _section(data)
     return section is not None and any(
         section[1] == _section(project_block(block, platform))[1]
-        for block in (LEGACY_BLOCK, PORTAL_BLOCK, PREVIOUS_BLOCK, BLOCK)
+        for block in (LEGACY_BLOCK, PORTAL_BLOCK, PREVIOUS_BLOCK, SIGNED_BLOCK, BLOCK)
         for platform in ('macos', 'windows'))
 
 

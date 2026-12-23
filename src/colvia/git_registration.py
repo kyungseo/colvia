@@ -8,6 +8,7 @@ import time
 
 from .adapters.git import Git, inspect_executable
 from .ui_language import ui_text
+from .failure_guidance import GIT_VERIFICATION_FAILURES
 from .codec import RecordError, canonical_bytes, decode_canonical, require
 from .git_source import GIT_PROVIDERS, observe_git_source
 from .managed_entry import read_git_registration
@@ -141,7 +142,35 @@ def matches_registered_policy(git, tool, *, origin=None):
     return git._receipts.get(_sha256(canonical_bytes(prior))) == git._source.provider
 
 
-def work_git(home, lease, *, publish, _setup_stack=None):
+def captured_git(git):
+    origin = registered_origin(git)
+    return {'tool':git.identity, **({'git_origin':origin} if origin else {})}
+
+
+def same_git(git, prior):
+    origin = prior.get('git_origin')
+    if origin is not None and origin != registered_origin(git):
+        return False
+    return prior['tool']==git.identity or matches_registered_policy(git,prior['tool'],origin=origin)
+
+
+def same_context(git, now, prior):
+    """Match only the executable separately, never normalize project state."""
+    if now==prior:
+        return True
+    if not same_git(git,prior) or now['tool']!=git.identity:
+        return False
+    return {k:v for k,v in now.items() if k not in ('tool','git_origin')} == {
+        k:v for k,v in prior.items() if k not in ('tool','git_origin')}
+
+
+def prior_registered_tool(git):
+    if isinstance(git,_RegisteredGit) and git.changed_since_registration:
+        return git.registration_identity
+    return None
+
+
+def work_git(home, lease, *, publish, _setup_stack=None, root=None):
     """Observe an update from the recorded source, publishing only for a new plan."""
     # Chat registration retains this same exclusive lock through its final
     # settings check and write. It may observe Git but never publish a change.
@@ -152,6 +181,10 @@ def work_git(home, lease, *, publish, _setup_stack=None):
         owner.enter_context(home.files.exclusion(home.root / 'management.lock',
                                                  shared=not publish and _setup_stack is None))
         local.enter_context(lease.hold())
+        if root is not None:
+            from .adapters.git import needs_git
+            if not needs_git(root):
+                return None
         return _registered_git_locked(home, publish=publish)
 
 
@@ -179,6 +212,7 @@ def _registered_git_locked(home, *, publish=False):
             if source is not None:
                 git = _RegisteredGit(path, source=source, receipts=saved[2], changed=not unchanged,
                                      expected_stamp=stamp, expected_sha256=sha256)
+                git.registration_identity = previous['version']+' sha256:'+previous['sha256']
             else:
                 git = Git(path, expected_stamp=stamp, expected_sha256=sha256)
         except RecordError as error:
@@ -213,6 +247,10 @@ def preview_registration(home, lease, executable):
 
 def registration_readiness(home, git, *, code=None, connection_plan=None):
     """Explain existing identity and replacement without launching a changed executable."""
+    if code in GIT_VERIFICATION_FAILURES:
+        from .failure_guidance import specific
+        return dict(state='verification-required', continuity='source-unverified', code=code,
+                    message=specific(code))
     if isinstance(git, _RegisteredGit) and git.changed_since_registration:
         return dict(state='ready', continuity='verified-provider', version=git.version,
                     message=ui_text('기존 경로에서 같은 배포처의 Git 업데이트를 확인했습니다.',

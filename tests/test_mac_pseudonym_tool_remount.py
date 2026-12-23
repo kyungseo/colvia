@@ -1,5 +1,5 @@
 """Mac in-place pseudonym tool approvals survive renumbering of the same APFS volume."""
-from contextlib import closing, contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 from dataclasses import asdict
 from hashlib import sha256
 import json
@@ -15,7 +15,7 @@ from colvia import managed_scoped_git, protected_tools, release_protected_tools
 from colvia.binding import DARWIN_VOLUME
 from colvia.codec import RecordError, canonical_bytes
 from colvia.platforms import darwin_pptx_in_place as inplace, darwin_pptx_sealed as sealed
-from colvia.platforms.darwin_scoped_git import DarwinScopedRunner, inspect_darwin_tool
+from colvia.platforms.darwin_scoped_git import DarwinScopedRunner, inspect_darwin_tool, mac_agent_binding
 from colvia.platforms.posix import stamp
 from colvia.scoped_git import ScopedGitWork
 from test_darwin_remount import another_volume, remount
@@ -62,16 +62,70 @@ class ToolFixture:
         self.original_sign=protected_tools._mac_sign
         stack.enter_context(patch.object(Path,'home',classmethod(lambda _:self.home)))
         stack.enter_context(patch.object(inplace,'run',self.version_probe))
+        stack.enter_context(patch.object(inplace,'_catalog_process',
+            return_value=SimpleNamespace(code=0,stdout=b'[{"id":"future@builtin"}]')))
         stack.enter_context(patch.object(protected_tools,'_mac_sign',self.sign))
         stack.enter_context(patch.object(sealed,'_mac_sign',self.sign))
         if not self.native_node:
             pin=sha256(self.node.read_bytes()).hexdigest()
             stack.enter_context(patch.object(inplace,'MAC_PPTX_INSTALLED_NODE',pin))
             stack.enter_context(patch.object(release_protected_tools,'MAC_PPTX_INSTALLED_NODE',pin))
+        self.real_catalog=protected_tools.ProtectedTools._release_catalog
         self.catalog=stack.enter_context(patch.object(protected_tools.ProtectedTools,'_release_catalog',return_value=self.home))
         self.entry=SimpleNamespace(home=SimpleNamespace(root=self.home,files=Mock(),os_name='macos',architecture='arm64'),
                                    lease=SimpleNamespace(check=Mock()),pointer={'manifest_sha256':'e'*64})
         self.scope=managed_scoped_git.admission_scope(self.entry,('macos','arm64','claude-code'),PROFILE)
+
+    def submit_slots(self):
+        from colvia.platforms.posix import snapshot, ObservationBudget
+        from colvia.storage.files import PosixFiles
+        from colvia.updates.lease import RuntimeLease
+        from colvia.updates.slots import RuntimeSlots
+
+        files=PosixFiles()
+        slots=RuntimeSlots.create(self.home/'runtime',os_name='macos',architecture='arm64',files=files)
+        node=release_protected_tools.MAC_PPTX_NODE_PATH
+        catalog=release_protected_tools.INVENTORY_PATH
+        policy='lib/colvia/platforms/darwin_pptx_sealed.py'
+        body=self.node.read_bytes()
+        recipe={node:body,catalog:canonical_bytes(release_protected_tools.release_inventory('macos','arm64')),
+                policy:Path(sealed.__file__).read_bytes()}
+        def slot(name,sequence,*,changed=False):
+            root=slots.root/'slots'/name
+            root.mkdir(mode=0o700)
+            for filename,raw in recipe.items():
+                target=root/filename
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(raw+b'\n# changed policy' if changed and filename==policy else raw)
+            (root/node).chmod(0o700)
+            for filename in ('python','manager.py','product.py'):
+                (root/filename).write_bytes((name+filename).encode())
+            (root/'python').chmod(0o700)
+            inventory=list(snapshot(root,ObservationBudget(100,1000000)).entries)
+            manifest=canonical_bytes(dict(version=1,release='0.7.0',sequence=sequence,os='macos',
+                architecture='arm64',python_version='3.14.7',sqlite_version='3.54.0',
+                python='python',manager='manager.py',product='product.py',
+                read_capabilities=['foundation-v1'],write_capabilities=['foundation-v1'],
+                features=['ordinary'],inventory=inventory))
+            (root/'manifest.json').write_bytes(manifest)
+            return dict(slot=name,manifest_sha256=sha256(manifest).hexdigest())
+        old,bad,good,later=(slot('old',1),slot('bad',2,changed=True),slot('good',3),slot('later',4))
+        slots.initialize(old)
+        self.node=slots.root/'slots'/old['slot']/node
+        self.entry.home.slots=slots
+        self.entry.home.files=files
+        self.entry.pointer=old
+        self.entry.lease=RuntimeLease(slots,expected_pointer=old)
+        self.scope=managed_scoped_git.admission_scope(self.entry,('macos','arm64','claude-code'),PROFILE)
+        self.stack.enter_context(patch.object(protected_tools.ProtectedTools,'_release_catalog',self.real_catalog))
+
+        def activate(pointer, *, recovery=False):
+            slots.activate(pointer,expected_selection=slots.selection()[0],
+                           read_requirements=['foundation-v1'],recovery=recovery)
+            self.entry.pointer=pointer
+            self.entry.lease=RuntimeLease(slots,expected_pointer=pointer)
+
+        return slots,old,bad,good,later,activate
 
     def image(self,path,suffix=b' agent'):
         path.write_bytes(IMAGE+suffix)
@@ -256,7 +310,91 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
     def test_recorded_accept_rejects_changed_project_preimage(self):
         self.recorded_acceptance('tracked',changed_preimage=True)
 
-    def recorded_acceptance(self, mode, *, changed_preimage=False):
+    def test_builtin_probe_checks_readability_without_changing_project_probe(self):
+        legacy='fs.readFileSync(target).length > 0'
+        check='Buffer.isBuffer(fs.readFileSync(target))'
+        self.assertEqual(sealed._WRAPPER.count(legacy),1)
+        self.assertNotIn(check,sealed._WRAPPER)
+        self.assertNotIn(legacy,sealed._BUILTIN_WRAPPER)
+        self.assertEqual(sealed._BUILTIN_WRAPPER.count(check),1)
+        for value in (sealed.CHECK_FILE,sealed.CHECK_SHA256):
+            self.assertEqual(sealed._BUILTIN_WRAPPER.count(value),1)
+
+    def test_builtin_pseudonym_new_target_survives_update_and_recovery(self):
+        self.recorded_acceptance('new',builtin=True)
+
+    def test_builtin_pseudonym_tracked_target_survives_update_and_recovery(self):
+        self.recorded_acceptance('tracked',builtin=True)
+
+    def test_updated_agent_submission_and_revision_survive_missing_previous_image(self):
+        self.recorded_acceptance('tracked',builtin=True,continuity=True)
+
+    def test_r170_closed_session_submits_after_original_cli_is_removed(self):
+        self.recorded_acceptance('tracked',continuity=True,legacy_first=True)
+
+    def test_r170_plan_can_start_with_exact_original_image_only(self):
+        self.recorded_acceptance('tracked',continuity=True,legacy_first=True,same_legacy_image=True)
+
+    def test_explicit_fixed_installed_agent_cannot_reselect(self):
+        self.recorded_acceptance('tracked',continuity=True,fixed=True)
+
+    def test_fixed_closed_submission_uses_verified_recovery_after_agent_removal(self):
+        self.recorded_acceptance('tracked',continuity=True,fixed=True,fixed_closed=True,cross_release=True)
+
+    def test_cross_release_legacy_closed_submission_uses_verified_recovery_slot(self):
+        self.recorded_acceptance('tracked',continuity=True,legacy_first=True,cross_release=True)
+
+    def test_cross_release_new_closed_submission_uses_verified_recovery_slot(self):
+        self.recorded_acceptance('tracked',builtin=True,continuity=True,cross_release=True)
+
+    def test_current_agent_version_and_prelaunch_replacement_guards(self):
+        runner=self.f.runner()
+        @contextmanager
+        def foundation_gate(entry,provider,tools,*,approved):
+            inplace.verify_foundation(tools)
+            yield approved
+            inplace.verify_foundation(tools)
+        runner.gate=foundation_gate
+        updated=self.f.install('2.1.352',bundle=True)
+        selected=runner.inspect_start_tools(self.tools)
+        self.assertEqual(selected['agent']['path'],str(updated))
+        self.assertEqual(selected['checker'],self.tools['checker'])
+        self.assertEqual(selected['mxc'],self.tools['mxc'])
+        self.f.install('2.1.351')
+        prior={'mac_agent':selected['agent'],'launch_sha256':'a'*64,'approved_goal_sha256':'b'*64,
+               'closure_sha256':'c'*64}
+        prior['mac_agent_binding_sha256']=mac_agent_binding(prior)
+        with self.assertRaisesRegex(RecordError,'scoped-git-agent-launch-unproven'):
+            runner.inspect_start_tools(self.tools,previous_session=dict(prior,mac_agent_binding_sha256='f'*64))
+        with self.assertRaisesRegex(RecordError,'scoped-git-mac-claude-version-unsupported'):
+            runner.inspect_start_tools(self.tools,previous_session=prior)
+        self.f.install('2.1.349')
+        with self.assertRaisesRegex(RecordError,'scoped-git-mac-claude-version-unsupported'):
+            runner.inspect_start_tools(self.tools)
+        self.f.selected.unlink()
+        with self.assertRaisesRegex(RecordError,inplace.CLAUDE_MISSING):
+            runner.inspect_start_tools(self.tools)
+        self.f.install('2.1.353')
+        with patch.object(protected_tools,'_mac_sign',side_effect=RecordError('signature-invalid')):
+            with self.assertRaisesRegex(RecordError,'signature-invalid'):
+                runner.inspect_start_tools(self.tools)
+        # The already selected 352 image is unchanged; the 353 selection is
+        # not accepted as an implicit replacement after the reservation.
+        refused=runner._start(self.f.home,{'tools':self.tools},run_tools=selected)
+        self.assertEqual(refused['child'],'not-launched')
+        self.assertFalse(refused['protected'])
+        self.assertEqual(refused['first_failure'],inplace.ERROR)
+        changed=runner.inspect_start_tools(self.tools)
+        image=Path(changed['agent']['path'])
+        image.write_bytes(image.read_bytes()+b' replaced')
+        refused=runner._start(self.f.home,{'tools':self.tools},run_tools=changed)
+        self.assertEqual(refused['child'],'not-launched')
+        self.assertFalse(refused['protected'])
+        self.assertEqual(refused['first_failure'],'scoped-git-tool-changed')
+
+    def recorded_acceptance(self, mode, *, changed_preimage=False, builtin=False,
+                            continuity=False, legacy_first=False, fixed=False, cross_release=False,
+                            same_legacy_image=False, fixed_closed=False):
         from colvia.platforms.darwin_claude_pptx_backend import HostTools
         from functools import partial
         from colvia import recorded_review
@@ -269,10 +407,15 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
         from colvia.platforms.darwin_scoped_goal import BoundGoal
         from colvia.platforms.darwin_scoped_native import SealedInvocation, directory_pin
         from colvia.pseudonym_intake import request_copy, commitment_for
+        from colvia.pseudonym_builtin_check import CHECK_BYTES, CHECK_ENV, CHECK_FILE
+        from colvia.platforms.darwin_pptx_sealed import BUILTIN_POLICY
         from colvia.pseudonym_owner_review import start_after_owner_review
         from colvia.pseudonym_review_session import review_new_copy, review_existing_copy
         from test_scoped_git_candidate import ScopedGitTests
 
+        if cross_release:
+            slots,old_slot,bad_slot,good_slot,later_slot,activate=self.f.submit_slots()
+            self.tools=self.f.tools()
         project=ScopedGitTests()
         project.setUp()
         self.addCleanup(project.tearDown)
@@ -286,11 +429,12 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
         def current_target():
             return target_file.read_bytes() if target_file.exists() else None
 
-        (project.root/'check.cjs').write_bytes(b'// synthetic checker\n')
-        project.command('add','check.cjs')
+        if not builtin:
+            (project.root/'check.cjs').write_bytes(b'// synthetic checker\n')
+            project.command('add','check.cjs')
         if mode=='tracked':
             project.command('add',target)
-        project.command('commit','-qm','Synthetic pseudonym Work fixture')
+        project.command('commit','--allow-empty','-qm','Synthetic pseudonym Work fixture')
         source=self.f.home/'external-rfp.txt'
         source.write_text('가상기관 겨울 제출 요구\\n연락처: fixture@example.invalid\\n')
         input_bytes=source.read_bytes()
@@ -316,8 +460,11 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
         with closing(project.authority.store()) as store:
             workspace=project.work(store).workspace
             service=ScopedGitWork(store,workspace,project.authority)
-            self.f.entry.lease.verified=SimpleNamespace(release='0.7.0',
-                manifest_sha256=self.f.entry.pointer['manifest_sha256'])
+            if not cross_release:
+                self.f.entry.lease.verified=SimpleNamespace(release='0.7.0',
+                    manifest_sha256=self.f.entry.pointer['manifest_sha256'])
+            if continuity and not legacy_first and not fixed:
+                service.installed_selection=lambda tools:True
             service.admit=self.f.admit
             service.tool_inspector=inspect_darwin_tool
             result=request_copy(service,work,target,select=lambda *_:(str(source),names,True),review=local_first)
@@ -326,6 +473,7 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
             private=project.authority.root/'pseudonym-work'/grant
             approved_names=(private/'names.json').read_bytes()
             test=self
+            launched_agents=[]
 
             def closure(launch, policy, image):
                 evidence=dict(launch_sha256=launch,policy_sha256=policy.policy_sha256,
@@ -360,6 +508,15 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                                   plugins=[],skills=[],memory_paths=[],
                                   tools=list(set(claude_builtin_tools(launch.tools))|set(launch.tools)))
                     calls.append('start')
+                    if continuity:
+                        test.assertEqual(launch.argv[0],tools['agent']['path'])
+                        test.assertEqual(launch.in_place_image_sha256,tools['agent']['sha256'])
+                        launched_agents.append(tools['agent'])
+                        # Simulate an independent updater switching the active
+                        # symlink before the successful closed turn returns.
+                        if not ((legacy_first and not same_legacy_image or fixed_closed) and len(launched_agents)==1):
+                            next_version='2.1.352' if len(launched_agents)==1 else '2.1.353'
+                            test.f.agent=test.f.install(next_version)
                     return dict(launch_sha256=launch.digest(),session=launch.session,child='closed',
                                 closure=closure(bound,self.editor_policy,tools['agent']['sha256']),
                                 exit=0,policy_sha256=self.editor_policy.policy_sha256,
@@ -371,13 +528,29 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
 
                 def check(self,sealed,scratch,argv,tools,inputs):
                     test.assertEqual((sealed/target).read_bytes(),expected.encode())
+                    if builtin:
+                        test.assertEqual(argv,(CHECK_FILE,))
+                        test.assertEqual({path.name for path in sealed.iterdir()}, {target,CHECK_FILE})
+                        test.assertEqual((sealed/CHECK_FILE).read_bytes(),CHECK_BYTES)
+                        test.assertEqual(self.checker_policy,BUILTIN_POLICY)
                     request=SealedInvocation(directory_pin(sealed),directory_pin(scratch),argv,inputs)
                     calls.append('check')
                     return dict(input_sha256=inputs,sealed_complete=True,closed=True,network_denied=True,
                                 exit=0,stdout='synthetic sealed output',stderr='',
                                 closure=closure(request.digest(),self.checker_policy,tools['checker']['sha256']))
 
-            def configure_runner():
+            def factory(entry, current_service, scope):
+                return SyntheticPort(entry,current_service,provider=unavailable)
+
+            if continuity:
+                self.stack.enter_context(patch('colvia.managed_mac_scoped.native_port_factory',return_value=factory))
+
+            def configure_runner(action=None):
+                if continuity and action is not None:
+                    updated=managed_scoped_git.managed_service(self.f.entry,project.authority,store,workspace,
+                        action,work,'claude-code',service=service)
+                    self.assertIs(updated,service)
+                    return
                 native=self.f.runner()
                 native.files=project.authority.files
                 native.port=SyntheticPort(self.f.entry,service,provider=unavailable)
@@ -385,43 +558,176 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 service.prepare_approved_start=partial(native.prepare_approved_start,
                     verify_reservation=partial(require_start_reservation,service))
 
+            def phase_remount(delta):
+                return nullcontext() if continuity else tool_remount(self.tools,delta)
+
             configure_runner()
             with patch.dict(recorded_review._MAC_070,checker=self.tools['checker']['sha256']):
-                planned=service.plan('plan',work,[target],'Synthetic pseudonym Work',['check.cjs'],['check.cjs'],
+                selected=[] if builtin else ['check.cjs']
+                planned=service.plan('plan',work,[target],'Synthetic pseudonym Work',selected,selected,
                                      mxc=str(self.f.sandbox),agent=str(self.f.agent),checker=str(self.f.node),
-                                     pseudonym_grant=grant)
-                saved=canonical_bytes(service.get(work)[1]['plan'].payload)
+                                     pseudonym_grant=grant,automatic_agent=not fixed)
+                plan=service.get(work)[1]['plan'].payload
+                if fixed:
+                    self.assertIs(plan['fixed_agent'],True)
+                if continuity and not legacy_first and not fixed:
+                    self.assertEqual(plan['agent_selection'],'installed')
+                else:
+                    self.assertNotIn('agent_selection',plan)
+                if builtin:
+                    self.assertEqual(plan['inputs'],{})
+                    self.assertEqual(plan['argv'],[CHECK_FILE])
+                    self.assertEqual(plan['check_environment'],CHECK_ENV)
+                    self.assertFalse((project.root/CHECK_FILE).exists())
+                    self.assertFalse((project.root/'check.cjs').exists())
+                saved=canonical_bytes(plan)
                 expected='# 기관 A 요구사항\\n연락처 〔가림〕\\n'
-                with tool_remount(self.tools,101):
+                with phase_remount(101):
                     self.assertEqual(service.approve('approve',work,planned['receipt'],'Approved')['state'],'approval')
-                configure_runner()
-                with tool_remount(self.tools,102):
+                if fixed and not fixed_closed:
+                    self.f.agent=self.f.install('2.1.351')
+                    with self.assertRaisesRegex(RecordError,inplace.ERROR):
+                        configure_runner('start')
+                    self.assertEqual(service.get(work)[0].ref.kind,'scoped-git.approval')
+                    self.assertEqual(current_target(),original)
+                    self.assertEqual(calls,[])
+                    return
+                if continuity and not legacy_first and not fixed_closed:
+                    self.f.agent=self.f.install('2.1.351')
+                    self.f.agent.write_bytes(self.f.agent.read_bytes()+b' new CLI')
+                configure_runner(None if legacy_first and not same_legacy_image else 'start')
+                with phase_remount(102):
                     self.assertEqual(start_after_owner_review(service,'start1',work,current_review=local_repeat)['state'],'session')
-                configure_runner()
-                with tool_remount(self.tools,103):
-                    first=service.submit('submit1',work)
+                if continuity:
+                    _,first_session=service.get(work)
+                    old_start=legacy_first and not same_legacy_image or fixed_closed
+                    self.assertEqual(first_session['start'].ref.version,1 if old_start else 3)
+                    if old_start:
+                        self.assertNotIn('execution_agent',first_session['start'].payload)
+                        self.assertNotIn('mac_agent',first_session['session'].payload['session'])
+                        if fixed_closed:
+                            self.f.selected.unlink()
+                        else:
+                            self.f.agent=self.f.install('2.1.352')
+                    else:
+                        self.assertEqual(first_session['start'].payload['execution_agent'],launched_agents[0])
+                        self.assertEqual(first_session['session'].payload['session']['mac_agent'],launched_agents[0])
+                        import copy
+                        from colvia.platforms.darwin_pseudonym_recorded_review import verify_closed_session
+                        candidate=dict(first_session)
+                        original_session=first_session['session']
+                        changed=copy.deepcopy(original_session.payload)
+                        for field in ('mac_agent','mac_agent_binding_sha256'):
+                            changed['session'].pop(field)
+                        candidate['session']=SimpleNamespace(ref=original_session.ref,payload=changed)
+                        with self.assertRaises(RecordError):
+                            verify_closed_session(self.f.entry,service,candidate,key=('macos','arm64','claude-code'),
+                                                 profile=PROFILE,pins=recorded_review._MAC_070)
+                        if self.tools['agent']['path']!=launched_agents[0]['path']:
+                            Path(self.tools['agent']['path']).unlink()
+                    Path(launched_agents[0]['path']).unlink()
+                if cross_release:
+                    from colvia.recorded_review import require_submit_release
+
+                    # Both verified slots must have the exact same sealed
+                    # policy and tool image. A bad-policy update is valid as
+                    # a slot but cannot submit the prior protected Work.
+                    activate(bad_slot)
+                    with self.assertRaises(RecordError):
+                        configure_runner('submit')
+                    self.assertEqual(service.get(work)[0].ref.kind,'scoped-git.session')
+                    activate(old_slot,recovery=True)
+                    activate(good_slot)
+                    old_root=slots.root/'slots'/old_slot['slot']
+                    self.assertEqual(require_submit_release(self.f.entry,plan),old_root)
+                    outside=dict(plan,tools=dict(self.tools,checker=dict(self.tools['checker'],
+                        path=str(slots.root/'slots'/good_slot['slot']/release_protected_tools.MAC_PPTX_NODE_PATH))))
+                    with self.assertRaises(RecordError):
+                        require_submit_release(self.f.entry,outside)
+                    # An authenticated manifest with missing/changed contents
+                    # must not permit a previous slot to execute.
+                    moved=old_root.with_name('temporarily-missing')
+                    old_root.rename(moved)
+                    try:
+                        with self.assertRaises((RecordError,OSError)):
+                            configure_runner('submit')
+                    finally:
+                        moved.rename(old_root)
+                    manager=old_root/'manager.py'
+                    original_manager=manager.read_bytes()
+                    manager.write_bytes(b'tampered old slot')
+                    try:
+                        with self.assertRaises(RecordError):
+                            configure_runner('submit')
+                    finally:
+                        manager.write_bytes(original_manager)
+                    self.assertEqual(service.get(work)[0].ref.kind,'scoped-git.session')
+                    self.assertEqual(current_target(),original)
+                # No provider is needed for the successful submission.
+                with patch.object(inplace,'verify_claude',side_effect=AssertionError('Provider during submit')) if continuity else nullcontext():
+                    configure_runner('submit')
+                    if cross_release:
+                        self.assertEqual(service.runner.submit_plan_sha256,sha256(canonical_bytes(plan)).hexdigest())
+                        with self.assertRaisesRegex(RecordError,'scoped-git-release-approval-changed'):
+                            service.runner.inspect_start_tools(self.tools)
+                        with self.assertRaisesRegex(RecordError,'scoped-git-release-approval-changed'):
+                            service.runner.check(self.f.home,self.f.home,dict(plan,title='different Work'),{})
+                    with phase_remount(103):
+                        first=service.submit('submit1',work)
                     self.assertEqual(first['submission_version'],4)
                 _,first_chain=service.get(work)
                 self.assertEqual(first_chain['plan'].ref.version,6 if mode=='tracked' else 9)
                 from colvia.platforms.darwin_pseudonym_recorded_review import verify_recorded_review
                 verify_recorded_review(self.f.entry,service,first_chain,
                     key=('macos','arm64','claude-code'),profile=PROFILE,pins=recorded_review._MAC_070)
-                with tool_remount(self.tools,104):
+                if cross_release:
+                    with patch.object(inplace,'verify_claude',side_effect=AssertionError('Provider during acceptance')):
+                        configure_runner('accept')
+                        accepted=service.apply('accept1',work,first['receipt'],'Accept the first V4')
+                    self.assertEqual(accepted['state'],'acceptance')
+                    self.assertEqual(target_file.read_bytes(),expected.encode())
+                    self.assertEqual(calls,['start','check'])
+                    activate(later_slot)
+                    with self.assertRaises(RecordError):
+                        require_submit_release(self.f.entry,plan)
+                    return
+                configure_runner('revise')
+                with phase_remount(104):
                     revision=service.revise('revise',work,first['revise_receipt'],'Refine synthetic requirement')
                     self.assertEqual(revision['state'],'revision')
                 expected+='# 개정 2\\n검수 증빙 제출\\n'
-                configure_runner()
-                with tool_remount(self.tools,105):
+                if legacy_first:
+                    # An old plan has no evidence that the original tool was
+                    # chosen automatically. A changed image needs a new plan.
+                    with self.assertRaises(RecordError):
+                        configure_runner('start')
+                        start_after_owner_review(service,'start2',work,current_review=local_repeat)
+                    self.assertEqual(service.get(work)[0].ref.kind,'scoped-git.revision')
+                    self.assertEqual(current_target(),original)
+                    self.assertEqual(calls,['start','check'])
+                    return
+                configure_runner('start')
+                with phase_remount(105):
                     self.assertEqual(start_after_owner_review(service,'start2',work,current_review=local_repeat)['state'],'session')
-                configure_runner()
-                with tool_remount(self.tools,106):
-                    final=service.submit('submit2',work)
+                if continuity:
+                    _,second_session=service.get(work)
+                    self.assertEqual(second_session['start'].ref.version,4)
+                    self.assertEqual(second_session['start'].payload['execution_agent'],launched_agents[1])
+                    self.assertEqual(second_session['session'].payload['session']['mac_agent'],launched_agents[1])
+                    self.assertNotEqual(launched_agents[1],launched_agents[0])
+                    Path(launched_agents[1]['path']).unlink()
+                with patch.object(inplace,'verify_claude',side_effect=AssertionError('Provider during submit')) if continuity else nullcontext():
+                    configure_runner('submit')
+                    with phase_remount(106):
+                        final=service.submit('submit2',work)
                     self.assertEqual(final['submission_version'],4)
                     self.assertEqual(final['reviewed'][target],expected)
                     self.assertEqual(service.view(work,2)['submission'],final['submission'])
                 # G: accept the exact recorded V4 with a replaced CLI,
                 # then resume the committed effect with no CLI available.
-                self.f.install('2.1.351')
+                selected_again=self.f.install('2.1.351')
+                if continuity:
+                    self.f.agent=selected_again
                 self.assertTrue(self.f.agent.exists())
                 with self.assertRaisesRegex(RecordError,inplace.ERROR):
                     self.f.admit(self.tools)
@@ -444,6 +750,21 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                             key=('macos','arm64','claude-code'),profile=PROFILE,pins=pins)
                     self.assertEqual(current_target(),original)
 
+                if continuity:
+                    for field in ('mac_agent','mac_agent_binding_sha256'):
+                        corrupt('session',lambda p:p['session'].pop(field))
+                    corrupt('session',lambda p:p['session'].__setitem__('mac_agent',launched_agents[0]))
+                    corrupt('start',lambda p:p.__setitem__('execution_agent',launched_agents[0]))
+                    corrupt('plan',lambda p:p.__setitem__('fixed_agent',True))
+                    corrupt('session',lambda p:p['session'].__setitem__('mac_agent_binding_sha256','f'*64))
+                    with self.assertRaises(RecordError):
+                        verify_recorded_review(self.f.entry,service,dict(chain,session=first_chain['session']),
+                            key=('macos','arm64','claude-code'),profile=PROFILE,pins=pins)
+                if builtin:
+                    corrupt('plan',lambda p:p.__setitem__('check_environment',CHECK_ENV+'0'))
+                    corrupt('plan',lambda p:p.__setitem__('argv',['check.cjs']))
+                    corrupt('plan',lambda p:p.__setitem__('inputs',{CHECK_FILE:'a'*40}))
+                    corrupt('submission',lambda p:p['check'].__setitem__('input','f'*64))
                 if mode=='tracked' and not changed_preimage:
                     for field in ('launch_sha256','approved_goal_sha256','bound_launch_sha256',
                                   'closure_sha256','probe_sha256','policy_sha256','pseudonym','session'):
@@ -567,6 +888,9 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 if mode=='tracked':
                     self.f.entry.home.slots.verify.assert_called_once_with(recovery)
                 self.assertEqual(accepted['state'],'acceptance')
+                from colvia.project_status import _recorded_numbers, select_work_head
+                key, ref = select_work_head(store.head, work)
+                self.assertEqual((2, 2), _recorded_numbers(work, workspace.workspace, key, ref, store.load))
                 self.assertEqual(target_file.read_bytes(),expected.encode())
                 self.assertIsNone(store.head(PENDING))
                 unchanged_git()

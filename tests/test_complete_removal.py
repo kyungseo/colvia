@@ -47,6 +47,194 @@ class RemovalTests(unittest.TestCase):
             self.purge = CompleteRemoval(self.home.root, self.home.files, 'macos', 'arm64','test-cleanup')
             guard.assert_called_once()
 
+    def test_other_items_require_exact_review_and_resume(self):
+        root = self.home.root
+        self.assertNotIn('unrecorded_items',self.purge.preview(True))
+        folder = root/'future feature'
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+        paths = [root/'.DS_Store', root/'knowledge-memo.json', folder/'내가 넣은 문서.txt',
+                 next((root/'authorities').iterdir())/('work-stop-'+'f'*64+'.json')]
+        paths.append(folder/'가.txt')
+        for path in paths:
+            path.write_bytes(b'personal data')
+            path.chmod(0o400)
+        before = self.purge.preview(True)
+        self.assertEqual(sorted(p.relative_to(root).as_posix() for p in [folder,*paths]),
+                         before['unrecorded_items'])
+        self.assertTrue(before['receipt'] and before['unrecorded_warning'])
+        self.assertNotIn('personal data',str(before))
+        keep = self.fixture.base/'keep'
+        paths[2].rename(keep)
+        with self.assertRaisesRegex(RecordError,'purge-review-changed'):
+            self.purge.apply(before['receipt'],exclude=True)
+        self.assertFalse(self.purge.journal.exists())
+        view = self.purge.preview(True)
+        self.assertNotEqual(before['receipt'],view['receipt'])
+        for index,stop in enumerate(('fenced','inventory-saved','retired','claimed','after-db')):
+            def interrupt(stage):
+                if stage == stop:
+                    raise InterruptedError
+            with self.assertRaises(InterruptedError):
+                self.purge.apply(view['receipt'],exclude=True,resume=index>0,checkpoint=interrupt)
+        result = self.purge.apply(view['receipt'],resume=True)
+        self.assertEqual('account-removed',result['state'])
+        self.assertEqual(b'personal data',keep.read_bytes())
+        self.assertEqual(b'User rules.\n',self.rules.read_bytes())
+
+    def test_other_files_inside_product_directories(self):
+        root = self.home.root
+        wanted = []
+        for name in ('operations','backups','authorities','notice-events','notice-origins',
+                     'notice-dispatch','notification-tools'):
+            directory = root/name
+            if not directory.exists():
+                self.home.files.create_directory(directory)
+            path = directory/'.DS_Store'
+            path.write_bytes(b'metadata')
+            wanted.append(name+'/.DS_Store')
+        for base in (root/'operations', root/'authorities', next(
+                p/'stores' for p in (root/'authorities').iterdir() if p.is_dir())):
+            directory = base/'My notes'
+            directory.mkdir()
+            directory.chmod(0o755)
+            note = directory/'memo.txt'
+            note.write_bytes(b'memo')
+            wanted.extend(p.relative_to(root).as_posix() for p in (directory,note))
+        view = self.purge.preview(True)
+        self.assertTrue(set(wanted) <= set(view['unrecorded_items']))
+        self.assertEqual('account-removed',self.purge.apply(view['receipt'],exclude=True)['state'])
+
+    def test_retired_extra_must_be_moved_out_if_changed(self):
+        (self.home.root/'memo').write_bytes(b'one')
+        receipt = self.purge.preview(True)['receipt']
+        def stop(stage):
+            if stage == 'retired':
+                raise InterruptedError
+        with self.assertRaises(InterruptedError):
+            self.purge.apply(receipt,exclude=True,checkpoint=stop)
+        memo = self.purge.held/'memo'
+        memo.write_bytes(b'two')
+        with self.assertRaisesRegex(RecordError,'purge-account-item-changed'):
+            self.purge.apply(receipt,resume=True)
+        keep = self.fixture.base/'saved'
+        memo.rename(keep)
+        self.assertEqual('account-removed',self.purge.apply(receipt,resume=True)['state'])
+        self.assertEqual(b'two',keep.read_bytes())
+
+    def test_extra_changes_cannot_reuse_approval(self):
+        folder = self.home.root/'new-kind'
+        folder.mkdir()
+        note = folder/'memo'
+        note.write_bytes(b'one')
+        view = self.purge.preview(True)
+        note.write_bytes(b'two')
+        with self.assertRaisesRegex(RecordError,'purge-review-changed'):
+            self.purge.apply(view['receipt'],exclude=True)
+        copy = folder/'copy'
+        copy.write_bytes(b'one')
+        copy.replace(note)
+        with self.assertRaisesRegex(RecordError,'purge-review-changed'):
+            self.purge.apply(view['receipt'],exclude=True)
+        self.assertFalse(self.purge.journal.exists())
+        self.assertEqual(b'one',note.read_bytes())
+
+    def test_unrecorded_unsafe_and_unfinished_cannot_be_approved(self):
+        root = self.home.root
+        external = self.fixture.base/'outside'
+        external.write_bytes(b'keep')
+        alias = root/'alias'
+        for create in (lambda:alias.symlink_to(external),lambda:os.link(external,alias),
+                       lambda:alias.symlink_to(external.parent),lambda:os.mkfifo(alias)):
+            create()
+            with self.assertRaises((RecordError,OSError)):
+                self.purge.preview(True)
+            alias.unlink()
+        folder = root/'locked'
+        folder.mkdir()
+        for mode in (0o555,0o777):
+            folder.chmod(mode)
+            with self.assertRaises(RecordError):
+                self.purge.preview(True)
+        folder.chmod(0o700)
+        authority = next((root/'authorities').iterdir())
+        (authority/'stores'/'orphan').mkdir()
+        (root/'authorities'/'unknown').mkdir()
+        for path in (authority/'lifecycle'/'unfinished.json',authority/'stores'/'orphan'/'state.sqlite3',
+                     root/'authorities'/'unknown'/'active.json',
+                     root/'.purge-unknown.pending'):
+            path.write_bytes(b'not verified')
+            with self.assertRaises(RecordError):
+                self.purge.preview(True)
+            path.unlink()
+        self.assertEqual(b'keep',external.read_bytes())
+
+    def test_scope_names_are_private_but_changes_still_invalidate_approval(self):
+        root = self.home.root
+        scope = next((root/'authorities').iterdir())/('scope-'+'b'*32)
+        (scope/'editing').mkdir(parents=True)
+        file = scope/'editing'/'private-name.md'
+        file.write_bytes(b'private')
+        view = self.purge.preview(True)
+        relative = scope.relative_to(root).as_posix()
+        self.assertEqual({relative:1},view['protected_folders'])
+        self.assertIn(relative,view['unrecorded_items'])
+        self.assertTrue(view['scope_warning'])
+        self.assertNotIn(file.name,str(view))
+        file.write_bytes(b'new')
+        with self.assertRaisesRegex(RecordError,'purge-review-changed'):
+            self.purge.apply(view['receipt'],exclude=True)
+        self.assertEqual(b'new',file.read_bytes())
+
+    def test_private_project_copies_are_grouped_without_a_folder_name_allowlist(self):
+        root = self.home.root
+        project = next((root/'authorities').iterdir())
+        token = 'f'*32
+        expected = {}
+        for kind, sub in [('check-'+token,'inputs'),('group-checks',token),('future-copy','sub')]:
+            folder = project/kind
+            copy = folder/sub/'고객이름'
+            copy.mkdir(parents=True)
+            file = copy/'대상.md'
+            file.write_bytes(b'text')
+            expected[folder.relative_to(root).as_posix()] = 1
+            view = self.purge.preview(True)
+            self.assertNotIn('고객이름',str(view))
+            self.assertNotIn('대상.md',str(view))
+            self.assertEqual(expected,view['protected_folders'])
+            self.assertTrue(view['scope_warning'])
+            self.assertTrue(set(expected) <= set(view['unrecorded_items']))
+            file.write_bytes(b'changed')
+            with self.assertRaisesRegex(RecordError,'purge-review-changed'):
+                self.purge.apply(view['receipt'],exclude=True)
+            self.assertFalse(self.purge.journal.exists())
+        view = self.purge.preview(True)
+        self.assertEqual('account-removed',self.purge.apply(view['receipt'],exclude=True)['state'])
+
+    def test_purge_after_accept_in_same_account(self):
+        from test_scoped_git_candidate import ScopedGitTests
+
+        home = self.home
+        class Session(ScopedGitTests):
+            def manager_fixture(self, root, git):
+                self.manager = home
+                self.setup = ProjectSetup(home, git)
+        trial = Session()
+        trial.setUp()
+        self.addCleanup(trial.tearDown)
+        self.addCleanup(trial.doCleanups)
+        trial.ready()
+        with patch.object(trial.runner,'check',return_value=dict(exit=0,stdout='ok',stderr='',closure_verified=True)):
+            trial.accept(trial.cli('submit'))
+        kept = trial.target.read_bytes()
+        view = self.purge.preview(True)
+        self.assertTrue(view['protected_folders'])
+        self.assertTrue(set(view['protected_folders']) <= set(view['unrecorded_items']))
+        self.assertNotIn('/editing/',str(view))
+        self.assertTrue(view['receipt'])
+        self.assertEqual('account-removed',self.purge.apply(view['receipt'],exclude=True)['state'])
+        self.assertEqual(kept,trial.target.read_bytes())
+
     def private_fixture(self):
         from types import SimpleNamespace
         from colvia.pseudonym_intake import ensure_pseudonym_store
@@ -153,7 +341,7 @@ class RemovalTests(unittest.TestCase):
         raw = backup.read_bytes()
         manager = RestoreManager(self.home)
         prepared = manager.prepare(operation='restore',archive=backup)
-        with self.assertRaises(RecordError):
+        with self.assertRaisesRegex(RecordError, 'purge-restore-unverified'):
             self.purge.preview(True)
         manager.apply(operation='restore',receipt=prepared['receipt'])
         done = self.home.root/'operations/restore/restore-completed.json'
@@ -455,15 +643,199 @@ class RemovalTests(unittest.TestCase):
         outside = next(iter(ordinary))
         shortcut = self.home.root/'claude-home'/'alias'
         shortcut.symlink_to(outside)
-        with self.assertRaisesRegex(RecordError,'symlink'):
-            self.purge.preview(True)
+        linked = self.purge.preview(True)
+        self.assertEqual(1, linked['dedicated_items']['links'])
+        self.assertNotIn('normal-home', str(linked))
         self.assertTrue(shortcut.is_symlink())
+        shortcut.unlink()
+        shortcut.symlink_to(next(reversed(ordinary)))
+        with self.assertRaisesRegex(RecordError, 'purge-review-changed'):
+            self.purge.apply(linked['receipt'], exclude=True)
+        self.assertFalse(self.purge.journal.exists())
         shortcut.unlink()
         os.link(outside,shortcut)
         with self.assertRaisesRegex(RecordError,'initial-node-not-regular'):
             self.purge.preview(True)
         for path, raw in ordinary.items():
             self.assertEqual(raw,path.read_bytes())
+
+    def test_provider_links_are_leaves_on_claim_and_resume(self):
+        _, ordinary = self.provisioned_and_regular_profiles()
+        parent = self.home.root/'claude-home'/'projects'
+        shortcut = parent/'private-link'
+        shortcut.symlink_to(next(iter(ordinary)).parent)
+        (parent/'dangling').symlink_to('missing')
+        (self.home.root/'codex-home'/'cycle').symlink_to('.')
+        view = self.purge.preview(True)
+        self.assertEqual(3, view['dedicated_items']['links'])
+        self.assertNotIn('private-link', str(view))
+        self.assertNotIn('normal-home', str(view))
+        self.assertEqual(7, view['account_file_counts']['dedicated_login_files'])
+        name = shortcut.relative_to(self.home.root).as_posix()
+        def stop(phase):
+            if phase == 'claimed' and self.purge._claim_path(name).is_symlink():
+                raise InterruptedError()
+        with self.assertRaises(InterruptedError):
+            self.purge.apply(view['receipt'],exclude=True,checkpoint=stop)
+        self.assertTrue(self.purge._claim_path(name).is_symlink())
+        self.assertEqual('account-removed', self.purge.apply(view['receipt'],resume=True)['state'])
+        for path, raw in ordinary.items():
+            self.assertEqual(raw, path.read_bytes())
+
+    def test_outside_provider_and_provider_root_links_still_refuse(self):
+        _, ordinary = self.provisioned_and_regular_profiles()
+        link = self.home.root/'personal-link'
+        link.symlink_to(next(iter(ordinary)))
+        with self.assertRaises(RecordError) as failure:
+            self.purge.preview(True)
+        self.assertEqual('personal-link',failure.exception.removal_location)
+        link.unlink()
+        home = self.home.root/'codex-home'
+        home.rename(self.fixture.base/'aside')
+        home.symlink_to(self.fixture.base/'aside')
+        with self.assertRaises((OSError, RecordError)):
+            self.purge.preview(True)
+        self.assertTrue(home.is_symlink())
+        self.assertTrue((self.fixture.base/'aside'/'auth.json').exists())
+
+    def test_private_folder_is_checked_before_retirement(self):
+        _, ordinary = self.provisioned_and_regular_profiles()
+        private = self.home.root/'codex-home'/'private-person'
+        private.mkdir(mode=0o755)
+        hidden = private/'hidden'
+        hidden.write_bytes(b'hello')
+        hidden.chmod(0o444)
+        self.assertEqual('purge-preview', self.purge.preview(True)['state'])
+        private.chmod(0o555)
+        try:
+            with self.assertRaisesRegex(RecordError, 'purge-read-only-file') as error:
+                self.purge.preview(True)
+            self.assertEqual('codex-home',error.exception.removal_location)
+            self.assertFalse(self.purge.held.exists())
+        finally:
+            private.chmod(0o755)
+        self.assertEqual(0o444,hidden.stat().st_mode & 0o777)
+        self.assertTrue(all(p.read_bytes() == data for p,data in ordinary.items()))
+
+    def test_changed_retired_link_is_not_consumed(self):
+        _, ordinary = self.provisioned_and_regular_profiles()
+        shortcut = self.home.root/'codex-home'/'alias'
+        shortcut.symlink_to(next(iter(ordinary)))
+        receipt = self.purge.preview(True)['receipt']
+        def pause(phase):
+            if phase == 'retired':
+                raise InterruptedError()
+        with self.assertRaises(InterruptedError):
+            self.purge.apply(receipt,exclude=True,checkpoint=pause)
+        retired = self.purge.held/'codex-home'/'alias'
+        retired.unlink()
+        retired.symlink_to(next(reversed(ordinary)))
+        with self.assertRaisesRegex(RecordError, 'purge-account-item-changed') as error:
+            self.purge.apply(receipt,resume=True)
+        self.assertEqual(self.purge.held.name+'/codex-home',error.exception.removal_location)
+        self.assertTrue(retired.is_symlink())
+        self.assertTrue(all(p.read_bytes() == data for p,data in ordinary.items()))
+
+    def test_location_on_installed_and_bootstrap_preview(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from colvia.manager_entry import main
+        from colvia.updates.purge_inventory import removal_item
+        link = self.home.root/'개인 자료'
+        link.symlink_to(self.root)
+        entry = SimpleNamespace(home=self.home, lease=RuntimeLease(self.home.slots))
+        out = io.StringIO()
+        with patch('colvia.platforms.darwin_notices.standard_root', return_value=self.home.root), redirect_stdout(out):
+            self.assertEqual(2,main(['--json','preview-local-removal','--action','purge-preview',
+                                    '--operation','test-cleanup','--exclude-unavailable'],entry=entry))
+        result = json.loads(out.getvalue())
+        self.assertIn(link.name,result['message'])
+        self.assertNotIn(str(self.root),out.getvalue())
+        self.assertNotIn('receipt',result)
+        out = io.StringIO()
+        with patch('colvia.updates.installation.bootstrap', side_effect=lambda *a,**k:self.purge.preview(True)), redirect_stdout(out):
+            self.assertEqual(2,main(['bootstrap-purge-preview','--management-root',str(self.home.root),
+                '--bootstrap-stage',str(self.fixture.base),'--bootstrap-manifest-sha256','0'*64,'--operation','test-cleanup']))
+        self.assertIn(link.name,out.getvalue())
+        self.assertNotIn(str(self.root),out.getvalue())
+        with self.assertRaises(RecordError) as failed:
+            with removal_item('authorities/'+'a'*36+'/check-internal/file-private.md'):
+                raise RecordError('purge-unclaimed-account-item')
+        self.assertNotIn('file-private',failed.exception.removal_location)
+        with self.assertRaises(RecordError) as failed:
+            with removal_item('evil\x1b[31m'):
+                raise RecordError('purge-unclaimed-account-item')
+        self.assertFalse(hasattr(failed.exception,'removal_location'))
+
+    def test_windows_links_reject_volume_mount_and_unknown_tags(self):
+        import struct
+        from colvia.updates.purge_inventory import _reparse_hash
+        def record(target, tag=0xa0000003):
+            data = target.encode('utf-16-le')
+            return struct.pack('<IHHHHHH',tag,8+len(data),0,0,len(data),len(data),0)+data
+        good = record(r'\??\D:\example')
+        self.assertNotEqual(_reparse_hash(good), _reparse_hash(record(r'\??\D:\other')))
+        for bad in (good[:-1], good[:7], record(r'\??\Volume{00000000-0000-0000-0000-000000000000}'),
+                    record('unknown',0xabcdef12), record('')):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RecordError,'windows-reparse'):
+                _reparse_hash(bad)
+
+    def test_claimed_change_reports_opaque_existing_journal_path(self):
+        from colvia.manager_entry import _removal_message
+        _, ordinary = self.provisioned_and_regular_profiles()
+        shortcut = self.home.root/'claude-home'/'sensitive-alias'
+        shortcut.symlink_to(next(iter(ordinary)))
+        name = shortcut.relative_to(self.home.root).as_posix()
+        claim = self.purge._claim_path(name)
+        receipt = self.purge.preview(True)['receipt']
+        def pause(phase):
+            if phase == 'claimed' and claim.is_symlink():
+                raise InterruptedError()
+        with self.assertRaises(InterruptedError):
+            self.purge.apply(receipt,exclude=True,checkpoint=pause)
+        claim.unlink()
+        claim.symlink_to(next(reversed(ordinary)))
+        with self.assertRaisesRegex(RecordError,'purge-account-item-changed') as failed:
+            self.purge.apply(receipt,resume=True)
+        error = failed.exception
+        self.assertTrue(error.removal_beside_home)
+        self.assertEqual(claim,self.home.root.parent/error.removal_location)
+        self.assertTrue(claim.is_symlink())
+        message = _removal_message(error,'Stopped.')
+        self.assertIn(self.purge.journal.name+'/'+claim.name,message)
+        self.assertNotIn('sensitive-alias',message)
+        self.assertNotIn('normal-home',message)
+        self.assertTrue(all(p.read_bytes() == data for p,data in ordinary.items()))
+
+    def test_provider_root_locked_before_preview(self):
+        import stat
+        self.provisioned_and_regular_profiles()
+        folder = self.home.root/'codex-home'
+        flags = folder.lstat().st_flags
+        os.chflags(folder,flags|stat.UF_IMMUTABLE)
+        try:
+            with self.assertRaisesRegex(RecordError,'purge-read-only-file') as error:
+                self.purge.preview(True)
+            self.assertEqual(folder.name,error.exception.removal_location)
+            self.assertFalse(self.purge.journal.exists())
+            self.assertFalse(self.purge.held.exists())
+        finally:
+            os.chflags(folder,flags)
+
+    def test_unapproved_provider_item_reports_folder_only(self):
+        self.provisioned_and_regular_profiles()
+        receipt = self.purge.preview(True)['receipt']
+        with patch.object(CompleteRemoval,'_continue',side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                self.purge.apply(receipt,exclude=True)
+        new = self.home.root/'claude-home'/'personal-data'
+        new.write_bytes(b'later')
+        with self.assertRaisesRegex(RecordError,'purge-unapproved-new-item') as error:
+            self.purge.apply(receipt,resume=True)
+        self.assertEqual('claude-home',error.exception.removal_location)
+        self.assertEqual(b'later',new.read_bytes())
 
     def test_record_preserving_uninstall_routes_to_manual_cleanup(self):
         ordinary = self.fixture.removal
@@ -482,7 +854,7 @@ class RemovalTests(unittest.TestCase):
                 self.purge.apply(view['receipt'],exclude=True)
         path = self.home.root/'personal-notes'
         path.write_bytes(b'private bytes')
-        with self.assertRaisesRegex(RecordError,'unclaimed-account-item'):
+        with self.assertRaisesRegex(RecordError,'purge-review-changed'):
             self.purge.apply(view['receipt'],exclude=True)
         self.assertTrue((self.root/'colvia').exists())
         self.assertEqual(b'private bytes',path.read_bytes())
@@ -600,7 +972,7 @@ class RemovalTests(unittest.TestCase):
         index = git.root/'.git/index'
         before = index.read_bytes()
         self.root.rename(self.fixture.base/'moved')
-        with patch('colvia.updates.purge.configured_git',return_value=git.git):
+        with patch('colvia.updates.purge._registered_git_locked',return_value=git.git):
             view = self.purge.preview(True)
             self.assertEqual(2,sum(p['state']=='excluded' for p in view['projects']))
             def stop(phase):

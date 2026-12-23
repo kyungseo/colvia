@@ -109,7 +109,7 @@ class ClaudeOwnedTurn:
         lifecycle.read(self.channel, 'queued', self.deadline)
         lifecycle.read(self.channel, 'started', self.deadline)
         self.channel.record_progress()
-        pending, seen = {}, set()
+        pending, seen, denied_tools = {}, set(), {}
         non_read_actions = 0
         reinit = False
         allowed = frozenset(claude_builtin_tools(extra)) | extra
@@ -131,6 +131,15 @@ class ClaudeOwnedTurn:
                              or (subtype == 'error_during_execution' and error is True)), _ERROR)
                 denials = row.get('permission_denials')
                 require(type(denials) is list and all(type(item) is dict for item in denials), _ERROR)
+                if denied_tools:
+                    denial_ids = {item['tool_use_id'] for item in denials
+                                  if type(item.get('tool_use_id')) is str}
+                    require(len(denial_ids) == len(denials) and denied_tools.keys() <= denial_ids, _ERROR)
+                    for item in denials:
+                        identity = item['tool_use_id']
+                        if identity in denied_tools:
+                            require('tool_name' not in item or item['tool_name'] == denied_tools[identity],
+                                    _ERROR)
                 if error:
                     errors = row.get('errors')
                     require(type(errors) is list and all(type(item) is str for item in errors), _ERROR)
@@ -150,7 +159,10 @@ class ClaudeOwnedTurn:
                 reinit = True
                 continue
             if kind == 'system' and row.get('subtype') == 'permission_denied':
-                require(set(row) == DENIAL_FIELDS and row.get('tool_use_id') in pending, _ERROR)
+                identity = row.get('tool_use_id')
+                require(set(row) == DENIAL_FIELDS and type(identity) is str and identity in pending
+                        and identity not in denied_tools and row.get('tool_name') == pending[identity], _ERROR)
+                denied_tools[identity] = row['tool_name']
                 continue
             require(kind in ('assistant', 'user') and row.get('isReplay') is not True, _ERROR)
             message = row.get('message')
@@ -183,6 +195,7 @@ class ClaudeOwnedTurn:
                             and type(part.get('is_error', False)) is bool
                             and (type(content) is str
                                  or (pending[identity] in extra and _text_parts(content))), _ERROR)
+                    require(identity not in denied_tools or part.get('is_error') is True, _ERROR)
                     del pending[identity]
                     made_progress = True
             if made_progress and not pseudonym:

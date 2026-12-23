@@ -1,6 +1,7 @@
 """Approved Claude waits over real local pipes, with a synthetic provider."""
 from contextlib import redirect_stderr
 from io import StringIO
+import json
 import os
 import signal
 import subprocess
@@ -9,14 +10,17 @@ from threading import Thread
 import time
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from colvia.codec import RecordError
 from colvia.platforms.darwin_claude_installed import DarwinClaudeChannel, _observe_sigterm
+from colvia.platforms.darwin_claude_startup import ClaudeJsonLines
+from colvia.scoped_git_interruption import claude_diagnostics
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Darwin process and pipe behavior')
 class DarwinClaudeWaitTests(unittest.TestCase):
-    def open_channel(self, child):
+    def open_channel(self, child, *, json_lines=None):
         process = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c', child], start_new_session=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -36,7 +40,7 @@ class DarwinClaudeWaitTests(unittest.TestCase):
                     stream.close()
 
         self.addCleanup(close)
-        channel = DarwinClaudeChannel(process, deadline=time.monotonic() + 5)
+        channel = DarwinClaudeChannel(process, deadline=time.monotonic() + 5,json_lines=json_lines)
         self.addCleanup(channel.close)
         return channel
 
@@ -64,6 +68,38 @@ class DarwinClaudeWaitTests(unittest.TestCase):
         self.assertEqual(len(output.getvalue().splitlines()), 3)
         self.assertIn('last verified activity', output.getvalue())
         self.assertIn('keep waiting or cancel', output.getvalue())
+
+    def test_information_frames_across_real_pipes_are_not_progress_or_terminal(self):
+        session=str(uuid4())
+        notice=dict(type='system',subtype='some_future_notice',session_id=session,uuid=str(uuid4()))
+        status=dict(type='system',subtype='status',session_id=session,uuid=str(uuid4()),
+                    status='requesting',newField=25)
+        expected=['system.some_future_notice','system.status.newField']
+        def child(frames):
+            return 'import sys; sys.stdout.write('+repr(''.join(json.dumps(f)+'\n' for f in frames))+'); sys.stdout.flush()'
+        lines=ClaudeJsonLines(rate_limit_session=session,allow_information_extensions=True)
+        valid=self.open_channel(child([notice,status,{'id':1}]),json_lines=lines)
+        with patch.object(valid,'record_progress',wraps=valid.record_progress) as progress:
+            valid.begin_model_turn(observe=lambda:None)
+            self.assertEqual(valid.read(valid.deadline),{'id':1})
+            valid.complete(time.monotonic()+3)
+            progress.assert_not_called()
+        self.assertEqual(valid.process.poll(),0)
+        self.assertEqual(claude_diagnostics({'claude_notice_names':lines.notice_names()}),
+                         {'claude_notice_names':expected})
+        silent=self.open_channel(child([notice]),json_lines=ClaudeJsonLines(
+            rate_limit_session=session,allow_information_extensions=True))
+        silent.begin_model_turn(observe=lambda:None)
+        with self.assertRaisesRegex(RecordError,'protocol_eof'):
+            silent.read(silent.deadline)
+        unsafe=dict(notice,subtype='permission_notice')
+        extra=self.open_channel(child([{'id':1},unsafe]),json_lines=ClaudeJsonLines(
+            rate_limit_session=session,allow_information_extensions=True))
+        extra.begin_model_turn(observe=lambda:None)
+        # Pipe reads may combine the terminal and the forbidden frame.
+        with self.assertRaisesRegex(RecordError, 'scoped-git-claude-startup-unproven'):
+            self.assertEqual(extra.read(extra.deadline),{'id':1})
+            extra.complete(time.monotonic()+3)
 
     def test_startup_is_still_bounded(self):
         channel = self.open_channel('import time; time.sleep(6)')

@@ -16,6 +16,7 @@ MACHINE = {'x64': 0x8664, 'arm64': 0xAA64}
 GOARCH = {'x64': 'amd64', 'arm64': 'arm64'}
 PACKAGE = 'Colvia.Colvia'
 HOMEPAGE = 'https://colvia.github.io/'
+PRIVACY = 'https://colvia.github.io/downloads/privacy/'
 RELEASES = 'https://github.com/colvia/downloads/releases/download'
 ENTRY = Path(__file__).with_name('entry.py')
 SCHEMA = '1.28.0'

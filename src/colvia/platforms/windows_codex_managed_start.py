@@ -60,7 +60,8 @@ def closed_projection_digest(service, edit, plan, *, observed_postimage=None, ob
     if 'changes' in plan.payload:
         names = [name for name,action in plan.payload['changes'].items() if action != 'delete']
         require(observed_postimage is None and type(observed_postimages) is dict and
-                observed_postimages.keys() == set(names), _PROJECTION)
+                observed_postimages.keys() == set(names) and fixed.keys().isdisjoint(plan.payload['changes']),
+                _PROJECTION)
         require_projection_layout(files,edit,[*fixed,*names])
         for name, expected in fixed.items():
             require(files.read(edit/name,len(expected)) == expected, _PROJECTION)
@@ -82,6 +83,24 @@ def closed_projection_digest(service, edit, plan, *, observed_postimage=None, ob
         require(sha256(changed).hexdigest() == observed_postimage, _PROJECTION)
     require(sum(map(len, fixed.values())) + len(changed) <= TOTAL_LIMIT, _PROJECTION)
     return sealed_input_digest({**fixed, target: changed})
+
+
+def _closed_launch_digest(service, edit, plan, launch, postimages):
+    """Bind the closed Job's file evidence to the approved projection."""
+    require(type(postimages) is dict, _PROJECTION)
+    # A new or untracked pseudonym target uses a change plan but still has
+    # only one writable file. Never infer edit permissions from this shape.
+    if 'changes' in plan.payload:
+        require(postimages.keys() == {str(path) for path in launch.writes}, _PROJECTION)
+        observed = {path.relative_to(launch.edit).as_posix(): postimages[str(path)]
+                    for path in launch.writes}
+        return closed_projection_digest(service, edit, plan, observed_postimages=observed)
+    target, = launch.writes
+    require(postimages.keys() <= {str(target)} and
+            target.relative_to(launch.edit).as_posix() in plan.payload['preimages'], _PROJECTION)
+    if plan.ref.version in PSEUDONYM_PLANS:
+        require(type(postimages.get(str(target))) is str, _PROJECTION)
+    return closed_projection_digest(service, edit, plan, observed_postimage=postimages.get(str(target)))
 
 
 def _verify_runtime(entry, launch, pseudonym):
@@ -184,6 +203,7 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                 if portable_in_place:
                     selected = inspected_tools['agent']
                     verified_runtime, search_member = vendor_runtime.enter_context(tools.hold_verified_codex(selected))
+                    vendor_runtime.enter_context(runner._pin('agent',selected))
                 def verify_runtime(launch):
                     _verify_runtime(entry,launch,pseudonym)
             native_options = {'search_member':search_member} if search_member is not None else {}
@@ -196,12 +216,11 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
             head, plan, approval = _approved_reservation(
                 service, work, present.ref.sha256, inspection_manifest_sha256=manifest,
                 architecture=architecture, verified_runtime=verified_runtime,
-                allow_revision=True)
+                allow_revision=True, execution_tools=inspected_tools)
             require(present.ref == head.ref,_ERROR)
             revision = chain.get('revision')
             text = _planned_goal(plan, revision, plan_payload)
             require(plan.ref.version in (4,5,*PSEUDONYM_PLANS) and
-                    plan.payload['tools'] == inspected_tools and
                     local(str(directory)) == local(str(service.edit_root(head))), _ERROR)
             require((plan.ref.version in PSEUDONYM_PLANS) is pseudonym, _ERROR)
             expanded = plan.ref.version == 5
@@ -229,7 +248,8 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
             with _prepared_scope(service, work, head, plan, approval, {'release':release},
                                  home=home, host_environment=host_environment,
                                  architecture=architecture,
-                                 verified_runtime=verified_runtime) as (launch, binding, registration), ExitStack() as private:
+                                 verified_runtime=verified_runtime, execution_tools=inspected_tools
+                                 ) as (launch, binding, registration), ExitStack() as private:
                 protected = release.get('protected_code_mode') is True
                 file_worker = protected and release.get('colvia_file_worker') is True
                 if protected:
@@ -329,7 +349,15 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                             owned_check.manifest_sha256 == manifest, _ERROR)
                     edit_option['owned_check'] = owned_check
                 if pseudonym:
+                    from ..pseudonym_builtin_check import builtin_inputs
                     from .windows_pseudonym_work import open_pseudonym_work
+
+                    fixed_check=builtin_inputs(plan.payload)
+                    if fixed_check:
+                        checkpoint()
+                        for name, expected in fixed_check.items():
+                            require(files.read(directory/'editing'/name,len(expected)) == expected,_PROJECTION)
+                        checkpoint()
 
                     target, = launch.writes
                     local_work = private.enter_context(open_pseudonym_work(service,plan,checkpoint,
@@ -342,18 +370,8 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                         result['manifest_sha256'] == manifest and result['work_sha256'] == binding and
                         result['launch_sha256'] == launch.digest(), _ERROR)
                 watch_work(attempt.channel, 'closed-file-projection')
-                postimages = result['file_postimages']
-                edit = service.edit_root(head)/'editing'
-                if expanded:
-                    require(postimages.keys() == {str(path) for path in launch.writes}, _PROJECTION)
-                    observed = {path.relative_to(launch.edit).as_posix():postimages[str(path)]
-                                for path in launch.writes}
-                    input_digest = closed_projection_digest(service, edit, plan, observed_postimages=observed)
-                else:
-                    target, = launch.writes
-                    require(postimages.keys() <= {str(target)}, _PROJECTION)
-                    input_digest = closed_projection_digest(service, edit, plan,
-                                                            observed_postimage=postimages.get(str(target)))
+                input_digest = _closed_launch_digest(
+                    service, service.edit_root(head)/'editing', plan, launch, result['file_postimages'])
             checkpoint()
             provider_policy_status = result.get('provider_policy_status')
             if owned_scope_check or arm64_file_worker:
@@ -365,6 +383,16 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                 require('file_edit_sha256' not in result, _ERROR)
             if attempt.image is not None:
                 require(attempt.image['launch_sha256']==result['launch_sha256'],_ERROR)
+            execution = {}
+            if head.ref.version in (3,4):
+                actual = inspected_tools['agent']
+                require(attempt.image is not None and 'search_identity_sha256' in attempt.image and
+                        head.payload['execution_agent'] == actual and
+                        local(attempt.image['path']) == local(actual['path']) and
+                        attempt.image['sha256'] == actual['sha256'] and
+                        release['tool_sha256'] == {role:value['sha256'] for role,value in inspected_tools.items()},
+                        _ERROR)
+                execution['codex_execution'] = {'admission':plan.payload['admission'],'agent':actual}
             if attempt.progress is not None:
                 attempt.progress["stage"] = "closed-projection-verified"
             return {'closed':True, 'protected':True, 'child':'closed', 'profile':PROFILE,
@@ -373,7 +401,10 @@ def start_reserved_codex(entry, service, directory, plan_payload, inspected_tool
                     'sealed_input_sha256':input_digest, 'policy_sha256':result['configuration_sha256'],
                     'scope_sha256':result['scope_sha256'], 'binding_sha256':binding,
                     'turn_sha256':result['turn_sha256'],
+                    **({'codex_feature_audit':result['codex_feature_audit']} if 'codex_feature_audit' in result else {}),
+                    **({'codex_notice_audit':result['codex_notice_audit']} if 'codex_notice_audit' in result else {}),
                     **({'codex_launch':attempt.image} if attempt.image is not None else {}),
+                    **execution,
                     **({'codex_job':result['portable_job']} if 'portable_job' in result else {}),
                     **({'provider_policy_status': provider_policy_status} if provider_policy_status is not None else {}),
                     **({'namespace_proof_sha256':namespace_proof} if namespace_proof is not None else {}),

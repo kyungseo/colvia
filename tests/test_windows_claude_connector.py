@@ -30,7 +30,7 @@ class WindowsClaudeVersionTests(unittest.TestCase):
         self.home = self.root/'private-login'
         self.tools = {'agent': {'path': str(self.agent)}}
         self.paths = {'agent': self.agent}
-        self.auth = {'loggedIn': True, 'authMethod': 'claude.ai', 'apiProvider': 'firstParty',
+        self.auth = {'loggedIn': True, 'authMethod': 'claude.ai', 'apiProvider': 'firstParty', 'subscriptionType':'pro',
                      'configDirectory': str(self.home)}
         self.runner = scoped.ScopedRunner(Mock())
 
@@ -51,6 +51,89 @@ class WindowsClaudeVersionTests(unittest.TestCase):
               patch.object(scoped, '_host_env', return_value={}), patch.object(scoped, 'run', self.provider_run)):
             return self.runner._claude_preflight(self.tools)
 
+    def test_catalog_to_launch_holds_agent_and_preserves_hooks(self):
+        from contextlib import contextmanager
+        from colvia.platforms import claude_extensions
+        for arch in ('arm64','x64'):
+            with self.subTest(architecture=arch):
+                r=self.runner
+                events=[]
+                data={}
+                plan=dict(tools=self.tools,target='test.md',title='synthetic')
+                @contextmanager
+                def pin(role,tool):
+                    self.assertEqual((role,tool),('agent',self.tools['agent']))
+                    events.append('pin')
+                    yield
+                    events.append('release')
+                def inventory(agent,profile,*,architecture):
+                    self.assertEqual((agent,architecture),(self.agent,arch))
+                    self.assertEqual(profile,self.root/'probe-scratch')
+                    events.append('inventory')
+                    return ('future@builtin',)
+                def launch(args,**kw):
+                    self.assertEqual(args[0],str(self.agent))
+                    self.assertEqual(kw['architecture'],arch)
+                    self.assertEqual(kw['env']['CLAUDE_CONFIG_DIR'],str(self.home))
+                    self.assertEqual(kw['env']['USERPROFILE'],str(self.root/'existing-home'))
+                    self.assertEqual(kw['env']['CLAUDE_CODE_DISABLE_FEATURE_FLAGS'],'1')
+                    settings=json.loads(data[self.root/'settings.json'])
+                    self.assertIs(settings['enabledPlugins']['future@builtin'],False)
+                    self.assertEqual(set(settings['hooks']),{'PreToolUse','UserPromptSubmit','SessionStart'})
+                    events.append('launch')
+                    raise RecordError('process-cancelled')
+                r.files.create.side_effect=data.__setitem__
+                r.files.read.side_effect=lambda path,_:b'allowed' if path.name=='approved.txt' else b'outside'
+                r.files.read_stream.side_effect=lambda path,_:BytesIO(data[path])
+                with (patch.object(r,'_pin',side_effect=pin),
+                      patch.object(r,'architecture',return_value=arch),
+                      patch.object(r,'scope_for',return_value={}),
+                      patch.object(r,'write_paths',return_value=()),
+                      patch.object(r,'_additional_login_roots',return_value=()),
+                      patch.object(r,'_claude_preflight',return_value=(self.paths|{'checker':self.agent},self.shell,self.home,CURRENT)),
+                      patch.object(r,'_claude_runtime',return_value=({'CLAUDE_CONFIG_DIR':str(self.home),'USERPROFILE':str(self.root/'existing-home'),'CLAUDE_CODE_DISABLE_FEATURE_FLAGS':'1'},self.home)),
+                      patch.object(r,'request',return_value=ProcessResult(0,b'COLVIA_SCOPED_PROBE_OK',b'')),
+                      patch.object(claude_extensions,'windows_inventory',side_effect=inventory),
+                      patch.object(scoped,'run_provider',side_effect=launch)):
+                    with (patch.object(claude_extensions,'windows_inventory',
+                                       side_effect=RecordError(claude_extensions.ERROR)),
+                          patch.object(scoped,'run_provider') as provider):
+                        refused=r.start(self.root,plan)
+                        provider.assert_not_called()
+                        self.assertFalse(refused['protected'])
+                        self.assertEqual(events,['pin','release'])
+                    events.clear()
+                    result=r.start(self.root,plan)
+                self.assertEqual(events,['pin','inventory','launch','release'],result)
+                self.assertFalse(result['protected'])
+
+    def test_private_inventory_has_no_login_or_reused_profile(self):
+        import os
+        from colvia.platforms import claude_extensions as ext
+        def verify(argv,**params):
+            self.assertEqual(argv[0],str(self.agent))
+            self.assertEqual(params['cwd'],scratch/'claude-catalog')
+            self.assertEqual(params['env']['CLAUDE_CONFIG_DIR'],str(params['cwd']))
+            self.assertEqual(params['env']['CLAUDE_CODE_DISABLE_FEATURE_FLAGS'],'1')
+            self.assertNotIn('ANTHROPIC_API_KEY',params['env'])
+            self.assertEqual(params['architecture'],'arm64')
+            self.assertIs(params['cancelled'],cancelled)
+            return ProcessResult(0,b'[{"id":"future@builtin"}]',b'')
+        cancelled=lambda:False
+        with (TemporaryDirectory() as root, patch.dict(os.environ,{'SYSTEMROOT':root},clear=True),
+              patch('colvia.platforms.windows_process.run',side_effect=verify) as execute):
+            scratch=Path(root)
+            self.assertEqual(ext.windows_inventory(self.agent,scratch,architecture='arm64',
+                             cancelled=cancelled),('future@builtin',))
+            with self.assertRaisesRegex(RecordError,'catalog-profile'):
+                ext.windows_inventory(self.agent,scratch)
+            with self.assertRaises(RecordError):
+                ext.windows_inventory(self.agent,None)
+            del os.environ['SYSTEMROOT']
+            with self.assertRaises(RecordError):
+                ext.windows_inventory(self.agent,scratch/'claude-catalog')
+            self.assertEqual(execute.call_count,1)
+
     def test_managed_version_must_match_before_authentication(self):
         self.assertEqual(self.preflight(CURRENT, CURRENT), (self.paths, self.shell, self.home, CURRENT))
         self.provisioned.verify_selected.assert_called_once_with(self.tools)
@@ -64,6 +147,12 @@ class WindowsClaudeVersionTests(unittest.TestCase):
                     self.preflight(observed, selected, code=exit_code)
                 self.assertEqual(self.provider_run.call_count, 1)
         self.assertEqual(self.preflight(FALLBACK, None)[-1], FALLBACK)
+
+    def test_managed_or_key_sources_never_become_personal_sign_in(self):
+        for changes in (dict(authMethod='apiKey'),dict(apiProvider='other'),dict(subscriptionType='team'),
+                        dict(subscriptionType=None)):
+            with patch.dict(self.auth,changes), self.assertRaisesRegex(RecordError,'agent-login-required'):
+                self.preflight(CURRENT,CURRENT)
 
     def test_version_does_not_substitute_for_login_or_its_directory(self):
         self.auth['configDirectory'] = str(self.root/'regular-login')
@@ -93,7 +182,7 @@ class WindowsClaudePrintTests(unittest.TestCase):
 
     def init(self, **changes):
         return wire(**(dict(type='system',subtype='init',cwd=str(self.edit),tools=self.tools,
-                          permissionMode='dontAsk',mcp_servers=[])|changes))
+                          permissionMode='dontAsk',mcp_servers=[],plugins=[],skills=[])|changes))
 
     def success(self, **changes):
         return wire(**(dict(type='result',subtype='success',is_error=False,stop_reason='end_turn')|changes))
@@ -119,13 +208,25 @@ class WindowsClaudePrintTests(unittest.TestCase):
                 with self.assertRaisesRegex(RecordError,'print-exit-timeout'):
                     observed.health()
 
+    def test_residual_extension_blocks_without_replaying_a_turn(self):
+        for path in ('builtin','external'):
+            stream=self.observe()
+            with self.assertRaisesRegex(RecordError,'init-plugins-active'):
+                stream.receive(self.init(plugins=[dict(name='future',path=path)])+self.success())
+            self.assertFalse(stream.started)
+            self.assertIsNone(stream.result_sha256)
+
     def test_bad_start_is_rejected_before_a_success(self):
-        for data in (self.init(permissionMode='default'), self.init(cwd=str(self.edit.parent)),
-                     self.init(tools=['Read','Edit','Write']), self.init(mcp_servers=[{}]),
-                     self.init(tools=[*self.tools,'Agent']), wire(type='assistant',message={}),
-                     self.success(), wire(type='user'), wire(type='tool_use')):
+        for data,code in ((self.init(permissionMode='default'),'init-permission'),
+                          (self.init(cwd=str(self.edit.parent)),'init-cwd'),
+                          (self.init(tools=['Read','Edit','Write']),'init-tools'),
+                          (self.init(mcp_servers=[{}]),'init-mcp'),
+                          (self.init(tools=[*self.tools,'Agent']),'init-tools'),
+                          (wire(type='assistant',message={}),'print-start-unproven'),
+                          (self.success(),'print-start-unproven'),(wire(type='user'),'print-start-unproven'),
+                          (wire(type='tool_use'),'print-start-unproven')):
             with self.subTest(data=data):
-                with self.assertRaisesRegex(RecordError,'print-start-unproven'):
+                with self.assertRaisesRegex(RecordError,code):
                     self.observe().receive(data)
         now = [0]
         observed = self.observe(lambda:now[0])
@@ -461,9 +562,14 @@ class WindowsClaudeNoticesTests(unittest.TestCase):
         root = Path.cwd()
         worker = Conversation(root, [root/'approved.txt'], SESSION, 'synthetic prompt')
         init = {'type': 'system', 'subtype': 'init', 'session_id': SESSION, 'cwd': str(root),
-                'tools': ['Read', 'Edit', 'Write'], 'mcp_servers': [], 'permissionMode': 'manual'}
+                'tools': ['Read', 'Edit', 'Write'], 'plugins': [], 'skills': [], 'mcp_servers': [], 'permissionMode': 'manual'}
         info = {'type': 'system', 'subtype': 'status', 'session_id': SESSION, 'status': 'requesting'}
         success = {'type': 'result', 'subtype': 'success', 'session_id': SESSION, 'is_error': False}
+        def control(key,**body):
+            return dict(type='control_response',response=dict(subtype='success',request_id=key,response=body))
+        self.assertEqual(worker.receive(control('startup',current_permission_mode='manual'))['request_id'],'mcp')
+        self.assertEqual(worker.receive(control('mcp',mcpServers=[]))['type'],'user')
+        worker.prompt_sent=True
         self.assertIsNone(worker.receive(init))
         for row in (info, self.rate(), self.rate(), info):
             self.assertIsNone(worker.receive(row))
@@ -477,7 +583,8 @@ class WindowsClaudeNoticesTests(unittest.TestCase):
                         {**request, 'session_id': 'foreign'}, {**success, 'is_error': None},
                         {**success, 'is_error': True}, {**success, 'subtype': 'error'}):
             with self.subTest(failure=failure):
-                with self.assertRaisesRegex(RecordError, 'group-worker-turn-incomplete'):
+                code='group-worker-claude-provider-error' if failure.get('is_error') is True else 'group-worker-turn-incomplete'
+                with self.assertRaisesRegex(RecordError,code):
                     worker.receive(failure)
         self.assertFalse(worker.result)
         self.assertIsNone(worker.receive(success))

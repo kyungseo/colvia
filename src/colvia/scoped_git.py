@@ -21,10 +21,13 @@ from .connection import PROJECT_KEY, workspace_key
 from .effects import PENDING, ExternalEffectPending, guard
 from .managed_inputs import metadata, read_input
 from .records import application_registry, link, record, text
+from .pseudonym_builtin_check import (CHECK_ENV, CHECK_FILE, CONFLICT_ERROR, builtin_inputs,
+                                      default_requested, is_builtin_check)
 from .scoped_copy_retention import EDITING_COPY_PIN, EditingCopies
 from .scoped_git_interruption import Interruption, claude_failure_step, claude_frame_failure, first_failure, observation
 from .scoped_git_attributes import attribute_evidence, explicit_line_endings, require_line_endings
-from .scoped_git_records import (LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, TOTAL_LIMIT,
+from .scoped_git_records import (SESSION_ABANDONED, CLOSED_SESSION_REQUIRED,
+                                 LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, TOTAL_LIMIT,
                                  CODEX_PROVIDER_POLICY_STATES, NODE_INPUT_ENV, NODE_INPUT_MANIFEST, PSEUDONYM_ADMISSIONS, PSEUDONYM_NEW_TARGET_PLAN, PSEUDONYM_PLANS,
                                  WINDOWS_CLAUDE_FLAT_PLAN, WINDOWS_CLAUDE_EXPANDED_PLAN,
                                  change_intent, check_input_count, check_plan, namespace_only, new_parents, validate_ancestors,
@@ -130,6 +133,9 @@ class ScopedGitWork:
         self.admit = None
         self.tool_inspector = tool_inspector
         self.approved_agent_policy = None
+        self.select_start_tools = None
+        self.installed_selection = None
+        self.verify_closed_session = None
         self.prepare_approved_start = None
         self.verify_sealed_review = None
         self.core = WorkService(store, workspace)
@@ -304,18 +310,39 @@ class ScopedGitWork:
         if self.ws.git.ignored(self.ws.root,names):
             raise ProtectedLayoutLimit('scoped-git-attribute-or-ignore-unsupported')
         options = {'checkout_eol':True} if attrs is not None else {}
-        policy = self.ws.git.policy(topology,(),**options).digest
-        if attrs is not None:
-            key = 'text_auto' if attrs['version']==1 else 'attributes'
-            policy = sha256(canonical_bytes({'policy':policy,key:attrs})).hexdigest()
-        # Legacy records bind the full HEAD and original policy. Never promote
-        # an old approval to scoped evidence. New digests bind the ref as well.
-        if prior is None or prior['policy'] != policy:
-            from .work_impact import git_basis
-            policy = git_basis(self.ws, names, expected_head=base, policy=policy, new_plan=prior is None)
-            if prior is not None and prior['policy'] == policy:
-                base = prior['base']
-        context = {'base':base,'policy':policy}
+        from dataclasses import replace
+        from .git_registration import captured_git, prior_registered_tool, same_git
+        from .work_impact import git_basis
+
+        git = self.ws.git
+        observed = git.policy(topology,(),**options)
+        binding = {}
+        if prior is None:
+            if 'git_origin' in (current := captured_git(git)):
+                binding = current
+        elif 'git_origin' in prior:
+            require(same_git(git,prior),'scoped-git-context-changed')
+            binding = {k:prior[k] for k in ('tool','git_origin')}
+
+        # Recompute the entire policy, including attributes and index state.
+        # Old plans only have a digest. Try the exact former registration too,
+        # but never grant a scoped exception to a full-HEAD approval.
+        def evidence(tool):
+            digest = replace(observed,tool=tool).digest
+            if attrs is not None:
+                key = 'text_auto' if attrs['version']==1 else 'attributes'
+                digest = sha256(canonical_bytes({'policy':digest,key:attrs})).hexdigest()
+            if prior is not None and prior['policy']==digest:
+                return base,digest
+            scoped = git_basis(self.ws,names,expected_head=base,policy=digest,new_plan=prior is None)
+            return (prior['base'] if prior is not None and prior['policy']==scoped else base),scoped
+
+        bound_base,policy = evidence(binding.get('tool',observed.tool))
+        if prior is not None and not binding and policy!=prior['policy']:
+            previous = prior_registered_tool(git)
+            if previous and same_git(git,{'tool':previous}):
+                bound_base,policy = evidence(previous)
+        context = {'base':bound_base,'policy':policy,**binding}
         bound = dict(context,stage=stages[target]) if isinstance(target,str) else dict(context,stages=stages)
         return bound, explicit_line_endings(attrs)
 
@@ -474,8 +501,10 @@ class ScopedGitWork:
             launch = session['claude_launch']
             validate_claude_launch(launch)
             minimum = plan.payload['tools']['agent']['minimum_version']
+            approved = plan.payload.get('approved_claude_version',minimum)
             reported = launch['version'].split(' ',1)[0]
-            require(tuple(map(int,reported.split('.'))) >= tuple(map(int,minimum.split('.'))) and
+            require(tuple(map(int,reported.split('.'))) >= max(
+                        tuple(map(int,minimum.split('.'))), tuple(map(int,approved.split('.')))) and
                     session.get('agent_version') == launch['version'] and
                     session.get('mxc_sha256') == plan.payload['tools']['mxc']['sha256'],
                     'scoped-git-agent-launch-unproven')
@@ -532,6 +561,12 @@ class ScopedGitWork:
     def plan(self, operation, work, target, title, inputs, argv, *, mxc, agent, checker, add=(), delete=(), rename=(),
              reuse_prettier=False, preview=False, pseudonym_grant=None, automatic_agent=True):
         self.key(work)
+        inputs=[] if inputs is None else inputs
+        argv=[] if argv is None else argv
+        builtin=default_requested(inputs,argv,pseudonym=pseudonym_grant is not None)
+        if builtin:
+            require(not present(self.ws.root/CHECK_FILE),CONFLICT_ERROR)
+            argv=[CHECK_FILE]
         if preview:
             require(self.store.readonly and self.admit is not None,'scoped-git-start-preview-unavailable')
             guard(self.store)
@@ -557,8 +592,8 @@ class ScopedGitWork:
             uses_expanded_paths(requested, inputs, add, delete, rename, expand_multiple=expand_multiple))
         if expanded:
             if new_pseudonym:
-                present = self.port().inspect_target(output,{}) != (None,None)
-                changes,renames = ({output:'modify' if present else 'add'},{})
+                target_present = self.port().inspect_target(output,{}) != (None,None)
+                changes,renames = ({output:'modify' if target_present else 'add'},{})
             else:
                 changes, renames = change_intent(requested,add,delete,rename)
             targets = sorted(changes)
@@ -607,7 +642,8 @@ class ScopedGitWork:
         self.runner.inspect_tools(inspected_tools)
         if not preview:
             admission = self.admit(tools) if self.admit is not None else None
-        check_input_count(names, admission=admission, pseudonym=pseudonym_grant is not None)
+        check_input_count(names, admission=admission, pseudonym=pseudonym_grant is not None,
+                          builtin=builtin)
         if pseudonym_grant is not None:
             from .platforms.windows_pseudonym_work import inspect_grant
 
@@ -656,9 +692,17 @@ class ScopedGitWork:
                 raw.decode('utf-8','strict')
         pins = {name:info for name,(info,_) in originals.items()}
         payload = dict(work=work,title=title,inputs=tracked,argv=argv,git=context,tools=tools,
-                       check_environment=NODE_INPUT_ENV if reuse_prettier else 'sealed-inputs/no-network/scratch-only/v1')
+                       check_environment=CHECK_ENV if builtin else NODE_INPUT_ENV if reuse_prettier else 'sealed-inputs/no-network/scratch-only/v1')
+        if current_agent_version is not None:
+            payload['approved_claude_version'] = current_agent_version.split(' ',1)[0]
+        if admission is not None and not automatic_agent:
+            payload['fixed_agent'] = True
+        elif admission is not None and self.installed_selection is not None and self.installed_selection(tools):
+            payload['agent_selection'] = 'installed'
         if preview:
             selected = dict(payload,preimages=pins,admission=admission)
+            if pseudonym_grant is not None:
+                selected['pseudonym_grant']=pseudonym_grant
             directories = new_parents(ancestors) if expanded else []
             if expanded:
                 selected.update(changes=changes,renames=renames,ancestors=ancestors)
@@ -769,6 +813,7 @@ class ScopedGitWork:
 
     def input_bytes(self, plan):
         inputs = {name:self.git('cat-file','blob',oid,limit=LIMIT) for name,oid in plan.payload['inputs'].items()}
+        inputs.update(builtin_inputs(plan.payload))
         if plan.payload['check_environment'] == NODE_INPUT_ENV:
             target = plan.payload.get('changes',self.preimages(plan))
             index = self.git_index_path(self.current_binding()[1])
@@ -868,17 +913,42 @@ class ScopedGitWork:
         plan = chain['plan']
         self.require_managed_admission(plan)
         p = plan.payload
+        run = {}
+        require('agent_selection' not in p or callable(self.select_start_tools),
+                'scoped-git-agent-launch-unproven')
+        if revision is not None and self.select_start_tools is None:
+            submitted, _ = self.revision_predecessor(revision, chain['approval'])
+            prior = self.obj(link(submitted,'previous'))
+            require(link(prior,'previous').version in (1,2),'scoped-git-agent-launch-unproven')
+        if self.select_start_tools is not None:
+            previous = None
+            if revision is not None:
+                submitted, _ = self.revision_predecessor(revision, chain['approval'])
+                prior = self.obj(link(submitted,'previous'))
+                previous = prior.payload['session']
+                from .scoped_git_records import require_execution_agent
+                require_execution_agent(plan,self.obj(link(prior,'previous')),previous)
+            selected = self.select_start_tools(p['tools'],previous_session=previous)
+            require(type(selected) is dict and selected.keys()==p['tools'].keys() and
+                    all(selected[k]==p['tools'][k] for k in ('checker','mxc')),
+                    'scoped-git-release-tools-changed')
+            original = p['tools']['agent']
+            require(p.get('agent_selection')=='installed' or installed_claude_tool(original)
+                    or selected['agent']==original,'scoped-git-agent-selection-unrecorded')
+            run['run_tools'] = selected
         start_approved = None
         if self.prepare_approved_start is not None:
             start_approved = self.prepare_approved_start(
                 p,plan_sha256=plan.ref.sha256,approval_sha256=chain['approval'].ref.sha256,
                 revision_sha256=revision.ref.sha256 if revision else None,
-                revision_statement=revision.payload['statement'] if revision else None)
+                revision_statement=revision.payload['statement'] if revision else None, **run)
         require(not new_parents(p.get('ancestors',{})) or self.new_parent_effects_available(),
                 'scoped-git-new-parent-effects-unqualified')
         guard(self.store)
-        if not installed_claude_tool(p['tools']['agent']):
+        if not run and not installed_claude_tool(p['tools']['agent']):
             self.runner.inspect_tools(p['tools'])
+        if is_builtin_check(p):
+            require(not present(self.ws.root/CHECK_FILE),CONFLICT_ERROR)
         inputs = self.input_bytes(plan)
         originals = self.start_projection_bytes(plan, chain['approval'], revision)
         if 'changes' in plan.payload or plan.payload['check_environment']==NODE_INPUT_ENV:
@@ -896,8 +966,13 @@ class ScopedGitWork:
         directory = self.authority.root/('scope-'+uuid4().hex)
         files.create_directory(directory)
         pin = directory_pin(files, directory, list(files.directory_identity(directory)), 'scoped-git-edit-identity')
-        pair = record('scoped-git.start',{'folder':directory.name,'identity':pin},
-                      {'previous':('decision',head.ref)},version=1 if revision is None else 2)
+        reservation = {'folder':directory.name,'identity':pin}
+        version = 1 if revision is None else 2
+        if run:
+            reservation['execution_agent'] = run['run_tools']['agent']
+            version += 2
+        pair = record('scoped-git.start',reservation,
+                      {'previous':('decision',head.ref)},version=version)
         self.publish(operation+'-reserve',work,head.ref,pair,verify=lambda _:self.verify_preimage(plan,port))
         started = self.obj(pair[0])
         ownership_pin = None
@@ -909,6 +984,9 @@ class ScopedGitWork:
             files.create_directory(directory/'scratch')
             copies = EditingCopies(files, directory, started.ref.sha256)
             self.materialize(files,edit,dict(inputs,**originals),created=copies.remember)
+            if is_builtin_check(p):
+                require(files.read(edit/CHECK_FILE,len(inputs[CHECK_FILE])) == inputs[CHECK_FILE],
+                        'scoped-git-check-input-changed')
             self.edit_root(started)
             ownership_pin = copies.save()
         except (OSError,RecordError,ValueError):
@@ -925,7 +1003,7 @@ class ScopedGitWork:
 
                 with record_provider_activity(files, directory, started.ref.sha256):
                     if start_approved is None:
-                        ended = self.runner.start(directory,execution_plan)
+                        ended = self.runner.start(directory,execution_plan,**run)
                     else:
                         ended = start_approved(directory, reservation=started.ref)
             except Exception as error:
@@ -949,9 +1027,12 @@ class ScopedGitWork:
         if admission is not None and not protected and ended.get('protected') is True:
             ended = dict(ended,reason='policy-unproven')
         require(not protected or ended['child']=='closed','scoped-git-session-closure-unproven')
-        if protected and _codex_windows_expanded_review(plan):
+        if protected:
+            from .scoped_git_records import require_execution_agent
             try:
-                _require_codex_namespace_proof(plan,ended)
+                require_execution_agent(plan,started,ended)
+                if _codex_windows_expanded_review(plan):
+                    _require_codex_namespace_proof(plan,ended)
             except RecordError as error:
                 protected = False
                 ended = dict(ended,protected=False,reason='policy-unproven')
@@ -985,10 +1066,11 @@ class ScopedGitWork:
             from .platforms.darwin_managed_policy import MANAGED_POLICY_ISSUES
 
             if type(issue) is str and (issue in ('scoped-git-agent-login-required','scoped-git-codex-login-required',
+                                       'group-worker-claude-managed-policy-unverified','scoped-git-claude-extension-inventory-unproven',
                                                      'scoped-git-agent-cli-missing','scoped-git-agent-cli-unverified')
                                        or issue in MANAGED_POLICY_ISSUES or issue in CODEX_MANAGED_POLICY_ISSUES):
                 raise RecordError(issue)
-            raise RecordError('scoped-git-session-abandoned')
+            raise RecordError(SESSION_ABANDONED)
         ended = {name: value for name, value in ended.items() if name != EDITING_COPY_PIN}
         if ownership_pin is not None:
             ended[EDITING_COPY_PIN] = ownership_pin
@@ -1000,7 +1082,9 @@ class ScopedGitWork:
     def submit(self, operation, work):
         head,c=self.get(work)
         self.require_managed_admission(c['plan'])
-        require(head is c.get('session'),'scoped-git-closed-session-required')
+        require(head is c.get('session'),CLOSED_SESSION_REQUIRED)
+        if self.verify_closed_session is not None:
+            self.verify_closed_session(c)
         self.begin_action('submit', work, head)
         guard(self.store)
         plan=c['plan']
@@ -1031,6 +1115,9 @@ class ScopedGitWork:
 
         def edits():
             require(self.edit_binding(c['start']) == (directory, edit_live), 'scoped-git-edit-identity')
+            if is_builtin_check(p):
+                require(read_input_file(directory,'editing/'+CHECK_FILE,edit_live)==fixed_inputs[CHECK_FILE],
+                        'scoped-git-check-input-changed')
             if codex_expanded:
                 from .platforms.windows_codex_managed_start import require_projection_layout
 
@@ -1145,6 +1232,8 @@ class ScopedGitWork:
                 pair=file_record('scoped-git.submission',{'check':attestation,'changes':agreed},links,
                                  'body',{name:body[0] for name,body in bodies.items()},version=3)
             def verify(_):
+                if self.verify_closed_session is not None:
+                    self.require_managed_admission(plan)
                 require(edits()==editing,'scoped-git-candidate-changed')
                 self.verify_preimage(plan,port)
             self.publish(operation,work,head.ref,pair,objects=dict([*bodies.values(),output]).items(),
@@ -1163,6 +1252,8 @@ class ScopedGitWork:
                     # Only pinned Git blobs and reviewed work can be recreated.
                     # Do not reclaim mutable Node dependencies or tool output.
                     reproducible = {name: fixed_inputs[name] for name in p['inputs']}
+                    if is_builtin_check(p):
+                        reproducible[CHECK_FILE]=fixed_inputs[CHECK_FILE]
                     reproducible.update(editing)
                     EditingCopies(files, root, start.ref.sha256).retire(pin, reproducible)
         return self.view(work)

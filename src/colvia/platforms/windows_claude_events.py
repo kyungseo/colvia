@@ -33,11 +33,26 @@ def check_rate_notice(event, session, error, *, transcript=False):
             info['overageStatus'] in ('allowed', 'allowed_warning', 'rejected'), error)
 
 
+_INIT_PREFIX = 'scoped-git-windows-claude-init-'
+INIT_ERRORS = frozenset(_INIT_PREFIX+kind for kind in
+    ('plugins-missing','plugins-invalid','plugins-active','skills-missing','skills-invalid',
+     'skills-active','cwd','tools','permission','mcp'))
+
+
 def verify_init(event, *, cwd_matches, tools, permissions, error):
+    # An omitted or malformed field is different from a reported active extension.
+    # All three cases still fail closed, and no untrusted value becomes an error message.
+    require(type(event) is dict,error)
+    for field in ('plugins','skills'):
+        require(field in event,_INIT_PREFIX+field+'-missing')
+        require(type(event[field]) is list,_INIT_PREFIX+field+'-invalid')
+        require(not event[field],_INIT_PREFIX+field+'-active')
+    require(cwd_matches,_INIT_PREFIX+'cwd')
     inventory = event.get('tools')
-    require(cwd_matches and type(inventory) is list and all(type(tool) is str for tool in inventory)
-            and len(inventory)==len(tools) and set(inventory)==tools
-            and event.get('permissionMode') in permissions and event.get('mcp_servers')==[],error)
+    require(type(inventory) is list and all(type(tool) is str for tool in inventory)
+            and len(inventory)==len(tools) and set(inventory)==tools,_INIT_PREFIX+'tools')
+    require(event.get('permissionMode') in permissions,_INIT_PREFIX+'permission')
+    require(event.get('mcp_servers')==[],_INIT_PREFIX+'mcp')
 
 
 def failed_turn(event):
@@ -48,6 +63,7 @@ def failed_turn(event):
 
 
 PRINT_RESULT_ERROR = 'scoped-git-windows-claude-print-result-unproven'
+PRINT_EXTENSIONS_ERROR = 'scoped-git-claude-extensions-active'
 PRINT_START_ERROR = 'scoped-git-windows-claude-print-start-unproven'
 PRINT_LOGIN_ERROR = 'scoped-git-windows-claude-login-expired'
 PRINT_EXIT_TIMEOUT = 'scoped-git-windows-claude-print-exit-timeout'

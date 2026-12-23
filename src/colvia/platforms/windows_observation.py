@@ -100,7 +100,16 @@ class Observer:
         """Read the caller-selected Windows Git executable under a read-share-only handle."""
         path = Path(path)
         require(path.suffix.lower() == '.exe', 'git-not-executable')
-        with self.opened(path, read=True) as (handle, info):
+        with ExitStack() as stack:
+            try:
+                handle, info = stack.enter_context(self.opened(path, read=True))
+            except RecordError as error:
+                # Scope the diagnosis to opening Git. Errors raised by callers
+                # inside the guard must keep their own path and refusal type.
+                if error.code in ('windows-final-path-mismatch', 'windows-final-path-query-unavailable',
+                                  'windows-final-path-response-invalid'):
+                    raise RecordError('managed-git-' + error.code.removeprefix('windows-')) from error
+                raise
             require(not info['directory'] and 1 <= info['links'] and
                     64 <= info['size'] <= 128 * 1024**2, 'git-not-executable')
             with self.files._stream_handle(handle) as stream:

@@ -39,9 +39,11 @@ class ManagerHome:
     def authority(self,project):
         require(type(project) is str and str(uuid.UUID(project))==project,'invalid-project-id')
         return Authority(self.root/'authorities'/project,project=project,files=self.files)
+    def _project_entries(self):
+        return (self.root/'authorities').iterdir()
     def projects(self):
         names=[]
-        for path in (self.root/'authorities').iterdir():
+        for path in self._project_entries():
             require(len(names)<4096,'manager-project-count-limit')
             require(str(uuid.UUID(path.name))==path.name,'manager-project-entry-unavailable')
             authority=self.authority(path.name);names.append(authority.project)

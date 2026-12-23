@@ -4,7 +4,6 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from subprocess import TimeoutExpired
-import os
 import sys
 
 from .platforms.owned_install_files import present
@@ -42,16 +41,35 @@ def _signed_details(check, *args, **kwargs):
     try:
         return check(*args, **kwargs)
     except (OSError, RecordError, TimeoutExpired) as error:
+        if isinstance(error, RecordError) and error.code == 'protected-tool-host-trust-unavailable':
+            raise RecordError('managed-git-host-trust-unavailable') from error
+        if (isinstance(error, (OSError, TimeoutExpired)) or
+                error.code == 'protected-tool-trust-unavailable'):
+            raise RecordError('managed-git-trust-unavailable') from error
         raise RecordError(_SIGNATURE_ERROR) from error
+
+
+def _windows_install_roots():
+    """The host installation can differ from a packaged process's environment."""
+    from .platforms.windows_paths import local_appdata, program_files
+
+    unavailable = False
+    for lookup, suffix in ((program_files, 'Git'), (local_appdata, 'Programs/Git')):
+        try:
+            base = lookup()
+        except (OSError, RecordError):
+            unavailable = True
+            continue
+        yield Path(base) / suffix
+    if unavailable:
+        raise RecordError('managed-git-trust-unavailable')
 
 
 def _windows_source(stack, path, stamp, sha256):
     from .platforms.windows_observation import Observer
     from .protected_tools import _windows_sign_details
 
-    install_roots = [Path(os.environ[key]) / suffix for key, suffix in
-                     (('LOCALAPPDATA', 'Programs/Git'), ('ProgramFiles', 'Git')) if os.environ.get(key)]
-    for root in install_roots:
+    for root in _windows_install_roots():
         if path.parent.parent != root or path.name.casefold() != 'git.exe':
             continue
         if path.parent.name.casefold() not in ('cmd', 'bin'):
@@ -83,7 +101,7 @@ def observe_git_source(path, stamp, sha256, *, strict=False):
             elif sys.platform == 'darwin' and path in _APPLE_GIT:
                 from .protected_tools import _mac_sign
 
-                _signed_details(_mac_sign, path, 'anchor apple and identifier "com.apple.git"')
+                _signed_details(_mac_sign, path, 'anchor apple and identifier "com.apple.git"', diagnose_trust=True)
                 source = GitSource(_APPLE_GIT[path])
             if source is not None and source.native is None:
                 require(inspect_executable(path) == (path, stamp, sha256), 'git-executable-changed')

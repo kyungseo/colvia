@@ -44,8 +44,9 @@ def terminal(request=REQUEST):
 
 
 class Wire:
-    def __init__(self):
-        self.lines = ClaudeJsonLines(rate_limit_session=THREAD)
+    def __init__(self, *, allow_information_extensions=False):
+        self.lines = ClaudeJsonLines(rate_limit_session=THREAD,
+                                     allow_information_extensions=allow_information_extensions)
         self.deadline = monotonic() + 60
         self.frames = iter(())
         self.reply = None
@@ -56,8 +57,11 @@ class Wire:
     def read(self, _deadline):
         if self.closed:
             raise RecordError('protocol_refused')
-        self.lines.feed(wire_bytes(next(self.frames)) + b'\n')
-        return self.lines.pop()
+        while True:
+            self.lines.feed(wire_bytes(next(self.frames)) + b'\n')
+            value = self.lines.pop()
+            if value is not None:
+                return value
 
     def write_tool_response(self, wire, _deadline):
         self.reply = json.loads(wire)
@@ -71,8 +75,8 @@ class Wire:
 
 
 class Transcript:
-    def __init__(self, handler, tools=HOST_TOOLS):
-        self.wire = Wire()
+    def __init__(self, handler, tools=HOST_TOOLS, *, allow_information_extensions=False):
+        self.wire = Wire(allow_information_extensions=allow_information_extensions)
         self.channel = ClaudeToolChannel(self.wire, handler)
         self.turn = ClaudeOwnedTurn.__new__(ClaudeOwnedTurn)
         self.turn.channel, self.turn.observe = self.channel, lambda: None
@@ -131,6 +135,43 @@ class DarwinClaudeTurnProgress(unittest.TestCase):
             refused.finish(work)
         self.assertEqual(getgeneratorstate(refused.wire.frames), GEN_CLOSED)
         self.assertEqual(getgeneratorstate(work), GEN_CLOSED)
+
+    def test_information_extensions_do_not_count_as_turn_progress(self):
+        baseline = Transcript(fake_handler())
+        self.assertEqual(baseline.finish(baseline.call('prepare_copy', {})).subtype,'success')
+        stream = Transcript(fake_handler(),allow_information_extensions=True)
+        def info(subtype,number,**fields):
+            return dict(type='system',subtype=subtype,session_id=THREAD,
+                        uuid=str(UUID(int=number)),**fields)
+        def work():
+            yield info('status',101,status='requesting',newField=1)
+            yield info('some_future_notice',102)
+            yield from stream.call('prepare_copy',{})
+            yield info('api_retry',103,attempt=1,max_retries=2,retry_delay_ms=5,
+                       error='overloaded',error_status=529,newField=1)
+        self.assertEqual(stream.finish(work()).subtype,'success')
+        self.assertEqual(stream.wire.progress,baseline.wire.progress)
+        self.assertEqual(stream.wire.writes,baseline.wire.writes)
+        self.assertEqual(stream.wire.lines.notice_names(),
+            ['system.api_retry.newField','system.some_future_notice','system.status.newField'])
+
+    def test_unknown_control_and_effect_frames_stay_closed(self):
+        for row in (
+            dict(type='system',subtype='permission_notice',session_id=THREAD,uuid=str(UUID(int=101))),
+            dict(type='system',subtype='fatal_notice',session_id=THREAD,uuid=str(UUID(int=104))),
+            dict(type='system',subtype='some_future_notice',session_id=THREAD,uuid=str(UUID(int=102)),
+                 level='info',command='write'),
+            dict(type='future_event',session_id=THREAD),
+            dict(type='control_request',request_id='request-x',request={'subtype':'permission'}),
+            dict(type='assistant',session_id=THREAD,message={'role':'assistant','content':[{'type':'new_tool'}]}),
+        ):
+            with self.subTest(kind=row['type'],subtype=row.get('subtype')):
+                handler=fake_handler()
+                stream=Transcript(handler,allow_information_extensions=True)
+                with self.assertRaises(RecordError):
+                    stream.finish(iter([row]))
+                handler.invoke.assert_not_called()
+                self.assertTrue(stream.wire.closed)
 
     def test_read_only_crosses_511_and_512_pairs(self):
         for number in (511, 512, 650):

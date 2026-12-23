@@ -12,7 +12,11 @@ FIXTURE = Path(__file__).parent / 'fixtures' / 'legacy-generic-errors.txt'
 # These are roles, not permitted user CLI releases. New pins require review.
 # Compare the defining file and symbol, not just the total number of digests.
 ROLES = {
+    # Two reviewed old/new pairs for the sealed Windows submit code.
+    # Never used to authorize a new agent binary.
+    'recovery slot checker transitions': 'recorded_review._WINDOWS_CHECK_COMPAT:4',
     'bundled components and resources': """
+        pseudonym_builtin_check.CHECK_SHA256
         group_windows_runner.MXC_SHA256 windows_scoped_git._MXC windows_scoped_git._ARM64_MXC
         windows_brand.NOTICE_ICON_SHA256 windows_brand.WINDOW_ICON_SHA256
         darwin_runtime_policy.POLICY_SHA256

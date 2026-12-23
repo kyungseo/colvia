@@ -42,11 +42,19 @@ PREVIOUS_BLOCK = PORTAL_BLOCK.replace(
 )
 
 
-BLOCK = PREVIOUS_BLOCK.replace(
+SIGNED_BLOCK = PREVIOUS_BLOCK.replace(
     b'start -->\n',
     b'start -->\n\nOnly follow this section after verifying a local Colvia connection for this folder. '
     b'Never run a copied launcher. On Windows use .\\colvia.cmd in place of ./colvia.\n',
 ).replace(b'\n<!-- colvia:managed:end', b'\n\n<!-- colvia:managed:end')
+
+
+BLOCK = SIGNED_BLOCK.replace(
+    b'In an ordinary local chat,',
+    b'For a Work status summary on Mac Codex with separately registered get_project_work_status, '
+    b'use only that tool once without arguments. Respect host approvals. Report partial or unknown results and stop.\n'
+    b'In an ordinary local chat,',
+)
 
 
 def sha(raw):return hashlib.sha256(raw).hexdigest()
@@ -54,6 +62,19 @@ def topology_value(top):
     value=asdict(top);value['members']=list(value['members']);return value
 def b64(raw):return None if raw is None else base64.b64encode(raw).decode('ascii')
 def unpack(raw):return None if raw is None else base64.b64decode(raw,validate=True)
+
+def plain_resume(home, operation):
+    """Route only. Resume validates the journal, receipt and topology under lock."""
+    from .platforms.owned_install_files import present
+    _token(operation)
+    area = home.root / 'operations' / operation
+    if present(area/'first-git.json') or not present(area/'connect.json'):
+        return False
+    record = decode_canonical(home.files.read(area/'connect.json', 8*1024*1024))
+    plan = record.get('plan') if isinstance(record, dict) else None
+    topology = plan.get('topology') if isinstance(plan, dict) else None
+    return isinstance(topology, dict) and topology.get('kind') == 'plain'
+
 
 class ProjectSetup:
     def __init__(self,home,git=None,*,runtime_lease=None):self.home=home;self.git=git;self.runtime_lease=runtime_lease
@@ -118,7 +139,8 @@ class ProjectSetup:
                 shared[name]=sha(before)
                 if name=="AGENTS.md" and len(before)>=32768:long_guide=True
                 continue
-            after=(before or b'')+guides.suffix(before,BLOCK,self.home.os_name)
+            block = SIGNED_BLOCK if self.home.os_name == 'windows' else BLOCK
+            after=(before or b'')+guides.suffix(before,block,self.home.os_name)
             require(len(after)<=guides.LIMIT,'guide-size-limit')
             if name=='AGENTS.md' and len(after)>=32768:long_guide=True
             mode='100755' if self.home.os_name!='windows' and before is not None and path.stat().st_mode&0o111 else '100644'

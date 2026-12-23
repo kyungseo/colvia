@@ -42,6 +42,76 @@ class ManagementOutputLanguageTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(args)
 
+    def test_windows_maintenance_completion(self):
+        token = 'c' * 32
+        proof = 'colvia-bootstrap-result:' + token
+        args = ['bootstrap-uninstall-restore', '--operation', 'op', '--receipt', 'a' * 64,
+                '--management-root', 'home', '--bootstrap-stage', 'stage',
+                '--bootstrap-manifest-sha256', 'b' * 64]
+        option = ['--windows-result-token', token]
+        reply = dict(state='removal-restored', operation='op', records_preserved=True)
+        with (patch('colvia.manager_entry.sys.platform', 'win32'),
+              patch('colvia.updates.installation.bootstrap') as run,
+              patch('colvia.ui_language.ui_language', return_value='en'),
+              patch('colvia.presentation.ui_language', return_value='en'),
+              contextlib.redirect_stderr(io.StringIO())):
+            for extra in (option + option, ['--windows-result-token', token.upper()]):
+                with self.assertRaises(SystemExit):
+                    main(args + extra)
+            with patch('colvia.manager_entry.sys.platform', 'darwin'), self.assertRaises(SystemExit):
+                main(args + option)
+            run.assert_not_called()
+            for extra in ([], option):
+                run.return_value = reply
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main(args + extra), 0)
+                lines = out.getvalue().splitlines()
+                self.assertEqual(json.loads(lines[0]), reply)
+                self.assertEqual(lines[1:], [proof] if extra else [])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                run.side_effect = RecordError('uninstall-transition-pending')
+                self.assertEqual(main(args + option), 2)
+                run.side_effect = KeyboardInterrupt()
+                with self.assertRaises(KeyboardInterrupt):
+                    main(args + option)
+            self.assertNotIn(proof, out.getvalue())
+
+    def test_windows_maintenance_tokens_cover_all_online_actions(self):
+        token = 'd' * 32
+        proof = 'colvia-bootstrap-result:' + token
+        base = ['--management-root', 'home', '--bootstrap-stage', 'stage',
+                '--bootstrap-manifest-sha256', 'e' * 64, '--windows-result-token', token]
+        approved = ['--operation', 'trial', '--receipt', 'a' * 64]
+        preview = approved[:2]
+        removed = dict(state='removed', operation='trial', records_preserved=True)
+        purged = dict(state='account-removed', excluded=[])
+        cases = (
+            ('uninstall-preview', preview, dict(state='uninstall-preview', operation='trial', receipt='a'*64)),
+            ('uninstall', approved, removed),
+            ('uninstall-resume', approved, removed),
+            ('uninstall-restore', approved, dict(removed, state='removal-restored')),
+            ('reinstall-resume', [], dict(state='updated', records_preserved=True)),
+            ('purge-preview', preview, dict(state='purge-resume-required', receipt=None)),
+            ('purge', approved, purged),
+            ('purge-resume', approved, purged),
+        )
+        with (patch('colvia.manager_entry.sys.platform', 'win32'),
+              patch('colvia.ui_language.ui_language', return_value='en'),
+              patch('colvia.presentation.ui_language', return_value='en'),
+              patch('colvia.updates.installation.bootstrap') as engine):
+            for action, args, payload in cases:
+                argv = ['bootstrap-' + action, *args, *base]
+                with self.subTest(action=action), contextlib.redirect_stdout(io.StringIO()) as out:
+                    engine.side_effect = [payload, RecordError('installation-unavailable'), KeyboardInterrupt()]
+                    self.assertEqual(main(argv), 0)
+                    self.assertEqual(engine.call_args.kwargs['maintenance'],
+                                     (action, 'trial' if args else None, 'a' * 64 if args == approved else None))
+                    self.assertEqual(out.getvalue().splitlines(), [json.dumps(payload, sort_keys=True), proof])
+                    self.assertEqual(main(argv), 2)
+                    with self.assertRaises(KeyboardInterrupt):
+                        main(argv)
+                    self.assertEqual(out.getvalue().splitlines().count(proof), 1)
+
     def render(self, argv, payload, language):
         from pathlib import PureWindowsPath
         from types import SimpleNamespace

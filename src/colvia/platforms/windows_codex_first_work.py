@@ -14,6 +14,8 @@ from types import MappingProxyType
 from ..codec import RecordError, canonical_list_digest, require
 from ..execution import schema
 from .codex_managed_policy import confirm_completed_turn_requirements, confirm_requirements
+from .windows_codex_notice import (display_item, informational_notice, notice_audit, observation_fields,
+                                   observe_information_fields, policy_notice_fields, remember_item)
 from .windows_codex_scoped_startup import PROFILE, _policy, inspect_startup, local
 from .windows_codex_startup_channel import (StartupChannel, _CLOSURE, mark_work,
                                             record_channel_refusal, watch_work)
@@ -294,13 +296,59 @@ def _check_final_item(item, target):
                 and decision['moderated'] is False and _information_display(decision['display']), _ERROR)
 
 
-def _confirm_final_summary(channel, turn, final_item, moderation_target, last_notice):
+class _InterimItems:
+    """Bind asynchronous messages without crediting them as work or answers."""
+
+    def __init__(self):
+        self.messages = {}
+
+    def observe(self, channel, method, item, final_item):
+        kind = item['type']
+        ident = _turn_id(item.get('id'))
+        if kind == 'agentMessage':
+            require(final_item is None and item.get('phase') in ('final_answer', 'commentary')
+                    and item.get('moderation') is None and item.get('questions') is None
+                    and type(item.get('text')) is str, _ERROR)
+            fields = observation_fields(item, {'id','type','text','phase','delivery','moderation',
+                                                'memoryCitation','questions'}, _ERROR)
+            if method == 'item/started':
+                require(ident not in self.messages, _ERROR)
+                self.messages[ident] = None
+            else:
+                require(self.messages.get(ident) is None, _ERROR)
+                self.messages[ident] = schema.digest(item)
+            require(len(self.messages) <= _MAX_FRAMES_WITHOUT_PROGRESS, _ERROR)
+            fields.add('delivery')
+        elif kind == 'contextCompaction':
+            start, end = item.get('startedAtMs'), item.get('completedAtMs')
+            require(all(v is None or type(v) is int and 0 <= v < 2**63 for v in (start,end))
+                    and (start is None or end is None or start <= end), _ERROR)
+            fields = observation_fields(item, {'id','type','startedAtMs','completedAtMs'}, _ERROR)
+            fields.add(kind)
+        else:
+            fields = display_item(item, _ERROR)
+        remember_item(channel, fields, _ERROR)
+
+    def confirm(self, messages, final_item):
+        require(all(value is not None for value in self.messages.values())
+                and final_item.get('id') not in self.messages and messages
+                and messages[-1] == final_item, _ERROR)
+        # Some summaries omit interim messages. Never drop an unobserved,
+        # changed, repeated or re-ordered answer from the completion proof.
+        observed = iter(self.messages)
+        for message in messages[:-1]:
+            ident = _turn_id(message.get('id'))
+            require(message.get('delivery') == 'async' and ident in observed
+                    and self.messages[ident] == schema.digest(message), _ERROR)
+
+
+def _confirm_final_summary(channel, turn, final_item, moderation_target, last_notice, interim):
     watch_work(channel, 'turn-completion-moderation')
     items = turn.get('items')
     require(turn.get('itemsView') == 'summary' and type(items) is list and final_item is not None
             and all(type(item) is dict for item in items), _ERROR)
     summarized = [item for item in items if item.get('type') == 'agentMessage']
-    require(summarized == [final_item], _ERROR)
+    interim.confirm(summarized, final_item)
     if final_item['moderation'] is None:
         # A later keyless notification can clear the provider's explicit decision.
         watch_work(channel, 'turn-moderation-conflict')
@@ -328,6 +376,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
     policy_required = owned_check or arm64_file_worker
     thread_failed = False
     moderation_target = last_notice = final_item = permission = None
+    interim = _InterimItems()
     progress = TurnProgress(channel)
     while True:
         progress.frame()
@@ -348,6 +397,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             turn = frame['result'].get('turn')
             require(type(turn) is dict and turn.get('status') == 'inProgress', _ERROR)
             turn_id = _correlate(turn_id, turn.get('id'))
+            channel.notice_turn_id = turn_id
             acknowledged = True
             if arm64_file_worker or expanded or launch.pseudonym:
                 channel.work_turn_id = turn_id
@@ -357,9 +407,13 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             watch_work(channel, 'notification-envelope')
             require('id' not in frame and type(frame.get('params')) is dict, _ERROR)
             params = frame['params']
+            if informational_notice(channel,frame,thread=thread,turn=turn_id,error=_ERROR):
+                continue
             if method in ('thread/started', 'remoteControl/status/changed'):
                 channel._notification(frame)
-            elif method != 'account/rateLimits/updated':
+            elif method == 'account/rateLimits/updated':
+                observe_information_fields(channel,frame,thread=thread,turn=turn_id,error=_ERROR)
+            else:
                 watch_work(channel, 'notification-thread')
                 require(params.get('threadId') == thread, _ERROR)
                 if method in ('turn/started', 'turn/completed'):
@@ -378,7 +432,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                             watch_work(channel, 'turn-thread-status')
                             require(not thread_failed, _ERROR)
                             permission = _confirm_final_summary(
-                                channel, turn, final_item, moderation_target, last_notice)
+                                channel, turn, final_item, moderation_target, last_notice, interim)
                         completed = True
                     progress.note()
 
@@ -424,6 +478,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                     watch_work(channel, 'turn-notification')
                     require(not completed and method in _TURN_NOTICES, _ERROR)
                     turn_id = _correlate(turn_id, params.get('turnId'))
+                    observe_information_fields(channel,frame,thread=thread,turn=turn_id,error=_ERROR)
                     if method in ('item/started', 'item/completed'):
                         watch_work(channel, 'turn-item-shape')
                         item = params.get('item')
@@ -437,7 +492,13 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                                 progress.note()
                             continue
                         watch_work(channel, 'turn-item-type')
-                        require(kind in _ITEMS and (edit_calls is None or kind != 'fileChange'), _ERROR)
+                        if kind == 'agentMessage':
+                            require(item.get('delivery') in (None, 'async'), _ERROR)
+                        if kind not in _ITEMS or (kind == 'agentMessage' and item.get('delivery') == 'async'):
+                            require(acknowledged and started and not completed, _ERROR)
+                            interim.observe(channel, method, item, final_item)
+                            continue
+                        require(edit_calls is None or kind != 'fileChange', _ERROR)
 
                         if policy_required and kind == 'agentMessage':
                             watch_work(channel, 'answer-moderation')
@@ -535,7 +596,8 @@ def _first_work_turn(channel, thread, launch, text, observe_tool_item, *, read_p
     try:
         watch_work(channel, 'before-turn-policy')
         require(channel.thread_id == thread and not getattr(channel, '_work_turn_sent', False), _ERROR)
-        confirm_requirements(channel.call, requirements)
+        confirm_requirements(channel.call,requirements,notices=policy_notice_fields(channel))
+        notice_audit(channel)
         channel.request_id += 1
         require(channel.request_id <= 16, _ERROR)
         params = {
@@ -562,7 +624,8 @@ def _first_work_turn(channel, thread, launch, text, observe_tool_item, *, read_p
         channel.work_turn_finished = True
         mark_work(channel, stage="turn-completed")
         watch_work(channel, 'completed-turn-policy')
-        confirm_completed_turn_requirements(channel.call, requirements)
+        confirm_completed_turn_requirements(channel.call,requirements,notices=policy_notice_fields(channel))
+        notice_audit(channel)
         return startup_members, turn
     except BaseException as error:
         record_channel_refusal(channel, error)
@@ -799,6 +862,10 @@ def run_approved_first_work(launch, native, text, *, qualify, observe, read_proj
                 'file_postimages': file_postimages,
                 'job_coverage': {stage: coverage.record() for stage, coverage in job_coverage.items()},
             }
+            if type(getattr(channel,'feature_audit',None)) is dict:
+                result['codex_feature_audit']=channel.feature_audit
+            if audit := notice_audit(channel):
+                result['codex_notice_audit'] = audit
             if policy_required:
                 require(channel.work_turn_permission in ('confirmed', 'unconfirmed'), _ERROR)
                 result['provider_policy_status'] = channel.work_turn_permission

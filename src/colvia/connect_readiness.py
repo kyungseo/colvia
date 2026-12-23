@@ -5,6 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 from .ui_language import ui_text
+from .failure_guidance import GIT_VERIFICATION_FAILURES
 from .codec import RecordError, require
 from .presentation import display_path, failure
 
@@ -62,9 +63,10 @@ _READINESS_REASONS = {
 }
 _LOGIN_UNKNOWN = 'protected-tool-login-unconfirmed'
 _GIT_BLOCKED = 'scoped-git-worktree-required'
-GIT_ERRORS = frozenset(('git-prerequisite-required', 'managed-git-changed',
-                         'git-registration-replacement-required', 'first-git-use-registration',
-                         'qualified-git-required'))
+GIT_ERRORS = GIT_VERIFICATION_FAILURES | frozenset((
+    'git-prerequisite-required', 'managed-git-changed', 'git-registration-replacement-required',
+    'first-git-use-registration', 'qualified-git-required',
+))
 
 
 class ConnectionReadinessRefused(RecordError):
@@ -266,6 +268,10 @@ def preview_connection_readiness(entry, preview, git, *, git_error=None):
     initializing = plan.get('action') == 'first-connect-git'
     git_workspace = initializing or plan.get('topology', {}).get('kind') == 'git'
     info = registration_readiness(entry.home, git, code=git_error, connection_plan=plan if initializing else None)
+    if not git_workspace and not git_error and git is None and plan.get('topology', {}).get('kind') == 'plain':
+        info = dict(state='not-required', continuity='not-checked',
+                    message=ui_text('일반 폴더 연결에는 Git이 필요하지 않습니다.',
+                                    'You can connect this folder without Git.'))
     block = git_error or (None if git_workspace else _GIT_BLOCKED)
     if entry.home.os_name == 'windows':
         from .platforms.windows_architecture import require_windows_protection_build

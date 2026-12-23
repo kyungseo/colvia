@@ -208,8 +208,11 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertEqual(self.workspace_calls,[(True,False)])
         self.assertEqual(self.scope_head(),before)
         self.assertFalse(preview['writes_records'])
-        self.assertEqual((preview['state'],preview['recommended']),('protected-proposed','protected'))
+        self.assertEqual((preview['state'],preview.get('recommended')),('protected-proposed','protected'),preview)
         self.assertEqual(preview['compatibility_notice'],'first-protected-record-blocks-older-writers')
+        self.assertEqual(preview['login'],'not-checked')
+        self.assertEqual(preview['login_command'],'manage protected-tools-login claude-code')
+        self.assertNotIn('login_command',preview['proposal'])
         self.assertEqual(preview['proposal']['changes'],{'value.ts':'modify'})
         self.assertEqual(preview['proposal']['check_inputs'],['check.ts'])
         self.assertEqual(preview['proposal']['check_command'],[self.exe,'check.ts'])
@@ -248,6 +251,43 @@ class ManagedPreviewTests(TextAutoCases):
                         self.assertIn('value.ts',human(result))
         self.assertEqual(before,self.scope_head())
         self.assertEqual((self.runner.starts,self.runner.checks),(0,0))
+
+    def test_login_hint_belongs_only_to_the_matching_windows_preview(self):
+        before = self.scope_head()
+        with (self.qualified(), patch('colvia.work_start_preview.qualified_profile'),
+              patch('colvia.work_start_preview.managed_plan_tools',return_value={}),
+              patch('colvia.work_start_preview.managed_service') as service,
+              patch('colvia.work_start_preview.require_codex_plan_scope'),
+              patch('colvia.connect_readiness._dedicated_login') as login):
+            plan = dict(title='Preview', changes={}, renames={}, new_directories=[],
+                        check_command=['check'], check_inputs=['check.ts'])
+            service.return_value.plan.return_value = plan
+            for os_name, arch in (('windows','arm64'), ('windows','x64'), ('macos','arm64')):
+                cases = [('claude-code',True)] if os_name=='macos' else [
+                    ('claude-code',False), ('codex',False), ('codex',True)]
+                for agent, masked in cases:
+                    with (self.subTest(platform=os_name, arch=arch, agent=agent, masked=masked),
+                          patch('colvia.work_start_preview.profile_key',return_value=(os_name,arch,agent))):
+                        args = ['--agent-kind',agent,*self.selection[2:]]
+                        if masked:
+                            args += ['--pseudonym-grant','1'*64]
+                        result = self.managed('work','preview',self.work_name,*args)
+                        self.assertEqual(result.get('proposal'),plan,result)
+                        self.assertNotIn('login_command',plan)
+                        if os_name=='macos':
+                            self.assertNotIn('login_command',result)
+                            self.assertNotIn('login',result)
+                            continue
+                        expected = 'manage protected-tools-login '+agent+(' --pseudonym' if masked else '')
+                        self.assertEqual(result['login'],'not-checked')
+                        self.assertEqual(result['login_command'],expected)
+                        for lang, phrase in [('ko','확인하지 않았습니다'),('en','has not checked')]:
+                            with patch('colvia.ui_language.language_status',return_value={'language':lang}):
+                                shown = human(result)
+                                self.assertIn(phrase,shown)
+                                self.assertIn(r'.\colvia.cmd '+expected,shown.splitlines())
+            login.assert_not_called()
+        self.assertEqual(before,self.scope_head())
 
     def test_pseudonym_has_no_ordinary_alternative_even_in_success(self):
         from colvia.scoped_git_attributes import UnsupportedAttribute

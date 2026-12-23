@@ -18,8 +18,9 @@ def pseudonym_tool_spec(grant):
         (_PREPARE, 'Get local review status or the approved pseudonym copy. Once ready, omit part or '
                    'use part 1 for the beginning. Request any approved part again as needed. '
                    'Cite source page or slide headings and report any marked omissions.', {}),
-        (READ_RESULT, 'Read your edited result after a confirmed edit. Supply the latest edit SHA-256. '
-                      'Start with part 1, then request any part of that result as needed.',
+        (READ_RESULT, 'Before the first edit, read the approved previous review if the ready response includes '
+                      'previous_result_sha256. Supply that exact SHA-256. After a confirmed edit, '
+                      'use only the latest edit SHA-256. Start with part 1, then request any part as needed.',
          {'sha256':{'type':'string','pattern':'^[a-f0-9]{64}$'}}),
     ]
     return {'type':'namespace','name':_NAMESPACE,'description':'Read the approved pseudonym copy and edited result.',
@@ -105,9 +106,12 @@ class PseudonymCalls:
         self.requests.add(request)
         part = arguments.get('part',1)
         if name == READ_RESULT:
-            require(not self.edits.pending and self.edits.receipts and
-                    len(self.edits.receipts) == len(self.edits.seen), ERROR)
-            latest = self.edits.receipts[-1][1].after
+            require(not self.edits.pending and len(self.edits.receipts) == len(self.edits.seen), ERROR)
+            if self.edits.receipts:
+                latest = self.edits.receipts[-1][1].after
+            else:
+                latest = getattr(self.work,'previous_result_sha256',None)
+                require(type(latest) is str and latest == self.work.initial, ERROR)
             response = self.work.read_result(self.thread,turn,arguments['sha256'],latest,part)
         else:
             response = self.work.copy_response(self.thread,turn,part)

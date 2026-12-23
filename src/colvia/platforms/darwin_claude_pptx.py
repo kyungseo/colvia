@@ -12,7 +12,7 @@ from ..scoped_git_records import pseudonym_target
 from ..release_protected_tools import mac_pptx_in_place
 from .darwin_claude_installed import DarwinClaudeInstalledPort
 from .darwin_claude_pptx_backend import Backend
-from .darwin_pptx_sealed import POLICY as CHECKER_POLICY
+from .darwin_pptx_sealed import BUILTIN_POLICY, POLICY as CHECKER_POLICY
 from .darwin_pseudonym_review import MacReview
 from .darwin_scoped_goal import ApprovedGoal
 from .darwin_scoped_native import NativePolicy
@@ -141,7 +141,8 @@ class PptxPort(DarwinClaudeInstalledPort):
         inputs = (('source.pptx','source_sha256',SOURCE_LIMIT),('names.json','names_sha256',NAMES_LIMIT))
         for name,pin,limit in inputs:
             require(sha256(self.backend.files.read(root/name,limit)).hexdigest()==grant[pin],ERROR)
-        self.backend.checker.prepare(root, plan['preimages'])
+        self.backend.checker.prepare(root, plan['preimages'], plan)
+        self.checker_policy=BUILTIN_POLICY if self.backend.checker.builtin else CHECKER_POLICY
 
 
 def port(entry, service, scope):

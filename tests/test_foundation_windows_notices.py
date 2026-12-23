@@ -124,8 +124,8 @@ class WindowsNoticeTests(unittest.TestCase):
         from pathlib import Path
         raw = (Path(__file__).resolve().parents[1] / 'assets/brand/png/icon-256.png').read_bytes()
         candidate = port.candidate_bytes
-        def chosen(*, with_format=False, with_icon=False):
-            data, binding = candidate(with_format=True)
+        def chosen(*, with_format=False, with_icon=False, selected=None):
+            data, binding = candidate(with_format=True, selected=selected)
             return (data, binding, raw) if with_icon else ((data, binding) if with_format else data)
         port.candidate_bytes = chosen
         return raw, candidate
@@ -137,8 +137,9 @@ class WindowsNoticeTests(unittest.TestCase):
         metadata = (self.home.root/'notice-registration.json').read_bytes()
         legacy = port.state()
         image, original = self.brand(port)
-        # Ordinary checks never mutate a registration.
-        port.check(port.receiver_identity)
+        # Even an unchanged receiver needs its new icon, but only the installer may migrate it.
+        with self.assertRaisesRegex(RecordError, 'update-required'):
+            port.check(port.receiver_identity)
         self.assertEqual(legacy, port.state())
         self.assertTrue(port.change(enable=True)['changed'])
         self.assertEqual(port.expected(target, True), port.state())
@@ -153,7 +154,7 @@ class WindowsNoticeTests(unittest.TestCase):
         self.assertEqual(legacy, port.state())
         self.assertEqual(metadata, (self.home.root/'notice-registration.json').read_bytes())
 
-    def test_first_authorized_emission_migrates_and_icon_interrupt_resumes(self):
+    def test_emission_never_migrates_and_interrupted_external_setup_resumes(self):
         port = self.port()
         port.change(enable=True)
         image, _ = self.brand(port)
@@ -163,10 +164,13 @@ class WindowsNoticeTests(unittest.TestCase):
             write(key, value)
             if key == port.keys[0]:
                 raise OSError('interrupted icon record')
-        port.prepare_branded_emission = True
         self.registry.write = interrupted
+        writes = self.registry.writes
+        with self.assertRaisesRegex(RecordError, 'update-required'):
+            port.check(port.receiver_identity, activation_format=True)
+        self.assertEqual(self.registry.writes, writes)
         with self.assertRaisesRegex(OSError, 'interrupted icon'):
-            port.check(port.receiver_identity)
+            port.change(enable=True)
         with self.assertRaisesRegex(RecordError, 'pending'):
             port.check(port.receiver_identity)
         self.registry.write = write
@@ -174,7 +178,6 @@ class WindowsNoticeTests(unittest.TestCase):
         self.assertEqual(port.expected(target, True), port.state())
         self.assertEqual(image, port.icon.read_bytes())
         port.check(port.receiver_identity)
-        self.assertFalse(port.prepare_branded_emission)
         with self.home.files.exclusion(self.home.root/'management.lock'):
             port.disable_for_uninstall('remove-branded', target)
             port.disable_for_uninstall('remove-branded', target)
@@ -183,7 +186,6 @@ class WindowsNoticeTests(unittest.TestCase):
     def test_foreign_icon_and_unregistered_emit_are_refused(self):
         port = self.port()
         self.brand(port)
-        port.prepare_branded_emission = True
         with self.assertRaisesRegex(RecordError, 'required'):
             port.check(port.receiver_identity)
         self.assertEqual(0, self.registry.writes)
@@ -228,5 +230,206 @@ class WindowsNoticeTests(unittest.TestCase):
         self.assertIn('b:' + event, scripts[0])
         self.assertNotIn(digest, scripts[0])
 
-if __name__=='__main__':unittest.main()
 
+
+
+class InstalledPreferences(unittest.TestCase):
+    """A shared management home and two distinct views of the same account registry."""
+    def setUp(self):
+        from unittest.mock import patch
+        self.case = case = WindowsNoticeTests()
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        self.outside = case.port()
+        self.home = case.home
+        # Keep the real fixture's slot format. Simulate the platform at the manager boundary.
+        self.enterContext(patch.object(self.home, 'os_name', 'windows'))
+        self.private = RegistryDouble()
+        self.inside = WindowsNotices(self.home, registry=self.private)
+        self.enterContext(patch('colvia.notice_manager.receiver', return_value=self.inside))
+
+    def choose(self, command, mode=None):
+        from types import SimpleNamespace
+        from colvia.auto_notice import configure
+        return configure(self.home, self.inside, SimpleNamespace(command=command, mode=mode))
+
+    def connect(self):
+        from colvia.notice_defaults import on_connection
+        return on_connection(self.home, dict(state='connected'))
+
+    def fresh(self):
+        from colvia.notice_defaults import MODE_FILE, PENDING
+        self.home.files.create(self.home.root / MODE_FILE, PENDING)
+
+    def test_prepared_first_connect_and_in_app_toggles_never_touch_keys(self):
+        self.fresh()
+        self.outside.change(enable=True)
+        self.private.values = copy.deepcopy(self.case.registry.values)
+        target = self.outside.current()
+        self.assertEqual(self.connect()['notice_setup'], 'prepared')
+        self.assertEqual(self.connect(), dict(state='connected'))
+        self.assertEqual(self.choose('notice-mode')['mode'], 'auto')
+        self.choose('notice-disable')
+        self.assertEqual(self.choose('notice-mode')['mode'], 'off')
+        self.assertEqual(self.inside.emit('f'*32, system_directory=self.case.base, runner=self.fail), 'failed')
+        self.assertEqual(self.choose('notice-enable', 'auto')['mode'], 'auto')
+        self.assertEqual(self.private.writes, 0)
+        self.assertEqual(self.outside.current(), target)
+        self.assertEqual(self.private.values, self.case.registry.values)
+
+    def test_incomplete_setup_is_nonfatal_and_enable_gives_a_repair_hint(self):
+        self.fresh()
+        result = self.connect()
+        self.assertEqual(result['state'], 'connected')
+        self.assertIn('PowerShell', result['notice_hint'])
+        self.assertEqual(self.connect(), dict(state='connected'))
+        result = self.choose('notice-enable', 'auto')
+        self.assertIn('PowerShell', result['notice_hint'])
+        self.assertEqual(self.private.writes, 0)
+        self.assertEqual(self.choose('notice-mode')['mode'], 'auto')
+
+    def test_private_only_binding_can_be_recovered_outside(self):
+        self.inside.change(enable=True)
+        self.assertIsNone(self.outside.current())
+        self.assertEqual(self.outside.inspect()['state'], 'unregistered')
+        self.assertEqual(self.case.registry.writes, 0)
+        self.outside.change(enable=True)
+        self.assertEqual(self.inside.current(), self.outside.current())
+        self.assertEqual(self.choose('notice-mode')['mode'], 'requested')
+
+    def test_only_all_absent_is_recoverable(self):
+        self.outside.change(enable=True)
+        for mask in range(1,7):
+            self.private.values = {k:v for i,(k,v) in enumerate(self.case.registry.values.items()) if mask & (1<<i)}
+            with self.assertRaisesRegex(RecordError, 'changed'):
+                self.inside.change(enable=True)
+            with self.assertRaisesRegex(RecordError, 'changed'):
+                self.inside.current()
+            self.assertEqual(self.private.writes, 0)
+
+    def test_after_keep_removal_external_setup_preserves_preference(self):
+        from colvia.notice_defaults import set_mode, preference
+        for mode in ('auto','requested','off'):
+            set_mode(self.home, mode)
+            self.outside.change(enable=True)
+            with self.home.files.exclusion(self.home.root/'management.lock'):
+                self.outside.disable_for_uninstall('remove-'+mode, self.outside.current())
+            self.assertIsNone(self.outside.current())
+            self.outside.change(enable=True)
+            self.assertIsNotNone(self.outside.current())
+            self.assertEqual(preference(self.home),mode)
+
+    def installed_target(self):
+        from unittest.mock import patch
+        self.environment = self.enterContext(patch.object(self.outside, 'require_standard_context'))
+        self.initial = self.enterContext(patch('colvia.updates.initial_home.require_initial_completion'))
+        self.release = self.enterContext(patch('colvia.updates.release.require_release_completion'))
+        return self.home.slots.selection()[1]['selected']
+
+    def test_registration_follows_both_completion_checks_and_never_claims_a_bad_context(self):
+        target = self.installed_target()
+        self.fresh()
+        for step in self.initial, self.release, self.environment:
+            step.side_effect = RecordError('stopped')
+            with self.assertRaisesRegex(RecordError,'stopped'):
+                self.outside.prepare_installed(target)
+            self.assertEqual(self.case.registry.writes, 0)
+            step.side_effect = None
+        self.assertTrue(self.outside.prepare_installed(target)['changed'])
+        self.assertFalse(self.outside.prepare_installed(target)['changed'])
+        self.assertEqual(self.outside.inspect()['state'],'recorded')
+
+    def test_automatic_legacy_and_off_leave_registry_untouched(self):
+        target = self.installed_target()
+        self.assertEqual(self.outside.prepare_installed(target)['state'], 'skipped')
+        self.choose('notice-disable')
+        self.assertEqual(self.outside.prepare_installed(target, automatic=False)['state'], 'skipped')
+        self.assertFalse(self.environment.called)
+        self.assertEqual(self.case.registry.writes, 0)
+        self.choose('notice-enable', 'requested')
+        self.assertTrue(self.outside.prepare_installed(target)['changed'])
+        self.assertEqual(self.choose('notice-mode')['mode'], 'requested')
+
+    def test_off_rejects_explicit_send_before_project_or_intent(self):
+        from types import SimpleNamespace
+        from colvia.notice_manager import send
+        self.choose('notice-disable')
+        with self.assertRaisesRegex(RecordError, 'notice-disabled'):
+            send(SimpleNamespace(home=self.home), 'no-project', 'no-delivery')
+        self.assertEqual(self.private.writes, 0)
+
+    def test_distinguish_stale_missing_pending_and_inactive_registration(self):
+        from colvia.notice_defaults import windows_setup_hint
+        self.assertEqual(self.outside.inspect()['state'], 'unregistered')
+        self.outside.change(enable=True)
+        self.assertEqual(self.outside.inspect()['state'], 'recorded')
+        _, original = self.case.brand(self.outside)
+        self.assertEqual(self.outside.inspect()['state'], 'outdated')
+        self.outside.candidate_bytes = original
+        self.outside.change(enable=False)
+        self.assertIsNone(self.outside.inspect()['registration']['target'])
+        self.assertEqual(self.outside.inspect()['state'], 'unregistered')
+        self.case.registry.fail = True
+        with self.assertRaises(OSError):
+            self.outside.change(enable=True)
+        self.assertEqual(self.outside.inspect()['state'], 'pending')
+        for state, cmd in [(None,'notice-registration-status'),('pending','notice-registration-resume'),
+                           ('outdated','notice-register'),('unregistered','notice-register')]:
+            hint = windows_setup_hint(state)
+            self.assertIn('colvia-manage.exe', hint)
+            self.assertTrue(hint.endswith(' '+cmd))
+        self.assertNotIn('colvia-manage.exe', windows_setup_hint('ownership-unconfirmed'))
+
+    def test_update_notice_hint_is_informational_stdout_only(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from colvia import manager_entry as cli
+        value = dict(state='updated', notice_hint='registration-status-hint')
+        with patch.object(cli, 'run', return_value=value), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            code = cli.main(['update'], entry=SimpleNamespace(home=self.home))
+        self.assertEqual(code, 0)
+        self.assertIn(value['notice_hint'], out.getvalue())
+        self.assertEqual(err.getvalue(), '')
+
+    def test_plain_status_handles_missing_registration_before_winget_summary(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from colvia import manager_entry as cli
+        entry = SimpleNamespace(home=self.home)
+        cases = [('unregistered','notice-register'), ('outdated','notice-register'),
+                 ('pending','notice-registration-resume'), ('ownership-unconfirmed',None), ('recorded',None)]
+        for state, cmd in cases:
+            value = dict(state=state, registration=None if state != 'recorded' else {'version':1},
+                         pending=state == 'pending')
+            with self.subTest(state=state), patch.object(cli, 'run', return_value=value):
+                with redirect_stdout(io.StringIO()) as out:
+                    code = cli.main(['notice-registration-status'], entry=entry)
+                self.assertEqual(code, 0)
+                if cmd:
+                    self.assertIn('colvia-manage.exe', out.getvalue())
+                    self.assertIn(cmd, out.getvalue())
+                else:
+                    self.assertNotIn('colvia-manage.exe', out.getvalue())
+
+    def test_chat_update_hints_without_registry_changes(self):
+        from colvia.notice_defaults import windows_update_hint
+        self.assertIsNone(windows_update_hint(self.home))
+        self.fresh()
+        self.assertIn('notice-registration-status', windows_update_hint(self.home))
+        self.assertEqual(self.private.writes, 0)
+        self.outside.change(enable=True)
+        self.private.values = copy.deepcopy(self.case.registry.values)
+        self.assertIsNone(windows_update_hint(self.home))
+        self.case.brand(self.inside)
+        self.assertIn('notice-registration-status', windows_update_hint(self.home))
+        self.choose('notice-disable')
+        self.assertIsNone(windows_update_hint(self.home))
+        self.assertEqual(self.private.writes, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

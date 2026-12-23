@@ -170,9 +170,13 @@ def parser(*,bound=False):
         output.add_argument('--view-model', action='store_true')
         if command == 'notice-detail':
             output.add_argument('--chat-view', action='store_true')
+    if not bound:
+        commands.add_parser('notice-register', help='Prepare the Windows receiver from standard PowerShell').add_argument(
+            '--automatic', action='store_true')
     commands.add_parser('notice-mode').add_argument('mode', nargs='?', choices=('auto', 'requested'))
     commands.add_parser('notice-enable').add_argument('--mode', choices=('auto', 'requested'))
-    for name in ('notice-disable','notice-check','notice-registration-resume','notice-registration-status'):commands.add_parser(name)
+    for name in ('notice-disable','notice-check','notice-registration-status'):commands.add_parser(name)
+    commands.add_parser('notice-registration-resume').set_defaults(standalone_notice=not bound)
     commands.add_parser('notice-identity').add_argument('--ui-context', action='store_true')
     notice=commands.add_parser('notice-send');notice.add_argument('project');notice.add_argument('delivery')
     automatic = commands.add_parser('notice-auto-deliver')
@@ -256,7 +260,22 @@ def finish(advance,operation):
     raise RecordError('manager-step-limit')
 
 
-def _project_git(entry):
+def _requires_project_git(entry, *, plain):
+    if plain and isinstance(entry, ManagedEntry):
+        from .connection_boundary import needs_boundary_git
+        # Another registered worktree may overlap even a new plain folder.
+        # If a binding appears later the actual check refuses without Git.
+        try:
+            with entry.lease.hold():
+                return needs_boundary_git(entry.home)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ConnectionBoundaryError('connect-boundary-unavailable') from exc
+    return True
+
+
+def _project_git(entry, *, plain=False):
+    if not _requires_project_git(entry, plain=plain):
+        return None
     # Installed entries revalidate the registered provider without publishing.
     # Source-only callers can also supply a fixed, preverified Git.
     try:
@@ -306,7 +325,14 @@ def run(args,entry):
         if args.command in ('notice-mode', 'notice-enable', 'notice-disable'):
             from .auto_notice import configure
             return configure(home, port, args)
-        if args.command=='notice-registration-resume':return port.resume()
+        if args.command == 'notice-register':
+            require(home.os_name == 'windows', 'notice-platform-not-prepared')
+            return port.prepare_installed(entry.lease.selection['selected'], automatic=args.automatic)
+        if args.command == 'notice-registration-resume':
+            if home.os_name == 'windows':
+                require(args.standalone_notice, 'notice-standard-terminal-required')
+                port.require_standard_context()
+            return port.resume()
         if args.command=='notice-registration-status':return port.inspect()
         if args.command=='notice-identity':
             require(args.receiver_source is not None,'notice-receiver-source-required')
@@ -349,7 +375,7 @@ def run(args,entry):
         return service.inspect(args.operation)
     if args.command.startswith('identity-'):
         from .identity_setup import IdentitySetup
-        setup=IdentitySetup(home,entry.git(),runtime_lease=entry.lease)
+        setup=IdentitySetup(home,_project_git(entry),runtime_lease=entry.lease)
         if args.command=='identity-preview':return setup.preview(args.projects)
         if args.command=='identity-apply':
             value=decode_canonical(home.files.read(args.plan,8*1024*1024))
@@ -359,7 +385,7 @@ def run(args,entry):
         return setup.status(args.operation) if args.command=='identity-status' else setup.resume(args.operation)
     if args.command.startswith('git-transition-'):
         from .git_transition import GitTransition
-        setup = GitTransition(home, entry.git(), runtime_lease=entry.lease)
+        setup = GitTransition(home, _project_git(entry), runtime_lease=entry.lease)
         if args.command == 'git-transition-preview':
             from .adapters.git import read_file
             from .binding import Locator
@@ -378,7 +404,7 @@ def run(args,entry):
         return setup.start(operation=args.operation, plan=value['plan'], receipt=args.receipt, statement=args.statement)
     if args.command.startswith('move-'):
         from .move_setup import MoveSetup
-        setup=MoveSetup(home,entry.git(),runtime_lease=entry.lease)
+        setup=MoveSetup(home,_project_git(entry),runtime_lease=entry.lease)
         if args.command=='move-preview':return setup.preview(args.project,args.root)
         if args.command=='move-apply':
             value=decode_canonical(home.files.read(args.plan,8*1024*1024))
@@ -393,7 +419,7 @@ def run(args,entry):
         return dict(state='preview-discarded')
     if args.command.startswith('rebind'):
         from .restored_setup import RestoredSetup
-        setup=RestoredSetup(home,entry.git(),runtime_lease=entry.lease)
+        setup=RestoredSetup(home,_project_git(entry),runtime_lease=entry.lease)
         if args.command=='rebind-preview':
             preview = setup.preview(args.project, args.root)
             if args.save_plan:
@@ -453,8 +479,10 @@ def run(args,entry):
     if args.command == 'connect-preview':
         from .connect_readiness import ConnectionReadinessRefused, GIT_ERRORS, preview_connection_readiness
 
+        from .adapters.git import needs_git
+        required = _requires_project_git(entry, plain=not args.init_git and not needs_git(args.root))
         try:
-            git = _project_git(entry)
+            git = _project_git(entry) if required else None
         except (RecordError, OSError) as error:
             code = error.code if isinstance(error, RecordError) else 'manager-access-unavailable'
             raise ConnectionReadinessRefused(code, preview_connection_readiness(entry, None, None, git_error=code)) from error
@@ -471,9 +499,8 @@ def run(args,entry):
         if args.save_plan:
             return dict(preview, plan_path=_save_connection_plan(setup, home, preview), readiness=readiness)
         return dict(preview, readiness=readiness)
-    if args.command in ('connect', 'connect-resume', 'detach-preview', 'detach', 'detach-resume'):
-        git = entry.git() if args.command.startswith('detach') else _project_git(entry)
-        setup = ProjectSetup(home, git, runtime_lease=entry.lease)
+    if args.command in ('detach-preview', 'detach', 'detach-resume'):
+        setup = ProjectSetup(home, _project_git(entry), runtime_lease=entry.lease)
     if args.command=='connect':
         try:
             raw = home.files.read(args.plan, CONNECT_PLAN_LIMIT)
@@ -486,6 +513,10 @@ def run(args,entry):
         value = _decode_connection_plan(raw)
         # Accept the exact preview envelope, never an executable command file.
         require(type(value) is dict and 'plan' in value and value.get('receipt')==args.receipt,'connect-review-changed')
+        plan = value['plan']
+        plain = (isinstance(plan, dict) and plan.get('action') != 'first-connect-git'
+                 and isinstance(plan.get('topology'), dict) and plan['topology'].get('kind') == 'plain')
+        setup = ProjectSetup(home, _project_git(entry, plain=plain), runtime_lease=entry.lease)
         args.connection_stage = 'starting'
         setup.start(operation=args.operation,plan=value['plan'],receipt=args.receipt,statement=args.statement)
         args.connection_stage = 'reserved'
@@ -503,7 +534,11 @@ def run(args,entry):
             except (RecordError,OSError):
                 pass
         return result
-    if args.command=='connect-resume':return finish(setup.resume,args.operation)
+    if args.command=='connect-resume':
+        from .project_setup import plain_resume
+        setup = ProjectSetup(home, _project_git(entry, plain=plain_resume(home, args.operation)),
+                             runtime_lease=entry.lease)
+        return finish(setup.resume,args.operation)
     if args.command=='detach-preview':
         with setup.management():
             authority,store,service,changes=setup.detach_context(args.project,args.root)
@@ -560,6 +595,10 @@ def run(args,entry):
                 completion = None
             if completion is not None:
                 result['completion'] = completion
+            if home.os_name == 'windows':
+                from .notice_defaults import windows_update_hint
+                if hint := windows_update_hint(home):
+                    result['notice_hint'] = hint
         return result
     finally:fetcher.close()
 
@@ -593,6 +632,35 @@ def _mac_preparation_binding(args):
             and all(c in '0123456789abcdef' for c in bundle_sha)
             and args.bootstrap_stage.name == 'runtime' and stage.parent == args.management_root.parent
             and stage.name.startswith('Colvia-bootstrap-' + bundle_sha[:16] + '-'))
+
+
+def _removal_message(exc, message):
+    location = getattr(exc, 'removal_location', None)
+    if not location:
+        return message
+    if getattr(exc,'code',None) == 'purge-read-only-file' and location in ('claude-home','codex-home'):
+        message = ui_text('전용 로그인 폴더 안에 잠겨 있거나 변경할 수 없는 항목이 있습니다. 해당 도구를 종료한 뒤 폴더를 확인하세요.',
+                          'A dedicated sign-in folder contains a locked or unwritable item. Close the tool and check the folder.')
+    if getattr(exc, 'removal_beside_home', False):
+        return message + ui_text(' 관리 폴더 옆에서 확인할 위치 · ', ' Check beside the management folder · ') + location
+    return message + ui_text(' 관리 폴더에서 확인할 위치 · ', ' Check this location in the management folder · ') + location
+
+
+def _bootstrap_args(parser, argv):
+    parser.add_argument('--windows-result-token', action=RuntimeOptionOnce)
+    args = parser.parse_args(argv)
+    token = args.windows_result_token
+    if token is not None:
+        from re import fullmatch
+        if sys.platform != 'win32' or not fullmatch('[0-9a-f]{32}', token):
+            parser.error('invalid Windows bootstrap result token')
+    return args
+
+
+def _bootstrap_complete(args):
+    if args.windows_result_token is not None:
+        print('colvia-bootstrap-result:' + args.windows_result_token, flush=True)
+    return 0
 
 
 def main(argv=None,*,entry=None):
@@ -727,15 +795,18 @@ def main(argv=None,*,entry=None):
             p.add_argument('--exclude-unavailable',action='store_true')
         if command in ('purge','purge-resume','uninstall','uninstall-resume','uninstall-restore'):
             p.add_argument('--receipt',required=True,action=RuntimeOptionOnce)
-        a=p.parse_args(argv[1:])
+        a=_bootstrap_args(p,argv[1:])
         try:
             from .updates.installation import bootstrap
             result=bootstrap(a.management_root,a.bootstrap_stage,a.bootstrap_manifest_sha256,
                              maintenance=(command,getattr(a,'operation',None),getattr(a,'receipt',None)),
                              exclude_unavailable=getattr(a,'exclude_unavailable',False))
-            print(json.dumps(result,ensure_ascii=False,sort_keys=True));return 0
+            print(json.dumps(result,ensure_ascii=False,sort_keys=True))
+            return _bootstrap_complete(a)
         except (RecordError,OSError,ValueError,TypeError,KeyError) as exc:
-            print(failure(exc.code if isinstance(exc,RecordError) else 'installation-unavailable'));return 2
+            message = failure(exc.code if isinstance(exc,RecordError) else 'installation-unavailable')
+            print(_removal_message(exc,message))
+            return 2
     if entry is None and argv and argv[0] in ('bootstrap-install-or-update','bootstrap-resume-install','bootstrap-repair-runtime','bootstrap-resume-repair','bootstrap-refresh-install','bootstrap-retry-install','bootstrap-rollback-preview','bootstrap-rollback','bootstrap-install-status','bootstrap-quarantine-preview','bootstrap-replace-install'):
         p=argparse.ArgumentParser(prog='colvia install',allow_abbrev=False)
         p.add_argument('--management-root',required=True,type=Path,action=RuntimeOptionOnce)
@@ -743,7 +814,6 @@ def main(argv=None,*,entry=None):
         p.add_argument('--bootstrap-manifest-sha256',required=True,action=RuntimeOptionOnce)
         p.add_argument('--cleanup-preparation',nargs=2,action=RuntimeOptionOnce)
         p.add_argument('--offer-agent-skills',nargs=0,action=RuntimeOptionOnce)
-        p.add_argument('--windows-result-token',action=RuntimeOptionOnce)
         resuming=argv[0]=='bootstrap-resume-install';repairing=argv[0] in ('bootstrap-repair-runtime','bootstrap-resume-repair')
         refreshing=argv[0]=='bootstrap-refresh-install';retrying=argv[0]=='bootstrap-retry-install';inspecting=argv[0]=='bootstrap-install-status'
         quarantining=argv[0] in ('bootstrap-quarantine-preview','bootstrap-replace-install')
@@ -752,25 +822,14 @@ def main(argv=None,*,entry=None):
         if resuming or refreshing:p.add_argument('--renewal',required=refreshing)
         if refreshing or rolling or argv[0]=='bootstrap-replace-install':p.add_argument('--receipt',required=True)
         if argv[0]=='bootstrap-rollback':p.add_argument('--rollback-receipt',required=True)
-        a=p.parse_args(argv[1:])
+        a=_bootstrap_args(p,argv[1:])
         if a.offer_agent_skills and (sys.platform != 'darwin' or argv[0] != 'bootstrap-install-or-update'):
             p.error('the first-connection offer requires a new Mac installation')
-        if a.windows_result_token is not None:
-            from re import fullmatch
-            if sys.platform != 'win32' or not fullmatch('[0-9a-f]{32}', a.windows_result_token):
-                p.error('invalid Windows bootstrap result token')
-
-        def complete():
-            if a.windows_result_token is not None:
-                print('colvia-bootstrap-result:' + a.windows_result_token, flush=True)
-            return 0
-
         if a.cleanup_preparation:
             if not (argv[0] == 'bootstrap-install-or-update' or resuming or retrying) or not _mac_preparation_binding(a):
                 p.error('invalid preparation cleanup binding')
             from .updates.purge_stage import clean_macos
         finished = False
-        offer_after_install = False
         try:
             from .updates.installation import bootstrap
             result=bootstrap(a.management_root,a.bootstrap_stage,a.bootstrap_manifest_sha256,
@@ -785,7 +844,7 @@ def main(argv=None,*,entry=None):
             finished = True
             if refreshing or rolling or inspecting or quarantining:
                 print(json.dumps(result,ensure_ascii=False,sort_keys=True))
-                return complete()
+                return _bootstrap_complete(a)
             if isinstance(result, dict):
                 cleanup = result.get('cleanup', {})
                 if cleanup.get('state') == 'release-cleanup-resume-required':
@@ -799,8 +858,20 @@ def main(argv=None,*,entry=None):
             if isinstance(result, dict) and (detail := result.get('staging')):
                 print(update_staging_note(detail))
             print(ui_text('Colvia 실행환경을 복구했습니다. 기존 기록과 설정은 그대로 유지했습니다.', 'The Colvia runtime was restored. Existing records and settings were preserved.') if repairing else ui_text('Colvia 실행환경을 준비했습니다. 사용할 프로젝트 폴더를 연결해 주세요.', 'Colvia is ready. Connect the project folder you want to use.'))
-            offer_after_install = a.offer_agent_skills and isinstance(result, dict) and result.get('state') == 'installed'
-            return complete()
+            if a.offer_agent_skills and isinstance(result, dict) and result.get('state') == 'installed':
+                # Finish the optional offer while its preparation modules still exist.
+                try:
+                    from .updates.bootstrap import offer_macos_agent_skills
+
+                    print(ui_text('첫 프로젝트를 연결할 때 Mac에서 알림 권한을 물으면 ‘허용’을 권장합니다. 거절해도 프로젝트에서 결과를 확인할 수 있습니다.',
+                                  'When your Mac asks about notifications on first connection, we recommend Allow. You can also check results in the project if you decline.'),
+                          flush=True)
+                    offer_macos_agent_skills(a.management_root)
+                except (Exception, KeyboardInterrupt):
+                    print(ui_text('설치는 완료됐습니다. 첫 연결 안내 설정을 마치지 못했습니다.',
+                                  'Installation finished. Setup of the optional connection guide did not finish.'),
+                          file=sys.stderr)
+            return _bootstrap_complete(a)
         except (RecordError,OSError,ValueError,TypeError,KeyError) as exc:
             finished = True
             message=space_message(exc, failure(exc.code if isinstance(exc,RecordError) else 'installation-unavailable'))
@@ -828,10 +899,6 @@ def main(argv=None,*,entry=None):
                     print(ui_text('설치 준비 파일 정리를 완료하지 못했습니다. 남은 준비 폴더를 확인해 주세요.',
                                   'Colvia could not finish cleaning up its preparation files. Check the remaining preparation directory.'),
                           a.bootstrap_stage.parent, file=sys.stderr)
-            if offer_after_install:
-                from .updates.bootstrap import offer_macos_agent_skills
-
-                offer_macos_agent_skills(a.management_root)
     args=parser(bound=entry is not None).parse_args(argv)
     with ExitStack() as resources:
         return _managed_command(args, entry, resources)
@@ -914,6 +981,9 @@ def _managed_command(args, entry, resources):
             print(ui_text('현재 표시', 'Currently shown') + ' · ' + effective[result['language']])
             print(ui_text('변경하려면 colvia manage language auto, ko 또는 en을 사용하세요.',
                           'To change it, run colvia manage language with auto, ko, or en.'))
+        elif args.command=='notice-registration-status' and entry.home.os_name == 'windows' and result['state'] != 'recorded':
+            from .notice_defaults import windows_setup_hint
+            print(windows_setup_hint(result['state']))
         elif args.command=='notice-registration-status':
             print(result.get('notice_hint') or
                   ui_text('알림 등록 확인: ', 'Notification registration · ')+result['state']+
@@ -973,10 +1043,18 @@ def _managed_command(args, entry, resources):
         elif args.command == 'notice-mode':
             from .auto_notice import mode_text
             print(result.get('notice_hint') or mode_text(result['mode']))
+        elif args.command == 'notice-register':
+            if result['state'] == 'skipped':
+                print(ui_text('기존 알림 설정을 유지했습니다. 수신기를 등록하지 않았습니다.',
+                              'Kept the existing preference and skipped registration.'))
+            else:
+                print(ui_text('Windows 알림 수신기를 준비했습니다. 기존 알림 설정은 그대로입니다.',
+                          'The Windows receiver is ready. Your notification preference is unchanged.'))
         elif args.command=='notice-enable':
             from .auto_notice import mode_text
-            print(ui_text('Colvia 알림 연결을 준비했습니다. 운영체제에서 알림을 허용해야 배너를 받을 수 있습니다.', 'Colvia prepared its notification receiver. Allow notifications in your operating system to get banners.'))
-            print(mode_text(result['mode']))
+            print(result.get('notice_hint') or ui_text('Colvia 알림 연결을 준비했습니다. 운영체제에서 알림을 허용해야 배너를 받을 수 있습니다.', 'Colvia prepared its notification receiver. Allow notifications in your operating system to get banners.'))
+            if not result.get('notice_hint'):
+                print(mode_text(result['mode']))
         elif args.command=='notice-disable':
             print(ui_text('새 Colvia 알림을 껐습니다. 기존 작업 기록과 알림은 그대로 남습니다.', 'Colvia notifications are off. Existing Work records and notifications remain available.'))
             if result.get('mode_saved') is False:
@@ -1077,10 +1155,15 @@ def _managed_command(args, entry, resources):
                   ", ".join(visible(name) for name in result["knowledge_scope_suggestions"]))
         if not args.json and (detail := result.get('staging')):
             print(update_staging_note(detail))
-        if not args.json and result.get('registration', {}).get('state') == 'winget-registration-deferred':
+        if (not args.json and isinstance(result.get('registration'), dict)
+                and result['registration'].get('state') == 'winget-registration-deferred'):
             print(ui_text('실행환경은 갱신됐습니다. 설치 앱 등록을 복구하려면 현재 판의 공식 WinGet 설치기를 다시 실행하세요.',
                           'The runtime update finished. Run the official WinGet installer for the installed version to repair its app registration.'),
                   file=sys.stderr)
+        if not args.json and args.command in ('update','update-resume') and result.get('notice_hint'):
+            print(ui_text('설치기가 알림 등록을 확인했다면 이 단계는 건너뛰세요.',
+                          'If the installer confirms notification registration, skip this step.'))
+            print(result['notice_hint'])
         if not args.json and args.command in ('update','update-resume') and 'cleanup' in result:
             cleanup = result['cleanup']
             _report_retention(result)
@@ -1208,12 +1291,20 @@ def _managed_command(args, entry, resources):
                           'invalid-store-id', 'uninstall-operation-limit', 'purge-operation-id'):
                 message = ui_text('요청 형식을 확인하고 새 제거 미리보기를 요청하세요.',
                                   'Check the request format and ask for a fresh removal preview.')
-            elif code in ('uninstall-standard-account-required', 'uninstall-default-home-required'):
+            elif code == 'windows-final-path-mismatch':
+                message = ui_text('Windows가 요청한 위치와 실제 경로가 다릅니다. 시작 메뉴에서 일반 PowerShell을 열어 상태와 제거 목록을 다시 확인하세요. 그 창에서 목록을 보여 주고 새로 승인받으세요.',
+                                  'Windows resolved a different path. Open standard PowerShell from Start. Check status and preview removal there. Get approval again for that preview.')
+            elif code in ('uninstall-standard-account-required', 'uninstall-default-home-required',
+                          'purge-restore-unverified', 'purge-inventory-limit', 'purge-read-only-file',
+                          'purge-unclaimed-account-item', 'windows-local-path-required', 'purge-review-changed'):
                 message = failure(code)
             elif code in ('installation-channel-changed', 'local-removal-source-changed',
                           'local-removal-stage-changed', 'slot-inventory-mismatch', 'slot-manifest-mismatch'):
                 message = ui_text('설치본을 확인할 수 없습니다. 공식 복구 안내를 확인하세요.',
                                   'The installation could not be verified. Check the official recovery guide.')
+            elif getattr(exc, 'removal_location', None):
+                message = ui_text('항목의 종류나 접근 권한, 변경 여부를 확인하세요.',
+                                  'Check the item type, access permissions and any changes.')
             elif code == 'local-removal-preparation-retained':
                 message = ui_text('임시 파일이 바뀌어 정리를 중단했습니다. 남은 파일을 확인한 뒤 공식 복구 안내를 따르세요.',
                                   'Cleanup stopped. Check the remaining temporary files and follow the official recovery guide.')
@@ -1222,7 +1313,7 @@ def _managed_command(args, entry, resources):
                                   'Finish active work and retry. If the installation is damaged, see the official recovery guide.')
             if getattr(exc, 'preparation', None):
                 message += ui_text(' 관리 폴더 옆에서 확인할 폴더 · ', ' Check this folder beside the management folder · ') + exc.preparation
-            message = ui_text('제거를 시작하지 않았습니다. ', 'Removal has not started. ') + message
+            message = ui_text('제거를 시작하지 않았습니다. ', 'Removal has not started. ') + _removal_message(exc,message)
         result=dict(error=code,message=message,operation=operation)
         from .connect_readiness import ConnectionReadinessRefused, connection_readiness_lines
 

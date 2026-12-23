@@ -34,6 +34,8 @@ class WindowsLocationResult(IdentityDouble):
 PATH_FAILURES = (
     ('windows-reparse-or-changing-file', 'sync placeholder', '동기화 자리표시자'),
     ('windows-local-ntfs-required', 'local NTFS', '로컬 고정 NTFS'),
+    ('windows-final-path-query-unavailable', 'final path', '실제 경로를 조회'),
+    ('windows-final-path-response-invalid', 'path returned', '반환한 경로'),
     ('windows-final-path-mismatch', 'selected path', '선택한 경로'),
     ('windows-local-path-required', 'drive letter', '드라이브 문자'),
     ('windows-path-alias', 'name or alias', '이름이나 경로 별칭'),
@@ -42,6 +44,15 @@ PATH_FAILURES = (
 
 
 class EnvironmentGuidanceTests(SetupFixture, TestCase):
+    def test_final_path_failures_keep_the_same_refusal_boundaries(self):
+        from colvia.progress import FILE_ERRORS
+        from colvia.pseudonym_intake import _SOURCE_PATH_REFUSALS
+
+        for code, *_ in PATH_FAILURES:
+            if code.startswith('windows-final-path-'):
+                self.assertIn(code, FILE_ERRORS)
+                self.assertIn(code, _SOURCE_PATH_REFUSALS)
+
     def setUp(self):
         box = tempfile.TemporaryDirectory(prefix='environment-guidance-')
         self.addCleanup(box.cleanup)

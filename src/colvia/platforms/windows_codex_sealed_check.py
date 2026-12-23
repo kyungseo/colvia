@@ -146,6 +146,15 @@ class CodexCheckBinding:
     verified_runtime: CodexBuild | None = None
 
 
+@dataclass(frozen=True)
+class RecordedCodexCheckBinding:
+    """The closed launch is authenticated; only the sealed checker is live."""
+    runtime_manifest_sha256: str
+    node_sha256: str
+    mxc_sha256: str
+    protected_home: str
+
+
 def check_codex(files, sealed, scratch, plan, inputs, *, qualify):
     """Run the sealed check while the native pins and the installed lease are held.
 
@@ -154,6 +163,10 @@ def check_codex(files, sealed, scratch, plan, inputs, *, qualify):
     lease, portable files, and private home pinned through the check, and
     revalidates on exit. No CLI or unqualified release selects this function.
     """
+    from ..pseudonym_builtin_check import builtin_inputs, require_builtin_check
+
+    if builtin_inputs(plan):
+        require_builtin_check(plan,inputs)
     require(callable(qualify), _ERROR)
     admission = plan.get('admission')
     require(type(admission) is dict and set(admission) == {
@@ -163,16 +176,22 @@ def check_codex(files, sealed, scratch, plan, inputs, *, qualify):
     architecture = admission['architecture']
     schema.sha(admission['runtime_manifest_sha256'])
     with qualify(admission, plan['tools']) as binding:
-        require(type(binding) is CodexCheckBinding and
+        require(type(binding) in (CodexCheckBinding, RecordedCodexCheckBinding) and
                 binding.runtime_manifest_sha256 == admission['runtime_manifest_sha256'], _ERROR)
-        runtime = binding.verified_runtime or build(architecture,binding.runtime_version)
-        require(runtime.architecture == architecture and runtime.version == binding.runtime_version and
-                runtime.inventory_sha256() == binding.portable_inventory_sha256 and
-                runtime.engine_sha256 == plan['tools']['agent']['sha256'], _ERROR)
         schema.sha(binding.node_sha256)
         home = local(binding.protected_home)
         for root in (local(str(sealed.parent)), local(str(scratch))):
             require(home != root and home not in root.parents and root not in home.parents, _ERROR)
+        if type(binding) is RecordedCodexCheckBinding:
+            tools = {role:plan['tools'][role] for role in ('mxc','checker')}
+            require(tools['checker']['sha256'] == binding.node_sha256 and
+                    tools['mxc']['sha256'] == binding.mxc_sha256,_ERROR)
+            return _RecordedCodexChecker(files,binding.node_sha256,home,architecture=architecture).check(
+                sealed,scratch,dict(plan,tools=tools),inputs)
+        runtime = binding.verified_runtime or build(architecture,binding.runtime_version)
+        require(runtime.architecture == architecture and runtime.version == binding.runtime_version and
+                runtime.inventory_sha256() == binding.portable_inventory_sha256 and
+                runtime.engine_sha256 == plan['tools']['agent']['sha256'], _ERROR)
         pseudonym = plan.get('pseudonym_grant') is not None
         require(not pseudonym or architecture == 'arm64' or
                 (architecture == 'x64' and type(binding.verified_runtime) is CodexBuild), _ERROR)
@@ -292,3 +311,17 @@ class _CodexChecker(ScopedRunner):
 
     def start(self, directory, plan):
         raise RecordError(_ERROR)
+
+
+class _RecordedCodexChecker(_CodexChecker):
+    """Reuse the native Node/MXC probes without reopening a retired provider."""
+
+    def inspect_tools(self, tools):
+        require(self.architecture() == self.expected_architecture,_ERROR)
+        expected = {'mxc':('wxc-exec.exe',self.mxc_digest), 'checker':('node.exe',self.node_sha256)}
+        require(type(tools) is dict and tools.keys() == expected.keys() and
+                all(type(tools[role]) is dict and tools[role].get('sha256') == digest and
+                    local(tools[role].get('path')).name.casefold() == name
+                    for role,(name,digest) in expected.items()),_ERROR)
+        self._require_tool_runtime(tools,roles=('mxc','checker'))
+        return self._pinned_tool_paths(tools)

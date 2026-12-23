@@ -23,25 +23,6 @@ _FIELDS = {
     "next_action": frozenset(("check-work-status", "start-new-work", "resolve-start", "inspect-application",
                               "open-review", "check-local-mask", "compare-and-resubmit", "attribute-changes")),
 }
-_FAILURES = frozenset((
-    "outside-scope-change", "reviewed-files-changed", "workspace-access-unavailable",
-    "work-view-changed", "effect-busy", "external-effect-pending", "policy-unproven",
-    "launch-preflight-failed", "execution-work-process-observation-unavailable",
-    "scoped-git-session-abandoned", "scoped-git-session-closure-unproven",
-    "scoped-git-closed-session-required", "scoped-git-pseudonym-copy-unproven",
-    "scoped-git-codex-work-unproven", "scoped-git-codex-login-required",
-    "scoped-git-codex-work-idle-timeout",
-    "scoped-git-codex-connection-closed",
-    "scoped-git-codex-approved-operation-timeout",
-    "scoped-git-windows-claude-process-exited",
-    "scoped-git-windows-claude-child-exit-timeout",
-    "scoped-git-windows-claude-cancelled",
-    "scoped-git-windows-claude-login-expired",
-    "scoped-git-windows-claude-observation-failed",
-    "scoped-git-codex-job-coverage-unproven", "scoped-git-codex-native-startup-unproven",
-    "scoped-git-codex-sealed-check-unproven", "scoped-git-release-unqualified",
-    "scoped-git-codex-file-callback-unproven",
-))
 _FAILURE_STEPS = frozenset((
     "turn-moderation-conflict", "turn-moderation-decision-shape", "turn-moderation-display",
     "turn-moderation-restricted", "turn-moderation-turn-binding", "notification-thread",
@@ -121,6 +102,21 @@ def _positive_number(value):
     return type(value) is int and 0 < value < 2**31
 
 
+def _product_failure(value):
+    if (type(value) is not str or len(value)>128
+            or not re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)+',value)):
+        return False
+    # The original record may contain private text even when it looks like a code.
+    # Reuse the actual diagnostics and record schema, never arbitrary display output.
+    from .presentation import known_failure
+    from .scoped_git_interruption import _NATIVE_FAILURE_CODES
+    from .platforms.windows_codex_startup_channel import _SAFE_REFUSAL_CODES
+    from .scoped_git_records import ABANDONMENT_REASONS, SESSION_ABANDONED, CLOSED_SESSION_REQUIRED
+    from .work import WORKSPACE_UNAVAILABLE
+    return (known_failure(value) or value in _NATIVE_FAILURE_CODES or value in _SAFE_REFUSAL_CODES
+            or value in ABANDONMENT_REASONS or value in (SESSION_ABANDONED, CLOSED_SESSION_REQUIRED, WORKSPACE_UNAVAILABLE))
+
+
 def _diagnosis(view, mode):
     view = _record(view)
     stop = _record(view.get("interruption"))
@@ -134,10 +130,11 @@ def _diagnosis(view, mode):
         revision = _record(prior).get("revision") if mode == "protected" else prior
         result["earlier_review"] = ("available" if _positive_number(revision) else
                                     "none" if prior_key in stop and prior is None else _UNKNOWN)
-        for field, choices in (("first_failure", _FAILURES), ("first_failure_step", _FAILURE_STEPS)):
-            known = _allowed(stop.get(field), choices, None)
-            if known is not None:
-                result[field] = known
+        if _product_failure(stop.get("first_failure")):
+            result["first_failure"] = stop["first_failure"]
+        step = _allowed(stop.get("first_failure_step"), _FAILURE_STEPS, None)
+        if step is not None:
+            result["first_failure_step"] = step
     elif mode == "protected" and state in ("submission", "acceptance") and _positive_number(view.get("revision")):
         result.update(new_review="available", project_application="applied" if state == "acceptance"
                       else "not-applied", next_action="open-review")

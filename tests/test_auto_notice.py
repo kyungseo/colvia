@@ -709,11 +709,8 @@ class FirstConnection(unittest.TestCase):
         port=case.port()
         self.receiver.return_value=port
         case.home.files.create(case.home.root / auto.MODE_FILE, self.defaults.PENDING)
-        change=port.change
-        def disable_first(**kwargs):
-            auto.set_mode(case.home,'off')
-            return change(**kwargs)
-        with patch.object(port,'change',side_effect=disable_first):
+        auto.set_mode(case.home,'off')
+        with patch.object(case.home, 'os_name', 'windows'):
             result=self.defaults.on_connection(case.home,dict(state='connected'))
         self.assertEqual(result,dict(state='connected'))
         self.assertEqual(case.registry.writes,0)
@@ -727,7 +724,11 @@ class FirstConnection(unittest.TestCase):
         port=case.port()
         self.receiver.return_value=port
         case.home.files.create(case.home.root / auto.MODE_FILE, self.defaults.PENDING)
+        self.enterContext(patch.object(case.home, 'os_name', 'windows'))
+        port.change(enable=True)
+        writes = case.registry.writes
         result=self.defaults.on_connection(case.home,dict(state='connected'))
+        self.assertEqual(writes,case.registry.writes)
         self.assertEqual(result['notice_setup'],'prepared')
         self.assertEqual(auto.preference(case.home),'auto')
         writes=case.registry.writes
@@ -736,6 +737,7 @@ class FirstConnection(unittest.TestCase):
         self.assertEqual(writes,case.registry.writes)
         auto.configure(case.home,port,SimpleNamespace(command='notice-disable'))
         self.assertEqual(auto.preference(case.home),'off')
+        self.assertEqual(writes,case.registry.writes)
 
     @unittest.skipUnless(os.name == 'posix', 'Simulated macOS authorization')
     def test_registration_interruption_keeps_user_recovery_available(self):

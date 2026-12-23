@@ -432,7 +432,7 @@ class HostTransportTests(TestCase):
         captures = []
         responses = {
             'initialize': {'platformOs': 'windows', 'platformFamily': 'windows', 'codexHome': str(launch.home)},
-            'account/read': {'account': {'type': 'chatgpt'}}, 'config/read': {},
+            'account/read': {'account': {'type': 'chatgpt'}}, 'config/read': {}, 'experimentalFeature/list': {'data':[], 'nextCursor':None},
             'windowsSandbox/readiness': {'status': 'ready'}, 'mcpServerStatus/list': {},
         }
 
@@ -464,7 +464,7 @@ class HostTransportTests(TestCase):
             responses = {
                 'initialize': {'platformOs':'windows','platformFamily':'windows','codexHome':str(launch.home)},
                 'account/read': {'account':{'type':'chatgpt'}},
-                'config/read': {}, 'windowsSandbox/readiness':{'status':'ready'},
+                'config/read': {}, 'experimentalFeature/list': {'data':[], 'nextCursor':None}, 'windowsSandbox/readiness':{'status':'ready'},
                 'mcpServerStatus/list': {},
             }
 

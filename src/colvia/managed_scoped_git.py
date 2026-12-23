@@ -248,10 +248,14 @@ def require_codex_plan_scope(args):
 def _codex_runner(entry, service, plan, *, pseudonym):
     from .platforms.windows_codex_managed_runner import ManagedCodexRunner
     from .scoped_git_records import PSEUDONYM_PLANS
+    from .pseudonym_builtin_check import is_builtin_check, require_builtin_check
 
     if plan is not None:
+        builtin=is_builtin_check(plan.payload)
         require(plan.ref.version in (4,5,*PSEUDONYM_PLANS) and
-                plan.payload['check_environment'] == _SEALED_CHECK, _UNQUALIFIED)
+                (plan.payload['check_environment'] == _SEALED_CHECK or builtin and pseudonym), _UNQUALIFIED)
+        if builtin:
+            require_builtin_check(plan.payload)
         require((plan.ref.version in PSEUDONYM_PLANS) is pseudonym,_UNQUALIFIED)
         if plan.ref.version == 5:
             from .scoped_git_records import new_parents, scoped_paths
@@ -273,6 +277,42 @@ def _codex_runner(entry, service, plan, *, pseudonym):
     return ManagedCodexRunner(entry, service, qualification, qualified_codex_scope)
 
 
+def _installed_tools(entry, key, pseudonym, tools, *, slot=None):
+    if key == ('macos','arm64','claude-code') and pseudonym:
+        from .release_protected_tools import mac_pptx_in_place
+        return mac_pptx_in_place(tools)
+    if key in WINDOWS_CODEX:
+        from .protected_tools import ProtectedTools
+        return ('identity' in tools['agent'] and getattr(entry.home,'os_name',None)=='windows'
+                and ProtectedTools(entry,'codex',pseudonym,slot_override=slot).uses_installed_codex(tools))
+    return key[0]=='windows' and installed_claude_tool(tools['agent'])
+
+
+def _foundation(entry, key, profile, pins, pseudonym, approved, tools, *, submit=None):
+    from .protected_tools import ProtectedTools
+
+    error = 'scoped-git-release-tools-changed'
+    require(set(tools)==set(approved)=={'agent','checker','mxc'} and
+            all(tools[k]==approved[k] for k in ('checker','mxc')),error)
+    from .recorded_review import require_submit_release
+    slot = require_submit_release(entry,submit) if submit is not None else None
+    supplied = ProtectedTools(entry,key[2],pseudonym,slot_override=slot)
+    if key[0]=='macos':
+        from .platforms.darwin_pptx_in_place import verify_foundation
+        supplied._release_catalog()
+        verify_foundation(tools)
+    else:
+        require(all(tools[k]['sha256']==pins[k] for k in ('checker','mxc')),error)
+        if key[2]=='claude-code':
+            require(tools['agent']==claude_installed_policy(),error)
+        supplied.verify_foundation(tools)
+    entry.lease.check()
+    scope = admission_scope(entry,key,profile)
+    if slot is not None:
+        scope['runtime_manifest_sha256'] = submit['admission']['runtime_manifest_sha256']
+    return scope
+
+
 def managed_service(entry, authority, store, workspace, action, work, agent, *, preview=False, pseudonym=False,
                     service=None):
     if service is None:
@@ -280,6 +320,14 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
     # A dispatcher may reuse a service, including after an unsuccessful call.
     service.verify_sealed_review = None
     service.admit = None
+    service.runner = None
+    service.select_start_tools = None
+    service.installed_selection = None
+    service.tool_inspector = None
+    service.requires_pseudonym_owner_review = False
+    service.prepare_approved_start = None
+    service.verify_closed_session = None
+    service.approved_agent_policy = None
     if action in ('view','recovery-preview','resolve-effect','resolve-start'):
         # The installed reader and keep-current recovery do not launch a
         # runner or publish accepted file bytes.
@@ -297,15 +345,38 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
         service.requires_pseudonym_owner_review = action == 'start' and pseudonym
     key = profile_key(agent)
     service.admit = lambda tools: active_admission(entry,agent,tools,preview=preview,pseudonym=pseudonym)
-    if action == 'accept' and 'submission' in chain:
+    if action in ('accept','revise') and 'submission' in chain:
         from .recorded_review import bind_recorded_review
 
         service.verify_sealed_review = bind_recorded_review(entry, service, chain, key, pseudonym)
         if service.verify_sealed_review is not None:
-            return service
-    profile, _ = qualified_profile(key,pseudonym=True) if pseudonym else qualified_profile(key)
+            if action == 'accept':
+                service.admit = None
+                return service
+            service.verify_sealed_review(chain)
+    submit = None
+    installed = False
+    if plan is None:
+        service.installed_selection = partial(_installed_tools,entry,key,pseudonym)
+    elif action in ('submit','revise') or not plan.payload.get('fixed_agent'):
+        from .recorded_review import require_submit_release
+        submit = plan.payload if action=='submit' else None
+        slot = require_submit_release(entry,submit) if submit is not None else None
+        installed = _installed_tools(entry,key,pseudonym,plan.payload['tools'],slot=slot)
+        require(installed or ('agent_selection' not in plan.payload and slot is None),
+                'scoped-git-release-tools-changed')
+    if installed and action in ('accept','revise') and 'submission' in chain:
+        require(service.verify_sealed_review is not None,'scoped-git-recorded-review-unproven')
+    profile, pins = qualified_profile(key,pseudonym=True) if pseudonym else qualified_profile(key)
+    if installed:
+        service.admit = partial(_foundation,entry,key,profile,pins,pseudonym,plan.payload['tools'],submit=submit)
+        if action=='submit':
+            from .recorded_review import verify_closed
+            service.verify_closed_session = partial(verify_closed,entry,service,key)
     if plan is not None:
         service.require_managed_admission(plan)
+        if action in ('approve','revise'):
+            return service
     if key in WINDOWS_CODEX:
         service.runner = _codex_runner(entry, service, plan, pseudonym=pseudonym)
     elif key[0] == 'windows' and agent == 'claude-code':
@@ -322,6 +393,9 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
 
         scope = admission_scope(entry, key, profile)
         arguments = {'service': service} if pseudonym else {}
+        if submit is not None and installed and slot is not None:
+            arguments['submit_plan'] = submit
+            scope = submit['admission']
         service.runner = create_runner(entry, authority, scope=scope, admit=service.admit, **arguments)
         service.tool_inspector = service.runner.inspect
         require(callable(getattr(service.runner.port,'start_approved',None)),
@@ -331,4 +405,12 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
             verify_reservation=partial(require_start_reservation, service))
         if plan is not None and action in ('start','submit'):
             require(service.runner.supports_plan(plan.payload), 'scoped-git-mac-profile-unqualified')
+    if installed and action=='start':
+        service.select_start_tools = getattr(service.runner,'inspect_start_tools',None)
+        require(callable(service.select_start_tools),'scoped-git-agent-launch-unproven')
+        if key in WINDOWS_CODEX and plan.payload.get('agent_selection') == 'installed':
+            service.select_start_tools = partial(service.select_start_tools, installed_selection=True)
+        elif installed_claude_tool(plan.payload['tools']['agent']):
+            service.select_start_tools = partial(service.select_start_tools,
+                                                 approved_version=plan.payload.get('approved_claude_version'))
     return service

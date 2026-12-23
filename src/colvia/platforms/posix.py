@@ -1,5 +1,7 @@
 """POSIX native identities and no-follow snapshots behind the observation port."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import base64
@@ -18,14 +20,32 @@ def identity(info):
     return str(info.st_dev),str(info.st_ino)
 
 
+_lookup = ContextVar('colvia_directory_lookup', default=False)
+
+
+@contextmanager
+def lookup_directories():
+    """Only installed read commands may traverse ancestors without enumerating them."""
+    token = _lookup.set(True)
+    try:
+        yield
+    finally:
+        _lookup.reset(token)
+
+
 def open_directory(path: Path):
     require(os.name=='posix','platform-adapter-unavailable')
     path=Path(path)
     require(path.is_absolute() and all(part not in ('.','..') for part in path.parts),'absolute-native-path-required')
-    fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY)
+    final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = final
+    if sys.platform == 'darwin' and _lookup.get() and hasattr(os, 'O_SEARCH'):
+        parent = os.O_SEARCH | os.O_DIRECTORY | os.O_NOFOLLOW
+    parts = path.parts[1:]
+    fd=os.open('/',parent if parts else final)
     try:
-        for component in path.parts[1:]:
-            child=os.open(component,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+        for i,component in enumerate(parts, 1):
+            child=os.open(component,final if i == len(parts) else parent,dir_fd=fd)
             os.close(fd);fd=child
         return fd
     except BaseException:

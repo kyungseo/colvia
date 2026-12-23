@@ -559,6 +559,70 @@ class BundleTests(unittest.TestCase):
             with self.assertRaisesRegex(RecordError,'bundle-python-version'):bundle.assemble(**self.kw)
             self.assertFalse(self.kw['output'].exists())
 
+class WindowsRemovalScriptTests(unittest.TestCase):
+    def test_generated_removal_functions_and_dispatch(self):
+        """Execute only pure functions and argument construction, never a removal operation."""
+        import shutil
+
+        shell = shutil.which('powershell.exe' if sys.platform == 'win32' else 'pwsh')
+        if not shell:
+            self.skipTest('PowerShell unavailable')
+        for arch in ('arm64', 'x64'):
+            with self.subTest(arch=arch):
+                raw = bundle.windows_removal_guide(arch)
+                command = r"""
+$ErrorActionPreference = 'Stop'
+$source = [Console]::In.ReadToEnd()
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+foreach ($name in 'Format-ColviaRemovalCanonicalJson','Format-ColviaRemovalJsonString') {
+    $functionAst = $ast.Find({ param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
+    }, $true)
+    . ([ScriptBlock]::Create($functionAst.Extent.Text))
+}
+$assignment = $ast.Find({ param($n)
+    $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$managerArgs'
+}, $true)
+$Operation = 'operation1'
+foreach ($Action in 'uninstall','uninstall-resume','purge','purge-resume') {
+    $parts = & ([ScriptBlock]::Create($assignment.Right.Extent.Text))
+    if ($parts.Count -ne 3 -or ($parts -join '|') -cne "bootstrap-$Action|--operation|operation1") {
+        throw 'operation argument boundaries lost'
+    }
+}
+foreach ($volume in '9223372036854775808','18446744073709551615') {
+    $obj = ConvertFrom-Json ('{"id":[' + $volume + ']}')
+    if ((Format-ColviaRemovalCanonicalJson $obj.id[0]) -cne $volume) { throw 'integer changed' }
+    if ((Format-ColviaRemovalCanonicalJson ([decimal]$volume)) -cne $volume) { throw 'decimal changed' }
+}
+foreach ($bad in '-1','1.5','5.0','18446744073709551616') {
+    $number = [decimal]::Parse($bad,[Globalization.CultureInfo]::InvariantCulture)
+    try { $null = Format-ColviaRemovalCanonicalJson $number; throw 'invalid decimal accepted' }
+    catch { if ($_.Exception.Message -cne 'local-removal-invalid-record') { throw } }
+}
+foreach ($flags in 0,8,9) {
+    $ace = [pscustomobject]@{ AceFlags = [Security.AccessControl.AceFlags]$flags }
+    $expr = $ast.Find({ param($n)
+        $n -is [Management.Automation.Language.BinaryExpressionAst] -and
+        $n.Operator -eq 'Band' -and $n.Left.Extent.Text.Contains('AceFlags')
+    }, $true)
+    $mask = & ([ScriptBlock]::Create($expr.Extent.Text))
+    if ([int]$mask -ne ($flags -band 8)) { throw 'incorrect ACE mask' }
+}
+$clash = $ast.Find({ param($n)
+    $n -is [Management.Automation.Language.AssignmentStatementAst] -and
+    $n.Left.Extent.Text -in '$HOME','$Host','$PID','$PSHOME'
+}, $true)
+if ($clash) { throw 'read-only assignment' }
+'OK'
+"""
+                result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-Command', command],
+                                        input=raw, capture_output=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), b'OK')
+
 if __name__=='__main__':unittest.main()
 
 

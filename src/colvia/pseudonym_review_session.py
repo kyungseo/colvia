@@ -184,12 +184,13 @@ def _suggested_name(used):
 
 
 class Review:
-    def __init__(self, source, source_type, names, stored, ask, *, scope, editable_names, driver=None, reused=False, agent=None):
+    def __init__(self, source, source_type, names, stored, ask, *, scope, editable_names, driver=None, reused=False, agent=None, previous=None):
         self.source,self.source_type,self.ask = source,source_type,ask
         self.scope,self.editable_names=scope,editable_names
         self.names=dict(names)
         self.reused = reused
         self.agent = agent
+        self.previous = previous
         self.driver=self._prepare(self.names) if driver is None else driver
         body = self.driver.document.source
         self.positions=set(review_positions(stored,body))
@@ -850,15 +851,13 @@ class Review:
                 self._card_contents=all_cards
             self.update_preview_sections(chunks)
             notes=tuple(_display_omission(note) for note in _missing(chunks[self.page]))
-            if self.driver.hits:
-                intro=_t('민감한 정보를 찾아 자동으로 가렸어요. 더 가릴 내용이 있으면 아래에서 이름을 바꾸거나 직접 가려 주세요.',
-                         'Colvia found and masked sensitive information. Change names or mask more text below.')
-            else:
-                intro=_t('자동으로 가린 내용이 없어요. 보내기 전에 가릴 내용이 있는지 확인해 주세요.',
-                         'No text was masked automatically. Check for details to mask before sending.')
-            if not self.editable_names and self.driver.hits:
-                intro=_t('민감한 정보를 찾아 자동으로 가렸어요. 더 가릴 내용이 있으면 아래에서 직접 가려 주세요.',
-                         'Colvia found and masked sensitive information. Mask more text below if needed.')
+            intro = (_t('화면에 보이는 이름은 그대로 전달돼요. ‘이름 바꾸기’나 ‘직접 가리기’로 수정하세요.',
+                        'Names still visible here will be sent as shown. Use “Change names” or “Mask text”.')
+                     if self.editable_names else
+                     _t('화면에 보이는 이름은 그대로 전달돼요. 필요하면 ‘직접 가리기’를 사용하세요.',
+                        'Names still visible here will be sent as shown. Use “Mask text” if needed.'))
+            if not self.driver.hits:
+                intro = _t('자동으로 가린 내용이 없어요. ', 'No automatic masks. ') + intro
             privacy=_t('Colvia는 원본을 AI에 전달하지 않으며, 사용자가 승인한 최종 사본만 전달합니다.',
                        'Colvia keeps the original on this device and sends the AI only the final copy you approve.')
             listed=notes or self._preview_cache[-1]
@@ -900,14 +899,20 @@ class Review:
             elif changed_pending:
                 progress.append(_t('바뀐 부분 {0:,}개를 다시 확인해 주세요.',
                                    'Review the sections marked “Changed” ({0:,} left).').format(len(changed_pending)))
+            primary = accept if can_accept else next_label
+            ready = _t('‘{0}’ 버튼을 누르세요.', 'Select “{0}”.').format(primary)
+            scroll = _t('끝까지 스크롤한 뒤 ‘{0}’ 버튼을 누르세요.',
+                        'Scroll to the end, then select “{0}”.').format(primary)
             if not can_accept:
-                next_step = _t(
-                    '확인할 부분을 모두 읽은 뒤 마지막 구간에서 계속할 수 있어요.',
-                    'Read each remaining section to continue from the final section.')
+                final = _t(' 마지막 구간에서 ‘{0}’ 버튼을 누르세요.',
+                           ' In the final section, select “{0}”.').format(accept)
+                ready += final
+                scroll += final
+                next_step = ''
             elif self.editable_names:
                 next_step = _t(
-                    '‘작업 범위 확인’을 누르면 결과 파일과 작업 범위를 확인합니다. 이 버튼으로는 사본이 전송되지 않습니다.',
-                    '“Review Work scope” lets you check the result file and scope. This step keeps the copy on your device.')
+                    '이 창이 닫히면 채팅이나 터미널에서 결과 파일과 작업 범위를 확인하세요. 아직 사본을 보내지 않습니다.',
+                    'When this window closes, review the output file and Work scope in chat or the terminal. This step does not send the copy.')
             else:
                 agent = {'claude-code':'Claude Code', 'codex':'Codex'}.get(self.agent)
                 if agent is None:
@@ -915,6 +920,14 @@ class Review:
                 next_step = _t(
                     '‘에이전트에게 사본 보내기’를 누르면 {0}에게 보낼 사본을 확정합니다. 작업이 시작되면 {1} 작업에 사본을 전달합니다.',
                     '“Send the copy to the agent” confirms the copy for {0}. Colvia sends it when the Work on {1} starts.').format(agent,self.scope)
+            if self.previous and can_accept and not self.editable_names:
+                number, submission, _ = self.previous
+                next_step = _t(
+                    '보내면 {0}에서 이 사본과 {3}의 직전 가명 검토 {1}판({2})을 읽을 수 있습니다. '
+                    '새 가림 기준에 맞지 않으면 전달하지 않습니다.',
+                    'Sending lets {0} read this copy and the last pseudonym review of {3} '
+                    '(revision {1}, {2}). Colvia blocks delivery if this review fails the current masking check.'
+                ).format(agent, number, submission[:12], self.scope)
             restore_note = _t(
                 '결과의 가명은 실제 이름으로 되돌릴 수 있어요. 〔가림〕은 그대로 남아요.',
                 'In the result, you can restore pseudonyms to the original names. 〔가림〕 marks masked text and stays in place.')
@@ -930,8 +943,7 @@ class Review:
             sections, _ = self._structure()
             frame.update(cards=display_cards(group, sections), changedCards=changed, progress='\n'.join(progress),
                          below='\n'.join(filter(None,(next_step,restore_note,origin if can_accept else ''))),
-                         scrollHint=_t('이 구간을 끝까지 읽으면 다음으로 갈 수 있어요.',
-                                       'Read to the end of this section to continue.'))
+                         scrollHint=scroll, readyHint=ready)
             selected=self.ask(frame)['action']
             self.message=''
             if selected=='cancel':
@@ -971,11 +983,11 @@ def review_new_copy(work,target,source,source_type,names,positions,*,window=loca
         return approved
 
 
-def review_existing_copy(driver, *, target, encoded_positions, window=local_window, agent=None):
+def review_existing_copy(driver, *, target, encoded_positions, window=local_window, agent=None, previous=None):
     with window() as ask:
         review=Review(driver.source,driver.source_type,driver.mapping,encoded_positions,ask,
-                      scope=target,editable_names=False,driver=driver,agent=agent)
+                      scope=target,editable_names=False,driver=driver,agent=agent,previous=previous)
         result=review.finish()
         if result is not None:
-            return result.offsets,result.preview
+            return (result.offsets,result.preview,previous) if previous else (result.offsets,result.preview)
         return None

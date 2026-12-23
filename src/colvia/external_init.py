@@ -72,7 +72,7 @@ def finish(entry, args):
                or (args.group == 'ordinary' and args.action in ('lifecycle-preview', 'lifecycle-apply')
                    and args.decision in ('resume', 'discard')))
     require(allowed, 'external-init-finish-action')
-    git = entry.git()
+    git = getattr(entry,'observation_git',entry.git)()
     root = Path(args.root or Path.cwd()).absolute()
     with entry.home.files.exclusion(entry.home.root / 'management.lock'), entry.lease.hold():
         repo = single_repository(root, git)

@@ -7,13 +7,15 @@ import time
 
 from ..adapters.bounded_rpc import JsonLines
 from ..codec import RecordError, require
+from .codex_protected_features import METHOD as FEATURE_LIST, feature_page, unavailable
 from .codex_managed_policy import METHOD as REQUIREMENTS_READ
+from .windows_codex_notice import informational_notice, observe_information_fields
 from .windows_architecture import native_windows_architecture
 from .windows_codex_job_monitor import STARTUP_JOB_CHECKS, StartupMemberExitError
 from .windows_job import JobAPI
 from .provider_wait import ProviderWait
 
-_STARTUP = frozenset(('initialize','config/read',REQUIREMENTS_READ,'account/read','windowsSandbox/readiness',
+_STARTUP = frozenset((FEATURE_LIST,'initialize','config/read',REQUIREMENTS_READ,'account/read','windowsSandbox/readiness',
                       'mcpServerStatus/list','thread/start'))
 _ERROR = 'scoped-git-codex-startup-transport-unproven'
 _CLOSURE = 'scoped-git-codex-startup-closure-unknown'
@@ -223,6 +225,8 @@ class StartupChannel:
             require(type(method) is str and type(frame.get('params')) is dict, _ERROR)
             if frame.keys() == {'jsonrpc', 'id', 'method', 'params'}:
                 require(method in _STARTUP or method == 'turn/start', _ERROR)
+                if method==FEATURE_LIST:
+                    require(not self.thread_start_sent and feature_page(frame['params']),_ERROR)
             else:
                 require(frame.keys() == {'jsonrpc', 'method', 'params'} and method == 'initialized', _ERROR)
         else:
@@ -263,13 +267,25 @@ class StartupChannel:
 
     def _notification(self,frame):
         method = frame.get('method')
-        if self.work_turn_finished and method in ('thread/status/changed', 'account/rateLimits/updated'):
+        if informational_notice(self,frame,thread=self.thread_id,turn=getattr(self,'notice_turn_id',None),
+                                error=_ERROR):
+            return
+        if method == 'account/rateLimits/updated':
+            observe_information_fields(self,frame,thread=self.thread_id,turn=getattr(self,'notice_turn_id',None),
+                                       error=_ERROR,new_phase=not self.work_turn_finished,
+                                       completed=self.work_turn_finished is True)
+            return
+        if self.work_turn_finished and method == 'thread/tokenUsage/updated':
             params = frame.get('params')
-            require('id' not in frame and type(params) is dict and
-                    (method == 'account/rateLimits/updated' or params.get('threadId') == self.thread_id), _ERROR)
-            if method == 'thread/status/changed':
-                status = params.get('status')
-                require(type(status) is dict and status.get('type') in ('notLoaded','idle','active'), _ERROR)
+            require(type(params) is dict and {'threadId','turnId'} <= params.keys(),_ERROR)
+            observe_information_fields(self,frame,thread=self.thread_id,turn=getattr(self,'notice_turn_id',None),
+                                       error=_ERROR,new_phase=True)
+            return
+        if self.work_turn_finished and method == 'thread/status/changed':
+            params = frame.get('params')
+            require('id' not in frame and type(params) is dict and params.get('threadId') == self.thread_id,_ERROR)
+            status = params.get('status')
+            require(type(status) is dict and status.get('type') in ('notLoaded','idle','active'), _ERROR)
             return
 
         if method == _ROUTING_READY and self.protected_host is not None and self.routing_ready_seen is not None:
@@ -318,6 +334,8 @@ class StartupChannel:
             if 'method' in frame:
                 self._notification(frame)
                 continue
+            if method==FEATURE_LIST and unavailable(frame,ident):
+                return {}
             require(type(frame.get('id')) is int and frame['id']==ident and
                     type(frame.get('result')) is dict and 'error' not in frame,_ERROR)
             result=frame['result']
@@ -340,8 +358,11 @@ class StartupChannel:
                 frame = self.frames.get_nowait()
             except Empty:
                 return
+            if informational_notice(self,frame,thread=self.thread_id,turn=getattr(self,'notice_turn_id',None),
+                                    error=_ERROR):
+                continue
             method = frame.get('method')
-            require(method in ('thread/status/changed', 'account/rateLimits/updated'), _ERROR)
+            require(method in ('thread/status/changed','account/rateLimits/updated','thread/tokenUsage/updated'),_ERROR)
             self._notification(frame)
 
     def finish(self):

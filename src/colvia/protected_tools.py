@@ -92,11 +92,34 @@ def _blocks(stream):
     return iter(lambda:stream.read(_CHUNK),b'')
 
 
-def _mac_sign(path, requirement):
-    result = run(['/usr/bin/codesign','--verify','--strict','-R','='+requirement,str(path)],
-                 stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, timeout=20,
-                 env={'PATH':'/usr/bin:/bin','LANG':'C'})
-    require(result.returncode==0,_ERROR)
+def _mac_signature(path, requirement, timeout):
+    return run(['/usr/bin/codesign','--verify','--strict','-R','='+requirement,str(path)],
+               stdin=DEVNULL, stdout=DEVNULL, stderr=PIPE, timeout=timeout,
+               env={'PATH':'/usr/bin:/bin','LANG':'C'})
+
+
+def _untrusted(result):
+    first = (result.stderr or b'').partition(b'\n')[0]
+    return result.returncode == 1 and first.rsplit(b': ', 1)[-1] == b'CSSMERR_TP_NOT_TRUSTED'
+
+
+def _mac_sign(path, requirement, *, diagnose_trust=False):
+    result = _mac_signature(path, requirement, 20)
+    if result.returncode == 0:
+        return
+    if diagnose_trust and (result.returncode < 0 or result.returncode == 2):
+        raise RecordError('protected-tool-trust-unavailable')
+    if _untrusted(result) and str(path) != '/usr/bin/codesign':
+        # Diagnostic only. Neither result can authorize the rejected image.
+        try:
+            control = _mac_signature('/usr/bin/codesign', 'anchor apple', 5)
+        except (OSError, TimeoutExpired):
+            control = None
+        if control is not None and control.returncode and _untrusted(control):
+            raise RecordError('protected-tool-host-trust-unavailable')
+        if diagnose_trust and (control is None or control.returncode):
+            raise RecordError('protected-tool-trust-unavailable')
+    raise RecordError(_ERROR)
 
 
 def _windows_sign(path, expected):
@@ -147,6 +170,10 @@ def setup_service(entry, agent, pseudonym, *, node=None):
         return InPlaceSetup(entry, node)
     require(node is None, _SOURCE)
     return ProtectedTools(entry, agent, pseudonym)
+
+
+def protected_tool_arguments(agent, pseudonym):
+    return agent + (' --pseudonym' if pseudonym else '')
 
 
 def tool_setup_message(value):
@@ -224,7 +251,9 @@ def _verify_system_mxc(expected):
 
 
 class ProtectedTools:
-    def __init__(self, entry, agent, pseudonym, *, fetch=download, verify=None, system=_verify_system_mxc):
+    def __init__(self, entry, agent, pseudonym, *, fetch=download, verify=None, system=_verify_system_mxc,
+                 slot_override=None):
+        self._recovery_slot = slot_override
         self.entry, self.files = entry, entry.home.files
         self.key = entry.home.os_name,entry.home.architecture,agent,pseudonym
         self.supply = SUPPLIES.get(self.key)
@@ -233,7 +262,19 @@ class ProtectedTools:
         self.verify = verify or (_windows_sign if self.key[0]=='windows' else _mac_sign)
 
     def _slot(self):
+        if self._recovery_slot is not None:
+            self._recovery_pointer()
+            return self._recovery_slot
         return self.entry.home.slots.root/'slots'/self.entry.lease.verified.slot
+
+    def _recovery_pointer(self):
+        self.entry.lease.check()
+        slots = self.entry.home.slots
+        _, state = slots.selection()
+        prior = state['recovery']
+        require(prior is not None and state['selected']==self.entry.pointer and
+                self._recovery_slot==slots.root/'slots'/prior['slot'],_ERROR)
+        return prior
 
     def _release_catalog(self):
         # The native launcher and RuntimeLease already authenticate the entire
@@ -577,7 +618,8 @@ class ProtectedTools:
         image, = package.images
         slot = self._slot()
         raw = self.files.read(slot/'manifest.json',4*1024*1024)
-        require(sha256(raw).hexdigest() == self.entry.pointer['manifest_sha256'],_ERROR)
+        pointer = self.entry.pointer if self._recovery_slot is None else self._recovery_pointer()
+        require(sha256(raw).hexdigest() == pointer['manifest_sha256'],_ERROR)
         inventory = {row['path']:row for row in decode_canonical(raw)['inventory']}
         binary = inventory.get(binary_path,{})
         license = inventory.get(license_path,{})
@@ -623,8 +665,7 @@ class ProtectedTools:
 
     def _preparation(self):
         os_name,arch,agent,pseudonym = self.key
-        mode = [agent]+(['--pseudonym'] if pseudonym else [])
-        suffix = ' '.join(mode)
+        suffix = protected_tool_arguments(agent, pseudonym)
         base = dict(kind='protected-tools',os=os_name,architecture=arch,agent=agent,pseudonym=pseudonym,
                     recovery_command='manage protected-tools-preview '+suffix)
         if self.supply is None:
@@ -937,7 +978,7 @@ class ProtectedTools:
 
     def verify_foundation(self, tools):
         roles = {'checker','mxc'}
-        require(self.key[0] == 'windows' and self.key[2] == 'claude-code' and
+        require(self.key[0] == 'windows' and self.key[2] in ('claude-code','codex') and
                 self.supply is not None and roles <= tools.keys() and
                 roles <= {role for role,_,_ in self.supply.roles},_SOURCE)
         self._verify_roles(tools,roles)
@@ -969,6 +1010,11 @@ class ProtectedTools:
             require(self._ready(pin),'protected-tool-setup-required')
         elif not self._retained_claude(agent):
             return None
+        return self.claude_login_root()
+
+    def claude_login_root(self):
+        # A sealed check needs the excluded login directory, never a live CLI.
+        require(self._live_claude_catalog() is not None,_SOURCE)
         location = self._login_home()
         self.files.private_directory(location)
         return location

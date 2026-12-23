@@ -54,6 +54,9 @@ def send(entry, project, delivery, *, scope=None, store=None):
     import uuid
 
     home = entry.home
+    if home.os_name == 'windows':
+        from .notice_defaults import preference
+        require(preference(home) != 'off', 'notice-disabled')
     root = home.authority(project).root
     if scope is None:
         authority = ManagedAuthority(root, project=project, slots=single_pass_slots(home.slots),
@@ -75,8 +78,6 @@ def send(entry, project, delivery, *, scope=None, store=None):
         if scope is not None:
             require(isinstance(target, WindowsNotices) and target.home is home, 'notice-receiver-mismatch')
             target._notice_scope = scope
-        if isinstance(target, WindowsNotices):
-            target.prepare_branded_emission = True
         port = RoutedReceiver(NoticeRoutes(home), target)
         return Notices(DeliveryService(service)).emit(
             operation='notice-'+uuid.uuid4().hex, delivery=delivery, port=port)

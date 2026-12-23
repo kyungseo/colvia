@@ -132,6 +132,12 @@ def configured_git(home):
     return git
 
 
+def observation_git_for(entry, root):
+    """Select before opening Git. The caller still verifies the live workspace."""
+    from .adapters.git import needs_git
+    return entry.observation_git() if needs_git(root) else None
+
+
 class ManagedEntry:
     def __init__(self,root,*,pointer,files=None,_resources=None):
         os_name,architecture=current_platform()
@@ -304,15 +310,15 @@ class ManagedEntry:
 
                 require(readonly and observe_git and not allow_registration and not revalidate_git
                         and not _portal_read and _notice_scope is None, 'store-readonly')
-                git = work_git(self.home, self.lease, publish=False, _setup_stack=_setup_stack)
+                git = work_git(self.home, self.lease, publish=False, _setup_stack=_setup_stack, root=root)
             elif revalidate_git:
                 from .git_registration import work_git
 
-                git = work_git(self.home, self.lease, publish=not readonly)
-            elif observe_git or _portal_read or _notice_scope is not None:
-                git = self.observation_git()
+                git = work_git(self.home, self.lease, publish=not readonly, root=root)
             else:
-                git = self.git()
+                # All Work actions verify the same supplier. Only the explicit
+                # new-plan branch above may publish a changed registration.
+                git = observation_git_for(self, root)
             topology = workspace_topology(root, git)
             root = Path(topology.root.path)
             locator = read_locator(root, git)
@@ -370,6 +376,25 @@ class RuntimeOptionOnce(argparse.Action):
         setattr(namespace, self.dest, True if self.nargs == 0 else value)
 
 
+def _project_lookup(argv):
+    # Only the project launcher's explicit read routes. Never scan argument
+    # values for command names or include manager, initialization or writes.
+    if len(argv) < 4 or argv[0] != '--root' or not Path(argv[1]).is_absolute():
+        return False
+    start = 3 if argv[2] == '--json' else 2
+    if argv[start:start+1] == ['group']:
+        option = argv[start+1:start+2]
+        if option == ['--destination']:
+            return argv[start+3:start+4] in (['view'], ['content'])
+        return (bool(option) and option[0].startswith('--destination=') and
+                argv[start+2:start+3] in (['view'], ['content']))
+    return tuple(argv[start:start+2]) in {
+        ('project', 'recorded'), ('project', 'status'), ('ordinary', 'list'), ('ordinary', 'view'),
+        ('ordinary', 'history'), ('ordinary', 'review'), ('ordinary', 'accepted'),
+        ('ordinary', 'content'), ('scoped-git', 'view'), ('managed', 'view'),
+    }
+
+
 def main(argv=None):
     from .cli import main as product
     from .presentation import failure
@@ -381,6 +406,9 @@ def main(argv=None):
     prefix,rest=p.parse_known_args(argv)
     try:
         with ExitStack() as resources:
+            if sys.platform == 'darwin' and _project_lookup(rest):
+                from .platforms.posix import lookup_directories
+                resources.enter_context(lookup_directories())
             entry=ManagedEntry(Path(prefix.management_root),
                                pointer=dict(slot=prefix.runtime_slot,manifest_sha256=prefix.runtime_manifest_sha256),
                                _resources=resources)

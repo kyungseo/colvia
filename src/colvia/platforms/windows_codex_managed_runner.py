@@ -13,9 +13,10 @@ from ..scoped_git_records import validate_codex_launch
 from .windows_codex_first_work import has_pre_resume_observer
 from .windows_codex_managed_start import start_reserved_codex
 from .windows_codex_native_inputs import PORTABLE_DIGEST, WindowsCodexNativeStartup
-from .windows_codex_scoped_startup import PROFILE, local
-from .windows_codex_versions import FIXED_VERSION, build
-from .windows_codex_sealed_check import CodexCheckBinding, _CodexChecker, check_codex, sealed_input_digest
+from .windows_codex_scoped_startup import PROFILE, compatible_installation_family, local, recorded_installation
+from .windows_codex_versions import FIXED_VERSION, build, installed_version_tuple
+from .windows_codex_sealed_check import (CodexCheckBinding, RecordedCodexCheckBinding, _CodexChecker,
+                                         check_codex, sealed_input_digest)
 from .windows_scoped_git import _host_env, _ARM64_MXC, _MXC
 
 _UNQUALIFIED = 'scoped-git-release-unqualified'
@@ -109,9 +110,57 @@ class ManagedCodexRunner:
                                     architecture=self.qualification.architecture, **options)
             return checker.inspect_tools(tools)
 
-    def start(self, directory, plan):
-        tools = plan['tools']
+    def inspect_start_tools(self, tools, *, previous_session=None, installed_selection=False):
+        """Select and inspect a concrete installed version for this reservation."""
+        if getattr(self.entry.home,'os_name',None) != 'windows':
+            return None
+        from ..protected_tools import ProtectedTools
+        from ..scoped_git import tool_identity
+        from .windows_protected_tool_sources import installed_codex_version
+
+        supplied = ProtectedTools(self.entry,'codex',self.qualification.pseudonym_provider is not None)
+        if not supplied.uses_installed_codex(tools):
+            return None
+        arch = self.qualification.architecture
+        original = tools['agent']
+        family, minimum = recorded_installation(original['path'],arch)
+        require(installed_codex_version(Path(original['path']).parent.parent,arch) is not None,
+                'scoped-git-codex-runtime-version-unqualified')
+        previous_family = family
+        if previous_session is not None:
+            previous = previous_session.get('codex_launch')
+            validate_codex_launch(previous)
+            previous_family, previous_version = recorded_installation(previous['path'],arch)
+            require(compatible_installation_family(family,previous_family,installed_selection=installed_selection) and
+                    previous_version == installed_version_tuple(previous['version']) and
+                    previous_session.get('agent_version') == previous['version'] and
+                    previous_session.get('protected') is True and previous_session.get('closed') is True and
+                    previous_session.get('child') == 'closed',
+                    'scoped-git-codex-runtime-image-unproven')
+            minimum = max(minimum,previous_version)
+        selected = supplied.current_verified_codex()
+        require(selected is not None,'scoped-git-codex-runtime-changed')
+        selected_family, version = recorded_installation(selected['path'],arch)
+        require(compatible_installation_family(family,selected_family,installed_selection=installed_selection,live=True)
+                and (previous_family == family or compatible_installation_family(
+                    previous_family,selected_family,installed_selection=installed_selection,live=True))
+                and version == installed_version_tuple(selected['version']) and version >= minimum,
+                'scoped-git-codex-runtime-version-unqualified')
+        agent = tool_identity(selected['path'],role='agent')
+        require(local(agent['path']) == local(selected['path']) and agent['sha256'] == selected['sha256'],
+                'scoped-git-codex-runtime-changed')
+        tools = dict(tools,agent=agent)
         self.inspect_tools(tools)
+        return tools
+
+    def start(self, directory, plan, *, run_tools=None):
+        tools = plan['tools'] if run_tools is None else run_tools
+        if run_tools is None:
+            self.inspect_tools(tools)
+        else:
+            require(tools.keys() == plan['tools'].keys() and
+                    all(tools[role] == plan['tools'][role] for role in ('checker','mxc')),
+                    _UNQUALIFIED)
         pseudonym = plan.get('pseudonym_grant') is not None
         with self.scope(self.entry,'codex',tools,pseudonym=pseudonym) as approved:
             return start_reserved_codex(self.entry, self.service, directory, plan, tools, approved,
@@ -122,6 +171,12 @@ class ManagedCodexRunner:
 
     def check(self, sealed, scratch, plan, inputs):
         pseudonym = plan.get('pseudonym_grant') is not None
+        head, chain = self.service.get(plan['work'])
+        current, start = chain.get('session'), chain.get('start')
+        if (getattr(self.entry.home,'os_name',None) == 'windows' and current is head and
+                (getattr(getattr(start,'ref',None),'version',0) in (3,4) or
+                 'codex_launch' in current.payload['session'])):
+            return self._check_recorded(sealed,scratch,plan,inputs,head,chain)
 
         @contextmanager
         def qualify(admission, tools):
@@ -203,3 +258,51 @@ class ManagedCodexRunner:
                     verify()
 
         return check_codex(self.service.authority.files, sealed, scratch, plan, inputs, qualify=qualify)
+
+    def _check_recorded(self, sealed, scratch, plan, inputs, head, chain):
+        from ..protected_tools import ProtectedTools
+        from ..recorded_review import _policy, _release, require_submit_release
+        from ..scoped_git_records import pseudonym_receipt, pseudonym_target
+        from .windows_codex_recorded_review import verify_closed_session
+
+        recorded = chain['plan']
+        require(recorded.payload == plan,_UNQUALIFIED)
+        admission = plan['admission']
+        key = ('windows',self.qualification.architecture,'codex')
+        manifest = admission['runtime_manifest_sha256']
+        pseudonym = 'pseudonym_grant' in plan
+
+        with self.entry.lease.hold():
+            slot = require_submit_release(self.entry,plan)
+            profile, pins = _policy(_release(self.entry,manifest),key)
+            session = verify_closed_session(self.entry,self.service,chain,key=key,profile=profile,pins=pins)
+            require(session.get('sealed_input_sha256') == sealed_input_digest(inputs),
+                    'scoped-git-check-input-changed')
+            if pseudonym:
+                target, = pseudonym_target(plan['preimages'])
+                proof = session['pseudonym']
+                pseudonym_receipt(proof)
+                require(proof['grant_sha256'] == plan['pseudonym_grant'] and
+                        proof['edit_sha256'] == sha256(inputs[target]).hexdigest(),_UNQUALIFIED)
+            options = {'slot_override':slot} if slot is not None else {}
+            supplied = ProtectedTools(self.entry,'codex',pseudonym,**options)
+            native = WindowsCodexNativeStartup(self.service.authority.files,qualified_boundary=None,
+                                               architecture=key[1])
+
+            def verify():
+                self.entry.lease.check()
+                guard(self.service.store)
+                require(self.service.get(plan['work'])[0].ref == head.ref,_UNQUALIFIED)
+
+            @contextmanager
+            def qualify(admitted, tools):
+                require(admitted == admission and tools == plan['tools'],_UNQUALIFIED)
+                with native.hold_home(self.home):
+                    verify()
+                    supplied.verify_foundation(tools)
+                    yield RecordedCodexCheckBinding(manifest,pins['checker'],pins['mxc'],str(self.home))
+                    supplied.verify_foundation(tools)
+                    verify()
+                    require(require_submit_release(self.entry,plan) == slot,_UNQUALIFIED)
+
+            return check_codex(self.service.authority.files,sealed,scratch,plan,inputs,qualify=qualify)

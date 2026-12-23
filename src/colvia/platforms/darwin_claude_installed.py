@@ -40,6 +40,23 @@ _FAILURE_CODES = frozenset({
     USAGE_ERROR, USAGE_LIMITED,
     'scoped-git-native-deadline',
     'scoped-git-pseudonym-copy-unproven',
+    'scoped-git-pseudonym-arguments',
+    'scoped-git-pseudonym-identity',
+    'scoped-git-pseudonym-section',
+    'scoped-git-pseudonym-delivery',
+    'scoped-git-pseudonym-result-early',
+    'scoped-git-pseudonym-result-version',
+    'scoped-git-pseudonym-result-check',
+    'scoped-git-pseudonym-target',
+    'scoped-git-pseudonym-missing-version',
+    'scoped-git-pseudonym-version',
+    'scoped-git-pseudonym-overwrite',
+    'scoped-git-pseudonym-anchor',
+    'scoped-git-pseudonym-safety',
+    'scoped-git-pseudonym-unchanged',
+    'scoped-git-pseudonym-write',
+    'scoped-git-pseudonym-edit-too-large',
+    'scoped-git-pseudonym-result-too-large',
     'scoped-git-session-closure-unproven', LOGIN_REQUIRED,
     'TypeError',
 })
@@ -258,7 +275,8 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
                     process, observe, closure, applied):
                 check_cancel()
                 progress('claude-native-policy')
-                lines = ClaudeJsonLines(rate_limit_session=launch.session, existing_login=launch.in_place)
+                lines = ClaudeJsonLines(rate_limit_session=launch.session, existing_login=launch.in_place,
+                                        allow_information_extensions=bool(launch.tools))
                 wire = DarwinClaudeChannel(process, deadline=startup_deadline, json_lines=lines,
                                            stderr_evidence=stderr, check_cancel=check_cancel)
                 channel = wire
@@ -304,6 +322,8 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
             if frame is not None:
                 error._colvia_claude_frame_failure = frame
             evidence = {'last_passed_step':last_passed,'stderr_categories':stderr.result()}
+            if lines is not None and lines.notice_names():
+                evidence['claude_notice_names'] = lines.notice_names()
             if not closure:
                 error._colvia_claude_diagnostics = evidence
                 raise
@@ -322,4 +342,5 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
                 'probes': probes, 'approved_goal_sha256': goal_digest,
                 'bound_launch_sha256': bound.digest(),
                 'seatbelt_memory_sha256': applied.seatbelt_memory_sha256,
-                'last_passed_step':last_passed,'stderr_categories':stderr.result()}
+                'last_passed_step':last_passed,'stderr_categories':stderr.result(),
+                **({'claude_notice_names':lines.notice_names()} if lines.notice_names() else {})}

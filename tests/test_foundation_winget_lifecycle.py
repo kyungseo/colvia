@@ -184,7 +184,7 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertIsNone(self.registry.values)
         self.assertEqual(self.registry.deleted, 1)
 
-    def test_unknown_cache_file_refuses_purge_before_registry_deletion(self):
+    def test_extra_cache_file_is_reviewed_before_registry_deletion(self):
         foreign = self.folder / 'foreign.exe'
         self.files.create(foreign, b'keep user bytes')
         cache_inventory = package.cache_inventory
@@ -194,8 +194,9 @@ class PackageLifecycleTests(unittest.TestCase):
 
         with patch.object(purge, 'standard_account'), patch.object(package, 'cache_inventory', side_effect=portable_cache):
             removal = purge.CompleteRemoval(self.home.root, self.files, 'macos', 'arm64', 'purge-foreign-cache')
-            with self.assertRaisesRegex(RecordError, 'purge-unclaimed-account-item'):
-                removal.preview(True)
+            preview = removal.preview(True)
+            self.assertIn(foreign.relative_to(self.home.root).as_posix(), preview['unrecorded_items'])
+            self.assertTrue(preview['unrecorded_warning'])
         self.assertEqual(foreign.read_bytes(), b'keep user bytes')
         self.assertEqual(self.registry.deleted, 0)
 
@@ -278,7 +279,9 @@ class ReinstallBoundTests(unittest.TestCase):
         self.same_product_cycles()
         with patch.object(purge, 'standard_account'):
             modern = purge.CompleteRemoval(self.home.root, self.home.files, 'macos', 'arm64', 'purge-cycles')
+        (self.home.root/'operations'/'.DS_Store').write_bytes(b'metadata')
         result = modern.preview(True)
+        self.assertIn('operations/.DS_Store',result['unrecorded_items'])
         self.assertEqual(result['state'], 'purge-preview')
         done = modern.apply(result['receipt'], exclude=True)
         self.assertEqual(done['state'], 'account-removed')

@@ -1,4 +1,6 @@
 """Read the pinned Codex App Server's effective requirements before a Work goal."""
+import re
+
 from ..codec import RecordError, require
 
 
@@ -37,20 +39,29 @@ _REQUIREMENT_FIELDS = frozenset((
 ))
 
 
-def read_requirements(call):
+def _check_extras(values, known, notices):
+    extras = values.keys() - known
+    require(all(type(name) is str and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}', name)
+                and values[name] is None for name in extras), UNCONFIRMED)
+    if notices is not None:
+        notices.update(sorted(extras)[:max(0, 32 - len(notices))])
+
+
+def read_requirements(call, *, notices=None):
     """Return a comparable snapshot with no policy values or account identifiers."""
     try:
         reply = call(METHOD, {})
     except (RecordError, OSError):
         raise RecordError(UNCONFIRMED) from None
 
-    require(type(reply) is dict and set(reply) == {'requirements', 'supportsIndependentSpeedModes'}
+    require(type(reply) is dict and set(reply) >= {'requirements', 'supportsIndependentSpeedModes'}
             and reply['supportsIndependentSpeedModes'] is True, UNCONFIRMED)
+    _check_extras(reply, {'requirements', 'supportsIndependentSpeedModes'}, notices)
     requirements = reply['requirements']
     if requirements is None:
         return None
-    require(type(requirements) is dict and set(requirements) - {'allowLocal'} == _REQUIREMENT_FIELDS,
-            UNCONFIRMED)
+    require(type(requirements) is dict and set(requirements) >= _REQUIREMENT_FIELDS, UNCONFIRMED)
+    _check_extras(requirements, _REQUIREMENT_FIELDS | {'allowLocal'}, notices)
     # The App Server leaves enforcement of an explicit local-use denial to
     # clients. The older schema omits this field and permits local use.
     allow_local = requirements.get('allowLocal', True)
@@ -64,14 +75,14 @@ def read_requirements(call):
     return methods[0]
 
 
-def confirm_requirements(call, initial):
-    require(read_requirements(call) == initial, _CHANGED)
+def confirm_requirements(call, initial, *, notices=None):
+    require(read_requirements(call, notices=notices) == initial, _CHANGED)
 
 
-def confirm_completed_turn_requirements(call, initial):
+def confirm_completed_turn_requirements(call, initial, *, notices=None):
     """Detect persisted management drift before reporting a completed Work."""
     try:
-        confirm_requirements(call, initial)
+        confirm_requirements(call, initial, notices=notices)
     except RecordError as error:
         code = _POST_TURN_UNCONFIRMED if error.code == UNCONFIRMED else _POST_TURN_CHANGED
         raise RecordError(code) from None

@@ -325,6 +325,72 @@ class NativeWindowsToolArchitecture(unittest.TestCase):
 
 
 class CodexSealedCheckPolicy(unittest.TestCase):
+    def test_closed_launch_requires_exact_observed_bytes_and_names(self):
+        from hashlib import sha256
+        from pathlib import Path, PureWindowsPath
+        from tempfile import TemporaryDirectory
+
+        from colvia.platforms.windows_codex_managed_start import _closed_launch_digest, closed_projection_digest
+        from colvia.platforms.windows_codex_sealed_check import sealed_input_digest
+        from colvia.storage.files import PosixFiles
+
+        with TemporaryDirectory() as directory:
+            edit=Path(directory)
+            files=PosixFiles()
+            fixed={'check.cjs':b'approved checker'}
+            service=SimpleNamespace(authority=SimpleNamespace(files=files),input_bytes=lambda _:fixed)
+            root=PureWindowsPath(r'C:\Work\editing')
+            path=root/'result.md'
+            launch=SimpleNamespace(edit=root,writes=(path,))
+            checker=edit/'check.cjs'
+            files.create(checker,fixed['check.cjs'])
+            body=b'approved result'
+            files.create(edit/path.name,body)
+            post=sha256(body).hexdigest()
+            valid={str(path):post}
+            digest=sealed_input_digest({**fixed,path.name:body})
+            def verify(evidence):
+                return _closed_launch_digest(service,edit,plan,launch,evidence)
+            for version in (6,9):
+                payload={'preimages':{path.name:None},'pseudonym_grant':'a'*64}
+                if version==9:
+                    payload['changes']={path.name:'add'}
+                plan=SimpleNamespace(payload=payload,ref=SimpleNamespace(version=version))
+                self.assertEqual(verify(valid),digest)
+                for evidence in (None,{}, {str(path):None},{str(path):'0'*64},
+                                 {str(root/'other.md'):post},{**valid,str(root/'extra.md'):post}):
+                    with self.subTest(version=version,evidence=evidence),self.assertRaises(RecordError):
+                        verify(evidence)
+                with self.assertRaises(RecordError):
+                    wrong=({'observed_postimages':{path.name:post}} if version==6 else {'observed_postimage':post})
+                    closed_projection_digest(service,edit,plan,**wrong)
+                for drift in (b'X'+fixed['check.cjs'][1:],fixed['check.cjs']+b'X'):
+                    checker.write_bytes(drift)
+                    with self.assertRaises(RecordError):
+                        verify(valid)
+                    checker.write_bytes(fixed['check.cjs'])
+                with patch.dict(fixed,{path.name:body}),self.assertRaises(RecordError):
+                    verify(valid)
+                launch.writes=(root/'other.md',)
+                with self.assertRaises(RecordError):
+                    verify({str(launch.writes[0]):post})
+                launch.writes=(path,)
+            files.create(edit/'extra.md',body)
+            with self.assertRaises(RecordError):
+                verify(valid)
+            (edit/'extra.md').unlink()
+            # A namespace-only deletion has no surviving writable path.
+            plan=SimpleNamespace(payload={'changes':{'old.md':'delete',path.name:'add'},
+                                          'renames':{'old.md':path.name}},ref=SimpleNamespace(version=5))
+            self.assertEqual(verify(valid),digest)
+            (edit/path.name).unlink()
+            plan.payload={'changes':{'old.md':'delete'},'renames':{}}
+            launch.writes=()
+            self.assertEqual(verify({}),sealed_input_digest(fixed))
+            with self.assertRaises(RecordError):
+                verify(valid)
+
+
     def test_closed_projection_binds_fixed_and_edited_bytes(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

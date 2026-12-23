@@ -12,6 +12,10 @@ from .storage.sqlite import _token
 from .tree import logical_path, validate_entry
 from .worker_records import native_identity_kind
 
+SESSION_ABANDONED = 'scoped-git-session-abandoned'
+CLOSED_SESSION_REQUIRED = 'scoped-git-closed-session-required'
+ABANDONMENT_REASONS = ('policy-unproven','process-error','timeout-or-child-active',
+                 'preparation-failed','launch-preflight-failed','launch-failed','interrupted-publication')
 MODE = 'scoped-git:enrollment'
 PREFIX = 'scoped-git:work:'
 LIMIT = 4 * 1024 * 1024
@@ -221,10 +225,21 @@ def check_reference_metadata(paths):
             <= WINDOWS_REFERENCE_METADATA_BYTES, 'scoped-git-reference-metadata-limit')
 
 
-def check_input_count(inputs, *, admission=None, pseudonym=False):
+def check_input_count(inputs, *, admission=None, pseudonym=False, builtin=False):
     windows_work = (not pseudonym and type(admission) is dict and
                     admission.get('os') == 'windows' and admission.get('agent') in ('claude-code', 'codex'))
-    require(bool(inputs) and (windows_work or len(inputs) <= INPUT_LIMIT), 'scoped-git-input-limit')
+    require((bool(inputs) or builtin and pseudonym) and (not builtin or pseudonym and not inputs) and
+            (windows_work or len(inputs) <= INPUT_LIMIT), 'scoped-git-input-limit')
+
+
+def git_keys(git, stage):
+    keys = {'base',stage,'policy'}
+    if type(git) is not dict or set(git) not in (keys,keys | {'tool','git_origin'}):
+        return False
+    if 'git_origin' in git:
+        digest(git['git_origin'])
+        text(git['tool'],1024)
+    return True
 
 
 def plan(p, *, multiple=False, minimum=2, pseudonym=False):
@@ -237,7 +252,10 @@ def plan(p, *, multiple=False, minimum=2, pseudonym=False):
         targets = editable_names([p['target']])
     text(p['title'])
     require(type(p['inputs']) is dict, 'scoped-git-input-limit')
-    check_input_count(p['inputs'], admission=p.get('admission'), pseudonym=pseudonym)
+    from .pseudonym_builtin_check import is_builtin_check
+
+    check_input_count(p['inputs'], admission=p.get('admission'), pseudonym=pseudonym,
+                      builtin=is_builtin_check(p))
     names = [filename(name).casefold() for name in p['inputs']]
     names += [name.casefold() for name in targets]
     require(len(set(names)) == len(names), 'scoped-git-overlapping-input')
@@ -245,7 +263,7 @@ def plan(p, *, multiple=False, minimum=2, pseudonym=False):
         require(type(value) is str and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', value),
                 'scoped-git-invalid-oid')
     key = 'stages' if multiple else 'stage'
-    require(type(p['git']) is dict and set(p['git'])=={'base',key,'policy'}, 'scoped-git-invalid-context')
+    require(git_keys(p['git'],key), 'scoped-git-invalid-context')
     require(type(p['git']['base']) is str and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}',p['git']['base']),
             'scoped-git-invalid-oid')
     digest(p['git']['policy'])
@@ -264,8 +282,14 @@ def plan(p, *, multiple=False, minimum=2, pseudonym=False):
 
 
 def check_plan(p):
+    from .pseudonym_builtin_check import is_builtin_check, require_builtin_check
+
     args=p['argv']
-    require(type(args) is list and 0 < len(args) <= 16 and type(args[-1]) is str and args[-1] in p['inputs'], 'scoped-git-invalid-check')
+    builtin=is_builtin_check(p)
+    if builtin:
+        require_builtin_check(p)
+    else:
+        require(type(args) is list and 0 < len(args) <= 16 and type(args[-1]) is str and args[-1] in p['inputs'], 'scoped-git-invalid-check')
     admission = p.get('admission')
     if type(admission) is dict and (admission.get('os'), admission.get('agent')) == ('windows', 'codex'):
         check_reference_metadata(name for name in sorted(p['inputs']) if name != args[-1])
@@ -278,7 +302,7 @@ def check_plan(p):
         admission = p.get('admission')
         require(type(admission) is dict and admission.get('os')=='windows' and admission.get('agent')=='claude-code' and
                 NODE_INPUT_MANIFEST in p['inputs'] and args[-1]!=NODE_INPUT_MANIFEST,'scoped-git-invalid-check')
-    else:
+    elif not builtin:
         require(environment=='sealed-inputs/no-network/scratch-only/v1','scoped-git-invalid-check')
     tools=p['tools']
     require(type(tools) is dict and set(tools)=={'mxc','agent','checker'}, 'scoped-git-tool-unavailable')
@@ -351,7 +375,9 @@ def new_pseudonym_plan(p):
     installed_admission(p['admission'])
     require(tuple(p['admission'][key] for key in ('os','architecture','agent')) in PSEUDONYM_ADMISSIONS,
             'scoped-git-pseudonym-copy-unproven')
-    check_input_count(p['inputs'],pseudonym=True)
+    from .pseudonym_builtin_check import is_builtin_check
+
+    check_input_count(p['inputs'],pseudonym=True,builtin=is_builtin_check(p))
     for path in p['inputs']:
         filename(path)
     digest(p['pseudonym_grant'])
@@ -394,10 +420,13 @@ def expanded_plan(p, *, extended=False, live_claude=False, untracked=False):
     _token(p['work'])
     text(p['title'])
     require(type(p['inputs']) is dict, 'scoped-git-input-limit')
-    check_input_count(p['inputs'], admission=p.get('admission') if extended else None)
+    from .pseudonym_builtin_check import is_builtin_check
+
+    check_input_count(p['inputs'], admission=p.get('admission') if extended else None,
+                      pseudonym=untracked,builtin=is_builtin_check(p))
     scoped_paths([*changes,*p['inputs']])
     git = p['git']
-    require(type(git) is dict and set(git)=={'base','stages','policy'} and
+    require(git_keys(git,'stages') and
             type(git['stages']) is dict and set(git['stages'])==set(changes),'scoped-git-invalid-context')
     for oid in [git['base'],*p['inputs'].values()]:
         require(type(oid) is str and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}',oid),
@@ -435,7 +464,21 @@ def session_proof_version(session):
 
 def schemas():
     def schema(kind, names, edges, check=lambda p: None, *, version=1, many=None, optional=()):
+        if kind=='plan' and 'admission' in names:
+            optional = (*optional,'fixed_agent','agent_selection')
+        if kind=='plan' and version in (WINDOWS_CLAUDE_FLAT_PLAN,WINDOWS_CLAUDE_EXPANDED_PLAN):
+            optional = (*optional,'approved_claude_version')
         def validate(payload):
+            if 'approved_claude_version' in payload:
+                value = payload['approved_claude_version']
+                require(type(value) is str and re.fullmatch(r'[0-9]{1,6}(?:[.][0-9]{1,6}){2}',value),
+                        'scoped-git-agent-launch-unproven')
+            if 'agent_selection' in payload:
+                require(payload['agent_selection']=='installed' and 'fixed_agent' not in payload,
+                        'scoped-git-release-tools-changed')
+            if 'fixed_agent' in payload:
+                require(payload['fixed_agent'] is True and
+                        not installed_claude_tool(payload['tools']['agent']),'scoped-git-release-tools-changed')
             fields(payload, set(names) | (payload.keys() & optional))
             for name in edges:
                 if name != many:
@@ -452,6 +495,8 @@ def schemas():
         require(type(p['number']) is int and p['number'] > 1,'scoped-git-invalid-chain')
 
     def started(p):
+        if 'execution_agent' in p:
+            tool(p['execution_agent'])
         text(p['folder'], 64)
         require(p['folder'].startswith('scope-') and re.fullmatch('scope-[a-f0-9]{32}',p['folder']),
                 'scoped-git-edit-identity')
@@ -497,6 +542,18 @@ def schemas():
             allowed = {*_CODEX_EXECUTABLES, _CODEX_VOICE}
             require(names==sorted(set(names)) and 'bin/codex.exe' in names and set(names)<=allowed,
                     'scoped-git-codex-runtime-image-unproven')
+        if 'claude_notice_names' in p['session']:
+            from .scoped_git_interruption import claude_diagnostics
+            names = claude_diagnostics(p['session']).get('claude_notice_names')
+            require(names and names == p['session']['claude_notice_names'], 'scoped-git-session-policy-unproven')
+        if 'codex_notice_audit' in p['session']:
+            from .platforms.windows_codex_notice import validate_notice_audit
+            require(p['session'].get('child')=='closed','scoped-git-session-closure-unproven')
+            validate_notice_audit(p['session']['codex_notice_audit'])
+        if 'codex_feature_audit' in p['session']:
+            from .platforms.codex_protected_features import validate_audit
+            require(p['session'].get('child')=='closed','scoped-git-session-closure-unproven')
+            validate_audit(p['session']['codex_feature_audit'])
         if 'provider_policy_status' in p['session']:
             require(p['session']['provider_policy_status'] in CODEX_PROVIDER_POLICY_STATES,
                     'scoped-git-invalid-provider-policy-status')
@@ -518,8 +575,7 @@ def schemas():
                 'scoped-git-shell-proof-unavailable')
 
     def abandoned(p):
-        require(p['reason'] in ('policy-unproven','process-error','timeout-or-child-active',
-                 'preparation-failed','launch-preflight-failed','launch-failed','interrupted-publication'),
+        require(p['reason'] in ABANDONMENT_REASONS,
                 'scoped-git-invalid-session-abandonment')
 
     def submitted(p):
@@ -608,6 +664,8 @@ def schemas():
                'previous':('provenance','submission')},revised),
         schema('start',('folder','identity'),{'previous':('decision','approval')},started),
         schema('start',('folder','identity'),{'previous':('decision','revision')},started,version=2),
+        schema('start',('folder','identity','execution_agent'),{'previous':('decision','approval')},started,version=3),
+        schema('start',('folder','identity','execution_agent'),{'previous':('decision','revision')},started,version=4),
         schema('abandoned',('reason',),{'previous':('decision','start')},abandoned),
         schema('session',('session',),{'previous':('decision','start')},completed),
         schema('session',('session',),{'previous':('decision','start')},lambda p:completed(p,2),version=2),
@@ -645,7 +703,7 @@ def revision_predecessor(revision, approval, inspect):
     session = inspect(link(submitted,'previous'))
     started = inspect(link(session,'previous'))
     previous = link(started,'previous')
-    if started.ref.version==1:
+    if started.ref.version in (1,3):
         require(previous==approval.ref and revision.payload['number']==2,'scoped-git-invalid-chain')
         return submitted,None
     parent = inspect(previous)
@@ -653,6 +711,41 @@ def revision_predecessor(revision, approval, inspect):
             parent.payload['number']+1==revision.payload['number'],'scoped-git-invalid-chain')
     return submitted,parent
 
+
+
+def require_execution_agent(plan, start, session):
+    # The reservation format decides which proof is mandatory. A missing
+    # field in a new record must never select the legacy policy.
+    error = 'scoped-git-agent-launch-unproven'
+    mac = {'mac_agent','mac_agent_binding_sha256'}
+    markers = mac | {'codex_execution'}
+    if start.ref.version in (1,2):
+        require('agent_selection' not in plan.payload and 'execution_agent' not in start.payload
+                and not markers.intersection(session),error)
+        return
+    require('fixed_agent' not in plan.payload,error)
+    actual = start.payload.get('execution_agent')
+    tool(actual)
+    original = plan.payload['tools']['agent']
+    require(plan.payload.get('agent_selection')=='installed' or installed_claude_tool(original)
+            or actual==original,error)
+    admission = plan.payload.get('admission')
+    require(start.ref.version in (3,4) and admission is not None,error)
+    if admission['os']=='macos':
+        require(admission['agent']=='claude-code' and markers.intersection(session)==mac and
+                session['mac_agent']==actual,error)
+        digest(session['mac_agent_binding_sha256'])
+    elif admission['agent']=='codex':
+        require(markers.intersection(session)=={'codex_execution'} and
+                session['codex_execution']=={'agent':actual,'admission':admission},error)
+        launch = session.get('codex_launch')
+        validate_codex_launch(launch)
+    else:
+        require(not markers.intersection(session) and installed_claude_tool(plan.payload['tools']['agent']),error)
+        launch = session.get('claude_launch')
+        validate_claude_launch(launch)
+    if admission['os']=='windows':
+        require(all(launch[k]==actual[k] for k in ('path','sha256')),error)
 
 
 def read_work_chain(ref, work, inspect):
@@ -667,6 +760,14 @@ def read_work_chain(ref, work, inspect):
         ref = link(current, 'approval' if kind == 'revision' else 'previous')
     plan = chain.get('plan')
     require(plan is not None and plan.payload['work'] == work, 'scoped-git-invalid-chain')
+    if 'start' in chain and chain['start'].ref.version in (1,2):
+        require('agent_selection' not in plan.payload,'scoped-git-agent-launch-unproven')
+        if 'revision' in chain:
+            prior = inspect(link(chain['revision'],'previous'))
+            sealed = inspect(link(prior,'previous'))
+            require(link(sealed,'previous').version in (1,2),'scoped-git-agent-launch-unproven')
+    if 'session' in chain:
+        require_execution_agent(plan, chain['start'], chain['session'].payload['session'])
     return chain
 
 

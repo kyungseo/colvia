@@ -1,8 +1,7 @@
 """User-scoped native notification registration with explicit partial recovery.
 
-No registration occurs at import, installation or ordinary Work creation. The
-first connection or an explicit request changes only verified per-user keys. Native
-qualification is separate from protocol fixtures using a registry double.
+The Windows installer prepares a receiver after committing the installation.
+Connections, delivery and preference changes never write registry keys.
 """
 from pathlib import Path
 import hashlib,re,uuid,subprocess,os
@@ -37,7 +36,6 @@ class Registry:
 
 class WindowsNotices:
     _notice_scope = None
-    prepare_branded_emission = False
     receiver_identity=dict(id='windows-user',version=1)
     def __init__(self,home,*,registry=None):
         self.home=home;self.files=home.files;self.registry=registry or Registry()
@@ -70,18 +68,28 @@ class WindowsNotices:
         self.expected(target);path=self.home.root/'notification-tools'/(target+'.exe')
         self.files.private_directory(path.parent);raw=self.files.read(path,64*1024*1024)
         require(hashlib.sha256(raw).hexdigest()==target,'notice-native-file-changed');return path
-    def _binding(self):
+    def _binding(self, *, reconcile=False):
         path=self.home.root/'notice-registration.json'
         state = self.state()
         if not self.files.exists(path):
             require(state == self.expected(None), 'notice-registration-foreign')
             return None, False
-        value=decode_canonical(self.files.read(path));require(set(value)=={'version','target'} and value['version']==1,'notice-registration-invalid')
+        raw = self.files.read(path)
+        value = decode_canonical(raw)
+        require(type(value) is dict and set(value) == {'version', 'target'} and
+                type(value['version']) is int and value['version'] == 1, 'notice-registration-invalid')
         target = value['target']
         if target is None:
             require(state == self.expected(None), 'notice-registration-changed')
             return None, False
         branded = state == self.expected(target, True)
+        if state == self.expected(None):
+            # All three reads independently confirmed absence. A previously
+            # recorded target grants no rights over keys in another view.
+            if reconcile:
+                require(self.state() == state, 'notice-registration-changed')
+                self.files.replace(path, canonical_bytes(dict(version=1, target=None)), raw)
+            return None, False
         require(branded or state == self.expected(target), 'notice-registration-changed')
         self.executable(target)
         if branded:
@@ -90,9 +98,11 @@ class WindowsNotices:
 
     def current(self):
         return self._binding()[0]
-    def candidate_bytes(self, *, with_format=False, with_icon=False):
+    def candidate_bytes(self, *, with_format=False, with_icon=False, selected=None):
         from ..managed_entry import single_pass_slots
-        if self._notice_scope is None:
+        if selected is not None:
+            slot = selected
+        elif self._notice_scope is None:
             _, state = self.home.slots.selection()
             slot = single_pass_slots(self.home.slots).verify(state['selected'])
         else:
@@ -130,35 +140,99 @@ class WindowsNotices:
             self.files.create(path,raw,executable=True)
         return target
     def inspect(self):
-        # Read-only even if the old home metadata is gone. No inferred ownership
-        # and no registry cleanup authorization follows from a matching shape.
-        rows=self.state();metadata=self.home.root/'notice-registration.json'
-        value=decode_canonical(self.files.read(metadata)) if self.files.exists(metadata) else None
-        try:self.current();state='recorded' if value is not None else 'unregistered'
-        except (RecordError,OSError):state='ownership-unconfirmed'
-        return dict(state=state,registration=value,registry=[dict(key=k,observed=v) for k,v in zip(self.keys,rows)],
-            pending=self.files.exists(self.home.root/'notice-registration.pending'),automatic_cleanup=False)
-    def change(self,*,enable,first_connection=False):
+        # A saved receipt alone is not evidence of a functioning receiver.
+        rows = self.state()
+        metadata = self.home.root/'notice-registration.json'
+        value = decode_canonical(self.files.read(metadata)) if self.files.exists(metadata) else None
+        pending = self.files.exists(self.home.root/'notice-registration.pending')
+        if pending:
+            state = 'pending'
+        else:
+            try:
+                self.check(self.receiver_identity)
+                state = 'recorded'
+            except RecordError as error:
+                state = {'notice-registration-required': 'unregistered',
+                         'notice-registration-update-required': 'outdated'}.get(error.code, 'ownership-unconfirmed')
+            except OSError:
+                state = 'ownership-unconfirmed'
+        return dict(state=state, registration=value, registry=[dict(key=k, observed=v) for k,v in zip(self.keys,rows)],
+                    pending=pending, automatic_cleanup=False)
+
+    def needs_setup(self):
+        from ..notice_defaults import MODE_FILE, preference
+        mode = preference(self.home)
+        if mode == 'off':
+            return False
+        return (mode == 'auto' or self.files.exists(self.home.root/MODE_FILE)
+                or self.files.exists(self.home.root/'notice-registration.json'))
+
+    def require_standard_context(self):
+        # Reject package identity, cache paths and redirected new siblings.
+        # Path agreement alone never proves that two registry views coincide.
+        import ctypes as c
+        from ..storage.windows import local_path
+        from ..updates.uninstall import require_default_home
+        require_default_home(self.home)
+        n = c.c_uint32()
+        kernel = c.WinDLL('kernel32', use_last_error=True)
+        require(kernel.GetCurrentPackageFullName(c.byref(n), None) == 15700,
+                'notice-standard-terminal-required')
+        parent = self.home.root.parent
+        for directory in (str(parent), os.environ.get('LOCALAPPDATA', '')):
+            require(not re.search(r'\\Packages\\[^\\]+\\LocalCache(?:\\|$)', directory, re.I),
+                    'notice-standard-terminal-required')
+        probe = parent / ('Colvia-check-' + uuid.uuid4().hex)
+        api = self.files.api
+        with api.ancestors(probe), api.security() as security:
+            # CREATE_NEW, DELETE_ON_CLOSE, OPEN_REPARSE_POINT. Never open or
+            # remove an existing name, including after a failed path check.
+            h = api.CreateFileW(local_path(probe), 0x10080, 0, security, 1, 0x04200000, None)
+            if h == api.invalid:
+                raise c.WinError(c.get_last_error())
+            try:
+                api.check_final_path(h, probe)
+            finally:
+                api.close(h)
+
+    def prepare_installed(self, target, *, automatic=True):
+        """The caller is the installer or a standalone manager in normal PowerShell."""
+        from ..updates.initial_home import require_initial_completion
+        from ..updates.release import require_release_completion
+        from ..updates.uninstall import MARKER
+        from ..notice_defaults import preference
+        from .owned_install_files import present
+
+        home = self.home
+        with self.files.exclusion(home.root/'management.lock'), self.files.exclusion(
+                home.slots.root/'runtime.lock', shared=True):
+            require(not present(home.root/MARKER), 'uninstall-transition-pending')
+            require(home.slots.selection()[1]['selected'] == target, 'runtime-selection-changed')
+            require_initial_completion(home, target)
+            require_release_completion(home, target)
+            require(not self.files.exists(home.root/'notice-registration.pending'), 'notice-registration-pending')
+            if (automatic and not self.needs_setup()) or (not automatic and preference(home) == 'off'):
+                return dict(state='skipped', changed=False)
+            self.require_standard_context()
+            return self._change_locked(True)
+
+    def change(self, *, enable):
         require(type(enable) is bool,'notice-mode-invalid')
         with self.files.exclusion(self.home.root/'management.lock'):
-            if enable and first_connection:
-                from ..notice_defaults import can_register
-                if not can_register(self.home):
-                    return dict(state='superseded')
-            require(not self.files.exists(self.home.root/'notice-registration.pending'),'notice-registration-pending')
-            previous, was_branded = self._binding()
-            target, icon = None, None
-            if enable:
-                raw, _, icon = self.candidate_bytes(with_icon=True)
-                target = self.candidate(raw)
-            result = self._change_binding(previous, was_branded, target, icon)
-            if enable and first_connection and result['state'] == 'enabled':
-                from ..notice_defaults import registered
-                registered(self.home)
-            return result
+            return self._change_locked(enable)
+
+    def _change_locked(self, enable):
+        require(not self.files.exists(self.home.root/'notice-registration.pending'),'notice-registration-pending')
+        previous, was_branded = self._binding(reconcile=enable)
+        target, icon = None, None
+        if enable:
+            raw, _, icon = self.candidate_bytes(with_icon=True)
+            target = self.candidate(raw)
+        return self._change_binding(previous, was_branded, target, icon)
 
     def _change_binding(self, previous, was_branded, target, icon):
         branded = icon is not None
+        require(self.state() == self.expected(previous, was_branded), 'notice-registration-changed')
         if (previous, was_branded) == (target, branded):
             return dict(state='enabled' if target is not None else 'disabled',changed=False)
         if branded:
@@ -278,39 +352,18 @@ class WindowsNotices:
         require(Path(source)==self.executable(target),'notice-receiver-source-mismatch')
         return dict(app=self.app,cls=self.cls)
 
-    def check(self,identity,*,activation_format=False):
+    def check(self,identity,*,activation_format=False,selected=None):
         require(identity==dict(id='windows-user',version=1),'notice-receiver-mismatch')
         require(not self.files.exists(self.home.root/'notice-registration.pending'),'notice-registration-pending')
-        target=self.current();require(target is not None,'notice-registration-required')
-        if self.prepare_branded_emission:
-            # Only a previously opted-in, still-owned registration can be
-            # migrated during emission. Read-only check and old recovery
-            # launches do not write the registry.
-            raw, bound, icon = self.candidate_bytes(with_icon=True)
-            expected = hashlib.sha256(raw).hexdigest()
-            if icon is not None and (target != expected or self.state() == self.expected(target)):
-                with self.files.exclusion(self.home.root/'management.lock'):
-                    require(not self.files.exists(self.home.root/'notice-registration.pending'),
-                            'notice-registration-pending')
-                    previous, branded = self._binding()
-                    require(previous == target, 'notice-registration-changed')
-                    require(self.candidate_bytes(with_icon=True) == (raw, bound, icon),
-                            'runtime-selection-changed')
-                    self._change_binding(previous, branded, self.candidate(raw), icon)
-                    target = expected
-            require(expected == target, 'notice-registration-update-required')
-            self.prepare_branded_emission = False
-            if activation_format:
-                return bound
-            return dict(state='registered',receiver=self.receiver_identity,os_consent_verified=False)
-        if activation_format:
-            raw, bound = self.candidate_bytes(with_format=True)
-        else:
-            raw = self.candidate_bytes()
-        require(hashlib.sha256(raw).hexdigest()==target,'notice-registration-update-required')
+        target, branded = self._binding()
+        require(target is not None, 'notice-registration-required')
+        raw, bound, icon = self.candidate_bytes(with_icon=True, selected=selected)
+        require(hashlib.sha256(raw).hexdigest() == target and (icon is None or branded),
+                'notice-registration-update-required')
         if activation_format:
             return bound
-        return dict(state='registered',receiver=dict(id='windows-user',version=1),os_consent_verified=False)
+        return dict(state='registered', receiver=self.receiver_identity, os_consent_verified=False)
+
     def emit_bound(self,event,digest,*,before_post=None):
         require(type(digest) is str and re.fullmatch('[0-9a-f]{64}',digest),'notice-route-digest-invalid')
         return self.emit(event,route_digest=digest,before_post=before_post)
@@ -343,6 +396,12 @@ class WindowsNotices:
             "</binding></visual><actions><action content=\""+button+"\" arguments=\"v:"+event+"\" activationType=\"foreground\"/></actions></toast>');"
             "$toast=[Windows.UI.Notifications.ToastNotification,Windows.UI.Notifications,ContentType=WindowsRuntime]::new($doc);"
             "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]::CreateToastNotifier('"+self.app+"').Show($toast)")
+        from ..notice_defaults import preference
+        try:
+            if preference(self.home) == 'off':
+                return 'failed'
+        except (OSError, ValueError):
+            return 'failed'
         if before_post is not None and not before_post():
             return 'skipped'
         if runner is None:

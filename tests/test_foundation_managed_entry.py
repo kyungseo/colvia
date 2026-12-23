@@ -101,7 +101,7 @@ class ManagedEntryTests(unittest.TestCase):
                     'colvia.knowledge_portal.serve') as served, contextlib.redirect_stdout(io.StringIO()):
                 with contextlib.ExitStack() as stack:
                     if stage == 'before-store':
-                        stack.enter_context(patch.object(entry, 'observation_git', side_effect=RecordError('test-unavailable')))
+                        stack.enter_context(patch('colvia.adapters.git.needs_git', side_effect=PermissionError()))
                     else:
                         confirm.side_effect = RecordError('slot-file-changed')
                     self.assertNotEqual(0, main(['--root', str(self.root), '--json', 'knowledge', 'open'], entry=entry))
@@ -206,7 +206,7 @@ class ManagedEntryTests(unittest.TestCase):
 
     def test_interrupted_connected_open_releases_proof_and_next_open_runs_full_verification(self):
         with self.windows_proof_fixture() as (entry, full, confirm, closed):
-            with patch.object(entry, 'git', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            with patch('colvia.adapters.git.needs_git', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                 entry.workspace(self.root, readonly=True)
             closed.assert_called_once_with()
             confirm.assert_not_called()
@@ -215,6 +215,27 @@ class ManagedEntryTests(unittest.TestCase):
             store.close()
             self.assertEqual(2, full.call_count)
             confirm.assert_not_called()
+
+    def test_plain_opens_never_touch_the_git_registry_or_launch_git(self):
+        with (patch('colvia.git_registration._registered_git_locked', side_effect=AssertionError('provider')),
+              patch.object(self.entry, 'git', side_effect=AssertionError('configured Git'))):
+            for options in ({}, {'observe_git':True}, {'revalidate_git':True}, {'_portal_read':True}):
+                for readonly in (True,False):
+                    if not readonly and '_portal_read' in options:
+                        continue
+                    _,store,ws = self.entry.workspace(self.root, readonly=readonly,
+                                                      allow_registration=False, **options)
+                    with contextlib.closing(store):
+                        self.assertIsNone(ws.git)
+                        ws.verify()
+            with contextlib.ExitStack() as stack:
+                _,store,ws = self.entry.workspace(self.root, readonly=True, allow_registration=False,
+                                                  observe_git=True, _setup_stack=stack)
+                with contextlib.closing(store):
+                    self.assertIsNone(ws.git)
+                    (self.root/'.git').mkdir()
+                    with self.assertRaisesRegex(RecordError,'git-prerequisite-required'):
+                        ws.verify()
 
     def test_inventory_proof_cannot_be_transferred_to_another_process_or_foreign_store(self):
         from copy import copy

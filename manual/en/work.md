@@ -160,6 +160,8 @@ On macOS, Colvia continues to read the files directly when checking the work fol
 
 When protected Work is available in your [environment](reference.md#protected-git-environments), ask your agent to start a new protected Work. Before you approve the plan, check which file operations are available in your setup, then review the files and checks in the plan. If an approved file needs a new parent folder, the plan shows the file and the folders it requires.
 
+On Windows, prepare the dedicated protected Work sign-in for your tool before planning. The Work preview does not check sign-in. For each tool, pseudonym and other protected Works share a sign-in within one installation. Skip this step if that sign-in is current. Otherwise run the command from this preview in PowerShell in the connected folder, including `--pseudonym` when shown. Sign in yourself and confirm success before starting. If a sign-in failure closes the Work, you will need a new plan and approval.
+
 Approve the plan, then start the Work. Colvia launches the verified CLI in a protected session. The agent edits the approved files in a separate folder, where the session limits direct writes to the approved scope. Colvia runs the approved checks on the inputs and the exact revision it submits. If resubmission is available in your setup, you can ask the agent to revise and resubmit within the same scope. Earlier revisions and their check results remain available. If you cannot resubmit or need to change the scope, keep the existing revision and ask for a new plan.
 
 On Windows x64 and ARM64, an individual Claude Code protected Work uses the prepared Claude subscription. After you approve and start it, the agent edits the approved copy and runs the checks, then submits a review without a folder-trust prompt or a console exit. If it stops, check the Work to see whether a review was submitted and how to continue. Any earlier review remains available.
@@ -180,6 +182,10 @@ For a supported protected PowerShell npm check, install Node.js and npm in the s
 <a id="protected-tool-preparation" name="protected-tool-preparation"></a>
 
 ### If a protected Work cannot start
+
+After a Claude Code or Codex update, reopen the same Work. If the protected edit finished successfully, submit using the recorded run. If Colvia also updated, submission requires a verified previous recovery release, the original approved checker and matching check policies in both releases. If a review exists, open that revision. You do not need to roll back the CLI or rerun the edit.
+
+For a new run or revision, Colvia verifies the signature and isolation within the approved installation scope. The version must meet the supported minimum and be at least as recent as the known approved and last used versions. On Windows, if Codex updated its search tool (rg), approve tool preparation to verify its origin, then retry the start in the same Work. Review a new plan before replacing a pinned executable or one whose selection method is missing from an older record. If closure or checker evidence cannot be verified, keep the editing copy and check the interruption in that Work.
 
 - **First-time tool setup.** On Windows, Colvia checks your existing official CLI and runs the verified files from their installed location. For protected Work, use the official standalone Codex 0.172.0 or later, with the companion files shown in the preview. Some npm installations lack `codex-exec-server.exe`. Follow the official standalone installation link in the preview if a component is missing. Colvia verifies the installed package, including the tools it can launch, and checks startup protection before sending the Work. If `rg.exe` has no matching verification record, approve preparation to fetch its official ripgrep ZIP and compare the bytes. If verification fails, Colvia stops protected Work. Claude Code 2.1.333 or later also runs in place after publisher, architecture and startup verification. Colvia uses the MXC and internal-check Node from its verified installation. The preparation preview shows download, copy and space requirements. A usable installed CLI is neither copied nor downloaded again. The Work can still need disk space for its working copy.
 - **Interrupted download or low disk space.** Open the preparation preview again. After restoring the connection or freeing the space shown, use the displayed preparation command. A verified private copy can be reused.
@@ -261,6 +267,26 @@ A partial overview suggests what to look at among the records checked. Ask “Sh
 <a id="resume" name="resume"></a>
 
 ## Pick up in a new chat or with another agent
+
+Ask “Show me open Work and accepted results together” to get both lists in one request.
+
+### Check Work status in Codex on Mac
+
+Ask “Summarize Work status for this project.” You get counts by status and accepted revision numbers. Titles and file contents stay out of chat. Partial counts cover only the records checked. Revision numbers alone do not identify the most recently accepted Work.
+
+1. In a terminal at the root of a trusted project, run `./colvia project status-setup`. The preview leaves your settings unchanged.
+2. To allow status lookup for this project, run the confirmation command shown. This choice is separate from portal access. Keep `.codex/config.toml` out of commits and shared files because it contains local installation paths.
+3. Open a new Codex chat in this project and ask for a summary. Codex approval policies still apply. If verification fails, current status is unknown.
+
+To turn it off, run `./colvia project status-setup --remove` and confirm with the command shown. Do this before disconnecting the project. If lookup stops after a restore, repeat setup. If you disconnected the project or moved the installation and the command cannot remove the entry, inspect `.codex/config.toml` and remove only the old `[mcp_servers.colvia_status]` section.
+
+### Checking status from the command line
+
+On Mac, Colvia stops when signature checks fail for both Git and a built-in system tool. On the first check of current Work or accepted results (`--json project status` alone or with just `--accepted` or `--resume`), the agent may ask to repeat the same status check once. Check the project and command before allowing just that invocation. Colvia checks the path, publisher and signature again. Stop if the app cannot limit approval to one run or the check fails again.
+
+If a Windows app opens Git from a different path, or any other signature check fails, do not grant more access or register Git again. Check the installation path and publisher. On any system, if a write stopped, check what changed before considering another attempt.
+
+To check just the saved revision numbers, ask “For Work ID report, look up the submitted and accepted revision numbers in the saved record.” Use the Work ID in the main folder of the connected Git project. This lookup leaves current Git and file state unchecked. Use the normal project check before opening or accepting a result.
 
 In a new conversation, open the same project and ask, “Show me only what I need to review in the report I assigned earlier.” If the agent can access the project folder and Colvia records, it starts with the project overview. It can distinguish an ordinary or protected review, a requested revision, paused ordinary Work and an already accepted result. If only some records are available, the agent tells you what it could check.
 
@@ -405,6 +431,8 @@ Open that folder yourself in Claude Code and paste the request into a new chat. 
 ### Accept and apply 2–8 submissions together
 
 When you have two or three independent tasks, you can choose to keep their plans and final review together, including when you run the Works in parallel. For example: “Split the CSV server and download button between two agents. Let me review the results and their integration checks, then accept and apply them together.” Grouped acceptance of 2–8 submissions is available on macOS and Windows 11 (x64 or ARM64). If your tools cannot start both workers, run [individual Works](#start).
+
+Run group commands in the connected destination folder using its launcher. Before planning, compare the destination and each working folder. Even at the same Git commit, the connection may have changed `AGENTS.md` or `CLAUDE.md`, or added a device-specific launcher. [Check launchers and guides](git.md#group-launcher). If different starting states prevent grouping, preserve local edits, resolve the differences and plan again.
 
 Use a separate registered working folder per Work and a separate destination in the same Git repository. At the start, the observed file paths and contents, file modes where supported, and Git observation settings must match across the folders. The tasks must change different regular files. Nested groups and overlapping changes need a different plan.
 

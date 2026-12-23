@@ -5,15 +5,15 @@ import os
 from pathlib import Path
 import re
 
-from ..codec import METADATA_LIMIT, canonical_bytes, decode_canonical, require
+from ..codec import METADATA_LIMIT, RecordError, canonical_bytes, decode_canonical, require
 from ..management import ManagerHome
 from ..ui_language import ui_text
-from ..managed_entry import configured_git
+from ..git_registration import _registered_git_locked
 from ..platforms.owned_install_files import present
 from ..project_setup import ProjectSetup
 from ..storage.sqlite import _token
 from .purge_inventory import DEDICATED_PROVIDER_HOMES, PROTECTED_TOOL_CACHE, check_tree, fingerprint, inventory
-from .purge_inventory import RemovalVolume, live
+from .purge_inventory import RemovalVolume, live, removal_item, windows_provider_leaf
 from .purge_progress import pending_path, publish, read_record
 from .purge_projects import detach_approved, project_list
 from .uninstall import MARKER, OTHER_PENDING, Uninstall, _recorder
@@ -42,6 +42,15 @@ def standard_account(root, os_name):
     require(root == expected, 'uninstall-default-home-required')
 
 
+class _RemovalHome(ManagerHome):
+    def _project_entries(self):
+        for path in super()._project_entries():
+            # Only project IDs are resolvable. The walk checks other entries
+            # and refuses unbound authority records, including pending state.
+            if re.fullmatch('[0-9a-fA-F-]{36}', path.name):
+                yield path
+
+
 class CompleteRemoval:
     def __init__(self, root, files, os_name, architecture, operation):
         _token(operation)
@@ -54,7 +63,7 @@ class CompleteRemoval:
         self.held = root.with_name('Colvia-retired-' + operation)
 
     def _home(self):
-        return ManagerHome(self.root, files=self.files, os_name=self.os_name, architecture=self.architecture)
+        return _RemovalHome(self.root, files=self.files, os_name=self.os_name, architecture=self.architecture)
 
     def _locks(self, home, stack):
         paths = [home.root/'management.lock', home.slots.root/'runtime.lock']
@@ -93,9 +102,16 @@ class CompleteRemoval:
         startup = {} if startup is None else startup
         require(not any(present(self.root/p) for p in (MARKER, *OTHER_PENDING) if p not in startup), 'purge-maintenance-pending')
         home.requirements()
-        projects = project_list(home, ProjectSetup(home, configured_git(home)), exclude)
+        projects = project_list(home, ProjectSetup(home, _registered_git_locked(home)), exclude)
         nodes = inventory(home)
-        check_tree(self.root, self.files, nodes | startup)
+        reviewed = check_tree(self.root, self.files, nodes | startup, collect=True)
+        nodes = {k:v for k,v in reviewed.items() if k not in startup}
+        if hasattr(self.files, 'api'):
+            from ..storage.windows import local_path
+            # Moving the root lengthens every path before individual claims.
+            for name in nodes:
+                with removal_item(name):
+                    local_path(self.held/name)
         recorder = _recorder(home)
         plan = dict(version=1, operation=self.operation, installation=fingerprint(self.files, self.root),
                     projects=projects, nodes=nodes, exclude_unavailable=exclude,
@@ -151,14 +167,47 @@ class CompleteRemoval:
         # These paths are informational: enumeration alone grants no ownership.
         previous_preparations = sorted(str(p) for p in self.root.parent.iterdir()
                                        if p.name.startswith(('Colvia-bootstrap-', 'Colvia-preparation-', 'Colvia-local-')) and p != current_preparation)
-        require(len(canonical_bytes(plan)) <= MAX_PLAN, 'purge-inventory-limit')
+        # Leave room for detach effects and the notification transaction in
+        # the final inventory, before publishing a maintenance fence.
+        reserve = 3 if plan['notice'] else 0
+        reserve += sum(3 * len(p['managed_paths']) + 2 for p in plan['projects'] if p['state'] == 'connected')
+        try:
+            size = len(canonical_bytes(plan))
+        except RecordError as exc:
+            if exc.code not in ('metadata-structure-limit','metadata-size-limit'):
+                raise
+            raise RecordError('purge-inventory-limit') from None
+        require(size + 768 * reserve <= MAX_PLAN, 'purge-inventory-limit')
         blocked = any(p.get('pending_work') for p in plan['projects'])
         ready = not blocked and all(p['state'] != 'unavailable' for p in plan['projects'])
         state = 'purge-preview' if ready else 'purge-active-work' if blocked else 'purge-unavailable-folders'
         groups = {'project_databases': 0, 'backups': 0, 'runtime_files': 0, 'protected_tool_files': 0,
                   'dedicated_login_files': 0, 'other_account_files': 0}
+        special = dict(links=0, read_only_files=0, read_only_directories=0)
         public_items = []
+        additional = []
+        scopes = {}
+        projects = {p['project'] for p in plan['projects']}
         for path, item in plan['nodes'].items():
+            if item.get('additional'):
+                if item['kind'] != 'directory':
+                    groups['other_account_files'] += 1
+                # A protected editing path can contain a real person's name.
+                # Bind every descendant in the private plan, but show only
+                # the directory and file count, including abandoned copies.
+                # Group new directories under a registered project by
+                # location, independently of which agent or checker made them.
+                parts = path.split('/', 3)
+                folder = '/'.join(parts[:3])
+                parent = plan['nodes'][folder]
+                if (len(parts) >= 3 and parts[0] == 'authorities' and parts[1] in projects
+                        and parent.get('additional') and parent['kind'] == 'directory'):
+                    scopes[folder] = scopes.get(folder, 0) + int(item['kind'] != 'directory')
+                    if path != folder:
+                        continue
+                additional.append(path)
+                public_items.append(path)
+                continue
             top = path.split('/',1)[0]
             if top == 'authorities' and '/pseudonym-work/' in path + '/':
                 if item['kind'] != 'directory' and not path.endswith('.lock'):
@@ -167,12 +216,16 @@ class CompleteRemoval:
             if path.startswith('knowledge-') and path.endswith('.json'):
                 groups['knowledge_profiles'] = groups.get('knowledge_profiles', 0) + 1
                 continue
+            if top in DEDICATED_PROVIDER_HOMES and item['kind'] == 'directory' and item.get('read_only'):
+                special['read_only_directories'] += 1
             if top not in DEDICATED_PROVIDER_HOMES or path == top:
                 public_items.append(path)
             if item['kind'] == 'directory':
                 continue
             if top in DEDICATED_PROVIDER_HOMES:
                 group = 'dedicated_login_files'
+                special['links'] += int(item['kind'] == 'provider-link')
+                special['read_only_files'] += int(item['kind'] == 'provider-read-only')
             elif top == PROTECTED_TOOL_CACHE:
                 group = 'protected_tool_files'
             elif path.startswith('authorities/') and path.endswith('/state.sqlite3'):
@@ -187,6 +240,21 @@ class CompleteRemoval:
         result = dict(state=state, operation=self.operation, projects=plan['projects'], account_file_counts=groups,
                       retained_preparation_paths=previous_preparations, permanent_account_items=sorted(public_items),
                       receipt=digest(plan) if ready else None)
+        if any(special.values()):
+            result['dedicated_items'] = special
+            result['dedicated_warning'] = ui_text(
+                '전용 로그인 폴더의 읽기 전용 파일·폴더와 링크도 삭제합니다. 링크가 가리키는 곳은 따라가지 않습니다.',
+                'Read-only files, folders and links in dedicated sign-in folders will also be removed. Link targets are not followed.')
+        if additional:
+            result['unrecorded_items'] = sorted(additional)
+            result['unrecorded_warning'] = ui_text(
+                '기타 항목도 삭제됩니다. 직접 넣은 파일이 포함될 수 있습니다. 필요한 항목은 승인 전에 관리 폴더 밖으로 옮기고 다시 미리 보세요.',
+                'Other items will also be deleted, including any files you added. Move anything you need outside the management folder and preview again before approving.')
+        if scopes:
+            result['protected_folders'] = dict(sorted(scopes.items()))
+            result['scope_warning'] = ui_text(
+                '프로젝트 내부 사본은 폴더별 파일 수만 표시합니다. 수락하지 않은 편집 사본을 포함해 안의 파일을 모두 삭제합니다. 필요한 사본은 승인 전에 밖으로 보관하세요.',
+                'Only file counts are shown for internal project copy folders. All contents, including unaccepted edits, will be deleted. Save any copies you need elsewhere before approving.')
         if plan.get('agent_skills') is not None:
             from ..agent_skills import removed_paths
 
@@ -226,7 +294,7 @@ class CompleteRemoval:
         with f.exclusion(approved, timeout=1):
             from ..platforms.owned_install_files import _info
             require(_info(f, approved)['identity'] == live(f, proof['identity']), 'purge-journal-changed')
-            result = self._continue(plan, receipt, checkpoint)
+            result = self._continue(plan, receipt, checkpoint, resume)
             names = ('approved.json','final.json','retired.json')
             draft = pending_path(journal, receipt, 'completion')
             entries = {p.name for p in journal.iterdir()}
@@ -279,7 +347,7 @@ class CompleteRemoval:
                 checkpoint('journal-created')
             publish(f, approved, raw, pending_path(self.journal, receipt, 'approval'), checkpoint, 'approval', receipt)
 
-    def _continue(self, plan, receipt, checkpoint):
+    def _continue(self, plan, receipt, checkpoint, resume):
         f = self.files
         marker = canonical_bytes(dict(purge=receipt, operation=self.operation))
         final = self.journal/'final.json'
@@ -296,7 +364,7 @@ class CompleteRemoval:
                 if self.os_name == 'windows' or 'winget_registration' in plan:
                     require(registration_snapshot(self.root) == plan.get('winget_registration'),
                             'winget-registration-review-changed')
-                setup = ProjectSetup(home, configured_git(home))
+                setup = ProjectSetup(home, _registered_git_locked(home))
                 additions = set()
                 for n, row in enumerate(plan['projects']):
                     if row['state'] == 'connected':
@@ -305,6 +373,12 @@ class CompleteRemoval:
                 if recorder:
                     recorder.disable_for_uninstall(self.operation, plan['notice'])
                 nodes = inventory(home)
+                # Carry only the original approval. check_tree reopens and
+                # verifies every item before sealing the final inventory.
+                for name, item in plan['nodes'].items():
+                    if item.get('additional'):
+                        require(name not in nodes, 'purge-account-item-changed')
+                        nodes[name] = item
                 mutable_dbs = set()
                 for n, row in enumerate(plan['projects']):
                     if row['state'] != 'connected':
@@ -316,15 +390,19 @@ class CompleteRemoval:
                     suffix = hashlib.sha256(('uninstall:'+self.operation).encode()).hexdigest()[:32]
                     area = 'operations/notice-'+suffix
                     additions.update((area, area+'/intent.json', area+'/completed.json'))
-                require(set(nodes) - set(plan['nodes']) <= additions, 'purge-unapproved-new-item')
+                unexpected = nodes.keys() - plan['nodes'].keys() - additions
+                if unexpected:
+                    with removal_item(min(unexpected)):
+                        raise RecordError('purge-unapproved-new-item')
                 for name, old in plan['nodes'].items():
                     now = nodes.get(name)
                     if name in mutable_dbs or (plan['notice'] and name == 'notice-registration.json'):
                         require(now is not None and (name == 'notice-registration.json' or
                                 now['identity'] == old['identity']), 'purge-records-replaced')
                     else:
-                        require(old == now, 'purge-account-item-changed')
-                check_tree(self.root, f, dict(nodes, **{MARKER:fingerprint(f, fence)}))
+                        with removal_item(name):
+                            require(old == now, 'purge-account-item-changed')
+                check_tree(self.root, f, dict(nodes, **{MARKER:fingerprint(f, fence)}), resume=resume)
                 raw = canonical_bytes(dict(receipt=receipt, nodes=nodes))
                 require(len(raw) <= MAX_PLAN, 'purge-inventory-limit')
                 if present(final):
@@ -368,7 +446,7 @@ class CompleteRemoval:
                 if self.os_name == 'windows':
                     for name in _WINDOWS_LOCKS:
                         visible.pop(name, None)
-                check_tree(self.root, f, visible)
+                check_tree(self.root, f, visible, resume=resume)
                 identity = plan['installation']['identity']
                 if 'winget_registration' in plan:
                     remove_registration(self.root, plan.get('winget_registration'))
@@ -384,7 +462,7 @@ class CompleteRemoval:
                 for name in _WINDOWS_LOCKS:
                     if name in visible:
                         require(fingerprint(f,self._claim_path(name)) == visible.pop(name), 'purge-lock-replaced')
-            check_tree(self.held, f, visible)
+            check_tree(self.held, f, visible, resume=resume)
             publish(f, retired, seal, pending_path(self.journal, receipt, 'retirement'), checkpoint, 'retirement', receipt)
         require(read_record(f, retired, receipt) == seal, 'purge-retirement-changed')
         if present(self.held):
@@ -399,43 +477,52 @@ class CompleteRemoval:
             # deleting, so a swapped-in path cannot authorize erasing a new file.
             journal_identity = f.directory_identity(self.journal)
             for name in sorted(nodes, key=order):
-                path = self.held/name
-                claimed = self._claim_path(name)
-                if name in remaining:
-                    require(not present(claimed) and fingerprint(f, path, nodes[name]) == nodes[name],
-                            'purge-account-item-changed')
-                    if self.os_name == 'windows':
-                        from ..storage.windows import local_path
-                        with f.api.ancestors(path), f.api.ancestors(claimed):
-                            f.api.ok(f.api.MoveFileExW(local_path(path), local_path(claimed), 8))
-                    else:
-                        from ..platforms.exclusive import rename
-                        with ExitStack() as handles:
-                            descriptors = []
-                            for parent in (path.parent,self.journal):
-                                fd = os.open(parent, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-                                handles.callback(os.close, fd)
-                                if parent == self.journal:
-                                    expected = journal_identity
-                                elif parent == self.held:
-                                    expected = live(f, plan['installation']['identity'][:2])
-                                else:
-                                    expected = live(f, nodes[parent.relative_to(self.held).as_posix()]['identity'][:2])
-                                require([os.fstat(fd).st_dev,os.fstat(fd).st_ino] == expected,
-                                        'purge-parent-changed')
-                                descriptors.append(fd)
-                            rename(descriptors[0],path.name,descriptors[1],claimed.name)
-                    checkpoint('claimed')
-                if present(claimed):
-                    require(fingerprint(f, claimed, nodes[name]) == nodes[name], 'purge-account-item-changed')
-                    if nodes[name]['kind'] == 'directory':
-                        claimed.rmdir()
-                    else:
-                        claimed.unlink()
-                    f.sync_directory(self.journal)
-                    if name.endswith('/state.sqlite3'):
-                        checkpoint('after-db')
-            self.held.rmdir()
+                with removal_item(name,self.held):
+                    path = self.held/name
+                    claimed = self._claim_path(name)
+                    if name in remaining:
+                        require(not present(claimed) and fingerprint(f, path, nodes[name]) == nodes[name],
+                                'purge-account-item-changed')
+                        if self.os_name == 'windows':
+                            from ..storage.windows import local_path
+                            with f.api.ancestors(path), f.api.ancestors(claimed):
+                                f.api.ok(f.api.MoveFileExW(local_path(path), local_path(claimed), 8))
+                        else:
+                            from ..platforms.exclusive import rename
+                            with ExitStack() as handles:
+                                descriptors = []
+                                for parent in (path.parent,self.journal):
+                                    fd = os.open(parent, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                                    handles.callback(os.close, fd)
+                                    if parent == self.journal:
+                                        expected = journal_identity
+                                    elif parent == self.held:
+                                        expected = live(f, plan['installation']['identity'][:2])
+                                    else:
+                                        expected = live(f, nodes[parent.relative_to(self.held).as_posix()]['identity'][:2])
+                                    require([os.fstat(fd).st_dev,os.fstat(fd).st_ino] == expected,
+                                            'purge-parent-changed')
+                                    descriptors.append(fd)
+                                rename(descriptors[0],path.name,descriptors[1],claimed.name)
+                        checkpoint('claimed')
+                with removal_item(claimed.name,self.journal):
+                    if present(claimed):
+                        kind = nodes[name]['kind']
+                        if self.os_name == 'windows' and (kind == 'provider-link' or nodes[name].get('read_only')):
+                            require(name.split('/',1)[0] in DEDICATED_PROVIDER_HOMES and '/' in name,
+                                    'purge-account-item-changed')
+                            windows_provider_leaf(f,claimed,kind,delete=nodes[name],journal=journal_identity)
+                        else:
+                            require(fingerprint(f, claimed, nodes[name]) == nodes[name], 'purge-account-item-changed')
+                            if kind == 'directory':
+                                claimed.rmdir()
+                            else:
+                                claimed.unlink()
+                        f.sync_directory(self.journal)
+                        if name.endswith('/state.sqlite3'):
+                            checkpoint('after-db')
+            with removal_item('.',self.held):
+                self.held.rmdir()
             f.sync_directory(self.held.parent)
         result = dict(state='account-removed', excluded=[p for p in plan['projects'] if p['state']=='excluded'])
         if retained_skills:

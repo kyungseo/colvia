@@ -59,7 +59,7 @@ function Assert-ColviaRemovalPathName([Type]$Port, $Handle, [string]$Path) {
     $buffer = [Text.StringBuilder]::new(32768)
     $size = $Port::GetFinalPathNameByHandleW($Handle.DangerousGetHandle(), $buffer, [uint32]$buffer.Capacity, 0)
     if ($size -eq 0 -or $size -ge $buffer.Capacity -or $buffer.ToString() -cne ('\\?\' + $Path)) {
-        throw 'local-removal-final-path-changed'
+        throw 'local-removal-final-path-changed. Open Windows PowerShell from Start. Check status first. Before starting removal, preview the list there and obtain approval again. / Windows에서 실제 경로가 달라졌습니다. 시작 메뉴에서 일반 Windows PowerShell을 열어 상태부터 확인하세요. 제거 전 목록을 다시 확인하고 승인을 받으세요.'
     }
 }
 
@@ -115,6 +115,14 @@ function Format-ColviaRemovalCanonicalJson($Value, [int]$Depth = 0, [switch]$Ski
     if ($null -eq $Value) { return 'null' }
     if ($Value -is [string]) { return (Format-ColviaRemovalJsonString $Value) }
     if ($Value -is [bool]) { if ($Value) { return 'true' }; return 'false' }
+    # Windows PowerShell 5.1 parses UInt64 volume IDs above Int64.MaxValue as Decimal.
+    # A sign or a nonzero scale (including 5.0) cannot come from an unsigned integer.
+    if ($Value -is [decimal]) {
+        if (([decimal]::GetBits($Value))[3] -ne 0 -or $Value -gt [decimal][uint64]::MaxValue) {
+            throw 'local-removal-invalid-record'
+        }
+        return $Value.ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
     if ($Value -is [int] -or $Value -is [long] -or $Value -is [uint64] -or $Value.GetType().FullName -eq 'System.Numerics.BigInteger') {
         return $Value.ToString([Globalization.CultureInfo]::InvariantCulture)
     }
@@ -151,7 +159,7 @@ function Assert-ColviaRemovalPrivate([Type]$Port, $Handle, [bool]$Directory) {
         $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($raw, 0)
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
         if ($descriptor.Owner -ne $sid -or $null -eq $descriptor.DiscretionaryAcl -or
-            ($Directory -and -not ($descriptor.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected))) {
+            ($Directory -and -not ([int]$descriptor.ControlFlags -band [int][Security.AccessControl.ControlFlags]::DiscretionaryAclProtected))) {
             throw 'local-removal-permissions-changed'
         }
         $mask = 0
@@ -160,7 +168,7 @@ function Assert-ColviaRemovalPrivate([Type]$Port, $Handle, [bool]$Directory) {
         foreach ($ace in $acl) {
             if ($ace -isnot [Security.AccessControl.CommonAce] -or
                 $ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or $ace.SecurityIdentifier -ne $sid -or
-                ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly)) {
+                ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly)) {
                 throw 'local-removal-permissions-changed'
             }
             $mask = $mask -bor $ace.AccessMask
@@ -374,6 +382,34 @@ function Clear-ColviaRemovalTree([Type]$Port, [Type]$Native, $Ready, $Tree) {
     }
 }
 
+function Test-ColviaRemovalResult([string]$Json, [string]$Action, [string]$Operation) {
+    # Installed managers (including earlier releases) return one JSON object.
+    # An array must never become a single object via pipeline enumeration.
+    if ($Json.Trim() -cnotmatch '^\{[^\r\n]*\}$') { return $false }
+    try { $reply = ConvertFrom-Json -InputObject $Json -ErrorAction Stop }
+    catch { return $false }
+    if ($reply.state -isnot [string] -or $null -ne $reply.PSObject.Properties['error']) { return $false }
+
+    $same = $reply.operation -is [string] -and [string]::Equals($reply.operation, $Operation, [StringComparison]::Ordinal)
+    if ($Action -cin @('uninstall','uninstall-resume')) {
+        return ($reply.state -ceq 'removed' -and $same -and
+                $reply.records_preserved -is [bool] -and $reply.records_preserved)
+    }
+    if ($Action -cin @('purge','purge-resume')) {
+        # Complete removal reports exclusions, not an operation ID.
+        return ($reply.state -ceq 'account-removed' -and $reply.excluded -is [array] -and
+                ($null -eq $reply.PSObject.Properties['operation'] -or $same))
+    }
+    if ($null -eq $reply.PSObject.Properties['receipt']) { return $false }
+    if ($Action -ceq 'purge-preview' -and $null -eq $reply.receipt) {
+        # These two responses refer to an earlier operation.
+        if ($reply.state -cin @('purge-resume-required','records-retained-after-uninstall')) { return $true }
+        return ($same -and $reply.state -cin @('purge-active-work','purge-unavailable-folders'))
+    }
+    return ($same -and $reply.state -ceq $Action -and $reply.receipt -is [string] -and
+            $reply.receipt -cmatch '^[0-9a-f]{64}\z')
+}
+
 function Invoke-ColviaInstalledRemoval([Type]$Port, [Type]$Native, [string]$Root, [string]$Architecture,
                                        [string]$Action, [string]$Operation, [switch]$PreviewOnly,
                                        [switch]$ExcludeUnavailable) {
@@ -409,7 +445,9 @@ function Invoke-ColviaInstalledRemoval([Type]$Port, [Type]$Native, [string]$Root
             throw 'local-removal-prepare-failed'
         }
         if ($PreviewOnly) {
-            [void](ConvertFrom-Json -InputObject $output -ErrorAction Stop)
+            if (-not (Test-ColviaRemovalResult $output $Action $Operation)) {
+                throw 'local-removal-preview-unconfirmed'
+            }
             return $output.Trim()
         }
         if ($output.Length -gt 8192 -or $output.Trim() -notmatch '^\{[^\r\n]+\}$') {
@@ -448,9 +486,9 @@ function Assert-ColviaRemovalSource([Type]$Port, [Type]$Native, [string]$Root, $
         if ($Action -ceq 'purge-resume') { return }
         throw
     }
-    $home = Open-ColviaRemovalNode $Port $Native $Root $true
+    $homeGuard = Open-ColviaRemovalNode $Port $Native $Root $true
     try {
-        Assert-ColviaRemovalDirectoryBinding $Ready.home_identity $home.Binding
+        Assert-ColviaRemovalDirectoryBinding $Ready.home_identity $homeGuard.Binding
         if ($Action.EndsWith('-resume', [StringComparison]::Ordinal)) { return }
         $selectionPath = Join-Path $Root 'runtime\runtime.json'
         $selection = Open-ColviaRemovalNode $Port $Native $selectionPath $false
@@ -461,7 +499,7 @@ function Assert-ColviaRemovalSource([Type]$Port, [Type]$Native, [string]$Root, $
             if ($pointer.selected.slot -cne $Ready.slot -or
                 $pointer.selected.manifest_sha256 -cne $Ready.source_manifest_sha256) { throw 'local-removal-source-changed' }
         } finally { $selection.Handle.Dispose() }
-    } finally { $home.Handle.Dispose() }
+    } finally { $homeGuard.Handle.Dispose() }
 }
 
 function Invoke-ColviaLocalRemoval([Type]$Native, [string]$Parent, [string]$Architecture, [string]$Action,
@@ -489,9 +527,16 @@ function Invoke-ColviaLocalRemoval([Type]$Native, [string]$Parent, [string]$Arch
     $codec = [Text.UTF8Encoding]::new($false, $true)
     try {
         if ($preview) {
-            $json = Invoke-ColviaInstalledRemoval $port $Native $root $Architecture $Action $Operation `
-                -PreviewOnly -ExcludeUnavailable:$ExcludeUnavailable
-            [Console]::Out.WriteLine($json)
+            $previousOutputEncoding = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                $json = Invoke-ColviaInstalledRemoval $port $Native $root $Architecture $Action $Operation `
+                    -PreviewOnly -ExcludeUnavailable:$ExcludeUnavailable
+                [Console]::Out.WriteLine($json)
+            } finally {
+                try { [Console]::OutputEncoding = $previousOutputEncoding }
+                catch { [Console]::Error.WriteLine('Check the terminal output encoding.') }
+            }
             return 0
         }
         $receiptDigest = Get-ColviaRemovalDigest ($codec.GetBytes($Receipt))
@@ -535,17 +580,33 @@ function Invoke-ColviaLocalRemoval([Type]$Native, [string]$Parent, [string]$Arch
         $runtime = Join-Path $ready.stage 'runtime'
         $python = Get-ColviaRemovalMember $runtime $ready.python
         $manager = Get-ColviaRemovalMember $runtime $ready.manager
-        $argsForWorker = @('-I','-B',$manager,('bootstrap-' + $Action),'--management-root',$root,
+        $argsForWorker = @('-X','utf8','-I','-B',$manager,('bootstrap-' + $Action),'--management-root',$root,
             '--bootstrap-stage',$runtime,'--bootstrap-manifest-sha256',$ready.manifest_sha256,'--operation',$Operation)
         $argsForWorker += @('--receipt',$Receipt)
         if ($ExcludeUnavailable) { $argsForWorker += '--exclude-unavailable' }
+        $previousOutputEncoding = [Console]::OutputEncoding
         Push-Location -LiteralPath $runtime
         try {
-            & $python @argsForWorker | ForEach-Object { [Console]::Out.WriteLine($_) }
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $lines = 0
+            $response = ''
+            & $python @argsForWorker | ForEach-Object {
+                [Console]::Out.WriteLine($_)
+                $lines += 1
+                if ($lines -eq 1) { $response = $_ }
+            }
             $status = $LASTEXITCODE
-        } finally { Pop-Location }
+        } finally {
+            try { [Console]::OutputEncoding = $previousOutputEncoding }
+            catch { [Console]::Error.WriteLine('Check the terminal output encoding.') }
+            finally { Pop-Location }
+        }
         Close-ColviaRemovalHandles $handles
         if ($status -eq 0) {
+            if ($lines -ne 1 -or -not (Test-ColviaRemovalResult $response $Action $Operation)) {
+                [Console]::Error.WriteLine(('Removal result unconfirmed. Keep the preparation folder and check the operation before retrying. / 제거 결과를 확인할 수 없습니다. 다시 실행하기 전에 작업 상태를 확인하고 이 준비 폴더를 보존하세요. {0}' -f $ready.stage))
+                return 5
+            }
             try { Clear-ColviaRemovalTree $port $Native $ready $tree }
             catch {
                 [Console]::Error.WriteLine(('Local removal result available; preparation cleanup needs inspection. / 제거 결과를 확인하고 남은 준비 폴더를 점검하세요. {0}' -f $ready.stage))
@@ -585,6 +646,7 @@ if ($localRequest -and -not $OnlineRemovalRecovery) {
         [Console]::Error.WriteLine(('Colvia local removal stopped. Check operation state before using official recovery. / 로컬 제거가 중단되었습니다. 공식 복구 전에 실행 상태를 확인하세요. {0}' -f $_.Exception.Message))
         exit 2
     }
+    if ($result -isnot [int]) { throw 'local-removal-result-unconfirmed' }
     exit $result
 }
 """

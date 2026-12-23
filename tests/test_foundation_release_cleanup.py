@@ -513,7 +513,9 @@ class ReleaseCleanupTests(TestCase):
         self.cleanup.apply(self.cleanup.preview()['receipt'])
         with patch('colvia.updates.purge.standard_account'):
             service=CompleteRemoval(self.home.root,self.home.files,'macos','arm64','test-release-cleanup')
+        (self.home.root/'operations'/'.DS_Store').write_bytes(b'metadata')
         review=service.preview(True)
+        self.assertIn('operations/.DS_Store', review['unrecorded_items'])
         self.assertEqual(review['state'],'purge-preview')
         self.assertEqual(service.apply(review['receipt'],exclude=True)['state'],'account-removed')
         self.assertFalse(self.home.root.exists())

@@ -19,6 +19,7 @@ from colvia.codec import RecordError, canonical_bytes, require
 from colvia.execution import schema
 from colvia.platforms.posix import open_directory, stamp
 from .darwin_location import checked_identity
+from .claude_extensions import disabled_plugins, empty_extensions
 from colvia.release_protected_tools import CLAUDE_STREAM_IMAGE_SHA256
 from colvia.scoped_git_records import LIMIT, TOTAL_LIMIT, scoped_paths, validate_changes
 
@@ -40,8 +41,6 @@ def claude_builtin_tools(host_tools):
 # Host-served tools on the owned stream-json pipe (pseudonym copy). Every other launch has none.
 CLAUDE_SDK_SERVER = 'colvia'
 _SDK_TOOL = re.compile(r'mcp__colvia__[a-z_]{1,32}')
-_CLAUDE_BUILTINS = ('cc-plugin-agents-md', 'cc-plugin-privacy',
-                    'cc-plugin-plugin-authoring', 'cc-plugin-verbs')
 _REQUIRED_TARGET_PROBES = frozenset(('approved_effect','unapproved_unchanged','auth_boundary',
                                       'no_extension_execution','managed_settings_checked'))
 
@@ -154,7 +153,7 @@ def _literal_permission(path):
     return '/' + ''.join('\\'+c if c in '\\*?[]' else c for c in str(path))
 
 
-def _claude_settings(reads,writes,scratch,tools=(),deny_read=(),allow_read=()):
+def _claude_settings(reads,writes,scratch,tools=(),deny_read=(),allow_read=(),builtin_ids=()):
     readable = (scratch/'.colvia-read-approved.txt',) if tools else reads
     allow = [f'Read({_literal_permission(path)})' for path in readable]
     deny = ['Cd']
@@ -172,7 +171,7 @@ def _claude_settings(reads,writes,scratch,tools=(),deny_read=(),allow_read=()):
     return {
         'disableAllHooks':True, 'disableClaudeAiConnectors':True,
         'syncClaudeAiPlugins':False, 'syncClaudeAiSkills':False, 'autoMemoryEnabled':False,
-        'enabledPlugins':{name + '@builtin': False for name in _CLAUDE_BUILTINS},
+        'enabledPlugins':disabled_plugins(builtin_ids),
         'permissions':{'defaultMode':'dontAsk','allow':allow,'deny':deny},
         'sandbox':{'enabled':True,'failIfUnavailable':True,'allowUnsandboxedCommands':False,
                    'autoAllowBashIfSandboxed':True,'excludedCommands':[],
@@ -181,22 +180,25 @@ def _claude_settings(reads,writes,scratch,tools=(),deny_read=(),allow_read=()):
     }
 
 
-def _claude_configs(directory,reads,writes,scratch,tools=(),deny_read=(),allow_read=()):
+def _claude_configs(directory,reads,writes,scratch,tools=(),deny_read=(),allow_read=(),builtin_ids=()):
     servers = {CLAUDE_SDK_SERVER:{'type':'sdk','name':CLAUDE_SDK_SERVER}} if tools else {}
     return ((directory/'mac-claude-settings.json',
-             canonical_bytes(_claude_settings(reads,writes,scratch,tools,deny_read,allow_read))),
+             canonical_bytes(_claude_settings(reads,writes,scratch,tools,deny_read,allow_read,builtin_ids))),
             (directory/'mac-claude-mcp.json',canonical_bytes({'mcpServers':servers})))
 
 
 def _codex_overrides(edit,writes,scratch):
+    from .codex_protected_features import DENIED_FEATURES, MAC_LEGACY, NEUTRAL
     grants = {':minimal':'read',str(edit):'read',str(scratch):'write'}
     grants.update({str(path):'write' for path in writes})
     filesystem = ','.join(json.dumps(path)+'='+json.dumps(access) for path,access in grants.items())
     return [
         'permissions.'+_NATIVE_PROFILE+'={filesystem={'+filesystem+'},network={enabled=false}}',
         'default_permissions='+json.dumps(_NATIVE_PROFILE),
-        'features.hooks=false','features.codex_hooks=false','features.plugins=false',
-        'features.apps=false','features.shell_snapshot=false','mcp_servers={}','web_search="disabled"',
+        *('features.'+key+'=false' for key in DENIED_FEATURES+MAC_LEGACY),
+        'features.skip_host_skill_discovery=true','project_doc_max_bytes=0','notify=[]',
+        'mcp_servers={}','web_search="disabled"','forced_login_method="chatgpt"',
+        *(key+'='+json.dumps(value) for key,value in NEUTRAL),
     ]
 
 
@@ -220,6 +222,7 @@ class Launch:
     allow_read: tuple = ()
     in_place: bool = False
     in_place_image_sha256: str | None = None
+    builtin_ids: tuple = ()
 
     def digest(self):
         statement = {
@@ -238,7 +241,8 @@ class Launch:
         return _hash(canonical_bytes(statement))
 
 
-def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_read=(), allow_read=(), in_place=False):
+def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_read=(), allow_read=(),
+                   in_place=False, agent_tool=None):
     require(type(in_place) is bool and (not in_place or provider=='claude-code' and bool(tools)),
             'scoped-git-session-policy-unproven')
     require(provider in ('codex','claude-code') and scope['agent']==provider and
@@ -253,9 +257,12 @@ def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_re
     reads = tuple(edit/name for name in names)
     writes = tuple(edit/name for name in writable)
     projection = _projection(files,edit,scratch,reads)
-    agent = plan['tools']['agent']['path']
-    image = plan['tools']['agent'].get('sha256') if in_place else None
+    require(agent_tool is None or in_place,'scoped-git-session-policy-unproven')
+    selected_agent = plan['tools']['agent'] if agent_tool is None else agent_tool
+    agent = selected_agent['path']
+    image = selected_agent.get('sha256') if in_place else None
     require(not in_place or _hex(image),'scoped-git-session-policy-unproven')
+    builtin_ids = ()
     session = str(uuid4())
     if provider == 'codex':
         argv = [agent]
@@ -270,7 +277,10 @@ def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_re
     else:
         settings = directory/'mac-claude-settings.json'
         mcp = directory/'mac-claude-mcp.json'
-        config = _claude_configs(directory,reads,() if tools else writes,scratch,tools,deny_read,allow_read)
+        if in_place:
+            from .darwin_pptx_in_place import verified_builtin_ids
+            builtin_ids = verified_builtin_ids(selected_agent)
+        config = _claude_configs(directory,reads,() if tools else writes,scratch,tools,deny_read,allow_read,builtin_ids)
         require(sum(len(body) for _,body in config)<=_CONFIG_LIMIT,'scoped-git-session-policy-unproven')
         # Managed JSON messages never expose the provider's manual shell mode.
         argv = [agent,'--print','--safe-mode','--input-format','stream-json','--output-format','stream-json','--verbose',
@@ -283,7 +293,7 @@ def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_re
         cwd = scratch
     require(sum(len(a.encode('utf-8')) for a in argv)<=_CONFIG_LIMIT,'scoped-git-session-policy-unproven')
     return Launch(provider,session,cwd,edit,scratch,reads,writes,tuple(argv),config,frame,
-                  _hash(canonical_bytes(plan)),canonical_bytes(scope),projection,tools,deny_read,allow_read,in_place,image)
+                  _hash(canonical_bytes(plan)),canonical_bytes(scope),projection,tools,deny_read,allow_read,in_place,image,builtin_ids)
 
 
 def _claude_memory_is_disabled(request, response, image_sha256, seatbelt_memory_sha256=None):
@@ -297,7 +307,7 @@ def _claude_memory_is_disabled(request, response, image_sha256, seatbelt_memory_
     if type(request) is not Launch or not (exact_legacy or verified_in_place):
         return False
     settings = canonical_bytes(_claude_settings(request.reads, () if request.tools else request.writes, request.scratch,
-                                                request.tools, request.deny_read, request.allow_read))
+                                                request.tools, request.deny_read, request.allow_read, request.builtin_ids))
     return (request.scratch.parent / 'mac-claude-settings.json', settings) in request.files
 
 
@@ -322,7 +332,7 @@ def _matches_provider(request, response, observed_session, *, image_sha256=None,
             and response.get('cwd')==str(request.cwd) and response.get('permissionMode')=='dontAsk'
             and response.get('sandbox_enabled') is True
             and response.get('mcp_servers')==servers
-            and all(response.get(field)==[] for field in ('plugins','skills'))
+            and empty_extensions(response)
             and (not getattr(request,'in_place',False) or _hex(image_sha256)
                  and image_sha256 == request.in_place_image_sha256 and _hex(seatbelt_memory_sha256))
             and _claude_memory_is_disabled(request, response, image_sha256, seatbelt_memory_sha256))
@@ -403,6 +413,10 @@ def verified_result(request, observation, profile, *, closure_launch_sha256, ima
     from ..scoped_git_interruption import claude_diagnostics
 
     evidence = claude_diagnostics(observation) if request.provider=='claude-code' else {}
+    if request.provider=='codex' and 'codex_feature_audit' in observation:
+        from .codex_protected_features import validate_audit
+        validate_audit(observation['codex_feature_audit'])
+        evidence['codex_feature_audit']=observation['codex_feature_audit']
     if (type(probes) is not dict or set(probes)!=required or
             not all(type(v) is dict and v.get('pass') is True and _hex(v.get('sha256')) for v in probes.values())):
         failure = 'scoped-git-claude-probes-unproven'
@@ -421,6 +435,11 @@ def verified_result(request, observation, profile, *, closure_launch_sha256, ima
     if request.provider == 'claude-code':
         refused.update(first_failure=failure,first_failure_step='claude-result-policy')
     return refused
+
+
+def mac_agent_binding(session):
+    return _hash(canonical_bytes({'agent':session['mac_agent'],'launch':session['launch_sha256'],
+                                  'goal':session['approved_goal_sha256'],'closure':session['closure_sha256']}))
 
 
 class DarwinScopedRunner:
@@ -443,9 +462,11 @@ class DarwinScopedRunner:
             return len(plan['preimages']) == 1 or self.supports_expanded_plan
         return 'target' in plan
 
-    def __init__(self, *, entry, files, provider, gate, port, approved_scope=None, inspect=inspect_darwin_tool):
+    def __init__(self, *, entry, files, provider, gate, port, approved_scope=None, inspect=inspect_darwin_tool,
+                 submit_plan=None):
         self.entry,self.files,self.provider,self.gate,self.port = entry,files,provider,gate,port
         self.approved_scope,self.inspect = approved_scope,inspect
+        self.submit_plan_sha256 = None if submit_plan is None else _hash(canonical_bytes(submit_plan))
         require(port is not None and gate is not None,'scoped-git-mac-profile-unqualified')
 
     def inspect_tools(self, tools):
@@ -461,17 +482,53 @@ class DarwinScopedRunner:
             self.port.inspect(observed)
         return observed
 
+    def _in_place(self, tools):
+        from ..release_protected_tools import mac_pptx_in_place
+
+        return (self.approved_scope is not None and self.provider=='claude-code'
+                and self.approved_scope['profile']=='colvia-mac-claude-pptx' and mac_pptx_in_place(tools))
+
+    def inspect_start_tools(self, tools, *, previous_session=None):
+        require(self.submit_plan_sha256 is None,'scoped-git-release-approval-changed')
+        if not self._in_place(tools):
+            return self.inspect_tools(tools)
+        from .darwin_pptx_in_place import current_claude_tool, recorded_claude_version, verify_claude
+
+        agent = current_claude_tool()
+        previous = tools['agent']
+        if previous_session is not None and ('mac_agent' in previous_session or
+                                             'mac_agent_binding_sha256' in previous_session):
+            require('mac_agent' in previous_session and
+                    previous_session.get('mac_agent_binding_sha256')==mac_agent_binding(previous_session),
+                    'scoped-git-agent-launch-unproven')
+            previous = previous_session['mac_agent']
+        require(recorded_claude_version(agent)>=max(recorded_claude_version(tools['agent']),
+                                                   recorded_claude_version(previous)),
+                'scoped-git-mac-claude-version-unsupported')
+        observed = self.inspect_tools(dict(tools,agent=agent))
+        verify_claude(observed['agent'])
+        return observed
+
     def start(self, directory, plan):
         require(self.approved_scope is None, 'scoped-git-approved-goal-unproven')
         return self._start(directory,plan)
 
     def prepare_approved_start(self, plan, *, plan_sha256, approval_sha256, revision_sha256,
-                               revision_statement, verify_reservation):
+                               revision_statement, verify_reservation, run_tools=None):
         from .darwin_scoped_goal import approved_work_goal_v1
 
+        require(self.submit_plan_sha256 is None,'scoped-git-release-approval-changed')
         require(callable(verify_reservation), 'scoped-git-approved-goal-unproven')
         goal = approved_work_goal_v1(plan_sha256,approval_sha256,revision_sha256,plan['title'],revision_statement)
         goal.digest()
+        if run_tools is not None:
+            from .darwin_pptx_in_place import recorded_claude_version
+
+            require(self._in_place(plan['tools']) and set(run_tools)==set(plan['tools']) and
+                    all(run_tools[role]==plan['tools'][role] for role in ('checker','mxc')),
+                    'scoped-git-tool-changed')
+            require(recorded_claude_version(run_tools['agent'])>=recorded_claude_version(plan['tools']['agent']),
+                    'scoped-git-mac-claude-version-unsupported')
         consumed = False
         attempt = Lock()
 
@@ -480,22 +537,32 @@ class DarwinScopedRunner:
             with attempt:
                 require(not consumed, 'scoped-git-start-already-reserved')
                 consumed = True
+            def checkpoint():
+                if run_tools is None:
+                    verify_reservation(directory, reservation, plan, goal)
+                else:
+                    verify_reservation(directory, reservation, plan, goal, execution_agent=run_tools['agent'])
             try:
-                verify_reservation(directory, reservation, plan, goal)
+                checkpoint()
             except Exception as error:
                 from ..scoped_git_interruption import first_failure
 
                 return {'closed':True,'child':'not-launched','protected':False,
                         'reason':'launch-preflight-failed','first_failure':first_failure(error),
                         'unexpected_error':error}
-            return self._start(directory,plan,goal=goal,checkpoint=lambda: verify_reservation(directory,reservation,plan,goal))
+            return self._start(directory,plan,goal=goal,checkpoint=checkpoint,run_tools=run_tools)
 
         return start_reserved
 
-    def _start(self, directory, plan, *, goal=None, checkpoint=None):
+    def _start(self, directory, plan, *, goal=None, checkpoint=None, run_tools=None):
+        require(self.submit_plan_sha256 is None,'scoped-git-release-approval-changed')
         with ExitStack() as held:
             try:
-                tools = self.inspect_tools(plan['tools'])
+                tools = self.inspect_tools(plan['tools'] if run_tools is None else run_tools)
+                if run_tools is not None:
+                    from .darwin_pptx_in_place import verify_claude
+
+                    verify_claude(tools['agent'])
                 require(self.approved_scope is not None and self.supports_plan(plan),
                         'scoped-git-mac-profile-unqualified')
                 profile = held.enter_context(self.gate(self.entry,self.provider,tools,approved=self.approved_scope))
@@ -505,6 +572,8 @@ class DarwinScopedRunner:
                     # A port that serves host tools binds them to this approved Work
                     # before the launch exists, or refuses the start here.
                     options, goal = held.enter_context(bind(directory,plan,goal,checkpoint))
+                if run_tools is not None:
+                    options['agent_tool'] = tools['agent']
                 launch = prepare_launch(self.files,directory,plan,self.provider,profile,**options)
                 for path,body in launch.files:
                     self.files.create(path,body)
@@ -561,12 +630,20 @@ class DarwinScopedRunner:
                     pseudonym_receipt(ended['pseudonym'])
                     require(ended['pseudonym']['grant_sha256']==plan['pseudonym_grant'],
                             'scoped-git-pseudonym-copy-unproven')
+                    if run_tools is not None:
+                        ended['mac_agent'] = tools['agent']
+                        ended['mac_agent_binding_sha256'] = mac_agent_binding(ended)
             return ended
 
     def check(self, sealed, scratch, plan, inputs):
         from .darwin_scoped_native import NativePolicy, SealedInvocation, directory_pin
+        from ..pseudonym_builtin_check import is_builtin_check, require_builtin_check
 
-        tools = self.inspect_tools(plan['tools'])
+        require(self.submit_plan_sha256 is None or self.submit_plan_sha256==_hash(canonical_bytes(plan)),
+                'scoped-git-release-approval-changed')
+        if is_builtin_check(plan):
+            require_builtin_check(plan, inputs)
+        tools = plan['tools'] if self._in_place(plan['tools']) else self.inspect_tools(plan['tools'])
         require(self.approved_scope is not None and self.supports_plan(plan),
                 'scoped-git-mac-profile-unqualified')
         names = scoped_paths(inputs)
@@ -578,12 +655,12 @@ class DarwinScopedRunner:
                 body = inputs[name]
                 stream = held.enter_context(self.files.read_stream(sealed/name,len(body)))
                 require(stream.read(len(body)+1)==body,'scoped-git-check-input-changed')
+            if 'pseudonym_grant' in plan:
+                self.port.prepare_check(plan)
             policy = getattr(self.port, 'checker_policy', None)
             require(type(policy) is NativePolicy, 'scoped-git-check-entry-unproven')
             request = SealedInvocation(directory_pin(sealed), directory_pin(scratch),
                                        tuple(plan['argv']), expected)
-            if 'pseudonym_grant' in plan:
-                self.port.prepare_check(plan)
             result = self.port.check(sealed,scratch,request.argv,tools,expected)
             require(type(result) is dict and result.get('input_sha256')==expected and
                     result.get('sealed_complete') is True and result.get('closed') is True and

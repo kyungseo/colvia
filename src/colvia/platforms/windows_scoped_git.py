@@ -19,7 +19,7 @@ from ..scoped_git_records import (WINDOWS_AUDITED_PROFILE, WINDOWS_EXPANDED_AUDI
                                   validate_claude_launch)
 from ..storage.windows import WindowsFiles
 from . import windows_scoped_git_audit as audit
-from .windows_claude_events import (PRINT_FRAME_LIMIT, ProtectedPrint, PRINT_RESULT_ERROR, PRINT_START_ERROR, PRINT_LOGIN_ERROR,
+from .windows_claude_events import (INIT_ERRORS, PRINT_FRAME_LIMIT, ProtectedPrint, PRINT_RESULT_ERROR, PRINT_EXTENSIONS_ERROR, PRINT_START_ERROR, PRINT_LOGIN_ERROR,
                                     PRINT_EXIT_TIMEOUT, PRINT_OUTPUT_LIMIT)
 from .windows_architecture import native_windows_architecture, require_windows_protection_build
 from .windows_paths import program_files
@@ -131,8 +131,9 @@ def _host_env():
 def _agent_env():
     env = _host_env()
     env['PATH'] = str(Path(env['SYSTEMROOT'])/'System32')
-    return dict(env,DISABLE_AUTOUPDATER='1',ENABLE_CLAUDEAI_MCP_SERVERS='false',
-                CLAUDE_CODE_USE_POWERSHELL_TOOL='1',CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY='1')
+    from .claude_extensions import windows_feature_environment
+    return windows_feature_environment(dict(env,ENABLE_CLAUDEAI_MCP_SERVERS='false',
+                CLAUDE_CODE_USE_POWERSHELL_TOOL='1',CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY='1'))
 
 
 def executable_digest(stream, size, role, *, expected_machine=None):
@@ -202,7 +203,7 @@ def _closed_print_failure(error, launched):
     }
     if isinstance(error, KeyboardInterrupt):
         failure = _CLAUDE_CANCELLED
-    elif code in (PRINT_RESULT_ERROR, PRINT_START_ERROR, PRINT_LOGIN_ERROR, PRINT_OUTPUT_LIMIT, _CLAUDE_CANCELLED, _CLAUDE_EXITED):
+    elif code in INIT_ERRORS or code in (PRINT_RESULT_ERROR, PRINT_EXTENSIONS_ERROR, PRINT_START_ERROR, PRINT_LOGIN_ERROR, PRINT_OUTPUT_LIMIT, _CLAUDE_CANCELLED, _CLAUDE_EXITED):
         failure = code
     else:
         failure = diagnosis.get(code, _CLAUDE_OBSERVATION_FAILURE)
@@ -332,18 +333,23 @@ class ScopedRunner:
             agent_version = result.stdout.decode('utf-8','strict').strip()
             require(agent_version==expected,'scoped-git-agent-version-unqualified')
             result = run([str(paths['agent']),'auth','status'],cwd=shell.parent,env=agent_env,output_limit=32768)
+        self._verify_claude_auth(result,auth_root)
+        return paths,shell,auth_root,agent_version
+
+    @staticmethod
+    def _verify_claude_auth(result,auth_root):
         auth = json.loads(result.stdout)
         require(type(auth) is dict and type(auth.get('loggedIn')) is bool,
                 'scoped-git-session-policy-unproven')
         if result.code in (0,1) and auth['loggedIn'] is False:
             raise RecordError('scoped-git-agent-login-required')
         require(result.code==0,'scoped-git-session-policy-unproven')
-        require(auth.get('authMethod')=='claude.ai' and auth.get('apiProvider')=='firstParty',
+        require(auth.get('authMethod')=='claude.ai' and auth.get('apiProvider')=='firstParty' and
+                auth.get('subscriptionType') in ('pro','max'),
                 'scoped-git-agent-login-required')
         config_directory = auth.get('configDirectory')
         require(type(config_directory) is str and Path(config_directory)==auth_root,
                 'scoped-git-session-policy-unproven')
-        return paths,shell,auth_root,agent_version
 
     def _signed_container_shell(self, tools, paths, env):
         from .windows_codex_mxc_check import probe_process_container
@@ -492,7 +498,7 @@ class ScopedRunner:
         return {'profile':self.expanded_profile,'reads':reads,
                 'writes':[str(edit/name) for name in sorted(changes) if changes[name]!='delete']}
 
-    def prepare_start(self, directory, plan, *, live_version=None):
+    def prepare_start(self, directory, plan, *, held, live_version=None):
         edit,scratch = directory/'editing',directory/'scratch'
         scope = self.scope_for(edit,plan)
         paths,shell,auth_root,agent_version = self._claude_preflight(plan['tools'],live_version=live_version)
@@ -545,7 +551,14 @@ class ScopedRunner:
                 'onFailure':'block','timeout':55}
         hooks = {'PreToolUse':[{'matcher':'.*','hooks':[hook]}],'SessionStart':[{'hooks':[hook]}],
                  'UserPromptSubmit':[{'hooks':[hook]}]}
-        settings_raw = canonical_bytes({'disableClaudeAiConnectors':True,'syncClaudeAiPlugins':False,
+        from .claude_extensions import disabled_plugins, windows_inventory
+        # The regular launch retains all Colvia hooks. Never replace them with safe mode.
+        if live_version is None:
+            held.enter_context(self._pin('agent',plan['tools']['agent']))
+        require(paths['agent']==Path(plan['tools']['agent']['path']),'scoped-git-tool-changed')
+        extensions = windows_inventory(paths['agent'],probe_tmp,architecture=self.architecture())
+        settings_raw = canonical_bytes({'enabledPlugins':disabled_plugins(extensions),
+            'disableClaudeAiConnectors':True,'syncClaudeAiPlugins':False,
             'syncClaudeAiSkills':False,'autoMemoryEnabled':False,'permissions':{'defaultMode':'dontAsk','allow':[]},
             'hooks':hooks})
         self.files.create(settings,settings_raw)
@@ -559,7 +572,30 @@ class ScopedRunner:
                 'scoped-git-session-policy-unproven')
         return config, args, ((settings,settings_raw),(cfg,config_raw),(mcp,mcp_raw)), proof_raw, agent_version
 
-    def start(self, directory, plan):
+    def inspect_start_tools(self, tools, *, previous_session=None, approved_version=None):
+        provisioned = self._provisioned_tools()
+        require(provisioned is not None and installed_claude_tool(tools['agent']),
+                'scoped-git-release-tools-changed')
+        path = provisioned.find_live_claude()
+        require(path is not None,'scoped-git-agent-cli-missing')
+        with opened_tool(path,'agent',files=self.files,
+                         expected_machine=_NATIVE_MACHINE[self.architecture()]) as agent:
+            version = provisioned.live_claude_version(agent)
+            floors = [tools['agent']['minimum_version']]
+            if approved_version:
+                floors.append(approved_version)
+            if previous_session is not None:
+                prior = previous_session.get('claude_launch')
+                validate_claude_launch(prior)
+                require(previous_session.get('agent_version') == prior['version'] and
+                        previous_session.get('child') == 'closed','scoped-git-agent-launch-unproven')
+                floors.append(prior['version'].split(' ',1)[0])
+            require(tuple(map(int,version.split(' ',1)[0].split('.'))) >=
+                    max(tuple(map(int,value.split('.'))) for value in floors),
+                    'scoped-git-windows-claude-version-unsupported')
+            return dict(tools,agent=agent)
+
+    def start(self, directory, plan, *, run_tools=None):
         if not installed_claude_tool(plan['tools']['agent']):
             return self._start_bound(directory,plan)
         provisioned = self._provisioned_tools()
@@ -573,6 +609,7 @@ class ScopedRunner:
                     expected_machine=_NATIVE_MACHINE[self.architecture()]))
                 version = provisioned.live_claude_version(agent)
                 tools = dict(plan['tools'],agent=agent)
+                require(run_tools is None or run_tools==tools,'scoped-git-agent-launch-unproven')
                 provisioned.verify_foundation(tools)
                 for role in ('mxc','checker'):
                     stack.enter_context(self._pin(role,tools[role]))
@@ -584,31 +621,30 @@ class ScopedRunner:
     def _preflight_failure(error):
         outcome = {'closed':True,'protected':False,'child':'not-launched','reason':'launch-preflight-failed',
                    'first_failure':first_failure(error)}
-        if isinstance(error,RecordError) and error.code in (
-                'scoped-git-agent-login-required','scoped-git-agent-cli-missing','scoped-git-agent-cli-unverified'):
+        from .claude_extensions import WINDOWS_CATALOG_ERRORS, ERROR as INVENTORY_ERROR
+        if isinstance(error,RecordError) and error.code in WINDOWS_CATALOG_ERRORS:
+            outcome['start_issue'] = INVENTORY_ERROR
+        elif isinstance(error,RecordError) and error.code in (
+                'scoped-git-agent-login-required','scoped-git-agent-cli-missing','scoped-git-agent-cli-unverified',
+                'group-worker-claude-managed-policy-unverified','scoped-git-claude-extension-inventory-unproven'):
             outcome['start_issue'] = error.code
         return outcome
 
     def _start_bound(self, directory, plan, *, live_version=None):
         live = live_version is not None
-        try:
-            if live:
-                config, args, pinned, proof_raw, agent_version = self.prepare_start(
-                    directory,plan,live_version=live_version)
-            else:
-                config, args, pinned, proof_raw, agent_version = self.prepare_start(directory,plan)
-        except (OSError,RecordError,ValueError) as error:
-            return self._preflight_failure(error)
-        edit = Path(config['edit'])
-        cfg = directory/'session.json'
-        observed = ProtectedPrint(config['session'],edit,_CLAUDE_TOOLS.split(','))
         with ExitStack() as stack:
+            try:
+                config, args, pinned, proof_raw, agent_version = self.prepare_start(
+                    directory,plan,held=stack,live_version=live_version)
+            except (OSError,RecordError,ValueError) as error:
+                return self._preflight_failure(error)
+            edit = Path(config['edit'])
+            cfg = directory/'session.json'
+            observed = ProtectedPrint(config['session'],edit,_CLAUDE_TOOLS.split(','))
             try:
                 for path,raw in pinned:
                     stream = stack.enter_context(self.files.read_stream(path,len(raw)))
                     require(stream.read(len(raw)+1)==raw,'scoped-git-session-policy-unproven')
-                if not live:
-                    stack.enter_context(self._pin('agent',plan['tools']['agent']))
                 agent_env, auth_root = self._claude_runtime(args[0],live=live)
                 require(str(auth_root)==config['auth_root'],'scoped-git-session-policy-unproven')
                 agent_env.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS='1',
@@ -707,10 +743,16 @@ class ScopedRunner:
                 'scoped-git-agent-launch-unproven')
         provisioned = self._provisioned_tools()
         require(provisioned is not None,'scoped-git-release-tools-changed')
+        if self.managed_entry is not None and 'admission' in plan:
+            from ..recorded_review import require_submit_release
+            from ..protected_tools import ProtectedTools
+            slot = require_submit_release(self.managed_entry,plan)
+            if slot is not None:
+                provisioned = ProtectedTools(self.managed_entry,'claude-code',False,slot_override=slot)
         provisioned.verify_foundation(tools)
         paths = self._pinned_tool_paths(tools)
         shell = self._signed_container_shell(tools,paths,_host_env())
-        _,auth_root = self._claude_runtime(launch['path'],live=True)
+        auth_root = provisioned.claude_login_root()
         require(str(auth_root)==recorded['auth_root'],'scoped-git-session-policy-unproven')
         return self._check(sealed,scratch,plan,inputs,paths,shell,auth_root,tools)
 

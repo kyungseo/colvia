@@ -296,7 +296,8 @@ class WindowsJobTests(unittest.TestCase):
         local_refused = reply(personal_fields | {'allowLocal': False})
         invalid_local = reply(personal_fields | {'allowLocal': None})
         stronger_network = reply(personal_fields | {'allowLocal': True, 'network': {'enabled': True}})
-        bad = reply(personal_fields | {'unexpectedField': None})
+        extension = reply(personal_fields | {'unexpectedField': None})
+        bad = reply(personal_fields | {'unexpectedField': False})
         missing_network = reply({key: value for key, value in personal_fields.items() if key != 'network'})
         missing_permissions = reply({key: value for key, value in personal_fields.items()
                                      if key != 'allowedPermissionProfiles'})
@@ -316,6 +317,7 @@ class WindowsJobTests(unittest.TestCase):
             ((no_requirements, no_requirements, no_requirements), None, good_wire),
             ((managed,), 'unsupported', [method]),
             ((personal, managed), 'unsupported', before_goal),
+            ((personal, extension, extension), None, good_wire),
             ((bad,), 'unconfirmed', [method]),
             ((missing_network,), 'unconfirmed', [method]),
             ((personal, missing_permissions), 'unconfirmed', before_goal),
@@ -340,6 +342,30 @@ class WindowsJobTests(unittest.TestCase):
                     self.assertIn('closed', events)
                     self.assertNotIn('verify-turn', events)
                 self.assertEqual(wire, expected_wire)
+
+    def test_null_extensions_record_only_names_and_preserve_policy(self):
+        from colvia.platforms import codex_managed_policy as policy
+        fields = dict.fromkeys(policy._REQUIREMENT_FIELDS) | dict(allowedLoginMethods=['chatgpt'])
+        reply = dict(supportsIndependentSpeedModes=True, requirements=fields)
+        names = set()
+        call = lambda *_: reply
+        initial = policy.read_requirements(call, notices=names)
+        fields['newField'] = None
+        policy.confirm_requirements(call, initial, notices=names)
+        reply['future'] = None
+        policy.confirm_completed_turn_requirements(call, initial, notices=names)
+        self.assertEqual(names, {'newField', 'future'})
+        for value in (0, False, '', [], {}, 'private'):
+            for container in (fields, reply):
+                container['unsupported'] = value
+                with self.assertRaisesRegex(RecordError, 'post-turn-unconfirmed'):
+                    policy.confirm_completed_turn_requirements(call, initial, notices=names)
+                del container['unsupported']
+        self.assertEqual(names, {'newField', 'future'})
+        fields['private/path'] = None
+        with self.assertRaises(RecordError):
+            policy.read_requirements(call, notices=names)
+        self.assertEqual(names, {'newField', 'future'})
 
     def test_pre_resume_observer_refusal_stops_the_assigned_job(self):
         api = APIStub()
@@ -666,6 +692,8 @@ class WindowsJobTests(unittest.TestCase):
                                'features': dict.fromkeys(scoped._DENIED_FEATURES, False)
                                | {'skip_host_skill_discovery': True}},
                 }
+            elif method == 'experimentalFeature/list':
+                result = {'data': [], 'nextCursor': None}
             elif method == 'windowsSandbox/readiness':
                 result = {'status': 'ready'}
             elif method == 'mcpServerStatus/list':

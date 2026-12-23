@@ -154,7 +154,8 @@ def verify(port,m):
             type(r['prefix']) is str and re.fullmatch('pack-colvia-[0-9a-f]{32}',r['prefix']) is not None and
             type(r['hash']) is str and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}',r['hash']) is not None and
             type(r['files']) is dict and set(r['files'])=={'pack','idx'},'git-object-durability-receipt-invalid')
-    require(r['tool']==port.git.identity and r['environment']==environment_digest(port.env) and
+    from ..git_registration import same_git
+    require(r['tool']==m['context']['tool'] and same_git(port.git,m['context']) and r['environment']==environment_digest(port.env) and
             r['candidate']==m['new'] and r['parent']==m['context']['ref'],'git-object-durability-context-changed')
     raw,items,total=inventory(port,m)
     require(r['objects']==sha(raw) and r['count']==len(items) and r['bytes']==total,

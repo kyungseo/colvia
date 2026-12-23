@@ -327,11 +327,12 @@ class GitCandidate:
         i0=None if absent(index) else read_file(index,LIMIT)
         parsed=Index(algorithm,()) if i0 is None else parse(i0,algorithm)
         topology=asdict(top);topology['members']=list(topology['members'])
+        from ..git_registration import captured_git
         return dict(topology=topology,algorithm=algorithm,branch=branch,head=rawhead.hex(),
             ref=ref,index=None if i0 is None else digest(i0),
             index_native=None if i0 is None else self.index_id(index, previous_index),index_mode=None if i0 is None else self.index_mode(index),config=config,hooks=hooks,
             selected=list(selected(self.root,paths,byte_limit=2*1024*1024*1024,
-                modes={path:format(e.mode,'o') for path,e in parsed.by_path().items()})),tool=self.git.identity),i0,parsed
+                modes={path:format(e.mode,'o') for path,e in parsed.by_path().items()})),**captured_git(self.git)),i0,parsed
 
     def tree(self,oid,algorithm,*,paths=None):
         if oid is None:return {}
@@ -529,7 +530,8 @@ class GitCandidate:
         if index=='new':
             expected['index']=m['i1'];expected['index_mode']=expected['index_mode'] if expected['index_mode'] is not None else 0o600
             now.pop('index_native');expected.pop('index_native')
-        require(now==expected,'git-integration-context-changed')
+        from ..git_registration import same_context
+        require(same_context(self.git,now,expected),'git-integration-context-changed')
 
     def locks(self,m):
         c=m['context']['topology'];gitdir=Path(c['gitdir']['path']);common=Path(c['common']['path'])

@@ -257,11 +257,12 @@ class RevisionProjectionTest(TestCase):
         service.runner.start.side_effect = start
         service.runner.check.side_effect = check
         if agent=='claude-code':
-            sealed_runner = fixture.ScopedRunner(files,managed_entry=object())
+            sealed_runner = fixture.ScopedRunner(files,managed_entry=entry)
             sealed_runner._provisioned_tools = Mock()
             sealed_runner._pinned_tool_paths = Mock(return_value={'checker':'signed/node.exe','mxc':'signed/wxc.exe'})
             sealed_runner._signed_container_shell = Mock(return_value='signed-shell')
-            sealed_runner._claude_runtime = Mock(return_value=({},auth_root))
+            sealed_runner._provisioned_tools.return_value.claude_login_root.return_value = auth_root
+            sealed_runner._claude_runtime = Mock(side_effect=AssertionError('completed CLI was reopened'))
             sealed_runner._check = lambda sealed,scratch,plan,inputs,*_: check(sealed,scratch,plan,inputs)
             service.runner.check_started.side_effect = sealed_runner.check_started
         projected = None
@@ -287,7 +288,13 @@ class RevisionProjectionTest(TestCase):
                     self.assertEqual(service.view('review')['state'],'revision')
                     trial.target.write_bytes(project_files['value.ts'])
                 service.start(f'start-{current}','review')
+                if agent=='claude-code':
+                    entry.lease.check.reset_mock()
                 review=service.submit(f'submit-{current}','review')
+                if agent=='claude-code':
+                    entry.lease.check.assert_called()
+                    sealed_runner._provisioned_tools.return_value.verify_foundation.assert_called()
+                    sealed_runner._claude_runtime.assert_not_called()
                 expected.update(edits[current])
                 self.assertEqual(review['revision'],current+1)
                 reviews.append(review)

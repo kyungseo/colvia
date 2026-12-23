@@ -50,6 +50,9 @@ Use the actual command result, not an assumed permission setting:
 | Host explicitly reports the command was not started | Report that start refusal. This observation establishes no current record state. |
 | A started command times out, is interrupted or returns missing/damaged output | Its outcome is unknown. Inspect the Work or known operation read-only before considering another mutation; missing JSON alone is not a host denial. |
 | The person declines a tool request | Stop that action. Do not seek a bypass. |
+| `managed-git-final-path-mismatch` | Stop. No escalation or re-registration. Verify the installation path. |
+| `managed-git-host-trust-unavailable` | Stop. Never escalate except for the exact Mac status commands and conditions in `guide work`. Never retry a write. |
+| Any other path, publisher, volume or signature failure | Stop. Confirm the source and the project location. Never treat a refusal as a missing file or grant broader access. |
 | Colvia reports a file or storage access failure | It may concern an input, output, runtime or record store. Identify only what the actual diagnostic establishes. |
 | Complete `ordinary list --list-mode all` exits 0 with `items: []` and `next: null` | This connection has no ordinary records in that list. Check `project status` for current Work across kinds and its `--accepted` view for accepted results. An incomplete, failed or current-only read cannot establish that the project has no records. |
 

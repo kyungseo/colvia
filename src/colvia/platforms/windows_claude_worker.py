@@ -30,7 +30,7 @@ _CATEGORIES = {LOGIN_REQUIRED: 'authentication-failed', PROVIDER_ERROR: 'provide
     'windows-provider-output-closed': 'response-incomplete',
     'windows-provider-shutdown-timeout': 'response-incomplete'}
 _STAGES = ('executable-check', 'login-check', 'job-start', 'initialize', 'goal-delivery',
-           'tool-inventory', 'provider-response', 'job-exit', 'edit-proof', 'cleanup')
+           'extension-inventory', 'tool-inventory', 'provider-response', 'job-exit', 'edit-proof', 'cleanup')
 
 
 def verify_claude_diagnostics(value):
@@ -77,6 +77,7 @@ class Conversation:
         self.allowed={path_key(str(path)):path for path in allowed}
         self.session=session
         self.prompt=prompt
+        self.expected_control='startup'
         self.started=False
         self.result=False
         self.prompt_sent=False
@@ -98,19 +99,24 @@ class Conversation:
         if self.prompt_sent and (code:=provider_failure(event,self.session)):
             raise RecordError(code)
         if kind=='control_response':
-            response=event['response']
-            require(response['subtype']=='success','group-worker-initialization-refused')
+            response=event.get('response')
+            require(type(response) is dict and response.get('subtype')=='success'
+                    and self.expected_control is not None
+                    and response.get('request_id')==self.expected_control
+                    and type(response.get('response')) is dict,'group-worker-initialization-refused')
             body=response['response']
             if response['request_id']=='startup':
                 require(body.get('current_permission_mode') in ('default','manual'),'group-worker-permission-mode-unverified')
+                self.expected_control='mcp'
                 return self.request('mcp','mcp_status')
             require(response['request_id']=='mcp' and body.get('mcpServers')==[],
                     'group-worker-mcp-unverified')
+            self.expected_control=None
             return dict(type='user',session_id=self.session,parent_tool_use_id=None,
                         message=dict(role='user',content=self.prompt))
         if kind=='system' and event.get('subtype')=='init':
             error = 'group-worker-claude-inventory-mismatch'
-            require(not self.started and event.get('session_id')==self.session,error)
+            require(self.prompt_sent and not self.started and event.get('session_id')==self.session,error)
             verify_init(event,cwd_matches=path_key(event.get('cwd'))==self.root,tools=TOOLS,
                         permissions=('manual','default'),error=error)
             self.started=True
@@ -159,7 +165,16 @@ def run(cli, root, paths, session, env, prompt, *, cancelled, startup_seconds, a
     from .windows_job import JobAPI
     from .windows_process import parallel_lines
     convo=Conversation(root,paths,session,prompt)
-    argv=[str(cli),*OPTIONS,'--settings',json.dumps(PERMISSION,separators=(',',':')),
+    from .claude_extensions import disabled_plugins, windows_inventory
+    try:
+        extensions=windows_inventory(cli,env.get('TEMP'),cancelled=cancelled.is_set,architecture=architecture)
+    except (OSError,RecordError) as exc:
+        code=getattr(exc,'code','scoped-git-windows-claude-catalog-unavailable')
+        execution='unknown' if code.endswith('-unknown') else 'not-started'
+        raise ClaudeWorkerFailure(code,'login-check','extension-inventory',execution) from exc
+    settings=dict(PERMISSION,disableClaudeAiConnectors=True,syncClaudeAiPlugins=False,
+                  syncClaudeAiSkills=False,enabledPlugins=disabled_plugins(extensions))
+    argv=[str(cli),*OPTIONS,'--settings',json.dumps(settings,separators=(',',':')),
           '--session-id',session]
     a=JobAPI(); handles=set(); threads=[]; queue=Queue(maxsize=1); job=None; complete=False
     stopping=threading.Event()

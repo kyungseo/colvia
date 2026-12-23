@@ -17,8 +17,9 @@ from ..scoped_git_records import PSEUDONYM_PLANS, filename, namespace_only, new_
 from ..scoped_git_release import qualified_scope
 from ..worker_records import native_identity_kind
 from .windows_codex_native_inputs import PORTABLE_DIGEST, WindowsCodexNativeStartup
-from .windows_codex_versions import build_for_engine
-from .windows_codex_scoped_startup import ENGINE_SHA_BY_ARCHITECTURE, PROFILE, local, prepare_scope, scoped_startup
+from .windows_codex_versions import CodexBuild, build_for_engine
+from .windows_codex_scoped_startup import (ENGINE_SHA_BY_ARCHITECTURE, PROFILE, local, prepare_scope,
+                                          compatible_installation_family, recorded_installation, scoped_startup)
 
 _ERROR = 'scoped-git-codex-approved-start-unproven'
 
@@ -80,20 +81,23 @@ class _TrackedStartup:
 
 
 def _approved_reservation(service, work, expected_sha256, *, inspection_manifest_sha256=None, verified_runtime=None,
-                          architecture='x64', allow_revision=False):
+                          architecture='x64', allow_revision=False, execution_tools=None):
     head, chain = service.get(work)
     plan, decision = chain.get('plan'), chain.get('approval')
     require(head is chain.get('start') and head.ref.sha256==expected_sha256
             and plan is not None and decision is not None,_ERROR)
     require(architecture in ENGINE_SHA_BY_ARCHITECTURE,_ERROR)
     revision = chain.get('revision')
+    predecessor = None
     plan_ref = _ref(plan,'plan')
     if revision is not None:
         require(allow_revision and plan_ref.version in (4,5,*PSEUDONYM_PLANS),_ERROR)
         _ref(revision,'revision',version=1)
         require(link(revision,'approval') == decision.ref,_ERROR)
-        service.revision_predecessor(revision,decision)
-    _ref(head,'start',version=2 if revision is not None else 1)
+        predecessor, _ = service.revision_predecessor(revision,decision)
+    start_version = (4 if revision is not None else 3) if head.ref.version in (3,4) else (
+        2 if revision is not None else 1)
+    _ref(head,'start',version=start_version)
     _ref(decision,'approval')
     if plan_ref.version != 1:
         # Version 4 can be read against an already verified slot. The actual
@@ -114,7 +118,40 @@ def _approved_reservation(service, work, expected_sha256, *, inspection_manifest
     previous = revision if revision is not None else decision
     require(link(head,'previous')==previous.ref and link(decision,'previous')==plan.ref
             and plan.payload['work']==work,_ERROR)
-    agent_hash = plan.payload['tools']['agent']['sha256']
+    original = plan.payload['tools']
+    actual = original if execution_tools is None else execution_tools
+    require(actual.keys() == original.keys() and
+            all(actual[role] == original[role] for role in ('checker','mxc') if role in original),_ERROR)
+    if start_version in (3,4):
+        from ..scoped_git_records import tool, validate_codex_launch
+
+        tool(head.payload.get('execution_agent'))
+        require('fixed_agent' not in plan.payload and type(verified_runtime) is CodexBuild and
+                head.payload['execution_agent'] == actual['agent'] and
+                (plan.payload.get('agent_selection') == 'installed' or actual == original),_ERROR)
+        installed_selection = plan.payload.get('agent_selection') == 'installed'
+        previous_family, minimum = recorded_installation(original['agent']['path'],architecture)
+        prior_family = previous_family
+        actual_family, version = recorded_installation(actual['agent']['path'],architecture)
+        if predecessor is not None:
+            prior = service.obj(link(predecessor,'previous')).payload['session']
+            previous_launch = prior.get('codex_launch')
+            validate_codex_launch(previous_launch)
+            prior_family, prior_version = recorded_installation(previous_launch['path'],architecture)
+            require(compatible_installation_family(previous_family,prior_family,installed_selection=installed_selection) and
+                    previous_launch['version'] == prior.get('agent_version') == '.'.join(map(str,prior_version))
+                    and prior.get('closed') is True and prior.get('protected') is True and
+                    prior.get('child') == 'closed',_ERROR)
+            minimum = max(minimum,prior_version)
+        require(compatible_installation_family(previous_family,actual_family,
+                    installed_selection=installed_selection,live=True)
+                and (prior_family == previous_family or compatible_installation_family(
+                    prior_family,actual_family,installed_selection=installed_selection,live=True))
+                and version >= minimum and verified_runtime.version == '.'.join(map(str,version)),_ERROR)
+    else:
+        require(plan.payload.get('agent_selection') != 'installed' and
+                actual == original and 'execution_agent' not in head.payload,_ERROR)
+    agent_hash = actual['agent']['sha256']
     if verified_runtime is None:
         build_for_engine(architecture,agent_hash)
     else:
@@ -124,7 +161,7 @@ def _approved_reservation(service, work, expected_sha256, *, inspection_manifest
 
 @contextmanager
 def _prepared_scope(service, work, head, plan, decision, binding_inputs, *, home, host_environment,
-                    architecture='x64', verified_runtime=None):
+                    architecture='x64', verified_runtime=None, execution_tools=None):
     registration, topology = service.current_binding()
     current, _ = service.get(work)
     require(current.ref==head.ref,_ERROR)
@@ -144,7 +181,7 @@ def _prepared_scope(service, work, head, plan, decision, binding_inputs, *, home
     if plan.ref.version == 5 and namespace_only(plan.payload['changes'],plan.payload['renames']):
         namespace_options = {'namespace_plan_sha256':plan.ref.sha256,
                              'namespace_probe':str(edit/min(plan.payload['inputs']))}
-    agent = plan.payload['tools']['agent']
+    agent = (plan.payload['tools'] if execution_tools is None else execution_tools)['agent']
     runtime = verified_runtime or build_for_engine(architecture,agent['sha256'])
     require(runtime.architecture == architecture and runtime.engine_sha256 == agent['sha256'],_ERROR)
     launch = prepare_scope(work_sha256=binding,executable=agent['path'],
@@ -165,7 +202,7 @@ def inspect_installed_start(entry, root, work, *, expected_start_sha256, expecte
         system, architecture = current_platform()
         require(system=='windows' and architecture in PORTABLE_DIGEST and
                 entry.pointer['manifest_sha256']==expected_manifest_sha256,_ERROR)
-        authority,store,workspace = entry.workspace(Path(root),readonly=True,allow_registration=False)
+        authority,store,workspace = entry.workspace(Path(root),readonly=True,allow_registration=False,observe_git=True)
         try:
             guard(store)
             service = ScopedGitWork(store,workspace,authority,runner=object())

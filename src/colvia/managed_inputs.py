@@ -110,7 +110,7 @@ def eligible_workspace(workspace):
     return root, git, top
 
 
-def git_context(workspace, target, dependency):
+def git_context(workspace, target, dependency, *, prior=None):
     root, git, top = eligible_workspace(workspace)
     names=sorted((target,dependency))
     result=git._run(root,('ls-files','--stage','-v','--debug','--',*names),limit=8192).stdout.decode('ascii')
@@ -121,7 +121,26 @@ def git_context(workspace, target, dependency):
     policy=git.policy(top,())
     git_files={p:digest(read_file(root/'.git'/p,128*1024*1024)) for p in ('index','HEAD','config','colvia/connection.json')}
     head=git._run(root,('rev-parse','--verify','HEAD'),limit=256).stdout.strip().decode('ascii')
-    return digest(canonical_bytes({'files':git_files,'head':head,'policy':policy.digest}))
+    def stamp(observed):
+        return digest(canonical_bytes({'files':git_files,'head':head,'policy':observed.digest}))
+
+    if prior is None:
+        return stamp(policy)
+    from dataclasses import replace
+    from .git_registration import same_git, prior_registered_tool
+
+    if 'git_tool' in prior:
+        recorded = prior['git_tool']
+        require(type(recorded) is dict and set(recorded)=={'tool','git_origin'}
+                and same_git(git,recorded),'managed-input-changed')
+        return stamp(replace(policy,tool=recorded['tool']))
+    # A legacy record stores only the combined digest. Try the previous
+    # verified registration, without changing any other hashed input.
+    current = stamp(policy)
+    old = prior_registered_tool(git)
+    if current!=prior['policy'] and old and same_git(git,{'tool':old}):
+        return stamp(replace(policy,tool=old))
+    return current
 
 
 def read_input(port,name, *, retained_original=False, ancestors=None,

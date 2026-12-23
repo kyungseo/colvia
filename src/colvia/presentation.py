@@ -153,6 +153,8 @@ _FAILURE_GUIDANCE = {
     'scoped-git-codex-connection-closed': ('Codex와의 통신이 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'scoped-git-codex-approved-operation-timeout': ('승인한 개별 도구 작업이 정해진 시간에 끝나지 않았습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
     'scoped-git-windows-claude-process-exited': ('Claude Code가 비정상 종료됐습니다.', '기존 검토판과 현재 Work 상태를 확인한 뒤 안내된 곳에서 이어 주세요.'),
+    'scoped-git-claude-extension-inventory-unproven': ('Claude Code의 내장 플러그인 목록을 확인하지 못해 보호 작업을 시작하지 않았습니다.', 'Claude Code 버전과 보호 도구 준비 상태를 확인하세요.'),
+    'scoped-git-claude-extensions-active': ('Claude Code에서 플러그인과 스킬이 모두 꺼졌는지 확인할 수 없어 중단했습니다.', '현재 Work의 진행 상태와 보호 도구 설정을 확인하세요.'),
     'scoped-git-windows-claude-print-start-unproven': ('Claude Code의 보호 시작 조건을 확인하지 못했습니다.', '현재 Work와 기존 검토판을 확인하고 보호 도구 준비 상태를 확인하세요.'),
     'scoped-git-windows-claude-print-result-unproven': ('같은 Claude Code 세션의 정상 완료를 확인하지 못했습니다.', '현재 Work와 기존 검토판을 확인한 뒤 다시 진행할지 결정하세요.'),
     'scoped-git-windows-claude-audit-frame-limit': ('Claude Code의 보호 세션 기록에서 검증할 수 있는 크기를 넘는 항목이 발견됐습니다.', '현재 Work와 기존 검토판을 확인하고, 필요한 경우 큰 도구 출력의 양을 줄여 다시 시도하세요.'),
@@ -199,9 +201,12 @@ _FAILURE_GUIDANCE = {
     'scoped-git-pseudonym-result-too-large': (
         f'편집한 가명 결과가 문서당 {PSEUDONYM_RESULT_LIMIT // 1024} KiB를 넘었습니다.',
         '결과를 줄이거나 별도 문서로 나눠 각각 승인한 Work로 진행해 주세요.'),
+    'scoped-git-pseudonym-previous-review-unsafe': (
+        '직전 가명 검토판이 현재 가림 기준을 통과하지 못해 보내지 않았습니다.',
+        '이번 가림 변경은 저장되지 않았습니다. 새 Work에서 가림을 다시 확인하세요. 이전 검토판과 원본은 그대로입니다.'),
     'scoped-git-pseudonym-copy-unproven': (
         '이 Work에 사용할 가명 사본을 확인하지 못했습니다.',
-        '이 Work의 가명 사본 전달 상태를 확인하고 로컬 가림 화면을 열어 주세요.'),
+        'Work 기록에서 사본 전달 여부와 편집 상태를 확인하세요.'),
 }
 
 
@@ -276,6 +281,11 @@ def provider_activity_line(activity):
 
 
 def protected_interruption_message(stopped):
+    status = stopped.get('pseudonym')
+    if 'pseudonym' in stopped and (not isinstance(status, dict) or
+            not {'copy', 'masking', 'local_restoration', 'v4_review'} <= status.keys()):
+        # Retain the presence of a private Work without inferring delivery.
+        stopped = dict(stopped, pseudonym={})
     title = stopped.get('title')
     if (stopped.get('work_state') == 'start' and stopped.get('execution_status') == 'unknown'
             and stopped.get('first_failure') is None):
@@ -301,7 +311,7 @@ def protected_interruption_message(stopped):
     prior = stopped.get('previous_review')
     action = stopped['next_action']
     guidance = _FAILURE_GUIDANCE.get(stopped.get('first_failure'))
-    if message := specific(stopped.get('first_failure')):
+    if message := specific(stopped.get('first_failure'), stopped=stopped):
         lines.append(message)
     elif stopped.get('first_failure') in _LIMIT_GUIDANCE:
         lines.append(failure(stopped['first_failure']))
@@ -325,8 +335,10 @@ def protected_interruption_message(stopped):
         'start-new-work':(ui_text('평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check your usual Claude Code sign-in, then start a new Work.')
                           if stopped.get('first_failure') in ('scoped-git-mac-claude-login-required','scoped-git-windows-claude-login-expired')
                           else ui_text('오류 원인을 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check the reason for the failure before starting a new Work.')),
-        'restore-codex-and-start':ui_text('승인할 때 확인한 경로에 같은 공식 Codex 묶음을 복구한 뒤 이 Work를 시작해 주세요.', 'Restore the same official Codex package at the approved path, then start this Work.'),
-        'restore-codex-and-submit':ui_text('실행 때 확인한 경로에 같은 공식 Codex 묶음을 복구한 뒤 이 Work를 다시 제출해 주세요.', 'Restore the same official Codex package at the path verified during execution, then resubmit this Work.'),
+        'prepare-codex-search':ui_text('보호 도구 미리보기에서 검색 도구(rg) 확인에 필요한 다운로드를 검토하고 준비를 승인하세요. 준비가 끝나면 같은 Work에서 시작하세요.',
+                                       'Review the download for the Codex search tool (rg) in the protected tools preview and approve preparation. Then start the same Work.'),
+        'check-codex-and-start':ui_text('보호 도구 미리보기에서 공식 Codex와 동반 파일을 확인한 뒤 시작하세요.', 'Check the official Codex installation and its companion files in the protected tools preview before starting.'),
+        'check-records-and-submit':ui_text('같은 Work에서 종료 기록과 검사 도구를 확인한 뒤 제출하세요. 작업을 다시 실행하지 마세요.', 'Check the closed run and checker for this Work before submitting. Do not rerun the edit.'),
         'check-work-status':ui_text('이 Work의 상태를 먼저 확인해 주세요.', 'Check the Work status first.'),
         'resolve-start':ui_text('실행이 시작되지 않았거나 종료된 근거를 확인했습니다. 기존 시작 예약을 정리해 주세요.', 'Colvia verified that execution either did not start or has ended. Resolve the existing start record.'),
         'inspect-application':ui_text('복구 조회에서 파일별 반영 상태를 먼저 확인해 주세요.', 'Open the recovery status and check application for each file.'),
@@ -366,6 +378,12 @@ def protected_interruption_message(stopped):
     frame = claude_frame_failure(stopped.get('first_failure_diagnostic'))
     if frame:
         lines.append(ui_text('최초 프레임·검사 · ', 'First frame and check · ')+frame['frame_kind']+' / '+frame['check_kind'])
+        if frame['check_kind'] in ('provider-plugins','provider-skills'):
+            lines.append(ui_text('Claude의 플러그인과 스킬이 모두 꺼졌는지 확인할 수 없어 작업을 시작하지 않았습니다.',
+                                 'The Work did not start because Colvia could not verify that all Claude plugins and skills were off.'))
+    if 'scoped-git-process-group-mismatch' in (stopped.get('first_failure'),stopped.get('cleanup_failure')):
+        lines.append(ui_text('실행한 프로그램의 종료를 확인할 수 없습니다. 작업 사본을 보존하고 작업 상태를 확인하세요.',
+                             'Colvia could not verify shutdown. Keep the Work copy and check the Work status.'))
     if stopped.get('cleanup_failure'):
         lines.append(ui_text('정리 실패 · ', 'Cleanup failed · ')+stopped['cleanup_failure'])
     return '\n'.join(lines)
@@ -615,8 +633,19 @@ def human(value):
         if plan['new_directories']:
             lines.append(ui_text('반영할 때 만들 상위 폴더', 'Parent folders to create when applying the result'))
             lines.extend(display_path(path) for path in plan['new_directories'])
-        lines.append(ui_text('검사 명령 · ', 'Check command · ')+' '.join(display_path(arg) for arg in plan['check_command']))
-        lines.append(ui_text('검사 입력 · ', 'Check inputs · ')+', '.join(display_path(path) for path in plan['check_inputs']))
+        from .pseudonym_builtin_check import is_builtin_check
+        if plan.get('pseudonym_grant') and is_builtin_check(plan):
+            lines.append(ui_text(
+                '기본 검사 · 비어 있지 않은 UTF-8 Markdown 파일 1개(최대 512 KiB)인지 확인합니다. 내용의 정확성은 직접 검토하세요.',
+                'Built-in check · One nonempty UTF-8 Markdown file up to 512 KiB. Review the content for accuracy.'))
+        else:
+            lines.append(ui_text('검사 명령 · ', 'Check command · ')+' '.join(display_path(arg) for arg in plan['check_command']))
+            lines.append(ui_text('검사 입력 · ', 'Check inputs · ')+', '.join(display_path(path) for path in plan['check_inputs']))
+        if value.get('login') == 'not-checked':
+            lines.append(ui_text(
+                '시작 전 · 보호 Work 전용 로그인 상태는 확인하지 않았습니다. 아직 로그인하지 않았다면 연결한 폴더의 PowerShell에서 먼저 실행하고 직접 로그인하세요.',
+                'Before starting · Colvia has not checked your dedicated protected Work sign-in. If needed, run this in PowerShell in the connected folder and sign in yourself.'))
+            lines.append(r'.\colvia.cmd '+value['login_command'])
         if version := plan.get('agent_version_preview'):
             lines.append(ui_text('현재 Claude · ', 'Current Claude · ')+_printable(version)+ui_text(' · 실제 버전은 시작할 때 확인해 기록합니다.', ' · Colvia verifies and records the version at start.'))
         if plan.get('readonly_node_inputs'):
@@ -669,6 +698,18 @@ def human(value):
                         .format(value['revision'])+label)
         if launch := value.get('session', {}).get('claude_launch'):
             info.append(ui_text('실행한 Claude · ', 'Claude runtime · ')+_printable(launch['version'])+' · SHA-256 '+launch['sha256'])
+        if audit := value.get('session', {}).get('codex_feature_audit'):
+            if audit['names']:
+                names = audit['names']
+                label = ', '.join(names[:4])
+                if len(names)>4:
+                    label+=ui_text(' 외 {0}개 · 전체 목록은 Work의 JSON 기록에서 확인하세요.',
+                                   ' and {0} more. See the Work JSON for the full list.').format(len(names)-4)
+                info.append(ui_text('Codex에서 켜져 있던 미확인 기능 · ',
+                                    'Enabled Codex features outside the verified set · ')+label)
+            if audit['partial']:
+                info.append(ui_text('Codex 기능 목록 일부를 확인하지 못했습니다.',
+                                    'Some Codex features could not be checked.'))
         if launch := value.get('session', {}).get('codex_launch'):
             info.append(ui_text('실행한 Codex · ', 'Codex runtime · ')+_printable(launch['version'])+' · SHA-256 '+launch['sha256'])
         if value.get('file_plan_validated'):
@@ -800,7 +841,7 @@ def human(value):
     if value.get('kind') in ('ranked-candidates', 'priority-preview', 'priority-change', 'priority-unchanged', 'priority-history'):
         from .candidate_priority import render
         return render(value, _printable, _relation)
-    if value.get('kind') in ('project-status', 'project-accepted'):
+    if value.get('kind') in ('project-status', 'project-accepted', 'project-resume'):
         from .project_status import render
         return render(value, _printable)
     if value.get('kind') == 'accepted-title-matches':
@@ -1196,7 +1237,7 @@ MESSAGES={
  'protected-tool-codex-standalone-unverified':'현재 Codex의 공식 설치 구조나 실행 파일을 확인하지 못했습니다. 공식 설치를 확인한 뒤 보호 Work 미리보기를 다시 실행해 주세요.',
  'protected-tool-codex-rg-source-unverified':'공식 Codex 태그에서 검색 도구의 출처를 확인하지 못했습니다. 공식 설치 상태와 네트워크를 확인한 뒤 보호 Work 준비를 다시 실행해 주세요.',
  'protected-tool-codex-rg-content-mismatch':'설치된 검색 도구가 공식 Codex 태그의 배포 파일과 다릅니다. 공식 설치를 복구한 뒤 보호 Work 준비를 다시 실행해 주세요.',
- 'protected-tool-codex-rg-verification-required':'설치된 검색 도구의 출처를 아직 확인하지 않았습니다. 보호 도구 미리보기에서 필요한 다운로드를 확인하고 도구 준비를 승인해 주세요.',
+ 'protected-tool-codex-rg-verification-required':'Codex 검색 도구(rg)의 출처 확인이 필요합니다. 보호 도구 미리보기에서 다운로드를 확인하고 준비를 승인하세요. 준비가 끝나면 기존 Work를 이어갈 수 있습니다.',
  'work-selection-ambiguous':'일반 Work와 보호 Work에 같은 ID가 있습니다. 해당 유형을 지정해 Work를 열어 주세요.',
  'protected-tool-codex-search-path-unverified':'기존 Codex의 실행 검색 폴더를 검증할 수 없습니다. 공식 설치를 확인한 뒤 보호 Work 미리보기를 다시 실행해 주세요.',
  'scoped-git-codex-runtime-changed':'기록한 Codex 경로에서 같은 공식 실행 묶음을 확인하지 못했습니다.',
@@ -1332,6 +1373,8 @@ MESSAGES={
 
 
 _ENGLISH_FAILURE = {
+    'protected-tool-codex-rg-verification-required': 'The Codex search tool (rg) needs verification. Review the download in the protected tools preview and approve preparation. Then continue the same Work.',
+    'scoped-git-codex-sealed-check-unproven': 'Required information or tools could not be verified. Check access and tool availability. Check the current status before repeating the request.',
     'scoped-git-claude-shutdown-incomplete': 'Colvia could not verify closure of the Claude process and its communication pipes. Check the Work status and any existing review.',
     'scoped-git-claude-transport-timeout': 'Claude did not finish a startup or tool communication operation within its own limit. Check the Work status and any existing review.',
     'scoped-git-claude-provider-exit': 'Claude exited before Colvia verified completion. Check the Work status and any existing review.',
@@ -1340,6 +1383,8 @@ _ENGLISH_FAILURE = {
     'scoped-git-codex-connection-closed': 'The connection to Codex closed. Check the Work status and any existing review before continuing.',
     'scoped-git-codex-approved-operation-timeout': 'An approved tool operation did not finish within its own limit. Check the Work status and any existing review before continuing.',
     'scoped-git-windows-claude-process-exited': 'Claude Code exited unsuccessfully. Check the Work status and any existing review before continuing.',
+    'scoped-git-claude-extension-inventory-unproven': 'Colvia could not verify the built-in Claude Code plugins. The protected Work did not start. Check your Claude Code version and protected tools.',
+    'scoped-git-claude-extensions-active': 'Colvia stopped because it could not confirm that all Claude Code plugins and skills were off. Check your Work status and protected tools.',
     'scoped-git-windows-claude-print-start-unproven': 'Colvia could not verify the protected Claude Code startup. Check the current Work, any existing review, and protected tool setup.',
     'scoped-git-windows-claude-print-result-unproven': 'Colvia could not verify successful completion of this Claude Code session. Check the current Work and any existing review before deciding whether to retry.',
     'scoped-git-windows-claude-audit-frame-limit': 'A Claude Code session record entry exceeds the size Colvia can verify. Check the Work status and any existing review. If needed, reduce large tool output before retrying.',
@@ -1366,8 +1411,10 @@ _ENGLISH_FAILURE = {
     'update-fetch-deadline': 'The update data did not arrive in time. Check the existing update and retry when the connection is stable.',
     'initial-install-recovery-required': 'An earlier installation stopped. Check its status, then resume or retry the existing operation.',
     'notice-native-icon-changed': 'Colvia could not verify its Windows notification icon. Check the installed version or use the existing recovery option.',
-    'notice-registration-required': 'Colvia notifications are not registered for this installation. Use notice-enable, then allow notifications in your operating system.',
-    'notice-registration-update-required': 'Register this installation’s updated notification receiver with notice-enable. Then check the operating system’s notification settings.',
+    'notice-standard-terminal-required': 'Open standard Windows PowerShell from Start to check notification registration.',
+    'notice-disabled': 'Notifications are off. Turn them on before requesting a notification.',
+    'notice-registration-required': 'Colvia notifications are not registered. On Windows, open standard PowerShell from Start and use notice-register. On Mac, use notice-enable. Allow notifications in system settings.',
+    'notice-registration-update-required': 'Open standard Windows PowerShell from Start and use notice-register for the updated receiver. Then check notification settings.',
     'notice-registration-pending': 'A notification registration change is unfinished. Check its status before continuing it.',
     'ui-language-unavailable': 'The display language could not be changed here. Open the verified Colvia installation and try again.',
     'ui-language-invalid': 'Choose System default, 한국어, or English.',
@@ -1399,8 +1446,11 @@ _PSEUDONYM_FAILURE_EN = {
         'This edit exceeds 20 KiB. Split the edit and resume from the last verified review or Work state.',
     'scoped-git-pseudonym-result-too-large':
         f'The edited pseudonym result exceeds {PSEUDONYM_RESULT_LIMIT // 1024} KiB. Shorten it or split it into separately approved documents.',
+    'scoped-git-pseudonym-previous-review-unsafe':
+        'The last review failed the current masking check and was not sent. Mask changes were not saved. Check the masks again in a new Work. '
+        'Your original and prior review are intact.',
     'scoped-git-pseudonym-copy-unproven':
-        'Colvia could not verify the copy for this Work. Check its delivery status and open the local mask review.',
+        'Colvia could not verify the copy for this Work. Check delivery and edit status in Work.',
     'scoped-git-pseudonym-target-not-tracked':
         'Prepare the requested Markdown file through the Work approval, or choose a different result file in a new request.',
     'scoped-git-pseudonym-review-window-unavailable':
@@ -1485,6 +1535,12 @@ _ENVIRONMENT_FAILURE = {
     'windows-local-ntfs-required': (
         '이 위치는 Colvia가 사용하는 Windows의 로컬 고정 NTFS 드라이브가 아닙니다. 네트워크·이동식 드라이브나 다른 파일시스템이면 원래 자료를 보존하고 로컬 NTFS 위치를 선택하세요.',
         'Colvia needs a fixed, local NTFS drive for this Windows operation. If this is a network drive, removable drive, or another filesystem, keep the existing files and choose a local NTFS location.'),
+    'windows-final-path-query-unavailable': (
+        'Windows에서 열린 파일이나 폴더의 실제 경로를 조회할 수 없어 중단했습니다. 현재 앱에서 해당 위치에 접근할 수 있는지 확인하세요.',
+        'Windows could not report the final path of the open file or folder. Colvia stopped. Check whether this app can access that location.'),
+    'windows-final-path-response-invalid': (
+        'Windows가 반환한 경로를 검증할 수 없어 중단했습니다. 기존 파일은 그대로 두고, 문제가 계속되면 오류 코드를 알려 주세요.',
+        'Colvia stopped because it could not validate the path returned by Windows. Keep your files in place and report the error code if the problem persists.'),
     'windows-final-path-mismatch': (
         'Windows가 연 실제 경로와 선택한 경로가 같은지 확인하지 못했습니다. 바로가기나 리디렉션을 거치지 않는 실제 위치를 선택하세요. 이미 연결한 폴더라면 먼저 기존 연결 상태를 확인하세요.',
         'Colvia could not confirm that Windows opened the selected path. Choose the actual file or folder without a shortcut or redirected path. For a connected folder, check its existing connection first.'),
@@ -1530,6 +1586,15 @@ _ENVIRONMENT_FAILURE = {
     'purge-restore-unverified': (
         '이전 복원 기록의 소유 여부를 확인할 수 없습니다. 기록을 보존하고 복원이 끝났는지 확인한 뒤 완전 제거를 다시 미리 보세요.',
         'Colvia could not verify a previous restore. Keep the records, confirm that restoration finished and preview complete removal again.'),
+    'purge-review-changed': (
+        '삭제 목록이 바뀌었습니다. 완전 제거를 다시 미리 보고 새 목록을 확인하세요.',
+        'The deletion list changed. Preview complete removal again and review the new list.'),
+    'purge-read-only-file': (
+        '읽기 전용 파일이나 폴더가 있습니다. 직접 넣은 항목이면 관리 폴더 밖으로 옮긴 뒤 다시 미리 보세요.',
+        'A file or folder is read-only. If you added it, move it outside the management folder and preview again.'),
+    'purge-inventory-limit': (
+        '삭제 목록이 너무 큽니다. 직접 넣은 자료만 밖으로 옮기고 다시 미리 보세요. 계속되면 기록을 보존하고 지원을 요청하세요.',
+        'The deletion list is too large. Move only items you added outside the management folder and preview again. If this persists, keep your records and contact support.'),
     'purge-unclaimed-account-item': (
         '관리 폴더에 Colvia가 소유한 것으로 확인할 수 없는 항목이 있습니다. 폴더를 보존하고 매뉴얼의 완전 제거 절차를 확인하세요.',
         'Colvia could not verify ownership of an item. Keep the management folder and see complete removal in the manual.'),
@@ -1662,6 +1727,11 @@ _GROUP_WORKER_FAILURES = {
     'group-destination-baseline-changed': (
         '반영할 파일이 바뀌었거나 이전 기록으로는 변경 범위를 확인할 수 없습니다. 원본과 제출본을 비교하고 반영 상태를 확인하세요.',
         'A target changed or the earlier record cannot establish the scope of the change. Compare the files and check application status.'),
+    'group-common-baseline-required': (
+        '작업 폴더와 결과 폴더의 시작 상태가 다릅니다. 실행기(colvia 또는 colvia.cmd)와 안내 파일(AGENTS.md, CLAUDE.md)을 먼저 확인하세요. '
+        '실행기는 복사하지 마세요. 각 폴더의 파일·모드와 Git 검사 설정을 맞춘 뒤 계획을 다시 확인하세요.',
+        'The working folders and destination have different starting states. Check the launcher (colvia or colvia.cmd) and guides (AGENTS.md, CLAUDE.md) first. '
+        'Do not copy the launcher. Match files, modes and Git inspection settings across folders, then review the plans again.'),
     'group-required-check-not-passed': (
         '필수 검사를 통과하지 못해 수락하지 않았습니다. 검사 결과와 이미 반영된 파일을 확인한 뒤 같은 작업에서 다시 검사하세요.',
         'A required check did not pass. Nothing was accepted. Check the results and any files already applied, then retry in this group.'),
@@ -1724,13 +1794,22 @@ def _repository_exclusions(value):
             + ', '.join(display_path(p) for p in folders)]
 
 
+def known_failure(code):
+    """Only exact product keys are public codes. Never match by suffix or recovery area."""
+    from .failure_guidance import GIT_VERIFICATION_FAILURES
+    return code=='scoped-git-agent-selection-unrecorded' or specific(code) is not None or any(code in table for table in (
+        MESSAGES, _ENGLISH_FAILURE, _PSEUDONYM_FAILURE_EN, _FAILURE_GUIDANCE,
+        _ENVIRONMENT_FAILURE, _MAC_PPTX_SETUP_FAILURES, _GROUP_WORKER_FAILURES,
+        _LIMIT_GUIDANCE, GIT_VERIFICATION_FAILURES))
+
+
 def failure(code):
     if code in ('scoped-git-recorded-review-unproven', 'scoped-git-mac-pseudonym-recorded-seal-unproven',
                 'scoped-git-codex-recorded-seal-unproven'):
-        return ui_text('제출 당시의 실행 기록과 검토판을 대조하지 못해 수락을 멈췄습니다. '
-                       'Work에서 제출한 판과 반영 상태를 확인하세요. 반영을 시작했다면 복구 미리보기를 먼저 여세요. 반영 전이라면 새 검토판을 요청하세요.',
-                       'Acceptance stopped because the execution record could not be matched to the submitted review. '
-                       'Check the submitted revision and file status in Work. If changes started, open the recovery preview first. Otherwise, request a new review.')
+        return ui_text('승인 범위와 실행 기록을 대조하지 못해 중단했습니다. 편집 사본과 검토판을 보존하세요. '
+                       '같은 Work의 상태를 확인하고 반영을 시작했다면 복구 미리보기를 먼저 여세요.',
+                       'Colvia could not verify the run against the approval. Keep the edited copy and any review. '
+                       'Check the same Work. If application started, open the recovery preview first.')
     if code == 'git-attributes-unavailable':
         return ui_text('Git 속성 또는 제외 규칙을 모두 읽지 못했습니다. 규칙 파일의 문법과 읽기 권한을 확인한 뒤 다시 시도하세요.',
                        'Git could not read all attribute or ignore rules. Check their syntax and read permissions, then retry.')
@@ -1791,10 +1870,19 @@ def failure(code):
                        'This Work cannot use protected handoff notes. Check the Work type.')
     if code in _ENVIRONMENT_FAILURE:
         return ui_text(*_ENVIRONMENT_FAILURE[code])
+    if code == 'scoped-git-agent-selection-unrecorded':
+        return ui_text(
+            '이전 계획에서 실행 도구를 직접 지정했는지 확인할 수 없습니다. 다른 실행 파일을 쓰려면 새 계획을 확인하고 승인하세요. 이미 끝난 작업은 기존 Work에서 제출하세요.',
+            'The previous plan did not record how the tool was selected. Review and approve a new plan to switch executables. Submit finished edits in the original Work.')
     if code == 'scoped-git-codex-runtime-changed':
         return ui_text(
-            '기록한 Codex 경로의 실행 묶음이 승인 당시와 달라졌습니다. 기존 Work와 검토판을 먼저 확인하세요. 기존 실행을 이어야 한다면 승인한 공식 실행 묶음을 같은 경로에 복구하세요. 현재 설치로 새로 실행하려면 새 계획을 검토하고 승인하세요.',
-            'The Codex package at the recorded path differs from the approved package. Check the existing Work and review first. To continue an existing execution, restore the approved official package at the same path. Review and approve a new plan to run with the current installation.')
+            'Codex 설치와 실행 근거를 확인하지 못했습니다. 기존 Work와 검토판을 먼저 확인하세요. 실행이 끝났다면 같은 Work에서 제출을 확인하세요. 직접 고정한 도구를 바꾸려면 새 계획을 검토하고 승인하세요.',
+            'Colvia could not verify Codex and its execution record. Check the Work and review first. If editing finished, check submission on that Work. To replace an explicitly pinned tool, review and approve a new plan.')
+    if code in ('scoped-git-mac-claude-version-unsupported','scoped-git-windows-claude-version-unsupported',
+                'scoped-git-codex-runtime-version-unqualified'):
+        return ui_text(
+            '승인한 버전이나 직전 실행보다 낮거나 지원 여부를 확인하지 못했습니다. 보호 도구 미리보기에서 같은 공급자의 지원 버전과 설치 위치를 확인하세요. 기존 검토판은 같은 Work에서 확인하세요.',
+            'The tool is older than the approved or last used version, or its support could not be verified. Check the version, publisher and location in the protected tools preview. Find existing reviews in the same Work.')
     if code in ('git-operation-in-progress','unmerged-index'):
         return ui_text(
             '저장소에 진행 중인 Git 작업이나 해결하지 않은 충돌이 있습니다. Git에서 상태를 확인해 작업을 마친 뒤 새 반영 미리보기를 열어 주세요.',
@@ -1860,10 +1948,14 @@ def failure(code):
         return _ENGLISH_FAILURE.get(code) or fallback(code)
     if code == 'notice-native-icon-changed':
         return 'Colvia Windows 알림 아이콘을 확인하지 못했습니다. 설치판을 점검하거나 기존 복구 기능을 이용하세요.'
+    if code == 'notice-standard-terminal-required':
+        return '시작 메뉴에서 일반 Windows PowerShell을 열어 알림 등록을 확인하세요.'
+    if code == 'notice-disabled':
+        return '알림이 꺼져 있습니다. 알림을 켠 뒤 전송을 요청하세요.'
     if code == 'notice-registration-required':
-        return '이 설치에 Colvia 알림이 등록되지 않았습니다. notice-enable로 수신기를 연결한 뒤 운영체제에서 알림을 허용하세요.'
+        return 'Colvia 알림이 등록되지 않았습니다. Windows에서는 시작 메뉴에서 일반 PowerShell을 열어 notice-register를, Mac에서는 notice-enable을 실행한 뒤 시스템에서 알림을 허용하세요.'
     if code == 'notice-registration-update-required':
-        return '갱신된 알림 수신기를 notice-enable로 다시 연결한 뒤 운영체제 알림 설정을 확인하세요.'
+        return '시작 메뉴에서 일반 Windows PowerShell을 열어 notice-register로 새 수신기를 등록한 뒤 시스템 알림 설정을 확인하세요.'
     if code == 'ui-language-invalid':
         return '자동, 한국어 또는 English를 선택하세요.'
     if code == 'ui-language-unavailable':

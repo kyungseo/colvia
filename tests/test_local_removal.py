@@ -141,6 +141,7 @@ class LocalRemovalTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         home = fixture.home
+        (home.root/'메모.txt').write_bytes(b'private')
         entry = SimpleNamespace(home=home, lease=RuntimeLease(home.slots))
         with patch('colvia.platforms.darwin_notices.standard_root', return_value=home.root), \
                 patch('socket.socket.connect', side_effect=AssertionError('network')), \
@@ -156,6 +157,10 @@ class LocalRemovalTests(unittest.TestCase):
                 result = run(args, entry)
                 self.assertTrue(result['receipt'])
                 self.assertEqual(result, expected)
+                if action == 'purge-preview':
+                    self.assertEqual(['메모.txt'], result['unrecorded_items'])
+                else:
+                    self.assertNotIn('unrecorded_items', result)
                 stage = home.root.parent / ('Colvia-local-' + '0'*32)
                 stage.mkdir(exist_ok=True, mode=0o700)
                 if action == 'purge-preview':

@@ -209,8 +209,16 @@ class API:
         if n>=len(name):
             name=C.create_unicode_buffer(32768)
             n=self.GetFinalPathNameByHandleW(h,name,len(name),0)
-        require(0<n<len(name) and name.value.startswith('\\\\?\\'),'windows-final-path-mismatch')
-        actual,expected=name.value[4:],spell(path)
+        require(n != 0, 'windows-final-path-query-unavailable')
+        require(0 < n < len(name), 'windows-final-path-response-invalid')
+        try:
+            value = name.value
+            units = len(value.encode('utf-16-le')) // 2
+        except (UnicodeError, ValueError):
+            raise RecordError('windows-final-path-response-invalid') from None
+        require(units == n and len(value) > 4 and value.startswith('\\\\?\\'),
+                'windows-final-path-response-invalid')
+        actual,expected=value[4:],spell(path)
         matched=(actual[:2].upper()==expected[:2].upper() and actual[2:]==expected[2:]) if exact else actual.casefold()==expected.casefold()
         require(matched,'windows-final-path-mismatch')
 

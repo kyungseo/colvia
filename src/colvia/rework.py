@@ -3,7 +3,7 @@
 Content agreement is not authorship or acceptance. Existing plans remain fixed;
 only regular additions with a v1 submitted peer proof can augment comparison.
 """
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from .codec import RecordError,require
 from .maps import read_map,scan_map
 from .records import check_previous_submission,link,head_summary,decode_policy,observation_identity
@@ -51,12 +51,25 @@ class ProofMismatch(RecordError):
     def __init__(self,code,paths=()):super().__init__(code);self.paths=tuple(sorted(set(paths)))
 
 
+def _result_policy(plan, baseline, policy, load, *, live=None):
+    old = decode_policy(link(baseline,'policy'),load)
+    if (old.tool!=policy.tool and baseline.payload['kind']=='git' and plan.payload.get('git_origin')
+            and old.tool.startswith('git version ') and policy.tool.startswith('git version ')):
+        if live is not None:
+            live._verify_prior_git(plan, old.tool)
+            require(live.workspace.git.identity==policy.tool,'managed-git-source-unverified')
+        # A sealed result retains the observed tool. Acceptance independently
+        # validates both recorded tools against the registered source.
+        return replace(old,tool=policy.tool)
+    return old
+
+
 def _proof_entries(service,plan,adopted,load,baseline,entries,after_entries,registration,policy,context,anchor=None):
     """One semantic proof for sealed audit/import and current live diagnosis."""
     def check(ok,code,paths=()):
         if not ok:raise ProofMismatch(code,paths)
     check(registration==link(baseline,'workspace'),'attribution-registration-mismatch')
-    check(policy==decode_policy(link(baseline,'policy'),load),'attribution-policy-changed')
+    check(policy==_result_policy(plan,baseline,policy,load),'attribution-policy-changed')
     check(contexts_match(context,baseline.payload,CONTEXT,load=load,workspace=registration,
                          anchors=(anchor,observation_identity(baseline))),'attribution-context-changed')
     check(0<len(adopted)<=MAX_PATHS and len(set(adopted.values()))<=MAX_PEERS,'attribution-limit')
@@ -205,6 +218,7 @@ def _live_proof(service,plan,adopted,baseline,original,current):
     registration,_,_=service.workspace.verify()
     context={k:(asdict(getattr(current.topology,k)) if getattr(current.topology,k) else None) for k in ('root','common','gitdir')}
     context.update(kind=current.topology.kind,containers=sorted(current.structural.containers),nested=sorted(current.structural.nested),opaque=[[p,list(v)] for p,v in current.opaque])
+    _result_policy(plan,baseline,current.policy,service.store.load,live=service)
     try:
         return _proof_entries(service,plan,adopted,service.store.load,baseline,original,current.snapshot.entries,registration,current.policy,context,Connections(service.store).identity(registration))
     except ProofMismatch as exc:
@@ -275,7 +289,7 @@ def select(service,head,plan,current,*,independent_review=None,stable=None):
         raise SubmissionBlocked('outside-scope-change',offending,'보호된 파일이 바뀌었습니다. 파일별 대조 조건을 확인해 주세요.' if carried_change else '기존 보호 파일의 변경·삭제 또는 자동 구분할 수 없는 파일이 있습니다.',
             '현재 수정본과 변경된 파일을 모두 보존하세요. 파일마다 표시한 대조 조건을 확인하세요. 자동 복원하지 않으며, 바뀐 내용을 유지하려면 새 작업 범위를 별도로 확인합니다.' if carried_change else None)
     require(len(outside)+len(carried)<=MAX_PATHS,'attribution-limit')
-    if current.policy!=decode_policy(link(baseline,'policy'),load):
+    if current.policy!=_result_policy(plan,baseline,current.policy,load,live=service):
         raise SubmissionBlocked('attribution-policy-changed',_policy_items(decode_policy(link(baseline,'policy'),load),current.policy),'파일을 포함하거나 제외하는 정책이 달라 추가 파일을 구분하지 못했습니다.')
     current_entries={e['path']:e for e in current.snapshot.entries};wanted={i['path'] for i in outside};matches={p:[] for p in wanted};structural_skips={}
     index=PathIndex(e['path'] for e in entries)

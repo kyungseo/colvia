@@ -50,7 +50,7 @@ def _protected_plan_options(plan, *, managed, required):
     for name in ('title','mxc','agent','checker'):
         plan.add_argument('--'+name,required=required and (name=='title' or not managed))
     for name in ('input','arg'):
-        plan.add_argument('--'+name,action='append',required=required)
+        plan.add_argument('--'+name,action='append',default=[],required=required and not managed)
 
 
 def parser(*,managed=False):
@@ -91,10 +91,20 @@ def parser(*,managed=False):
         report.add_argument('--channel', choices=('bug', 'security'), required=True)
         report.add_argument('--language', choices=('ko', 'en'))
     project = sub.add_parser('project').add_subparsers(dest='action', required=True)
+    if managed:
+        if sys.platform == 'darwin':
+            registration = project.add_parser('status-setup', help='Preview or change status lookup for Codex on Mac')
+            registration.add_argument('--receipt')
+            registration.add_argument('--remove', action='store_true')
+            project.add_parser('status-mcp', help='Project-only read-only status tool').add_argument('binding')
+        recorded = project.add_parser('recorded', help='Show saved revision numbers only, without current Git or file status')
+        recorded.add_argument('work', metavar='WORK_ID')
     status = project.add_parser('status', help='Show the next action for current Work, read-only')
     status.add_argument('--limit', type=int, default=20)
     status.add_argument('--accepted', action='store_true', help='List exact accepted submissions')
     status.add_argument('--cursor')
+    status.add_argument('--resume', action='store_true',
+                        help='Read current and accepted Work together from one project revision')
     knowledge = sub.add_parser('knowledge', help='Search explicitly linked project records locally')
     operations = knowledge.add_subparsers(dest='action', required=True)
     search = operations.add_parser('search', help='Search linked documents and Work')
@@ -382,7 +392,10 @@ def effect_authority(args,authority):
 
 def dispatch(args,store,workspace,authority=None,*,available_features=None,display=False,entry=None):
     if args.group == 'project' and args.action == 'status':
-        from .project_status import project_status
+        from .project_status import project_status, resume_status
+        if args.resume:
+            require(not args.accepted and args.cursor is None, 'invalid-command-input')
+            return resume_status(store, workspace, limit=args.limit)
         return project_status(store, workspace.workspace, limit=args.limit, cursor=args.cursor, accepted=args.accepted)
     if args.group=='work' and args.action=='preview':
         from .work_start_preview import preview_work_start
@@ -676,6 +689,11 @@ def dispatch(args,store,workspace,authority=None,*,available_features=None,displ
         else:
             from .managed_scoped_git import managed_service, require_codex_plan_scope
             if args.action=='plan':
+                from .pseudonym_builtin_check import default_requested
+
+                builtin=default_requested(args.input,args.arg,
+                    pseudonym=bool(args.pseudonym or args.pseudonym_grant))
+                require(builtin or bool(args.input) and bool(args.arg),'scoped-git-invalid-check')
                 if args.pseudonym:
                     from .pseudonym_intake import commitment_for
                     from .scoped_git_records import pseudonym_target
@@ -911,16 +929,43 @@ def main(argv=None,*,entry=None):
     close_inventory = getattr(entry, '_close_inventory', lambda: None)
     report_work = (args.group, getattr(args, 'action', None)) == ('work', 'report-draft')
     auto_plan = args.operation is None and args.group == 'ordinary' and args.action == 'plan'
+    explicit_operation = args.operation is not None
     if not auto_plan:
         args.operation=args.operation or 'op-'+uuid.uuid4().hex
     try:
         # The first connected workspace open consumes the startup proof.
         # Release it before handing control to a different entry flow.
+        if entry is not None and args.group == 'project' and args.action in ('status-mcp', 'status-setup'):
+            close_inventory()
+            if entry.home.os_name != 'macos' or explicit_operation or getattr(args, 'finish_plain_work', False):
+                return 2
+            from . import status_chat
+            if args.action == 'status-mcp':
+                if list(argv or []) != ['project', 'status-mcp', args.binding]:
+                    return 2
+                return status_chat.serve(entry, args.binding)
+            return status_chat.register(entry, Path(args.root) if args.root else Path.cwd(), args)
         if getattr(args, 'finish_plain_work', False):
             close_inventory()
             from .external_init import finish
             value = finish(entry, args)
             print(json.dumps(value, ensure_ascii=False, sort_keys=True) if args.json else human(value))
+            return 0
+        if entry is not None and (args.group, getattr(args, 'action', None)) == ('project', 'recorded'):
+            from .project_status import recorded_work, show_recorded
+            try:
+                require(not explicit_operation, 'recorded-work-unavailable')
+                value = recorded_work(entry, Path(args.root), args.work)
+                rendered = json.dumps(value, ensure_ascii=False, sort_keys=True) if args.json else show_recorded(value)
+            except Exception:
+                # Never expose which identity, Work or protection check failed.
+                from .ui_language import ui_text as recorded_text
+                message = recorded_text('이 위치에서 저장된 판을 확인할 수 없습니다. 프로젝트와 Work ID를 확인하세요.',
+                                  'Cannot verify a saved revision here. Check the project and Work ID.')
+                print(json.dumps(dict(error='recorded-work-unavailable', message=message),
+                                 ensure_ascii=False) if args.json else message)
+                return 2
+            print(rendered)
             return 0
         if args.group=='guide':
             require(not extras and len(args.topics) <= 1, 'invalid-guide-topic')

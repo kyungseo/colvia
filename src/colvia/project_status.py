@@ -487,7 +487,22 @@ def project_status(store, workspace, *, limit=20, cursor=None, accepted=False):
                 partial=work_partial or dependency_partial)
 
 
+def resume_status(store, workspace, *, limit=20):
+    """One read-only entry. Keep each view's existing bounds and cursors independent."""
+    before = store.root().ref
+    current = project_status(store, workspace.workspace, limit=limit)
+    accepted = project_status(store, workspace.workspace, limit=limit, accepted=True)
+    workspace.verify()
+    require(before.sha256 == current['root'] == accepted['root'] and store.root().ref == before,
+            'list-changed')
+    return dict(kind='project-resume', current=current, accepted=accepted,
+                partial=current['partial'] or accepted['partial'])
+
+
 def render(value, printable):
+    if value['kind'] == 'project-resume':
+        return '\n'.join((ui_text('진행 중인 작업', 'Current Work'), render(value['current'], printable),
+                          ui_text('수락 기록', 'Acceptances'), render(value['accepted'], printable)))
     if value['kind'] == 'project-accepted':
         lines = []
         for row in value['items']:
@@ -548,3 +563,125 @@ def render(value, printable):
     if value['next']:
         lines.append(ui_text('더 보기 · project status --cursor ', 'More · project status --cursor ') + value['next'])
     return '\n'.join(lines)
+
+
+def _recorded_location(path):
+    """Compare registered directories only. No Git discovery or membership claim."""
+    import os
+    from pathlib import Path
+    from .adapters.git import needs_git, read_file
+    from .binding import Locator, legacy_darwin
+    from .platforms.observation_port import directory_location
+
+    root = Path(path)
+    require(root.is_absolute() and root.parent != root and '..' not in root.parts
+            and not needs_git(root.parent), 'recorded-work-unavailable')
+    require(not any(k.upper() in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE',
+                                  'GIT_CEILING_DIRECTORIES', 'GIT_INDEX_FILE',
+                                  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+                                  'GIT_NAMESPACE') for k in os.environ), 'recorded-work-unavailable')
+    here = directory_location(root)
+    marker = root / '.git'
+    gitdir = directory_location(marker)
+    require(not legacy_darwin(here[0]) and not legacy_darwin(gitdir[0]), 'recorded-work-unavailable')
+    for item in ('commondir', 'gitdir'):
+        try:
+            (marker / item).lstat()
+        except FileNotFoundError:
+            continue
+        raise RecordError('recorded-work-unavailable')
+    locator = Locator.parse(read_file(marker / 'colvia' / 'connection.json', 16384), kind='git')
+    return here, gitdir, locator
+
+
+def _recorded_workspace(store, location):
+    from .connection import Connections, location_key, workspace_payload, connection_schemas
+    from .codec import decode_envelope
+
+    here, gitdir, locator = location
+    connections = Connections(store)
+    project, binding = connections.binding()
+    require(binding.kind == 'git' and binding.locator == locator and binding.location == gitdir[0],
+            'recorded-work-unavailable')
+    ref = store.head(location_key(here[0]))
+    require(ref is not None, 'recorded-work-unavailable')
+    obj = decode_envelope(ref, store.load(ref))
+    connection_schemas()[1].check(obj)
+    wid = workspace_payload(obj.payload).workspace
+    current, registered, bound = connections.workspace(wid)
+    require((current, bound) == (ref, binding) and registered.root == here[0]
+            and registered.gitdir == gitdir[0], 'recorded-work-unavailable')
+    return project, ref, wid
+
+
+def _recorded_numbers(work, wid, key, ref, load):
+    if key.startswith(PREFIX):
+        chain = read_scoped_work(key, ref, load)
+        state = next(iter(chain))
+        fields = _scoped_fields(work, chain, load)
+        require(fields['workspace'] == wid
+                and state in ('submission', 'revision', 'acceptance'), 'recorded-work-unavailable')
+        number = fields.get('revision')
+        if state == 'revision':
+            registry = application_registry()
+            _, prior = revision_predecessor(chain['revision'], chain['approval'],
+                                            lambda r: registry.inspect(r, load(r), required=True))
+            number = prior.payload['number'] if prior else 1
+        require(number is not None, 'recorded-work-unavailable')
+        return number, number if state == 'acceptance' else None
+    head, _, result, decision = head_summary(ref, load)
+    require(head.payload['work'] == work and head.payload['workspace'] == wid and result is not None,
+            'recorded-work-unavailable')
+    if ref.version == 2:
+        work_lifecycle.validate_content(ref, load)
+    if head.payload['phase'] == 'completed':
+        accepted = _accepted_fields(head, result, decision)['revision']
+    else:
+        earlier = previous_acceptance(head, result, load)
+        accepted = earlier[1].payload['revision'] if earlier else None
+    return result.payload['revision'], accepted
+
+
+def recorded_work(entry, root, work):
+    """Narrow read of one identified Work. Never fall back here from a Git error."""
+    from .managed_entry import authority_for_locator
+    from .effects import guard
+
+    _token(work)
+    entry.lease.check()
+    location = _recorded_location(root)
+    authority = authority_for_locator(entry, location[2])
+    pointer = authority.pointer_value()
+    require(pointer['instance'] == location[2].instance, 'recorded-work-unavailable')
+
+    def steady():
+        require(not authority.files.exists(authority.root / 'pending.json')
+                and authority.pointer_value() == pointer and not store.needs_rebind()
+                and not any(store.lifecycle_state().values()), 'recorded-work-unavailable')
+        guard(store)
+        return store.workspace_verification_stamp()
+
+    store = authority.store(readonly=True)
+    try:
+        before = steady()
+        registration = _recorded_workspace(store, location)
+        key, ref = select_work_head(store.head, work)
+        require(ref is not None, 'recorded-work-unavailable')
+        number, accepted = _recorded_numbers(work, registration[2], key, ref, ReadBudget(store).load)
+        require(_recorded_location(root) == location and _recorded_workspace(store, location) == registration
+                and select_work_head(store.head, work) == (key, ref) and steady() == before,
+                'recorded-work-unavailable')
+        entry.lease.check()
+    finally:
+        store.close()
+    return dict(kind='recorded-work', submitted_revision=number, accepted_revision=accepted,
+                git_checked=False, files_checked=False,
+                notice=ui_text('저장된 기록입니다. 현재 Git과 파일 상태는 확인하지 않았습니다.',
+                               'Saved record only. Current Git and file state were not checked.'))
+
+
+def show_recorded(value):
+    number, accepted = value['submitted_revision'], value['accepted_revision']
+    decision = ui_text('수락 기록 없음', 'No acceptance recorded') if accepted is None else ui_text(
+        f'수락 {accepted}판', f'Accepted revision {accepted}')
+    return value['notice'] + '\n' + ui_text(f'제출 {number}판', f'Submitted revision {number}') + ' · ' + decision

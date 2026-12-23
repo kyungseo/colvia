@@ -122,7 +122,19 @@ class WindowsScopedToolTests(unittest.TestCase):
 
         runner._start_bound = Mock(side_effect=run_job)
         with patch.object(native,'opened_tool',open_agent):
-            self.assertEqual(runner.start(Path('fixture'),plan),{'closed':True,'protected':True})
+            prior = dict(agent,version='2.1.339 (Claude Code)',config_sha256='6'*64)
+            session = dict(claude_launch=prior,agent_version=prior['version'],child='closed')
+            with self.assertRaisesRegex(RecordError,'version-unsupported'):
+                runner.inspect_start_tools(plan['tools'],approved_version='2.1.341')
+            selected = runner.inspect_start_tools(plan['tools'],previous_session=session,approved_version='2.1.340')
+            self.assertEqual(selected['agent'],agent)
+            self.assertEqual(runner.start(Path('fixture'),plan,run_tools=selected),
+                             {'closed':True,'protected':True})
+            session['agent_version'] = prior['version'] = '2.1.341 (Claude Code)'
+            with self.assertRaisesRegex(RecordError,'version-unsupported'):
+                runner.inspect_start_tools(plan['tools'],previous_session=session)
+            changed = dict(selected,agent=dict(agent,sha256='a'*64))
+            self.assertEqual(runner.start(Path('fixture'),plan,run_tools=changed)['child'],'not-launched')
             self.assertFalse(files_held)
             provisioned.live_claude_version.side_effect = RecordError('scoped-git-agent-cli-unverified')
             refused = runner.start(Path('fixture'),plan)
@@ -351,6 +363,9 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         self.manager_fixture(self.home,self.git)
         self.connect()
         (self.root/'.colvia-synthetic-scoped-git').write_bytes(b'colvia-scoped-git-synthetic-v1\n')
+        # Bind the checker to the real base class before replacing the runner.
+        # A first import under patch otherwise leaves a Mock subclass in sys.modules.
+        from colvia.platforms import windows_codex_sealed_check
         self.runner = Runner()
         runner = patch('colvia.platforms.windows_scoped_git.ScopedRunner',return_value=self.runner)
         runner.start()
@@ -852,11 +867,12 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         started_version = '2.1.340 (Claude Code)'
         started_sha = 'd'*64
         after = b'Owner edit; value = 42;\n'
-        runner = ScopedRunner(self.authority.files, managed_entry=object())
+        runner = ScopedRunner(self.authority.files, managed_entry=Mock(pointer={'manifest_sha256':'b'*64}))
         foundation = Mock()
         runner._provisioned_tools = Mock(return_value=foundation)
         runner._pinned_tool_paths = Mock(return_value={'checker':'signed-slot/node.exe','mxc':'signed-slot/wxc-exec.exe'})
-        runner._claude_runtime = Mock(return_value=({},Path('/private-test-login')))
+        foundation.claude_login_root.return_value = Path('/private-test-login')
+        runner._claude_runtime = Mock(side_effect=AssertionError('closed run reopened Claude'))
         runner._signed_container_shell = Mock(return_value='signed-shell')
         runner._check = Mock(return_value={'exit':0,'stdout':'sealed','stderr':''})
 
@@ -1037,6 +1053,12 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                         raise RecordError('scoped-git-codex-runtime-changed') from FileNotFoundError(agent_path)
                     yield
 
+                def legacy_start():
+                    original = choose('start')
+                    # Reproduce a pre-upgrade reservation with no selector.
+                    original.select_start_tools = None
+                    return original
+
                 def choose(action):
                     return admission.managed_service(entry,self.authority,store,workspace,action,work,'codex',
                                                      service=service)
@@ -1083,6 +1105,7 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                       patch.object(admission,'_qualified_codex'),
                       patch('colvia.protected_tools.ProtectedTools') as provision,
                       patch.object(ManagedCodexRunner,'inspect_tools',side_effect=runner.inspect_tools),
+                      patch.object(ManagedCodexRunner,'inspect_start_tools',return_value=None) as selector,
                       patch.object(ManagedCodexRunner,'start',side_effect=start),
                       patch.object(ManagedCodexRunner,'check',side_effect=check)):
                     supply=provision.return_value
@@ -1094,12 +1117,20 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                         ['check.ts'],['check.ts'],mxc='synthetic',agent=agent_path,checker='synthetic',
                         add=('helper.js',) if expanded else ())
                     service.approve('approve-'+suffix,work,plan['receipt'],'Approve listed files')
-                    choose('start').start('start-first-'+suffix,work)
+                    with self.assertRaisesRegex(RecordError,'scoped-git-release-tools-changed'):
+                        choose('start').start('invalid-'+suffix,work)
+                    self.assertEqual(service.view(work)['state'],'approval')
+                    with patch.object(ManagedCodexRunner,'inspect_start_tools',None):
+                        with self.assertRaisesRegex(RecordError,'scoped-git-agent-launch-unproven'):
+                            choose('start')
+                    selector.return_value=dict(service.get(work)[1]['plan'].payload['tools'])
+                    selector.return_value['agent']=dict(selector.return_value['agent'],sha256='d'*64)
+                    with self.assertRaisesRegex(RecordError,'scoped-git-agent-selection-unrecorded'):
+                        choose('start').start('ambiguous-'+suffix,work)
+                    legacy_start().start('start-first-'+suffix,work)
                     retired=True
-                    with self.assertRaisesRegex(RecordError,'scoped-git-codex-runtime-changed'):
-                        choose('submit')
                     self.assertEqual(service.view(work)['state'],'session')
-                    retired=False
+                    entry.lease.verified=SimpleNamespace(manifest_sha256=original_manifest,release='0.7.0')
                     review=choose('submit').submit('submit-first-'+suffix,work)
                     version = 3 if expanded else 4 if arch=='arm64' else 2
                     self.assertEqual(review['submission_version'],version)
@@ -1109,12 +1140,13 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                     self.assertEqual(service.view(work,1)['reviewed']['value.ts'],first.decode())
                     retired=True
                     with self.assertRaisesRegex(RecordError,'scoped-git-codex-runtime-changed'):
-                        choose('start')
+                        selector.side_effect=RecordError('scoped-git-codex-runtime-changed')
+                        choose('start').start('missing-'+suffix,work)
                     self.assertEqual(service.view(work)['state'],'revision')
                     self.assertEqual(self.target.read_bytes(),base)
                     retired=False
                     expected,result=first,final
-                    choose('start').start('start-second-'+suffix,work)
+                    legacy_start().start('start-second-'+suffix,work)
                     latest=choose('submit').submit('submit-second-'+suffix,work)
                     self.assertEqual(latest['revision'],2)
                     self.assertNotEqual(latest['submission'],review['submission'])
@@ -1255,6 +1287,25 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         self.assertEqual('종료된 보호 Work 기록 · old-work', old_text.splitlines()[0])
         self.assertIn('최초 실패', old_text)
 
+    def test_changed_search_preparation_keeps_current_approval(self):
+        from colvia.auto_notice import _blocking
+        from colvia.presentation import protected_interruption_message
+        code = 'protected-tool-codex-rg-verification-required'
+        plan = self.plan()
+        self.cli('approve','--receipt',plan['receipt'],'--statement','Owner approved')
+        with patch.object(self.runner,'inspect_tools',side_effect=RecordError(code)):
+            result = self.cli('start',error=code)
+        self.assertTrue(_blocking(SimpleNamespace(group='scoped-git',work=self.work_name),result))
+        note = result['interruption']
+        self.assertEqual(note['next_action'],'prepare-codex-search')
+        self.assertEqual(self.cli('view')['state'],'approval')
+        self.assertEqual(self.runner.starts,0)
+        for lang, next_step in (('ko','같은 Work'),('en','same Work')):
+            with patch('colvia.ui_language.ui_language',return_value=lang):
+                self.assertIn(next_step,protected_interruption_message(note))
+        self.cli('start')
+        self.assertEqual(self.runner.starts,1)
+
     def test_changed_codex_path_keeps_approval_and_closed_work_recoverable(self):
         from colvia.presentation import protected_interruption_message
 
@@ -1264,7 +1315,7 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         with patch.object(self.runner,'inspect_tools',side_effect=RecordError(code)):
             early = self.cli('start',error=code)['interruption']
         self.assertEqual(early,self.cli('view')['interruption'])
-        self.assertEqual(early['next_action'],'restore-codex-and-start')
+        self.assertEqual(early['next_action'],'check-codex-and-start')
         self.assertIn('scoped-git start',early['action_command'])
         self.assertEqual(early['execution_status'],'not-launched')
         self.assertEqual(self.runner.starts,0)
@@ -1272,7 +1323,7 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
         with patch.object(self.runner,'check',side_effect=RecordError(code)):
             stopped = self.cli('submit',error=code)['interruption']
         self.assertEqual(stopped,self.cli('view')['interruption'])
-        self.assertEqual(stopped['next_action'],'restore-codex-and-submit')
+        self.assertEqual(stopped['next_action'],'check-records-and-submit')
         self.assertEqual(stopped['project_application'],'not-applied')
         self.assertEqual(stopped['new_review'],'none')
         self.assertIn('원본 반영 · 미반영',protected_interruption_message(stopped))

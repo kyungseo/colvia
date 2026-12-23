@@ -440,17 +440,25 @@ def _matches_kind(path, test):
         return False
 
 
-def discover(target:Path,git:Git|None,*,with_exclude=False):
-    """Plain folders need no Git executable. Ambiguous markers never become plain."""
+def needs_git(target: Path) -> bool:
+    """Route by the same markers as discovery. This is never a topology proof."""
     target=Path(target);location(target)
     for parent in (target,*target.parents):
         marker=parent/'.git'
         if present(marker):
-            require(git is not None,'git-prerequisite-required')
-            if with_exclude:return git._topology(target,with_exclude=True)
-            return git.topology(target)
+            return True
         if (_matches_kind(parent/'HEAD',stat.S_ISREG) and _matches_kind(parent/'objects',stat.S_ISDIR)
                 and _matches_kind(parent/'refs',stat.S_ISDIR)):
             raise RecordError('bare-or-ambiguous-git-root')
+    return False
+
+
+def discover(target:Path,git:Git|None,*,with_exclude=False):
+    """Plain folders need no Git executable. Ambiguous markers never become plain."""
+    target=Path(target)
+    if needs_git(target):
+        require(git is not None,'git-prerequisite-required')
+        if with_exclude:return git._topology(target,with_exclude=True)
+        return git.topology(target)
     topology=Topology('plain',location(target))
     return (topology,None) if with_exclude else topology

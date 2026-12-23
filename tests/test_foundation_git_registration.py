@@ -283,6 +283,85 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
             self.assertEqual('connected', json.loads(raw)['state'])
             self.assertEqual(before, [p.read_bytes() for p in registrations])
 
+    def test_signed_update_across_work_and_management_boundaries(self):
+        from colvia.cli import main as work_main
+        from colvia.managed_inputs import git_context
+        (self.root/'schema.txt').write_bytes(b'synthetic schema')
+        self.command('add','schema.txt')
+        self.command('commit','-qm','Synthetic dependency')
+        candidate = self.home / 'signed-git-test'
+        shutil.copyfile(self.git.executable, candidate)
+        candidate.chmod(0o700)
+        plan, receipt = self.preview(candidate)
+        source = GitSource('apple-xcode')
+        with patch('colvia.git_registration.observe_git_source',
+                   side_effect=lambda *a, **k: contextlib.nullcontext(source)):
+            code, raw = self.apply(plan, receipt)
+            self.assertEqual(0, code, raw)
+            code, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+            self.assertEqual(code, 0, raw)
+            preview = json.loads(raw)
+            code, raw = self.manager_command('connect', '--plan', preview['plan_path'], '--receipt',
+                                             preview['receipt'], '--statement', 'Connect fixture', '--operation', 'connect')
+            self.assertEqual(code, 0, raw)
+            registered = self.registry.read_bytes()
+            from colvia.scoped_git import ScopedGitWork
+            from colvia.git_registration import captured_git, same_context
+
+            def context(prior=None, *, legacy=False):
+                authority, store, workspace = self.entry.workspace(self.root,readonly=True)
+                with contextlib.closing(store):
+                    service = ScopedGitWork(store,workspace,authority)
+                    with contextlib.ExitStack() as stack:
+                        if legacy:
+                            stack.enter_context(patch('colvia.git_registration.registered_origin', return_value=None))
+                        return service.git_context(['report.md'],[],prior=prior)[0]
+
+            current, old = context(), context(legacy=True)
+            self.assertIn('git_origin',current)
+            self.assertNotIn('git_origin',old)
+            previous = captured_git(self.entry.observation_git())
+            def managed(prior=None):
+                _, store, workspace = self.entry.workspace(self.root,readonly=True)
+                with contextlib.closing(store):
+                    return git_context(workspace,'report.md','schema.txt',prior=prior)
+            frozen = managed()
+            with candidate.open('ab') as f:
+                f.write(b'\0')
+            self.assertEqual(context(current),current)
+            self.assertEqual(context(old),old)
+            git = self.entry.observation_git()
+            now = captured_git(git)
+            self.assertNotEqual(managed(),frozen)
+            self.assertEqual(managed(dict(policy=frozen)),frozen)
+            self.assertEqual(managed(dict(policy=frozen,git_tool=previous)),frozen)
+            with self.assertRaisesRegex(RecordError,'managed-input-changed'):
+                managed(dict(policy=frozen,git_tool=dict(previous,git_origin='a'*64)))
+            self.assertTrue(same_context(git,now,previous))
+            self.assertFalse(same_context(git,dict(now,ref='other'),previous))
+            self.assertFalse(same_context(git,now,dict(previous,git_origin='a'*64)))
+            with self.assertRaisesRegex(RecordError,'context-changed'):
+                context(dict(current,git_origin='0'*64))
+            # Isolate routing and real Git workspace checks from model and effect dispatch.
+            for args in (('scoped-git','approve','a','--receipt','0'*64,'--statement','approve'),
+                         ('scoped-git','start','a'), ('scoped-git','submit','a'),
+                         ('scoped-git','revise','a','--receipt','0'*64,'--statement','revise'),
+                         ('scoped-git','resolve-start','a'), ('scoped-git','recovery-preview','a'),
+                         ('group','--destination','a','check','b'), ('group','--destination','a','candidate','b'),
+                         ('git-integration','show','a','--scratch',str(self.home/'scratch')),
+                         ('git-integration','recover','a','--scratch',str(self.home/'scratch'),'--statement','recover')):
+                with self.subTest(args=args), patch('colvia.cli.dispatch',return_value={}) as dispatch, \
+                     contextlib.redirect_stdout(io.StringIO()) as out:
+                    work_main(['--root',str(self.root),'--json',*args],entry=self.entry)
+                    self.assertTrue(dispatch.called, out.getvalue())
+            with self.subTest(action='detach-preview'), patch('colvia.manager_entry.ProjectSetup') as setup:
+                setup.side_effect = RecordError('fixture-detach-entry')
+                _, raw = self.manager_command('detach-preview','fixture',self.root)
+                self.assertIn('fixture-detach-entry', raw)
+                setup.assert_called_once()
+            self.assertEqual(registered,self.registry.read_bytes())
+
+
     def test_next_work_revalidates_a_previously_verified_git_supply(self):
         from colvia.git_registration import work_git
         candidate = self.home / 'signed-git-test'
@@ -454,6 +533,233 @@ class GitRegistrationTests(GitFixture, unittest.TestCase):
                 with self.assertRaisesRegex(RecordError, 'git-executable-changed'):
                     git.topology(self.root)
         self.assertEqual(before, (self.registry.read_bytes(), source_path.read_bytes()))
+
+    def test_no_git_for_plain_but_one_provider_check_for_combined_git_read(self):
+        from colvia.cli import main as product
+        from colvia.adapters.git import needs_git
+
+        plan, receipt = self.preview(self.git.executable)
+        def verified(*args, **kwargs):
+            return contextlib.nullcontext(GitSource('apple-xcode'))
+        with patch('colvia.git_registration.observe_git_source',side_effect=verified):
+            self.assertEqual(0,self.apply(plan,receipt)[0])
+        plain = self.home/'plain'
+        plain.mkdir()
+        def connect(root, operation):
+            code, raw = self.manager_command('connect-preview',root,'--save-plan')
+            self.assertEqual(0,code,raw)
+            data = json.loads(raw)
+            code, raw = self.manager_command('connect','--operation',operation,'--plan',data['plan_path'],
+                                             '--receipt',data['receipt'],'--statement','Connect this folder')
+            self.assertEqual(0,code,raw)
+        def resume(root):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = product(['--root',str(root),'--json','project','status','--resume'],entry=self.entry)
+            return code,json.loads(out.getvalue())
+        with patch('colvia.git_registration.observe_git_source',side_effect=AssertionError('unneeded')):
+            connect(plain,'plain')
+            self.assertEqual(0,self.manager_command('connect-resume','plain')[0])
+            self.assertEqual(0,resume(plain)[0])
+        with patch('colvia.git_registration.observe_git_source',side_effect=verified) as observe:
+            connect(self.root,'git')
+            observe.reset_mock()
+            self.assertEqual(0,resume(self.root)[0])
+            self.assertEqual(1,observe.call_count)
+        before = self.registry.read_bytes()
+        with patch('colvia.protected_tools.run',return_value=SimpleNamespace(
+                returncode=1, stderr=b'CSSMERR_TP_NOT_TRUSTED')), patch(
+                'colvia.adapters.git.run',side_effect=AssertionError('Git must not run')):
+            self.assertEqual(0,resume(plain)[0])
+            sub = self.root/'sub'
+            sub.mkdir()
+            for target in (self.root,sub):
+                self.assertTrue(needs_git(target))
+                code, output = resume(target)
+                self.assertEqual(2,code)
+                self.assertEqual('managed-git-host-trust-unavailable',output['error'])
+            code, raw = self.manager_command('connect-preview',plain)
+            self.assertEqual(2,code)
+            self.assertNotIn('next_command',json.loads(raw)['readiness']['git'])
+        # Exercise the strict source guard through the product and manager.
+        for suffix in ('mismatch', 'query-unavailable', 'response-invalid'):
+            error = 'managed-git-final-path-' + suffix
+            with patch('colvia.git_source.sys', SimpleNamespace(platform='win32')), patch(
+                    'colvia.git_source._windows_source',side_effect=RecordError(error)), patch(
+                    'colvia.adapters.git.run',side_effect=AssertionError('Git must not run')):
+                code, output = resume(self.root)
+                self.assertEqual(2, code)
+                self.assertEqual(error, output['error'])
+                code, raw = self.manager_command('connect-preview', plain)
+                self.assertEqual(2, code)
+                row = json.loads(raw)['readiness']['git']
+                self.assertEqual(error, row['code'])
+                self.assertNotIn('next_command', row)
+        self.assertEqual(before,self.registry.read_bytes())
+
+    def test_saved_revision_is_project_bound_and_never_calls_git(self):
+        from colvia import cli, project_status
+        from colvia.storage.sqlite import GenerationStore
+        import os
+        from unittest.mock import patch
+
+        plan, token = self.preview(self.git.executable)
+        self.assertEqual(0, self.apply(plan, token)[0])
+        status, raw = self.manager_command('connect-preview', self.root, '--save-plan')
+        self.assertEqual(0, status, raw)
+        detail = json.loads(raw)
+        self.assertEqual(0, self.manager_command('connect', '--operation', 'bind-lookup',
+            '--plan', detail['plan_path'], '--receipt', detail['receipt'], '--statement', 'Connect fixture')[0])
+
+        def call(*args, root=None, expect=0):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                rc = cli.main(['--root', str(root or self.root), '--json', *map(str, args)], entry=self.entry)
+            self.assertEqual(expect, rc, output.getvalue())
+            return json.loads(output.getvalue())
+
+        name = 'not-exported'
+        path = self.root / 'fresh.md'
+        item = call('ordinary', 'plan', name, '--title', 'Secret title', '--goal', 'Internal',
+                    '--path', path.name, '--check', 'Read')
+        call('--operation', 'approve-record', 'ordinary', 'approve', name, '--receipt', item['receipt'],
+             '--statement', 'OK', '--start')
+        path.write_bytes(b'Private content')
+        review = call('--operation', 'submit-record', 'ordinary', 'submit', name, '--summary', 'Private',
+                      '--passed', 'Read::Passed')
+        route = ('project', 'recorded', name)
+        value = call(*route)
+        self.assertEqual(set(value), {'kind', 'submitted_revision', 'accepted_revision',
+                                      'git_checked', 'files_checked', 'notice'})
+        self.assertEqual((1, None), (value['submitted_revision'], value['accepted_revision']))
+        call('--operation', 'accept-record', 'ordinary', 'accept', name, '--receipt', review['receipt'],
+             '--statement', 'Reviewed')
+        path.write_bytes(b'Unreviewed later change')
+        with (patch('colvia.adapters.git.run', side_effect=AssertionError('unexpected Git')) as run,
+              patch.object(self.entry, 'workspace', side_effect=AssertionError('live path')) as live):
+            record = call(*route)
+            self.assertEqual({**value, 'accepted_revision': 1}, record)
+            self.assertFalse(record['files_checked'] or record['git_checked'])
+            self.assertNotIn(name, json.dumps(record))
+            error = call('project', 'recorded', 'missing', expect=2)
+            self.assertEqual(set(error), {'error', 'message'})
+            self.assertEqual('recorded-work-unavailable', error['error'])
+
+            self.assertEqual(error, call('--operation', 'unused', *route, expect=2))
+
+            def refused(**kwargs):
+                self.assertEqual(error, call(*route, expect=2, **kwargs))
+            other = self.home / 'other'
+            other.mkdir()
+            shutil.copytree(self.root / '.git', other / '.git')
+            refused(root=other)
+            sub = self.root / 'subdir'
+            sub.mkdir()
+            refused(root=sub)
+            with patch.dict(os.environ, {'GIT_DIR': str(other / '.git')}):
+                refused()
+            alternate = self.home / 'fake'
+            alternate.mkdir()
+            (alternate / '.git').write_text('gitdir: ' + str(self.root / '.git'))
+            refused(root=alternate)
+            if os.name != 'nt':
+                alias = self.home / 'alias'
+                alias.symlink_to(self.root, target_is_directory=True)
+                refused(root=alias)
+            for marker in ('commondir', 'gitdir'):
+                marker_path = self.root / '.git' / marker
+                marker_path.write_text('.')
+                refused()
+                marker_path.unlink()
+            from colvia.managed_entry import authority_for_locator
+            loc = project_status._recorded_location(self.root)
+            authority = authority_for_locator(self.entry, loc[2])
+            with patch.object(project_status, 'select_work_head',
+                              side_effect=[('work:' + name, None)]):
+                refused()
+            original_exists = authority.files.exists
+            with patch.object(authority.files, 'exists', side_effect=lambda p: str(p).endswith('pending.json') or original_exists(p)) as pending:
+                refused()
+                self.assertTrue(any(str(c.args[0]).endswith('pending.json') for c in pending.call_args_list))
+            with patch('colvia.managed_entry.authority_for_locator', return_value=authority):
+                pointer = authority.pointer_value()
+                with patch.object(authority, 'pointer_value', return_value=dict(pointer, instance='other')):
+                    refused()
+            with contextlib.closing(authority.store(readonly=True)) as temp:
+                selected = project_status.select_work_head(temp.head, name)
+            with patch.object(project_status, 'select_work_head',
+                              side_effect=[selected, (selected[0], None)]) as changing:
+                refused()
+                self.assertEqual(changing.call_count, 2)
+            for method in ('needs_rebind', 'lifecycle_state'):
+                with patch.object(GenerationStore, method, return_value={'fence': 'active'}):
+                    refused()
+            with patch.object(project_status, '_recorded_location',
+                              side_effect=[project_status._recorded_location(self.root), None]):
+                refused()
+            with patch.object(GenerationStore, 'workspace_verification_stamp', side_effect=[1, 2]):
+                refused()
+            with patch('colvia.effects.guard', side_effect=RecordError('external-effect-pending')):
+                refused()
+            with patch.object(project_status, '_recorded_numbers', side_effect=RecordError('corrupt')):
+                refused()
+            self.assertEqual(record, call(*route))
+            run.assert_not_called()
+            live.assert_not_called()
+
+        with (contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error,
+              patch.object(project_status, 'recorded_work') as query):
+            cli.main(['--root', str(self.root), '--json', *route, '--path', path.name], entry=self.entry)
+        self.assertEqual(2, error.exception.code)
+        query.assert_not_called()
+
+        # The most recent submission can differ from the most recent acceptance.
+        path.write_bytes(b'Private content')
+        for number in (2, 3):
+            receipt = call('ordinary', 'view', name)['reopen_receipt']
+            call('--operation', f'reopen-{number}', 'ordinary', 'revise', name,
+                 '--receipt', receipt, '--statement', 'Revise')
+            path.write_bytes(f'Updated {number}'.encode())
+            pending = call('--operation', f'submit-{number}', 'ordinary', 'submit', name,
+                           '--summary', 'Updated', '--passed', 'Read::Passed')
+            self.assertEqual({**value, 'submitted_revision': number, 'accepted_revision': number - 1},
+                             call(*route))
+            if number == 2:
+                call('--operation', 'accept-2', 'ordinary', 'accept', name,
+                     '--receipt', pending['receipt'], '--statement', 'Reviewed')
+
+    def test_plain_routing_refuses_ambiguous_markers_and_unreadable_ancestors(self):
+        from colvia.adapters.git import needs_git
+        from colvia.adapters import git
+        path = self.home/'new'
+        path.mkdir()
+        child = path/'sub'
+        child.mkdir()
+        before = sorted(self.management.root.iterdir())
+        with patch.object(self.management.__class__, 'projects', side_effect=PermissionError), patch.object(
+                self.entry,'observation_git',side_effect=AssertionError('Git before boundary')):
+            code, raw = self.manager_command('connect-preview',child)
+            self.assertEqual(before, sorted(self.management.root.iterdir()))
+            self.assertEqual(2,code)
+            self.assertEqual('connect-boundary-unavailable',json.loads(raw)['error'])
+            self.assertNotIn('readiness',json.loads(raw))
+        real = git.present
+        def inaccessible(marker):
+            if marker == path/'.git':
+                raise PermissionError()
+            return real(marker)
+        with patch.object(git,'present',side_effect=inaccessible), self.assertRaises(PermissionError):
+            needs_git(child)
+        (path/'.git').write_text('gitdir: nowhere')
+        self.assertTrue(needs_git(child))
+        (path/'.git').unlink()
+        (path/'objects').mkdir()
+        (path/'refs').mkdir()
+        (path/'HEAD').write_text('unusable')
+        with self.assertRaisesRegex(RecordError,'bare-or-ambiguous-git-root'):
+            needs_git(child)
+        code, raw = self.manager_command('connect-preview', child)
+        self.assertEqual(2,code)
+        self.assertEqual('bare-or-ambiguous-git-root',json.loads(raw)['error'])
+        self.assertNotIn('readiness',json.loads(raw))
 
     def test_legacy_registration_observes_only_the_exact_image(self):
         candidate = self.home / 'legacy-git'

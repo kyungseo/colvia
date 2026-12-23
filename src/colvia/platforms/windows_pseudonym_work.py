@@ -139,6 +139,12 @@ def open_pseudonym_work(service, plan, checkpoint, read_edit, provider):
     try:
         with driver_context as driver:
             work = PseudonymWork(service,plan,checkpoint,read_edit,driver,_sha(original))
+            if approved and len(approved) == 3 and approved[2] is not None:
+                prior, masks, preview = approved[2]
+                require(prior == work.initial and original and driver.review_status() == 'confirmed', ERROR)
+                work.previous_result_sha256 = prior
+                work._review_masks = masks, preview
+                work.verify_approval()
             if original:
                 work.check_text(original.decode('utf-8'))
             else:
@@ -215,10 +221,13 @@ class PseudonymWork:
         self.root, self.grant = inspect_grant(service, self.commitment, plan.payload['work'], target)
         self.files, self.checkpoint = service.authority.files, checkpoint
         self.create_output = getattr(self.files, 'create_private_output', self.files.create)
+        self.plan = plan
         self.read_edit, self.driver, self.initial = read_edit, provider, initial
         self.markdown = self.delivered = self.source_stamp = None
         self.parts = ()
         self.review_observed = False
+        self.previous_result_sha256 = None
+        self._review_masks = None
 
     def mark(self, event):
         try:
@@ -263,6 +272,8 @@ class PseudonymWork:
         response = {'status':'ready', 'copy_id':self.grant['copy_id'],
                     'file_id':SINGLE_EDIT_FILE_ID, 'before_sha256':self.initial,
                     'target_empty':self.initial == EMPTY_EDIT_SHA256}
+        if self.previous_result_sha256 is not None:
+            response['previous_result_sha256'] = self.previous_result_sha256
         inline = {**response, 'markdown':candidate}
         if len(candidate.encode('utf-8')) <= _LOCAL_TEXT_LIMIT and _wire_safe(inline):
             require(self.driver.safe_for_agent(candidate) is True, ERROR)
@@ -289,6 +300,15 @@ class PseudonymWork:
         self.checkpoint()
         root, grant = inspect_grant(self.service,self.commitment,self.grant['work'],self.grant['target'])
         require((root,grant) == (self.root,self.grant), ERROR)
+        if self._review_masks is not None:
+            from ..pseudonym_intake import read_review_positions
+            masks, preview = self._review_masks
+            require(self.driver.ready() is True and self.driver.review_status() == 'confirmed'
+                    and self.service.pseudonym_owner_review == (self.plan.ref, self.driver,
+                        (self.previous_result_sha256, masks, preview))
+                    and self.previous_result_sha256 == self.initial
+                    and read_review_positions(self.files,root) == masks
+                    and _sha(self.driver.candidate.encode('utf-8')) == preview, ERROR)
         self.verify_selected_source()
         self.checkpoint()
 
@@ -319,6 +339,8 @@ class PseudonymWork:
         parts = _copy_parts(text,response,limit=PSEUDONYM_RESULT_LIMIT)
         require(type(part) is int and 1 <= part <= len(parts), ERROR)
         response.update(markdown=parts[part-1],part=part,parts=len(parts))
+        if self._review_masks is not None:
+            self.verify_delivery(thread,turn)
         require(_wire_safe(response), ERROR)
         self.checkpoint()
         require(self.driver.ready() is True, ERROR)

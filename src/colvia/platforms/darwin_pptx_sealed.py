@@ -8,6 +8,8 @@ from subprocess import TimeoutExpired
 
 from ..codec import RecordError, canonical_bytes, require
 from ..protected_tools import _mac_sign
+from ..pseudonym_builtin_check import (CHECK_FILE, CHECK_SHA256, CHECK_BYTES,
+                                       is_builtin_check, require_builtin_check)
 from ..scoped_git_records import pseudonym_target
 from ..release_protected_tools import APPLE_SANDBOX_PATH, APPLE_SANDBOX_REQUIREMENT, MAC_PPTX_INSTALLED_NODE
 from .darwin_runtime_policy import overlaps
@@ -37,7 +39,7 @@ _POLICY = '''(version 1)
 '''
 # Only the release's wrapper sees the file paths. It clears them before the
 # project checker is loaded and conveys only permission outcomes to the host.
-_WRAPPER = r"""
+_CHECK_PREFIX = r"""
 const fs=require('node:fs'), net=require('node:net');
 const [sealed,scratch,privateRoot,approved] = process.argv.slice(1);
 const path=require('node:path');
@@ -57,14 +59,33 @@ server.once('error', error => {
   if (!readable || !immutable || !hidden.every(Boolean) || !denied(error)) return process.exit(2);
   process.stdin.once('data', input => {
     if (input.toString() !== 'check\n') return process.exit(2);
-    const script=path.join(sealed,'check.cjs');
+"""
+_PROJECT_CHECK = r"""    const script=path.join(sealed,'check.cjs');
     process.argv=[process.execPath,script];
     require(script);
-  });
+"""
+_BUILTIN_CHECK = r"""    const script=path.join(sealed,'@FILE@');
+    const code=fs.readFileSync(script);
+    if (require('node:crypto').createHash('sha256').update(code).digest('hex') !== '@SHA@')
+      return process.exit(2);
+    process.argv=[process.execPath,script];
+    // Compile the verified bytes, without reopening a pathname after hashing.
+    const run=require('node:vm').compileFunction(code.toString('utf8'),
+        ['require','__filename'],{filename:script});
+    run(require,script);
+""".replace('@FILE@', CHECK_FILE).replace('@SHA@', CHECK_SHA256)
+_CHECK_END = r"""  });
 });
 server.listen(0,'127.0.0.1',()=>process.exit(2));
 """
+_WRAPPER = _CHECK_PREFIX + _PROJECT_CHECK + _CHECK_END
+# The fixed format check itself rejects empty Markdown. The read probe for
+# that path proves readability even for an empty result.
+_BUILTIN_WRAPPER = (_CHECK_PREFIX.replace('fs.readFileSync(target).length > 0',
+                                          'Buffer.isBuffer(fs.readFileSync(target))')
+                    + _BUILTIN_CHECK + _CHECK_END)
 POLICY = NativePolicy(sha256(_POLICY.encode()).hexdigest(), sha256(_WRAPPER.encode()).hexdigest())
+BUILTIN_POLICY = NativePolicy(POLICY.policy_sha256, sha256(_BUILTIN_WRAPPER.encode()).hexdigest())
 
 
 def inspect_apple_sandbox(tool):
@@ -88,13 +109,24 @@ class SealedPptxChecker:
         self.files, self.processes = files, processes
         self.proof = None
         self.owner_root = self.target = None
+        self.builtin = False
 
-    def prepare(self, root, targets):
+    def prepare(self, root, targets, plan=None):
         self.target, = pseudonym_target(targets)
         self.owner_root = Path(root)
+        self.builtin = plan is not None and is_builtin_check(plan)
+        if self.builtin:
+            require_builtin_check(plan)
+        elif plan is not None:
+            require(plan['argv']==['check.cjs'] and
+                    plan['check_environment']=='sealed-inputs/no-network/scratch-only/v1', ERROR)
 
     def spawn(self, request, expected, tools, deadline, launch):
-        require(request.argv == ('check.cjs',) and self.proof is None, ERROR)
+        check_file = CHECK_FILE if self.builtin else 'check.cjs'
+        policy = BUILTIN_POLICY if self.builtin else POLICY
+        require(request.argv == (check_file,) and self.proof is None and
+                expected.policy_sha256==policy.policy_sha256 and
+                expected.boundary_sha256==policy.boundary_sha256, ERROR)
         sealed, scratch = Path(request.sealed[0]), Path(request.scratch[0])
         checker=tools['checker']['path']
         root=self.owner_root
@@ -104,9 +136,16 @@ class SealedPptxChecker:
             require(bool(self.files.read(root/name,limit)),ERROR)
         require(directory_pin(sealed)==request.sealed and directory_pin(scratch)==request.scratch
                 and inspect_approved_darwin_tool(tools['checker'],role='checker') is not None, ERROR)
+        if self.builtin:
+            try:
+                body = self.files.read(sealed/CHECK_FILE,len(CHECK_BYTES))
+            except OSError:
+                raise RecordError(ERROR) from None
+            require(body==CHECK_BYTES, ERROR)
         inspect_apple_sandbox(tools['mxc'])
         argv=[SANDBOX,'-D','BIN='+checker,'-D','SEALED='+str(sealed),'-D','SCRATCH='+str(scratch),
-              '-p',_POLICY,checker,'--no-addons','-e',_WRAPPER,str(sealed),str(scratch),str(root),self.target]
+              '-p',_POLICY,checker,'--no-addons','-e',_BUILTIN_WRAPPER if self.builtin else _WRAPPER,
+              str(sealed),str(scratch),str(root),self.target]
         self.processes.checker_launch=tuple(argv)
         try:
             process=launch(argv,cwd=str(sealed),env={'PATH':'/usr/bin:/bin','TMPDIR':str(scratch)})

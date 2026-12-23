@@ -124,7 +124,7 @@ class WindowsStorageContractTests(unittest.TestCase):
             def query(handle, buffer, size, flags):
                 self.assertEqual((1, 0), (handle, flags))
                 buffer.value = value
-                return len(value)
+                return len(value.encode("utf-16-le")) // 2
 
             return query
 
@@ -152,9 +152,62 @@ class WindowsStorageContractTests(unittest.TestCase):
         self.assertEqual([260, 32768], [call.args[2] for call in api.GetFinalPathNameByHandleW.call_args_list])
 
         api.GetFinalPathNameByHandleW = Mock(return_value=0)
-        with self.assertRaisesRegex(RecordError, 'windows-final-path-mismatch'):
+        with self.assertRaisesRegex(RecordError, 'windows-final-path-query-unavailable'):
             api.check_final_path(1, path)
         api.GetFinalPathNameByHandleW.assert_called_once()
+
+        api.GetFinalPathNameByHandleW = Mock(side_effect=[260, 0])
+        with self.assertRaisesRegex(RecordError, 'windows-final-path-query-unavailable'):
+            api.check_final_path(1, path)
+        self.assertEqual([260, 32768], [call.args[2] for call in api.GetFinalPathNameByHandleW.call_args_list])
+
+        api.GetFinalPathNameByHandleW = Mock(side_effect=[260, 32768])
+        with self.assertRaisesRegex(RecordError, 'windows-final-path-response-invalid'):
+            api.check_final_path(1, path)
+        self.assertEqual([260, 32768], [call.args[2] for call in api.GetFinalPathNameByHandleW.call_args_list])
+
+    def test_final_path_distinguishes_invalid_response_from_normalized_mismatch(self):
+        path = r'C:\project\report'
+        expected = '\\\\?\\' + path
+        api = object.__new__(API)
+
+        def query(value, count=None):
+            def reply(handle, buffer, size, flags):
+                self.assertEqual((17, 260, 0), (handle, size, flags))
+                buffer.value = value
+                return len(value.encode('utf-16-le')) // 2 if count is None else count
+            return reply
+
+        for value, count in ((path, None), ('\\\\?\\', None), (expected, len(expected) + 1),
+                             (expected, len(expected) - 1), (expected + chr(0xD800), len(expected) + 1), ('', 1)):
+            with self.subTest(value=value, count=count):
+                api.GetFinalPathNameByHandleW = Mock(side_effect=query(value, count))
+                with self.assertRaisesRegex(RecordError, 'windows-final-path-response-invalid'):
+                    api.check_final_path(17, path)
+                api.GetFinalPathNameByHandleW.assert_called_once()
+
+        alternate = '\\\\?\\' + r'D:\project\report'
+        api.GetFinalPathNameByHandleW = Mock(side_effect=query(alternate))
+        with self.assertRaisesRegex(RecordError, 'windows-final-path-mismatch'):
+            api.check_final_path(17, path)
+        api.GetFinalPathNameByHandleW.assert_called_once()
+
+        non_bmp = r'C:\project\report-' + chr(0x1F600)
+        api.GetFinalPathNameByHandleW = Mock(side_effect=query('\\\\?\\' + non_bmp))
+        api.check_final_path(17, non_bmp)
+        api.GetFinalPathNameByHandleW.assert_called_once()
+
+        lower_drive = '\\\\?\\' + r'c:\project\report'
+        api.GetFinalPathNameByHandleW = Mock(side_effect=query(lower_drive))
+        api.check_final_path(17, path, exact=True)
+        api.GetFinalPathNameByHandleW.assert_called_once()
+
+        different_case = '\\\\?\\' + r'C:\Project\report'
+        api.GetFinalPathNameByHandleW = Mock(side_effect=query(different_case))
+        api.check_final_path(17, path)
+        with self.assertRaisesRegex(RecordError, 'windows-final-path-mismatch'):
+            api.check_final_path(17, path, exact=True)
+        self.assertEqual(2, api.GetFinalPathNameByHandleW.call_count)
 
     def test_reopening_empty_lock_uses_the_same_final_file(self):
         path = Path('authority') / 'detach.lock'

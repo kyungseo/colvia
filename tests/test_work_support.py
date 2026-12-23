@@ -87,6 +87,75 @@ class SupportDraftTests(unittest.TestCase):
                 self.assertEqual(result["diagnosis"].get("first_failure_step"),
                                  None if step == _TOKEN else step)
 
+    def test_draft_uses_product_codes_only_and_preserves_first_failure(self):
+        from colvia import failure_guidance
+        codes = ('scoped-git-claude-startup-unproven','scoped-git-codex-startup-unproven',
+                 'scoped-git-claude-extension-inventory-unproven','scoped-git-claude-extensions-active',
+                 'scoped-git-process-group-mismatch','managed-git-signature-invalid',
+                 'managed-git-host-trust-unavailable','managed-git-final-path-mismatch',
+                 'scoped-git-mac-claude-version-unsupported','scoped-git-windows-claude-print-start-unproven',
+                 'policy-unproven','launch-preflight-failed','scoped-git-session-abandoned',
+                 'workspace-access-unavailable','scoped-git-closed-session-required',
+                 'scoped-git-codex-sealed-check-unproven','future-update-v2')
+        unknown = (_CODE, _PATH, _ACCOUNT, 'never-defined-unproven', 'managed-git-signature-invalid\n',
+                   'private--tag','scope_1','A-b','host-한글','a-'+'x'*128,'',None,[],{},42)
+        with patch.dict(failure_guidance._SPECIFIC,{'future-update-v2':('예시','sample'),'A-b':('예시','sample')}):
+            for code in (*codes,*unknown):
+                for lang in ('ko','en'):
+                    with self.subTest(code=code,language=lang):
+                        raw={'state':'abandoned','interruption':{'first_failure':code,
+                             'cleanup_failure':'execution-parent-not-reaped','details':_PATH}}
+                        value=report(raw, mode='protected',channel='bug',language=lang)
+                        self.assert_private(value)
+                        self.assertNotIn('execution-parent-not-reaped',json.dumps(value))
+                        if code in codes:
+                            self.assertEqual(value['diagnosis']['first_failure'],code)
+                            self.assertIn(code,value['draft']['body'])
+                        else:
+                            self.assertNotIn('first_failure',value['diagnosis'])
+                            self.assertNotIn('first failure',value['draft']['body'])
+
+    def test_startup_guidance_and_report_invitation(self):
+        from colvia.presentation import failure, protected_interruption_message as display
+        copy=dict(masking='confirmed',copy='not-delivered',local_restoration='unknown',v4_review='none')
+        for lang,ordinary,unsent,caution,update in (
+                ('ko','일반 Work','보내지 않았습니다','권한을 넓히거나','업데이트'),
+                ('en','ordinary Work','were sent','Do not grant','update')):
+            with (patch('colvia.ui_language.ui_language',return_value=lang),
+                  patch('colvia.presentation.ui_language',return_value=lang)):
+                for name,tool,proof in (('claude','Claude Code',dict(first_failure_step='darwin-active',last_passed_step='claude-startup-started')),
+                                        ('codex','Codex',dict(first_failure_step='app-server-startup'))):
+                    code=f'scoped-git-{name}-startup-unproven'
+                    msg=failure(code)
+                    for expected in (tool,update,caution,'work report-draft'):
+                        self.assertIn(expected,msg)
+                    self.assertNotIn(ordinary,msg)
+                    self.assertNotIn(unsent,msg)
+                    closed=dict(action='start',stage='start',work_state='abandoned',work='test',work_copy='unknown',
+                                new_review='none',next_action='start-new-work',execution_status='closed',
+                                project_application='not-applied',first_failure=code)
+                    noted=dict(closed,**proof)
+                    self.assertIn(ordinary,display(noted))
+                    self.assertIn(unsent,display(noted))
+                    self.assertNotIn(unsent,display(closed))
+                    self.assertIn(unsent,display(dict(noted,pseudonym=copy)))
+                    self.assertNotIn(unsent,display(dict(noted,pseudonym=dict(copy,copy='unknown'))))
+                    self.assertNotIn(unsent,display(dict(noted,first_failure_step='claude-goal-send')))
+                    self.assertNotIn(unsent,display(dict(noted,first_failure_step='windows-claude-print')))
+                    self.assertNotIn(unsent,display(dict(noted,last_passed_step='claude-startup-read-verified')))
+                    self.assertNotIn(unsent,display(dict(noted,first_failure='scoped-git-windows-claude-print-start-unproven')))
+                    self.assertNotIn(unsent,display(dict(noted,last_passed_step='claude-goal-sent')))
+                    self.assertNotIn(unsent,display(dict(noted,stage='edit')))
+                    self.assertNotIn(unsent,display(dict(noted,pseudonym=dict(copy,copy='delivered'))))
+                    for restricted in (dict(noted,pseudonym=copy),dict(noted,execution_status='unknown'),
+                                       dict(noted,project_application='check-required')):
+                        self.assertNotIn(ordinary,display(restricted))
+                    self.assertEqual(display(dict(noted,pseudonym=copy)).count('work report-draft'),1)
+                self.assertIn('work report-draft',failure('zzz'))
+                for code in ('scoped-git-claude-extension-inventory-unproven','managed-git-signature-invalid',
+                             'scoped-git-process-group-mismatch','unknown-unproven','scoped-git-codex-login-required'):
+                    self.assertNotIn('work report-draft',failure(code))
+
     def test_private_route_and_unconfirmed_restoration(self):
         value = report({"state": "start", "interruption": {"new_review": "unknown", "stage": _TOKEN,
                             "project_application": "check-required", "next_action": _BODY,

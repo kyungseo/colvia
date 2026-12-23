@@ -59,9 +59,11 @@ The way a name appears matters. If Colvia finds “Vendor: Blue Island Store,”
 | Email addresses | An address with a local part and a domain, such as `demo@example.org` |
 | Korean phone numbers | Groups of digits separated by spaces or hyphens, including an area or mobile prefix. Some `+82` formats also match. |
 | Company names | A vendor or supplier field, or a name in the title of a quotation |
-| People’s names | Fields such as Contact, Approver or Notify |
+| People’s names | Fields or table columns such as Contact, Approver, Notify, Project manager or Project lead |
 | Business registration numbers | Ten digits in a field such as Business registration number or BRN |
 | Bank account numbers | Eight to eighteen digits in an account field. Values that resemble dates are excluded. |
+
+Names visible in the preview will be sent as shown. Colvia can recognize a name followed by a period at the end of a field. Check names carefully when another sentence follows on the same line or table columns are unclear.
 
 **To restore a name later**, use `Change names` to assign an alias. Check that the alias appears in the preview. Anything marked 〔가림〕 will stay masked when you restore names.
 
@@ -88,7 +90,7 @@ Colvia opens **Pseudonym copy preview** after masking any information it detects
 
 In the example, 〔가림〕 replaces the email address. “Blue Island Store” and `sample.invalid` are still visible. Check your own documents for details that need the same attention.
 
-Review the cards for slides, PDF pages, sheets or sections. If `Next section to review` is disabled, scroll to the end of the section. If everything fits on screen, you can continue immediately.
+Review the cards for slides, PDF pages, sheets or sections. If a section extends beyond the window, scroll to the end. Select `Next section to review` until you have checked every section. For a new Work, select `Review Work scope` in the final section. If a section fits in the window, its button is available right away. This step does not send the copy.
 
 ### Use aliases for names you’ll want to restore
 
@@ -122,8 +124,10 @@ Colvia returns to the section you were reading. Review the changed sections and 
 
 You can restore names you replaced with aliases. Text marked 〔가림〕 stays masked.
 
-- For a new Work, select `Review Work scope` and check the output file and scope before approving. Follow the same steps when reusing a previous copy in a new Work.
-- When revising an approved Work, choose `Send the copy to the agent` to confirm the copy.
+- For a new Work, selecting `Review Work scope` closes the preview. Return to your chat or terminal to check the output file and the proposed check before you approve. Follow the same steps when reusing a previous copy in a new Work.
+- When revising a Work, check the masks and the previous review number. Choosing `Send the copy to the agent` lets the agent read this copy and the immediately preceding pseudonym review of this Work. End the request if you do not want to share that review. If it fails the current masking check, Colvia blocks delivery and discards your mask changes. Check the masks again when you start a new Work.
+
+You can start without a project check script. The built-in check verifies that the result is one nonempty UTF-8 Markdown file no larger than 512 KiB. Review the result against your source for accuracy.
 
 Colvia sends the approved copy when work starts.
 

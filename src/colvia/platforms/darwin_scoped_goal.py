@@ -8,6 +8,8 @@ from ..adapters.bounded_rpc import FrameSink
 from ..codec import canonical_bytes, require
 from ..execution import schema
 from ..execution.guards import checked_payload, wire_bytes
+from .codex_protected_features import (DENIED_FEATURES, MAC_LEGACY, METHOD, feature_audit,
+                                       neutral, unavailable)
 from .codex_managed_policy import UNCONFIRMED, confirm_requirements, read_requirements
 from .darwin_scoped_git import _matches_provider
 from .darwin_scoped_process import AppliedPolicy
@@ -90,6 +92,8 @@ class CodexPolicyReadback:
         self.observe = observe
         self.deadline = deadline
         self.initial = _UNREAD
+        self.readbacks = []
+        self.audit = None
 
     def before_thread(self):
         require(self.initial is _UNREAD, UNCONFIRMED)
@@ -101,12 +105,22 @@ class CodexPolicyReadback:
         require(self.initial is not _UNREAD, UNCONFIRMED)
         confirm_requirements(lambda method, params: self._call(5, method, params), self.initial)
         self._snapshot_disabled(7)
+        self.audit = feature_audit(self.readbacks, lambda i,params:self._call(8+i,METHOD,params),
+                                   additional=MAC_LEGACY)
 
     def _snapshot_disabled(self, ident):
         reply = self._call(ident, 'config/read', {'cwd': self.cwd, 'includeLayers': False})
         require(type(reply) is dict and type(reply.get('config')) is dict, _SNAPSHOT_ERROR)
-        features = reply['config'].get('features')
+        config = reply['config']
+        features = config.get('features')
         require(type(features) is dict and features.get('shell_snapshot') is False, _SNAPSHOT_ERROR)
+        require(all(features.get(key) is False for key in DENIED_FEATURES)
+                and features.get('codex_hooks',False) is False
+                and features.get('skip_host_skill_discovery') is True and neutral(config)
+                and config.get('project_doc_max_bytes')==0 and config.get('web_search')=='disabled'
+                and config.get('forced_login_method')=='chatgpt' and config.get('mcp_servers')=={}
+                and not any(config.get(k) for k in ('apps','plugins','hooks','notify')), UNCONFIRMED)
+        self.readbacks.append(features)
 
     def _call(self, ident, method, params):
         self.observe()
@@ -114,6 +128,9 @@ class CodexPolicyReadback:
         raw = wire_bytes({'id': ident, 'method': method, 'params': params}) + b'\n'
         _write_bytes(self.channel, raw, self.deadline)
         response = self.channel.read(self.deadline)
+        if method==METHOD and unavailable(response,ident):
+            self.observe()
+            return {}
         require(type(response) is dict and set(response) in ({'id', 'result'}, {'jsonrpc', 'id', 'result'})
                 and response.get('jsonrpc', '2.0') == '2.0'
                 and type(response['id']) is int and response['id'] == ident, UNCONFIRMED)

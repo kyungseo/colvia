@@ -58,10 +58,12 @@ def closed_removals(home, areas):
         yield ClosedRemoval(area.name, value['plan'], tuple(all_records), operation)
 
 
-def retired_slots(home):
+def retired_slots(home, areas=None):
     """The operation and numeric location are authenticated by the removal receipt."""
     paths = {}
-    for history in closed_removals(home, (home.root / 'operations').iterdir()):
+    if areas is None:
+        areas = (home.root / 'operations').iterdir()
+    for history in closed_removals(home, areas):
         if history.reinstall is None:
             continue
         for index, node in enumerate(history.plan['nodes']):

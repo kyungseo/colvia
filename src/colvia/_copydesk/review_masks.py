@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 
 from .engine.copy_names import PreviewError
-from .quote_candidates import (FIELD, NON_ID_TAIL, Hit, candidates, collect_names, context,
+from .quote_candidates import (FIELD, NON_ID_TAIL, PERSON_FIELD, Hit, candidates, collect_names, context,
                               name_matcher, numbered_fields, render)
 from .text_render import CSV_FIELD
 
@@ -28,14 +28,16 @@ CSV_ESCAPE = re.compile(r'"(")')
 
 
 VENDOR_HEADERS = {'vendor', 'supplier', '업체', '업체명', '공급업체', '거래처'}
-PERSON_HEADERS = {'approver', 'contact', 'notify', 'notify only', '승인자', '담당자', '담당자명', '통보대상', '통보 대상'}
+# Existing table layout hints must stay independent from name recognition.
+# A new role in a data cell must not switch the account or amount columns.
+LAYOUT_ROLES = {'approver', 'contact', 'notify', 'notify only', '승인자', '담당자', '담당자명', '통보대상', '통보 대상'}
 
 
 def field_label(header):
     title = header.strip()
     if title.casefold() in VENDOR_HEADERS:
         return 'Vendor'
-    if title.casefold() in PERSON_HEADERS or FIELD.fullmatch(title + ': '):
+    if title.casefold() in LAYOUT_ROLES or FIELD.fullmatch(title + ': '):
         return title
     return ''
 
@@ -106,7 +108,30 @@ def row_labels(values, headers):
     return headers, headers
 
 
-def fields(source, kind, ko, *, csv_headings=False):
+def person_columns(values, columns, seeds):
+    """Add name evidence without replacing the labels used for other masks."""
+    if seeds is None:
+        return ()
+    if len(values) == 2 and PERSON_FIELD.fullmatch(values[0]):
+        role, value = values
+        # A role paired with a name labels just that value, not the next row.
+        # Keep a masked value a value on the second, pre-delivery scan.
+        if '〔가림〕' in value or '〔Masked〕' in value:
+            return ()
+        if (value and not field_label(value) and not PERSON_FIELD.fullmatch(value)
+                and value.casefold() not in TABLE_HEADINGS
+                and collect_names(role + ': ' + value, seeds)):
+            return ()
+    if len(columns) != len(values) or not any(columns):
+        return tuple(v if PERSON_FIELD.fullmatch(v) else '' for v in values)
+    for role, value in zip(columns, values):
+        if role and value:
+            collect_names(role + ': ' + value, seeds)
+    return columns
+
+
+def fields(source, kind, ko, *, csv_headings=False, seeds=None):
+    columns = ()
     headers = []
     if kind == 'csv':
         coordinates = []
@@ -122,13 +147,17 @@ def fields(source, kind, ko, *, csv_headings=False):
             elif coordinates and len(values) == len(coordinates) + 2 and values[1].isascii() and values[1].isdigit():
                 if sheet != values[0]:
                     headers = []
+                    columns = ()
                     sheet = values[0]
                 addresses = [where, where] + [f'{sheet} · {letter}{values[1]}' for letter in coordinates]
+                columns = person_columns(values[2:], columns, seeds)
                 titles, headers = row_labels(values[2:], headers)
                 yield from table_fields(cells, values, ['', ''] + titles, where, ko, addresses)
                 continue
             if csv_headings and not coordinates and row == 1:
                 headers = values
+            if csv_headings and not coordinates:
+                columns = person_columns(values, columns, seeds)
             titles = headers if csv_headings and not coordinates and row > 1 else []
             yield from table_fields(cells, values, titles, where, ko, addresses)
         return
@@ -145,13 +174,21 @@ def fields(source, kind, ko, *, csv_headings=False):
             if not re.fullmatch(r'[| :\-]+', text):
                 cells = [(pos+m.start(), m.group(), MD_ESCAPE) for m in TABLE_CELL.finditer(text)]
                 values = [decoded(raw, esc).strip() for _, raw, esc in cells]
+                columns = person_columns(values, columns if in_table else (), seeds)
                 titles, headers = row_labels(values, headers if in_table else [])
                 if not in_table and not titles and not headers and not any(field_label(v) for v in values):
                     headers = values
                 yield from table_fields(cells, values, titles, where, ko)
                 in_table = True
         else:
+            if in_table:
+                columns = ()
             in_table = False
+            # Presentation and word processor tables omit Markdown's outer pipes.
+            if seeds is not None and ' | ' in text and not PDF_NOTE.fullmatch(text):
+                columns = person_columns([c.strip() for c in text.split(' | ')], columns, seeds)
+            else:
+                columns = ()
             if text and not PDF_NOTE.fullmatch(text):
                 yield pos, text, MD_ESCAPE, where, '', ''
         pos += len(line)
@@ -161,7 +198,7 @@ def collect_suggestions(sources):
     seeds = {}
     numbers = {}
     for source in sources:
-        for _, raw, esc, _, _, title in fields(source.source, source.kind, source.ko, csv_headings=source.csv_headings):
+        for _, raw, esc, _, _, title in fields(source.source, source.kind, source.ko, csv_headings=source.csv_headings, seeds=seeds):
             text = decoded(raw, esc)
             labelled = title + ': ' + text.strip() if title else text
             collect_names(labelled, seeds)

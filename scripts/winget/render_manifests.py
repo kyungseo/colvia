@@ -7,13 +7,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_checks import (
-    HOMEPAGE, MACHINE, PACKAGE, SCHEMA, SWITCHES, inspect_setup, installer_url, read_pins, require,
+    HOMEPAGE, MACHINE, PACKAGE, PRIVACY, SCHEMA, SWITCHES, inspect_setup, installer_url, read_pins, require,
 )
 
 
 def manifest_files(version, report):
     def common(kind):
-        return (f'# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind.lower()}.{SCHEMA}.schema.json\n'
+        return (f'# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{SCHEMA}.schema.json\n'
                 f'PackageIdentifier: {PACKAGE}\nPackageVersion: \'{version}\'\n')
 
     def tail(kind):
@@ -59,6 +59,7 @@ Installers:
 Publisher: Colvia
 PackageName: Colvia
 PackageUrl: {HOMEPAGE}
+PrivacyUrl: {PRIVACY}#{locale[:2]}
 License: Apache-2.0
 ShortDescription: {description}
 """ + tail(kind)

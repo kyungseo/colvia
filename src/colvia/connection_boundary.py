@@ -167,6 +167,20 @@ def verified_reservation(store, plan, top, published):
     return store.project, store.instance, binding_ref
 
 
+def _live_binding(store, binding_ref):
+    return binding_ref is not None and not store.needs_rebind()
+
+
+def needs_boundary_git(home):
+    """Only a routing hint. The real overlap check still reopens every binding."""
+    for project in home.projects():
+        with closing(home.authority(project).store(readonly=True)) as store:
+            if (_live_binding(store, store.head(PROJECT_KEY))
+                    and Connections(store).binding()[1].kind == 'git'):
+                return True
+    return False
+
+
 def check_connection_boundary(home, git, top, *, overlap_code, historical=False, own=None):
     """Caller holds manager exclusion for any write relying on this check."""
     target = top.root
@@ -185,7 +199,7 @@ def check_connection_boundary(home, git, top, *, overlap_code, historical=False,
                 if (project, store.instance, binding_ref) == own:
                     own_verified = True
                     continue
-                live = binding_ref is not None and not store.needs_rebind()
+                live = _live_binding(store, binding_ref)
                 connections = Connections(store)
                 binding = connections.binding()[1] if live else None
                 if binding is not None:

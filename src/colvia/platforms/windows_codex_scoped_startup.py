@@ -7,14 +7,19 @@ MXC behavior, and own the Windows Job and policy inputs across this operation.
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+import os
 from pathlib import PureWindowsPath
 import re
 
 from ..pseudonym_limits import PSEUDONYM_RESULT_LIMIT
-from ..codec import require
+from ..codec import RecordError, require
 from ..execution import schema
+from .windows_codex_notice import notice_audit, policy_notice_fields
+from .codex_protected_features import (DENIED_FEATURES as _DENIED_FEATURES, NEUTRAL, METHOD,
+                                       exact_feature, feature_audit, neutral)
 from .codex_managed_policy import confirm_requirements, read_requirements
-from .windows_codex_versions import CodexBuild, FIXED_VERSION, build, installed_version_tuple
+from .windows_codex_versions import (CodexBuild, FIXED_VERSION, build, installed_release_version,
+                                     installed_version_tuple)
 
 
 PROFILE = 'colvia-scoped-windows'
@@ -22,12 +27,6 @@ VERSION = FIXED_VERSION  # Compatibility for existing startup-only verifiers.
 ENGINE_SHA_BY_ARCHITECTURE = {arch:build(arch).engine_sha256 for arch in ('x64','arm64')}
 ENGINE_SHA = ENGINE_SHA_BY_ARCHITECTURE['x64']
 CODE_MODE_MODEL = 'gpt-6.2-sol'
-_DENIED_FEATURES = (
-    'apps','plugins','remote_plugin','hooks','multi_agent','multi_agent_v2',
-    'code_mode','code_mode_host','memories','browser_use','browser_use_external',
-    'computer_use','tool_suggest','skill_search','skill_mcp_dependency_install',
-    'workspace_dependencies','daemon_auto_start','request_permissions_tool',
-)
 _STRUCTURED_FEATURES = {
     'code_mode': {'enabled': False, 'excluded_tool_namespaces': ['functions']},
     'code_mode_host': {'enabled': True, 'disable_in_process_fallback': True},
@@ -48,6 +47,56 @@ def local(path):
     p=PureWindowsPath(path)
     require(str(p)==path,_ERROR)
     return p
+
+
+def recorded_installation(path, architecture):
+    """Read version and installation family from a concrete, recorded path."""
+    executable = local(path)
+    root = executable.parent.parent
+    version = installed_release_version(root.name, architecture)
+    style = 'standalone' if version is not None else 'programs'
+    if version is None:
+        version = root.name
+    parsed = installed_version_tuple(version)
+    require(executable == root/'bin'/'codex.exe' and parsed is not None,
+            'scoped-git-codex-runtime-version-unqualified')
+    return (root.parent, style), parsed
+
+
+def _default_installation_profile(family):
+    directory, style = family
+    suffix = (('AppData','Local','Programs','OpenAI','Codex') if style == 'programs' else
+              ('.codex','packages','standalone','releases'))
+    # The entire relative default path must match, including its style.
+    if (len(directory.parts) <= len(suffix) + 1 or
+            PureWindowsPath(*directory.parts[-len(suffix):]) != PureWindowsPath(*suffix)):
+        return None
+    return directory.parents[len(suffix)-1]
+
+
+def compatible_installation_family(original, selected, *, installed_selection, live=False):
+    """Keep same-family rules; cross the two default layouts only on automatic selection."""
+    if original == selected:
+        return True
+    if installed_selection is not True or original[1] == selected[1]:
+        return False
+    profile = _default_installation_profile(original)
+    if profile is None or profile != _default_installation_profile(selected):
+        return False
+    if not live:
+        # Historical proof is independent of the current account or installed files.
+        return True
+    from .windows_paths import user_profile, local_appdata
+
+    try:
+        appdata = profile/'AppData'/'Local'
+        codex_home = os.environ.get('CODEX_HOME')
+        return (local(user_profile()) == profile and local(local_appdata()) == appdata and
+                local(os.environ.get('USERPROFILE')) == profile and
+                local(os.environ.get('LOCALAPPDATA')) == appdata and
+                (not codex_home or local(codex_home) == profile/'.codex'))
+    except (OSError,RecordError,ValueError):
+        return False
 
 
 def _inside(path,root):
@@ -153,6 +202,7 @@ class WindowsCodexScope:
         })
 
     def argv(self):
+        require(type(self.code_mode_host) is bool and type(self.structured_code_mode) is bool,_ERROR)
         require(not self.file_worker or self.code_mode_host,_ERROR)
         require(not self.pseudonym or (self.file_worker and
                     (self.architecture == 'arm64' or self.x64_pseudonym_in_place)), _ERROR)
@@ -160,7 +210,7 @@ class WindowsCodexScope:
         require(self.namespace_plan_sha256 is None or (self.expanded_file_worker and self.namespace_probe is not None),
                 _ERROR)
         settings = (
-            ('windows.sandbox','mxc'),('default_permissions',PROFILE),
+            *NEUTRAL, ('windows.sandbox','mxc'),('default_permissions',PROFILE),
             ('permissions.'+PROFILE,_policy(self)),('approval_policy','never'),
             ('forced_login_method','chatgpt'),('mcp_servers',{}),('web_search','disabled'),
             ('features.skip_host_skill_discovery',True),('project_doc_max_bytes',0),('notify',[]),
@@ -287,24 +337,25 @@ def _config_admitted(raw,launch):
     require(flags==1,_ERROR)
     c=raw.get('config')
     require(type(c) is dict and type(c.get('features')) is dict, _ERROR)
+    require(type(launch.code_mode_host) is bool and type(launch.structured_code_mode) is bool
+            and (not launch.structured_code_mode or launch.code_mode_host),_ERROR)
     expected = {key: key == 'code_mode_host' and launch.code_mode_host for key in _DENIED_FEATURES}
     if launch.structured_code_mode:
         for key, value in _STRUCTURED_FEATURES.items():
-            require(c['features'].get(key) == value, _ERROR)
+            require(exact_feature(c['features'].get(key),value), _ERROR)
             del expected[key]
         expected.update(dict.fromkeys(_CODE_MODE_TOOL_FLAGS, False))
         ui_tools = c.get('tools', {})
-        require(type(ui_tools) is dict and ui_tools.get('experimental_request_user_input')
-                in (None, {'enabled': False}), _ERROR)
+        require(type(ui_tools) is dict and (ui_tools.get('experimental_request_user_input') is None or
+                exact_feature(ui_tools['experimental_request_user_input'],{'enabled':False})), _ERROR)
     require(all(c['features'].get(key) is value for key, value in expected.items()) and
             c['features'].get('skip_host_skill_discovery') is True, _ERROR)
     if launch.code_mode_host:
         require(c['features'].get('incremental_tools') is False and c.get('model')==CODE_MODE_MODEL,_ERROR)
-    require(c.get('windows',{}).get('sandbox')=='mxc' and c.get('approval_policy')=='never' and
+    require(neutral(c) and type(c.get('windows')) is dict and c['windows'].get('sandbox')=='mxc' and c.get('approval_policy')=='never' and
             c.get('default_permissions')==PROFILE and _observed_policy_is_expected(c.get('permissions'),launch) and
-            c.get('forced_login_method')=='chatgpt' and c.get('model_provider') in ('openai',None) and
-            c.get('mcp_servers')=={} and not any(c.get(key) for key in ('plugins','apps','hooks','notify',
-                'model_instructions_file','instructions','developer_instructions','model_providers')) and
+            c.get('forced_login_method')=='chatgpt' and
+            c.get('mcp_servers')=={} and not any(c.get(key) for key in ('plugins','apps','hooks','notify')) and
             c.get('project_doc_max_bytes')==0 and c.get('web_search')=='disabled' and
             c.get('suppress_unstable_features_warning') is True,_ERROR)
 
@@ -331,8 +382,15 @@ def inspect_startup(channel,launch,*,owned_check=None,pseudonym_work=None,namesp
             session.get('type') in ('chatgpt','apiKey')),_ERROR)
     require(session is not None and session['type']=='chatgpt',
             'scoped-git-codex-login-required')
-    requirements = read_requirements(channel.call)
-    _config_admitted(channel.call('config/read',{'cwd':str(launch.edit),'includeLayers':True}),launch)
+    requirements = read_requirements(channel.call,notices=policy_notice_fields(channel))
+    notice_audit(channel)
+    raw=channel.call('config/read',{'cwd':str(launch.edit),'includeLayers':True})
+    _config_admitted(raw,launch)
+    checked = (('incremental_tools',) if launch.code_mode_host else ())
+    if launch.structured_code_mode:
+        checked += _CODE_MODE_TOOL_FLAGS
+    channel.feature_audit=feature_audit([raw.get('config',{}).get('features',{})],
+        lambda _,params:channel.call(METHOD,params),additional=checked)
     ready=channel.call('windowsSandbox/readiness',{})
     require(type(ready) is dict and ready.get('status')=='ready',_ERROR)
     _empty_mcp(channel.call('mcpServerStatus/list',{'limit':20,'detail':'toolsAndAuthOnly'}))

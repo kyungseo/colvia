@@ -7,14 +7,24 @@ In the first plan and each revised plan, show the title and intended result, Wor
 On Windows, use the connected project's read-only `--json work preview WORK
 --agent-kind codex` or `--agent-kind claude-code`, matching the host already in
 use. Include the available title, edited/added/deleted/renamed paths, check
-inputs and actual checker arguments. Read `work preview --help` for the exact
+inputs and actual checker arguments. For a pseudonym Work with the built-in
+check, leave the check inputs and arguments out of both preview and plan. Read `work preview --help` for the exact
 flags. For a new folder without Git, see the first connection in
 `guide management`. Ask whether to prepare Git when it is needed for the
 protected route. A connection preview, a tool inspection and a Work preview
 grant no permission to write a plan, install tools or start a Work.
 
 - `protected-proposed`: show the actual changes, checks, protection, network
-  limits and compatibility notice. With authorization to record this exact
+  limits and compatibility notice. When `login` is `not-checked`, explain
+  that the preview did not check protected Work sign-in. Before recording
+  the plan, check that any existing sign-in is current for this provider
+  in this installation. Use the preview command for the exact Work mode
+  (including `--pseudonym` when present). The provider shares sign-in across
+  modes in one installation.
+  If sign-in is still needed, show the returned `login_command` after
+  `.\colvia.cmd` in the connected folder. The person signs in directly.
+  Wait for success. Never collect authentication codes or copy credentials.
+  With authorization to record this exact
   protected plan, use `scoped-git plan` with the same inputs and the actual
   agent kind, then follow `guide work` for approval and start.
 - `existing-work`: open the existing record using its returned command. If
@@ -75,8 +85,15 @@ an extra chat confirmation. A routine document request needs no privacy prompt.
   does not establish delivery. If no Work was recorded, continue with its
   preview and ask for the usual scope approval.
 - When the local response is approved, use the same Work and
-  `--pseudonym --target PATH` with Work preview and plan. Select the eligible
-  installed agent for this OS using `--agent-kind` when needed. The preview
+  `--pseudonym --target PATH` with Work preview and plan. Unless the owner
+  specified a project check, omit both `--input` and `--arg` in both commands.
+  Colvia supplies a built-in format check. Do not look for or create a check
+  script. If the owner requested a custom check, confirm both the command
+  and its inputs. Never silently replace it with the default.
+  After the local review window closes, check its response. Show the scope
+  in chat or the terminal. For the built-in check, explain that it covers
+  one nonempty UTF-8 Markdown file up to 512 KiB. The owner reviews the
+  content. Select the eligible installed agent for this OS using `--agent-kind` when needed. The preview
   shows whether the target is new, untracked, or already tracked. Present the
   actual scope and ask for the usual Work approval before starting. A locally
   approved preview is permission to use that copy within the approved Work.

@@ -40,7 +40,11 @@ def validate_manifests(directory, schemas, version, report):
         raw = path.read_bytes()
         require(sha256(raw).hexdigest() == SCHEMA_HASHES[kind], 'WinGet schema bytes differ: ' + kind)
         schema = json.loads(raw)
-        require(body.splitlines()[0] == '# yaml-language-server: $schema=' + schema['$id'],
+        # WinGet's manifest-type parser requires the documented defaultLocale spelling.
+        # The two Microsoft aka.ms aliases resolve to the same pinned defaultLocale schema.
+        schema_url = f'https://aka.ms/winget-manifest.{kind}.{SCHEMA}.schema.json'
+        schema_id = f'https://aka.ms/winget-manifest.{kind.lower()}.{SCHEMA}.schema.json'
+        require(schema['$id'] == schema_id and body.splitlines()[0] == '# yaml-language-server: $schema=' + schema_url,
                 'Official schema reference differs.')
         Draft7Validator(schema, format_checker=Draft7Validator.FORMAT_CHECKER).validate(value)
         result[kind] = SCHEMA_HASHES[kind]

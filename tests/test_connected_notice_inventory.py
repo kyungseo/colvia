@@ -58,6 +58,11 @@ class ConnectedNotification(unittest.TestCase):
                     checks.append(closed.call_count)
                     return super().check(self.receiver_identity, **kw)
 
+                def _binding(self, *, reconcile=False):
+                    if reconcile:
+                        raise AssertionError("Delivery must not change registration")
+                    return self.current(), False
+
                 def current(self):
                     return sha256(b"onepython").hexdigest()
 
@@ -124,7 +129,57 @@ class ConnectedNotification(unittest.TestCase):
                 self.assertEqual('already-attempted', auto_notice._publish(entry, route, None))
             self.full.assert_called_once()
             self.assertEqual([(1, None)], self.sent)
-            self.assertEqual([0], self.checks)
+            self.assertEqual([0, 0], self.checks)  # preflight before event and verified delivery
+
+    def test_missing_receiver_keeps_event_available_and_warns_without_publishing(self):
+        from contextlib import redirect_stderr
+        from colvia import auto_notice, notice_dispatch
+        from colvia.connection import workspace_key
+        from colvia.work import work_key
+        # The submitting process has no delivery-side retained inventory.
+        with self.opened(fallback=True), patch.object(self.target, 'current', return_value=None):
+            entry = self.entry
+            auto_notice.set_mode(entry.home, 'auto')
+            store = self.case.store
+            route = dict(version=2, project=store.project, instance=store.instance, generation=store.generation,
+                         source='ordinary', signal='review', head=store.head(work_key('report')).as_dict(),
+                         registration=store.head(workspace_key(self.case.workspace.workspace)).as_dict())
+            with redirect_stderr(StringIO()) as err, patch.object(notice_dispatch, 'prepare') as dispatch:
+                self.assertEqual('skipped', auto_notice._publish(entry, route, None))
+                self.assertIn('notice-registration-status', err.getvalue())
+                dispatch.assert_not_called()
+            self.assertFalse(list((entry.home.root/'notice-events').glob('*.json')))
+
+    def test_parallel_windows_preflights_check_before_lock_and_claim_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from colvia import auto_notice, notice_dispatch
+        from colvia.connection import workspace_key
+        from colvia.work import work_key
+        for arch in ('arm64', 'x64'):
+            with self.subTest(arch=arch), self.opened(arch, fallback=True):
+                entry = self.entry
+                auto_notice.set_mode(entry.home, 'auto')
+                store = self.case.store
+                route = dict(version=2, project=store.project, instance=store.instance, generation=store.generation,
+                             source='ordinary', signal='review', head=store.head(work_key('report')).as_dict(),
+                             registration=store.head(workspace_key(self.case.workspace.workspace)).as_dict())
+                # The fixture shares a project across architectures.
+                route['generation'] = 'test-' + arch
+                # Both checks must be able to progress before either publishes.
+                second = dict(route, signal='decision')
+                gate = Barrier(2, timeout=5)
+                def preflight(*args, **kwargs):
+                    gate.wait()
+                with patch.object(self.target, 'check', side_effect=preflight), \
+                        patch.object(notice_dispatch, 'start', return_value='sent') as start, \
+                        ThreadPoolExecutor(max_workers=2) as pool:
+                    a, b = [pool.submit(auto_notice._publish, entry, item, None) for item in (route, second)]
+                    self.assertEqual((a.result(), b.result()), ('sent', 'sent'))
+                    third = dict(route, signal='blocked')
+                    a, b = [pool.submit(auto_notice._publish, entry, third, None) for _ in range(2)]
+                    self.assertCountEqual([a.result(), b.result()], ['sent', 'already-attempted'])
+                    self.assertEqual(start.call_count, 3)
 
     def test_automatic_receiver_one_python_inventory_on_x64(self):
         self._check_automatic_receiver_inventory('x64')

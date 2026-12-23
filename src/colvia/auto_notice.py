@@ -16,7 +16,29 @@ TYPES = ('ordinary', 'protected', 'managed', 'group')
 SIGNALS = ('review', 'decision', 'blocked')
 
 
+def _windows_preference(home, port, args):
+    from .notice_defaults import windows_setup_hint
+    if args.command == 'notice-disable':
+        return dict(state='disabled', **set_mode(home, 'off'))
+    if args.command == 'notice-mode':
+        value = set_mode(home, args.mode)
+    else:
+        previous = preference(home)
+        mode = args.mode or ('requested' if previous == 'off' else previous)
+        value = set_mode(home, mode)
+    if value['mode'] != 'off':
+        try:
+            port.check(port.receiver_identity)
+        except (OSError, ValueError):
+            return dict(value, state='unconfirmed', notice_hint=windows_setup_hint())
+    if args.command == 'notice-enable':
+        value['state'] = 'enabled'
+    return value
+
+
 def configure(home, port, args):
+    if home.os_name == 'windows' and (args.command != 'notice-mode' or args.mode is not None):
+        return _windows_preference(home, port, args)
     if args.command == 'notice-disable':
         # Silence implicit alerts before the potentially interruptible OS change.
         # An invalid mode is already fail-closed. Never erase an unrecognized file.
@@ -249,6 +271,23 @@ def _publish(entry, route, client):
     directory = home.root / 'notice-events'
     path = directory / (event + '.json')
     files = home.files
+    if home.os_name == 'windows':
+        if directory.exists():
+            files.private_directory(directory)
+            if files.exists(path):
+                return 'already-attempted'
+        if preference(home) != 'auto':
+            return 'skipped'
+        # Use the existing lease here. Delivery verifies the selection again.
+        from .notice_manager import receiver
+        from .notice_defaults import windows_setup_hint
+        try:
+            port = receiver(home)
+            port.check(port.receiver_identity, selected=entry.lease.verified)
+        except (OSError, ValueError):
+            import sys
+            print(windows_setup_hint(), file=sys.stderr)
+            return 'skipped'
     with files.exclusion(home.root / 'management.lock', timeout=0.15):
         if preference(home) != 'auto':
             return 'skipped'
@@ -321,7 +360,9 @@ def _blocking(args, value):
                     'outside-scope-change', 'reviewed-files-changed', 'external-effect-pending')))
     return (note.get('work_state') in ('abandoned', 'start', 'session', 'effect')
             or note.get('next_action') in ('resolve-start', 'check-local-mask',
-                                           'restore-codex-and-start', 'restore-codex-and-submit'))
+                                           'check-codex-and-start', 'check-records-and-submit',
+                                           'prepare-codex-search', 'restore-codex-and-start',
+                                           'restore-codex-and-submit'))
 
 
 def after(entry, store, workspace, args, value):
@@ -394,8 +435,9 @@ def details(home, entry, store, route, *, original_only, chat_view):
     if same:
         try:
             from pathlib import Path
-            git = entry.observation_git()
             root = Path(binding.root.path)
+            from .managed_entry import observation_git_for
+            git = observation_git_for(entry, root)
             local = LocalWorkspace(store, root, ws, git=git, locator_reader=lambda:read_locator(root,git))
             local.verify()
             connected = True

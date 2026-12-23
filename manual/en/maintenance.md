@@ -129,7 +129,7 @@ First identify the project and the folder it uses. Preview the listed projects a
 
 ## Set up notifications
 
-On a fresh install, Colvia prepares automatic notifications when you connect your first project. Allow notifications if prompted. You can decline and keep working. If alerts get in the way, say “Turn off Colvia notifications.” Colvia notifies you about new and revised submissions for ordinary Work, protected Work and pseudonymous copies. Parallel Work sends a single alert for the combined result.
+On Windows, the installer registers the notification receiver. On a fresh install, Colvia prepares automatic notifications when you connect your first project. Allow notifications if prompted. You can decline and keep working. If alerts get in the way, say “Turn off Colvia notifications.” Colvia notifies you about new and revised submissions for ordinary Work, protected Work and pseudonymous copies. Parallel Work sends a single alert for the combined result.
 
 You can also receive an alert when a Work stops or needs your decision. Routine chat and progress updates stay quiet. Click to open the record, then decide whether to accept in the project. Your agent can send its own notifications separately.
 
@@ -137,7 +137,13 @@ If you see “Open original chat” in the notification details, select it to re
 
 Say “Only notify me when I ask” for requested results only. Updates preserve your settings, including when you never enabled alerts. If you declined, allow notifications in system settings and say “Turn on automatic Colvia notifications.” Say “Turn automatic notifications back on” to receive future review alerts. The choice applies to projects using this Colvia installation on this device.
 
-After a Windows receiver update, reconnect notifications with the current installation before sending another event. If delivery is uncertain, Colvia keeps that event’s record and leaves any resend to a separate decision. If you miss a notification or it doesn’t open the result, ask in the project chat, “Is anything waiting for my review?”
+On Windows, turning notifications off keeps the receiver registered and stops even notifications you explicitly request. If prompted to check registration, open Windows PowerShell as a regular user from Start and run this command.
+
+```powershell
+& (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Colvia\bin\colvia-manage.exe') notice-registration-status
+```
+
+For a pending registration, replace the last word with `notice-registration-resume`. For a missing or outdated receiver, use `notice-register`. Run the revised command once. Stop if ownership or the path is uncertain. If delivery is uncertain, Colvia keeps that event’s record and leaves any resend to a separate decision. If you miss a notification or it doesn’t open the result, ask in the project chat, “Is anything waiting for my review?”
 
 To stop new notifications, ask your agent, “Turn off Colvia notifications for this account.” The installed manager uses `notice-disable`. Existing Work records remain available, and you can still check for results to review in the project chat.
 
@@ -175,13 +181,19 @@ If you plan to resume the Work later, [back up the records](records.md#backup) b
 
 Disconnecting a project keeps the skill available for other projects. Both uninstall options remove only unchanged skill files registered by Colvia. Files you edited stay in place. [Skill locations](install.md#chat-setup)
 
-Ask your agent, “Remove Colvia.” The default is to remove the app and keep your project files, Work records, approvals, submissions, connections, settings and update trust. For account records too, see [complete removal](#remove-all).
+Say “Remove Colvia.” Your agent will ask whether to remove just the app or also your records. If you remove just the app, you can reinstall and continue. [Complete removal](#remove-all) permanently deletes this account’s history for every project. Say “Remove just the app” or “Remove Colvia including all records” to go straight to that preview. Approve deletion only after reviewing the list.
+
+Windows desktop apps may see a different installation folder. Open Windows PowerShell from Start as a regular user for removal. If you already saw a preview in an app, check for an unfinished removal first. If none has started, preview again in that PowerShell window and approve that list. Allow up to 10 minutes for an update or removal. If interrupted, check the status before repeating a command.
 
 With a healthy 0.7 installation, your agent first uses the local removal tool. Preview and removal require no package download. After approval, removal needs space for temporary files. If Colvia cannot verify the installation, removal stops. Recovery with the official installer script below may require internet access and additional downloads. If your app asks to access Colvia storage outside the project, check the location. Granting access does not approve erasing records.
 
 For app-only removal after a WinGet installation, use `winget uninstall --id Colvia.Colvia --exact`. If WinGet cannot find the registration, start with the official script preview below. To delete Work records and connections too, read the complete removal steps first. On a Mac using Homebrew, remove Colvia first using the steps below. `brew uninstall colvia/tap/colvia-setup` removes only the setup helper.
 
 Check what the preview will remove and keep before you approve. To run the commands yourself, use the same installer script file for preview and removal. On Mac, if a preparation warning appears with exit code 4, check the command result. A preview does not remove anything. Do not repeat a completed removal to clear the warning.
+
+If local removal on Windows returns exit code 5, the result is unconfirmed. Keep the displayed preparation folder and resume information. Do not repeat the command. For complete removal, check `%LOCALAPPDATA%` for `Colvia`, `Colvia-retired-<operation ID>`, `Colvia-removal-<operation ID>` and any completion file with that last prefix. If all are gone, removal may already be complete. Do not resume or delete anything manually.
+
+To resume removal that keeps records, use `-ResumeUninstall`. For complete removal, use `-ResumePurge` only if one of the items above remains. Use the original operation ID, receipt and local resume values. If any value is missing or the state is unclear, keep the preparation folder and ask for help.
 
 ### Remove manually using the official installer script
 
@@ -197,10 +209,11 @@ macOS Terminal
 
 Windows PowerShell
 
+The first line prepares the command. The next line runs it in a child process so the result stays in this window. Keep the same folder and installer file. Check `$LASTEXITCODE` immediately after each invocation.
+
 ```powershell
-$path = (Resolve-Path -LiteralPath .\install.ps1).Path
-$installer = [ScriptBlock]::Create([IO.File]::ReadAllText($path))
-& $installer -UninstallPreview remove-colvia
+$invokeColvia = '& ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path -LiteralPath .\install.ps1).Path)))'
+powershell.exe -NoProfile -Command $invokeColvia -UninstallPreview remove-colvia
 ```
 
 **2. Apply after checking the preview.** Replace `RECEIPT_FROM_PREVIEW` with the receipt displayed in the preview. In PowerShell, continue in the same window.
@@ -214,7 +227,7 @@ macOS Terminal
 Windows PowerShell
 
 ```powershell
-& $installer -Uninstall remove-colvia -Receipt RECEIPT_FROM_PREVIEW
+powershell.exe -NoProfile -Command $invokeColvia -Uninstall remove-colvia -Receipt RECEIPT_FROM_PREVIEW
 ```
 
 The preview shows the receipt. If interrupted, keep the operation ID, receipt and the local resume values shown before removal started. On Mac, add `--local-stage NAME --local-proof SHA256` to the resume command. On Windows, add `-LocalRemovalProof PROOF -LocalRemovalProofSha256 SHA256`. Use these original values with the same installer and operation.
@@ -225,13 +238,21 @@ Colvia moves the removed installation files to `operations/<operation ID>/retire
 
 **3. Reinstall when needed.** Run the usual install command in the same account. Open the same project to review its existing Work and submissions. If the installer reports that a reinstall is pending, use `--resume-reinstall` on macOS or `-ResumeReinstall` on Windows with the saved script. Keep your records and the entire management folder for recovery.
 
-To undo an interrupted removal before starting a reinstall, use `-RestoreUninstall <operation ID> -Receipt <receipt>` on Windows or `--restore-uninstall <operation ID> <receipt>` on macOS. If you used Windows notifications before removing Colvia, enable them again after restoring or reinstalling.
+To undo an interrupted removal before starting a reinstall, use `-RestoreUninstall <operation ID> -Receipt <receipt>` on Windows or `--restore-uninstall <operation ID> <receipt>` on macOS. After a restore or reinstall, the Windows installer registers the receiver according to your saved preference. If prompted, [check notification registration](#notifications).
 
 <a id="remove-all" name="remove-all"></a>
 
 ## Permanently remove Colvia and this account’s Work records
 
 In the connected project, ask your agent, “Remove Colvia completely. Show me what will be deleted first.” Check the local preview for anything you need to keep. If the contents change, review a new preview. Permission to access Colvia storage is separate from approval to erase records.
+
+The preview lists **Other items** (`unrecorded_items`) relative to this account’s Colvia management folder. Approving the list also deletes files and folders you put there. Move anything you need outside that folder, then preview again. You cannot start removal with an old receipt after the list changes.
+
+Complete removal includes read-only files and supported links inside the dedicated sign-in folders (`claude-home`, `codex-home`). The preview counts Windows read-only files, subfolders and links separately. Colvia removes links without following them. A target separately listed for deletion is still removed. Unverified links, hard links and read-only files or folders elsewhere on Windows can stop removal. This includes a read-only sign-in folder itself. Check the location shown in the management folder. For privacy, dedicated sign-in folders and internal project copies show only a folder location.
+
+For extra folders beside a project’s internal records, the preview shows each folder path and file count to keep editing and check copy names private. This also covers folders you add there. Removal also deletes unaccepted editing copies in these folders. Save needed copies before approval. Unverified pseudonym or restore records, altered signed runtime files, or paths that cannot be opened safely can block removal.
+
+If a new or changed item under Other items stops a removal already in progress, move that item outside the management folder. Once the approval record is saved, you can resume with the original operation and receipt. If still blocked, keep the remaining files and removal journal. Check any pending restore or unverified restore records first.
 
 Check the counts of pseudonym files and knowledge profiles before confirming. Complete removal deletes private source copies, mappings, local restorations and portal registrations in Colvia storage. A records backup cannot restore them. Save needed restorations elsewhere before confirming. Original project files, external backups and separately saved restorations remain.
 
@@ -241,13 +262,13 @@ If you opted into managed Work, also check the `.colvia-edit-…` folder beside 
 
 If the preview stops at files the installer cannot verify for removal, check the account locally. [Pseudonym-copy files](records.md#pseudonym-retention) can remain there and are outside the records export. Save anything you need before using the manual cleanup below.
 
-The complete removal commands below require a 0.7 installer that supports complete removal. Save the script for your platform from the [official installation page](https://colvia.github.io/downloads/#en). If you only have the 0.6.4 installer, use [manual cleanup with an older installer](#legacy-manual-removal). Run the preview from the account that installed Colvia. On Windows, [load the script into `$installer`](#uninstall) before running the commands below.
+The complete removal commands below require a 0.7 installer that supports complete removal. Save the script for your platform from the [official installation page](https://colvia.github.io/downloads/#en). If you only have the 0.6.4 installer, use [manual cleanup with an older installer](#legacy-manual-removal). Run the preview from the account that installed Colvia. On Windows, open the folder containing the installer, [run only the first line to set `$invokeColvia`](#uninstall), then use the commands below in that window.
 
 | Step | macOS Terminal | Windows PowerShell |
 | --- | --- | --- |
-| Preview | `/bin/sh ./install.sh --purge-preview remove-all` | `& $installer -PurgePreview remove-all` |
-| Apply after approving the list | `/bin/sh ./install.sh --purge remove-all RECEIPT` | `& $installer -Purge remove-all -Receipt RECEIPT` |
-| Resume an interrupted local removal | `/bin/sh ./install.sh --resume-purge remove-all RECEIPT --local-stage NAME --local-proof SHA256` | `& $installer -ResumePurge remove-all -Receipt RECEIPT -LocalRemovalProof PROOF -LocalRemovalProofSha256 SHA256` |
+| Preview | `/bin/sh ./install.sh --purge-preview remove-all` | `powershell.exe -NoProfile -Command $invokeColvia -PurgePreview remove-all` |
+| Apply after approving the list | `/bin/sh ./install.sh --purge remove-all RECEIPT` | `powershell.exe -NoProfile -Command $invokeColvia -Purge remove-all -Receipt RECEIPT` |
+| Resume an interrupted local removal | `/bin/sh ./install.sh --resume-purge remove-all RECEIPT --local-stage NAME --local-proof SHA256` | `powershell.exe -NoProfile -Command $invokeColvia -ResumePurge remove-all -Receipt RECEIPT -LocalRemovalProof PROOF -LocalRemovalProofSha256 SHA256` |
 
 To exclude all unverified folders, append `--exclude-unavailable` on macOS or `-ExcludeUnavailable` on Windows to both the preview and apply commands. Review the exclusions and files first. Once you approve this list, replace `RECEIPT` with its preview receipt. Colvia disconnects the verified projects first, preserves your files and Git staging, and deletes account databases and built-in backups last.
 

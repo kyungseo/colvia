@@ -129,7 +129,7 @@ Homebrew 도우미를 기본 위치에 설치했다면 같은 두 값을 아래 
 
 ## 알림 설정하기
 
-새로 설치하면 첫 프로젝트를 연결할 때 자동 알림을 준비합니다. 기기에서 권한을 물으면 알림을 허용하세요. 거부해도 프로젝트는 연결되며 작업을 계속할 수 있습니다. 알림이 방해되면 언제든 “Colvia 알림 꺼줘”라고 말씀하세요. 일반 Work, 보호 Work, 가명 사본의 검토판이 준비되면 알려 드립니다. 수정한 새 판도 받을 수 있어요. 병렬 작업은 개별 작업 대신 통합 결과를 알립니다.
+Windows에서는 설치할 때 알림 수신기를 등록합니다. 새로 설치하면 첫 프로젝트를 연결할 때 자동 알림을 준비합니다. 기기에서 권한을 물으면 알림을 허용하세요. 거부해도 프로젝트는 연결되며 작업을 계속할 수 있습니다. 알림이 방해되면 언제든 “Colvia 알림 꺼줘”라고 말씀하세요. 일반 Work, 보호 Work, 가명 사본의 검토판이 준비되면 알려 드립니다. 수정한 새 판도 받을 수 있어요. 병렬 작업은 개별 작업 대신 통합 결과를 알립니다.
 
 작업이 막히거나 결정을 기다릴 때도 알림을 받을 수 있습니다. 단순한 대화나 진행 상황은 알리지 않습니다. 알림을 누르면 해당 기록이 열립니다. 수락하려면 프로젝트에서 결과를 확인한 뒤 직접 결정하세요. 에이전트 자체 알림은 별도로 표시될 수 있습니다.
 
@@ -137,7 +137,13 @@ Homebrew 도우미를 기본 위치에 설치했다면 같은 두 값을 아래 
 
 “내가 부탁할 때만 알려줘”라고 하면 요청한 결과만 받습니다. 업데이트하면 기존 설정을 유지하며, 알림을 켠 적이 없다면 새로 켜지지 않습니다. 알림을 거부했다면 기기 설정에서 허용한 뒤 “Colvia 자동 알림 켜줘”라고 말씀하세요. “다시 자동으로 알려줘”라고 하면 새 검토판부터 자동 알림을 받습니다. 설정은 이 기기의 같은 Colvia 설치를 사용하는 프로젝트에 적용됩니다.
 
-Windows에서 수신기가 업데이트됐다면 새 알림을 보내기 전에 현재 설치본에서 알림 연결을 다시 확인하세요. 전달 여부를 확인할 수 없으면 해당 알림의 기록을 남깁니다. 같은 알림을 다시 보낼지는 따로 결정합니다. 알림을 놓쳤거나 결과가 열리지 않으면 같은 프로젝트 대화에서 “검토할 결과가 있나요?”라고 물어보세요.
+Windows에서 알림을 꺼도 수신기 등록은 남습니다. 다시 켤 때까지 직접 요청한 알림도 보내지 않습니다. 알림 등록을 확인하라는 안내가 나오면 시작 메뉴에서 일반 Windows PowerShell을 열고 다음 명령을 실행하세요.
+
+```powershell
+& (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Colvia\bin\colvia-manage.exe') notice-registration-status
+```
+
+등록이 진행 중이면 마지막 단어를 `notice-registration-resume`으로, 수신기가 없거나 오래됐다면 `notice-register`로 바꿔 한 번 실행하세요. 소유자나 경로를 확인할 수 없으면 중단하세요. 전달 여부를 확인할 수 없으면 해당 알림의 기록을 남깁니다. 같은 알림을 다시 보낼지는 따로 결정합니다. 알림을 놓쳤거나 결과가 열리지 않으면 같은 프로젝트 대화에서 “검토할 결과가 있나요?”라고 물어보세요.
 
 새 알림을 그만 받으려면 에이전트에게 “이 계정의 Colvia 알림을 꺼 주세요.”라고 요청하세요. 설치된 관리 도구의 `notice-disable` 명령을 사용합니다. Work의 기존 기록은 남고, 이후에도 프로젝트 대화에서 검토할 결과를 확인할 수 있습니다.
 
@@ -175,13 +181,19 @@ Colvia는 `AGENTS.md`와 `CLAUDE.md`에서 연결할 때 추가한 안내만 찾
 
 프로젝트 연결을 해제해도 다른 프로젝트에서 쓸 채팅 안내는 유지됩니다. Colvia를 제거할 때는 기록 보존 여부와 관계없이 Colvia가 등록한 뒤 바뀌지 않은 안내 파일만 정리합니다. 직접 수정한 파일은 남습니다. [안내 파일 위치](install.md#chat-setup)
 
-에이전트에게 “Colvia 지워 줘”라고 말하세요. 기본은 앱만 제거하는 방식입니다. 프로젝트 파일과 Work 기록·승인·제출본, 연결, 설정과 업데이트 신뢰 정보는 남습니다. 기록까지 지우려면 [완전 제거](#remove-all)를 선택하세요.
+“Colvia 지워 줘”라고 하면 에이전트가 앱만 지울지, 기록까지 지울지 묻습니다. 앱만 지우면 나중에 다시 설치해 이어서 쓸 수 있습니다. [완전 제거](#remove-all)를 선택하면 이 계정의 모든 프로젝트 기록이 사라지고 되돌릴 수 없습니다. “앱만 지워 줘” 또는 “기록까지 완전히 제거해 줘”라고 하면 해당 목록부터 확인할 수 있습니다. 목록을 확인한 뒤에만 삭제를 승인하세요.
+
+Windows 데스크톱 앱은 실제 설치 위치와 다른 폴더를 사용할 수 있습니다. 시작 메뉴에서 일반 Windows PowerShell을 열어 제거하세요. 앱에서 이미 목록을 봤더라도 먼저 진행 중인 제거가 없는지 확인한 뒤 일반 PowerShell에서 목록을 다시 확인하고 승인하세요. 업데이트와 제거에는 몇 분이 걸릴 수 있습니다. 최대 10분까지 기다리고, 중단되면 같은 명령을 반복하기 전에 상태를 확인하세요.
 
 정상 설치된 0.7에서는 에이전트가 이 컴퓨터의 제거 도구를 먼저 사용합니다. 미리보기와 제거에 설치 파일을 다시 받지 않습니다. 제거를 승인하면 임시 실행 파일을 만들 여유 공간이 필요합니다. 설치본을 확인할 수 없으면 제거를 중단합니다. 아래 공식 설치 스크립트로 복구할 때는 인터넷 연결과 추가 다운로드가 필요할 수 있습니다. 앱이 프로젝트 밖의 Colvia 관리 폴더에 접근할 권한을 요청하면 대상을 확인하세요. 접근 허용과 기록 삭제 승인은 별개입니다.
 
 WinGet으로 설치했고 앱만 제거하려면 `winget uninstall --id Colvia.Colvia --exact`를 사용하세요. 등록을 찾지 못하면 아래 공식 스크립트로 미리보기부터 진행하세요. Work 기록과 연결까지 지우려면 먼저 아래 완전 제거 절차를 확인하세요. Homebrew로 설치한 Mac에서는 먼저 아래 절차로 Colvia를 제거하세요. `brew uninstall colvia/tap/colvia-setup`은 설치 도우미만 제거합니다.
 
 제거 미리보기에서 지울 항목과 남길 항목을 확인한 뒤 승인하세요. 직접 실행할 때는 아래 미리보기와 실행에 같은 설치 스크립트 파일을 사용하세요. Mac에서 준비 폴더 경고와 종료 코드 4가 나오면 먼저 명령 결과를 확인하세요. 미리보기만 끝났다면 아직 제거되지 않았습니다. 제거가 완료됐다면 경고 때문에 다시 제거하지 마세요.
+
+Windows에서 로컬 제거가 종료 코드 5로 끝나면 완료 여부를 확인할 수 없습니다. 같은 명령을 바로 반복하지 마세요. 표시된 준비 폴더와 재개 정보를 보관하세요. 완전 제거였다면 `%LOCALAPPDATA%`에서 `Colvia`, `Colvia-retired-<작업 ID>`, `Colvia-removal-<작업 ID>`와 같은 이름으로 시작하는 완료 기록이 남았는지 먼저 확인하세요. 모두 사라졌다면 이미 완료됐을 수 있으므로 재개하거나 직접 지우지 마세요.
+
+기록을 남기는 제거라면 `-ResumeUninstall`로, 완전 제거 중 위 항목이 남았다면 `-ResumePurge`로 같은 작업을 이어가세요. 원래 명령 실행 ID와 확인값, 로컬 재개 값이 필요합니다. 값이 없거나 상태가 불분명하면 준비 폴더를 그대로 두고 지원을 요청하세요.
 
 ### 공식 설치 스크립트로 직접 제거하기
 
@@ -197,10 +209,11 @@ macOS 터미널
 
 Windows PowerShell
 
+아래 첫 줄은 실행 명령만 준비합니다. 둘째 줄부터 별도 프로세스에서 실행하므로 결과가 현재 창에 남습니다. 같은 폴더와 설치 파일을 유지하고, 각 명령 직후 `$LASTEXITCODE`로 종료 코드를 확인하세요.
+
 ```powershell
-$path = (Resolve-Path -LiteralPath .\install.ps1).Path
-$installer = [ScriptBlock]::Create([IO.File]::ReadAllText($path))
-& $installer -UninstallPreview remove-colvia
+$invokeColvia = '& ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path -LiteralPath .\install.ps1).Path)))'
+powershell.exe -NoProfile -Command $invokeColvia -UninstallPreview remove-colvia
 ```
 
 **2. 미리보기를 확인한 뒤 제거하세요.** `RECEIPT_FROM_PREVIEW`를 미리보기의 확인값으로 바꾸세요. PowerShell에서는 앞서 사용한 창에서 이어서 실행하세요.
@@ -214,7 +227,7 @@ macOS 터미널
 Windows PowerShell
 
 ```powershell
-& $installer -Uninstall remove-colvia -Receipt RECEIPT_FROM_PREVIEW
+powershell.exe -NoProfile -Command $invokeColvia -Uninstall remove-colvia -Receipt RECEIPT_FROM_PREVIEW
 ```
 
 미리보기에 확인값이 표시됩니다. 중단되면 처음 받은 명령 실행 ID와 확인값, 제거 직전에 표시된 로컬 재개 값을 보관하세요. Mac의 재개 명령에는 `--local-stage NAME --local-proof SHA256`를, Windows에는 `-LocalRemovalProof PROOF -LocalRemovalProofSha256 SHA256`를 추가합니다. 같은 설치기에서 원래 값을 사용해 같은 작업을 이어 가세요.
@@ -225,7 +238,7 @@ Colvia는 제거한 설치 파일을 [관리 폴더](reference.md#locations)의 
 
 **3. 필요할 때 다시 설치하세요.** 같은 계정에서 평소 설치 명령을 실행하세요. 같은 프로젝트를 열고 이전 Work와 제출본을 확인할 수 있습니다. 재설치가 중단되어 재개 안내가 뜨면 저장한 스크립트의 macOS `--resume-reinstall` 또는 Windows `-ResumeReinstall` 옵션으로 이어가세요. 복구할 수 있도록 기록과 관리 폴더 전체를 보존하세요.
 
-제거가 중단되고 아직 재설치를 시작하기 전이라면, Windows에서는 `-RestoreUninstall <명령 실행 ID> -Receipt <확인값>`, macOS에서는 `--restore-uninstall <명령 실행 ID> <확인값>`으로 설치 파일을 원래 위치에 복구하세요. Windows 알림을 사용했다면 제거를 되돌리거나 재설치한 뒤 다시 켜세요.
+제거가 중단되고 아직 재설치를 시작하기 전이라면, Windows에서는 `-RestoreUninstall <명령 실행 ID> -Receipt <확인값>`, macOS에서는 `--restore-uninstall <명령 실행 ID> <확인값>`으로 설치 파일을 원래 위치에 복구하세요. Windows 설치기는 제거를 되돌리거나 재설치한 뒤 기존 알림 설정에 따라 수신기를 등록합니다. 확인 안내가 나오면 [알림 설정](#notifications)에서 등록 상태를 확인하세요.
 
 <a id="remove-all" name="remove-all"></a>
 
@@ -233,21 +246,29 @@ Colvia는 제거한 설치 파일을 [관리 폴더](reference.md#locations)의 
 
 연결된 프로젝트에서 “Colvia를 완전 제거해 줘. 지울 목록부터 보여 줘”라고 요청하세요. 로컬 도구가 삭제 목록을 보여 주면 보존할 자료부터 확인하세요. 미리보기 후 내용이 바뀌면 목록을 다시 확인해야 합니다. 관리 폴더에 대한 접근 요청과 삭제 승인은 별개입니다.
 
+미리보기의 **기타 항목**(`unrecorded_items`)은 이 계정의 Colvia 관리 폴더를 기준으로 표시한 경로입니다. 직접 넣은 파일과 폴더도 목록을 승인하면 함께 삭제됩니다. 필요한 항목을 먼저 관리 폴더 밖으로 옮기고 다시 미리 보세요. 목록이 바뀌면 이전 확인값으로 제거를 시작할 수 없습니다.
+
+보호 작업용 전용 로그인 폴더(`claude-home`, `codex-home`)의 읽기 전용 파일과 지원되는 링크도 완전 제거 대상입니다. Windows 읽기 전용 파일·하위 폴더와 링크는 미리보기에 종류별 개수로 표시합니다. 링크를 따라가지 않고 링크 자체만 제거합니다. 대상이 별도로 삭제 목록에 있으면 그 항목은 함께 제거됩니다. 안전하게 확인할 수 없는 링크, 하드 링크, 전용 폴더 자체나 다른 위치의 Windows 파일·폴더가 읽기 전용이면 제거가 중단됩니다. 안내에 나온 관리 폴더 내 위치를 확인하세요. 개인 정보가 담길 수 있는 전용 폴더와 프로젝트 내부 사본은 폴더 위치만 표시합니다.
+
+관리 폴더 안에서 각 프로젝트의 내부 기록 옆에 생긴 폴더는 편집·검사 사본의 파일 이름을 보호하기 위해 폴더 경로와 파일 수만 표시합니다. 직접 추가한 폴더도 이 위치에서는 같은 방식으로 표시합니다. 수락하지 않은 편집 사본도 폴더와 함께 삭제됩니다. 필요한 사본은 승인 전에 따로 보관하세요. 확인되지 않은 가명·복원 기록, 서명된 실행 파일의 변경이나 안전하게 열 수 없는 경로가 있으면 제거를 중단합니다.
+
+이미 제거가 시작된 뒤 기타 항목을 변경하거나 추가해서 중단됐다면 그 항목을 관리 폴더 밖으로 옮기세요. 승인 기록이 저장됐다면 원래 작업의 확인값으로 재개할 수 있습니다. 계속 막히면 남은 파일과 제거 기록을 보존하세요. 준비 중인 복원이나 확인되지 않은 복원 기록이 있으면 먼저 복원 상태를 확인하세요.
+
 삭제에 동의하기 전에 가명 관련 파일 수와 지식 검색 설정 수도 확인하세요. 완전 제거하면 관리 폴더 안의 원본 사본·대응표·원복본과 포털 등록 정보가 사라집니다. 기록 백업으로는 되살릴 수 없습니다. 필요한 원복본은 승인 전에 관리 폴더 밖에 따로 저장하세요. 원래 프로젝트 파일과 외부에 보관한 백업·원복본은 남습니다.
 
 별도 관리 Work를 사용했다면 프로젝트 옆의 `.colvia-edit-…` 편집 폴더도 확인하세요. 사용자 편집이 남아 있을 수 있어 자동 삭제하지 않습니다. 이름만 보고 지우지 마세요.
 
 보관할 Work가 있으면 먼저 [계정 관리 폴더 밖으로 내보내세요](records.md#backup). 미리보기에서 연결 폴더별 관리 파일, 지워질 Work의 상태별 건수, 내장 백업과 설치 파일을 확인하세요. 이동했거나 열 수 없는 폴더는 다시 연결해 확인하거나 이번 정리에서 제외할 수 있습니다. 제외한 폴더와 공용 Git 폴더에는 연결 흔적이 남을 수 있습니다.
 
-아래 완전 제거 명령은 완전 제거 옵션을 제공하는 0.7 설치 스크립트에서 실행할 수 있습니다. [공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 내 환경에 맞는 스크립트를 저장하세요. 0.6.4 설치기만 있다면 [구버전 설치기로 수동 정리하기](#legacy-manual-removal)를 참고하세요. Colvia를 설치한 계정에서 미리보기를 실행하세요. Windows에서는 [스크립트를 `$installer`에 불러온 뒤](#uninstall) 아래 명령을 실행하세요.
+아래 완전 제거 명령은 완전 제거 옵션을 제공하는 0.7 설치 스크립트에서 실행할 수 있습니다. [공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 내 환경에 맞는 스크립트를 저장하세요. 0.6.4 설치기만 있다면 [구버전 설치기로 수동 정리하기](#legacy-manual-removal)를 참고하세요. Colvia를 설치한 계정에서 미리보기를 실행하세요. Windows에서는 설치 파일을 저장한 폴더에서 [첫 줄로 `$invokeColvia`만 준비한 뒤](#uninstall) 같은 창에서 아래 명령을 실행하세요.
 
 설치기가 제거 대상을 확인하지 못해 미리보기에서 멈추면 해당 계정에서 직접 파일을 확인하세요. [가명 사본 자료](records.md#pseudonym-retention)가 남아 있을 수 있으며 기록 내보내기에는 들어가지 않습니다. 필요한 파일을 보관한 뒤 아래 수동 정리 절차를 확인하세요.
 
 | 단계 | macOS 터미널 | Windows PowerShell |
 | --- | --- | --- |
-| 미리보기 | `/bin/sh ./install.sh --purge-preview remove-all` | `& $installer -PurgePreview remove-all` |
-| 목록을 승인한 뒤 적용 | `/bin/sh ./install.sh --purge remove-all RECEIPT` | `& $installer -Purge remove-all -Receipt RECEIPT` |
-| 중단된 로컬 제거 이어가기 | `/bin/sh ./install.sh --resume-purge remove-all RECEIPT --local-stage NAME --local-proof SHA256` | `& $installer -ResumePurge remove-all -Receipt RECEIPT -LocalRemovalProof PROOF -LocalRemovalProofSha256 SHA256` |
+| 미리보기 | `/bin/sh ./install.sh --purge-preview remove-all` | `powershell.exe -NoProfile -Command $invokeColvia -PurgePreview remove-all` |
+| 목록을 승인한 뒤 적용 | `/bin/sh ./install.sh --purge remove-all RECEIPT` | `powershell.exe -NoProfile -Command $invokeColvia -Purge remove-all -Receipt RECEIPT` |
+| 중단된 로컬 제거 이어가기 | `/bin/sh ./install.sh --resume-purge remove-all RECEIPT --local-stage NAME --local-proof SHA256` | `powershell.exe -NoProfile -Command $invokeColvia -ResumePurge remove-all -Receipt RECEIPT -LocalRemovalProof PROOF -LocalRemovalProofSha256 SHA256` |
 
 미확인 폴더를 모두 제외하려면 미리보기와 적용 명령 끝에 macOS는 `--exclude-unavailable`, Windows는 `-ExcludeUnavailable`을 붙이세요. 지울 항목과 제외한 폴더를 확인한 뒤 한 번 승인하고, `RECEIPT` 자리에 그 미리보기의 확인값을 쓰세요. 연결된 프로젝트에서는 Colvia가 넣은 항목부터 정리합니다. 사용자 파일과 Git 스테이징은 보존하고, 계정 DB와 내장 백업은 마지막에 지웁니다.
 

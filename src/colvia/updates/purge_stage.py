@@ -129,10 +129,15 @@ function Get-ColviaStageItem([string]$Path) {
     catch [System.Management.Automation.ItemNotFoundException] { return $null }
 }
 
-function New-ColviaStageDirectory([string]$Path, $Acl) {
-    New-Item -ItemType Directory -Path $Path -ErrorAction Stop | Out-Null
+function New-ColviaStageDirectory([string]$Path, $Acl, [switch]$VerifyLocation, [switch]$ProbeOnly) {
+    $created = New-Item -ItemType Directory -Path $Path -ErrorAction Stop
+    $born = $created.CreationTimeUtc.ToFileTimeUtc()
     Set-Acl -LiteralPath $Path -AclObject $Acl
-    Assert-ColviaPrivateEntry (Get-Item -LiteralPath $Path -Force) $true
+    if ($VerifyLocation) {
+        Assert-ColviaStageLocation $native $Path -CreatedAt $born -ProbeOnly:$ProbeOnly
+    } else {
+        Assert-ColviaPrivateEntry (Get-Item -LiteralPath $Path -Force) $true
+    }
 }
 
 function Read-ColviaStageRecord([string]$Path) {

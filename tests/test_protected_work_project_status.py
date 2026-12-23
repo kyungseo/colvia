@@ -123,6 +123,11 @@ class ProtectedStatusTests(unittest.TestCase):
             before = store.root().ref
             listing = project_status(store, sample.workspace)
             item, = listing['items']
+            from colvia.project_status import _recorded_numbers, select_work_head
+            key, ref = select_work_head(store.head, work)
+            self.assertEqual((1, None), _recorded_numbers(work, sample.workspace, key, ref, store.load))
+            with self.assertRaises(RecordError):
+                _recorded_numbers(work, 'different', key, ref, store.load)
             self.assertEqual(('review','submission',submission['submission']),
                              (item['group'],item['state'],item['submission']))
             self.assertIn('scoped-git view ' + work, human(listing))
@@ -164,6 +169,9 @@ class ProtectedStatusTests(unittest.TestCase):
                 row, = listing['items']
                 self.assertEqual(('revision', number, review['submission']),
                                  (row['group'], row.get('revision'), row.get('submission')))
+                from colvia.project_status import _recorded_numbers, select_work_head
+                key, ref = select_work_head(store.head, work)
+                self.assertEqual((number, None), _recorded_numbers(work, sample.workspace, key, ref, store.load))
                 self.assertEqual(['value.ts'],row['submitted_paths'])
                 self.assertEqual(1,row['submitted_file_count'])
                 self.assertEqual(0,listing['counts']['review'])
@@ -212,6 +220,10 @@ class ProtectedStatusTests(unittest.TestCase):
             sample.cli('start')
             with closing(sample.authority.store(readonly=True)) as store:
                 self.assertEqual('session', removal_work(store)[1][0]['state'])
+                from colvia.project_status import _recorded_numbers, select_work_head
+                key, ref = select_work_head(store.head, work)
+                with self.assertRaisesRegex(RecordError, 'recorded-work-unavailable'):
+                    _recorded_numbers(work, sample.workspace, key, ref, store.load)
             submission = sample.cli('submit')
         row, = project_list(sample.manager, sample.setup)
         self.assertEqual({'submission':1}, row['work_states'])

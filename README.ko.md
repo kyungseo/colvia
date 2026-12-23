@@ -33,11 +33,15 @@
 
 [대화와 에이전트 바꾸기](#switch-agents) · [작업 흐름](#core) · [가명 사본과 Git 검사](#privacy) · [지식 포털](#portal) · [긴 프로젝트 이어가기](#continuity) · [제품 원칙](#principles) · [로드맵](#roadmap) · [업데이트와 백업](#manage)
 
+[개인정보 안내](https://colvia.github.io/downloads/privacy/#ko)
+
 <a id="install"></a>
 
 ## 빠른 설치와 첫 연결
 
-**1. Colvia를 설치하세요.** Codex나 Claude Code를 사용하는 계정에서 [공식 설치 페이지](https://colvia.github.io/downloads/#ko)를 열고 운영체제에 맞는 명령을 복사해 실행하세요. 아래에서 설치 명령을 바로 복사해도 됩니다. Windows에서는 관리자 권한 없이 PowerShell을 열어 실행하세요. 설치와 업데이트에는 여유 공간 1GB 이상을 권장합니다.
+**1. Colvia를 설치하세요.** Codex나 Claude Code를 사용하는 계정에서 [공식 설치 페이지](https://colvia.github.io/downloads/#ko)를 열고 운영체제에 맞는 명령을 복사해 실행하세요. 아래에서 설치 명령을 바로 복사해도 됩니다. Windows에서는 시작 메뉴에서 일반 Windows PowerShell을 열고 명령을 실행하세요. 관리자 권한은 필요 없습니다. 에이전트에게 설치를 부탁해도 됩니다. Claude 같은 데스크톱 앱에서 PowerShell을 열라는 안내가 나오면, 그 명령을 일반 PowerShell에서 한 번 실행하세요. 설치와 업데이트에는 여유 공간 1GB 이상을 권장합니다.
+
+설치와 업데이트에는 몇 분이 걸립니다. Windows에서는 5분을 넘길 수 있습니다. 새 출력이 없어도 창을 열어 두고, 선택을 묻는 안내가 나오면 응답하세요.
 
 <details>
 <summary>Mac · Apple Silicon · 터미널</summary>
@@ -62,13 +66,13 @@
 <summary>Windows 11 · x64 · PowerShell</summary>
 
 ```powershell
-& {
+powershell.exe -NoProfile -Command @'
   $url = 'https://colvia.github.io/downloads/preview/windows-x64/install.ps1'
   $installer = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -ErrorAction Stop
   if ($installer.StatusCode -ne 200) { throw 'Colvia installer download failed.' }
-  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray())
+  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
   & ([ScriptBlock]::Create($source))
-}
+'@
 ```
 
 </details>
@@ -77,16 +81,18 @@
 <summary>Windows 11 · ARM64 · PowerShell</summary>
 
 ```powershell
-& {
+powershell.exe -NoProfile -Command @'
   $url = 'https://colvia.github.io/downloads/preview/windows-arm64/install.ps1'
   $installer = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -ErrorAction Stop
   if ($installer.StatusCode -ne 200) { throw 'Colvia installer download failed.' }
-  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray())
+  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
   & ([ScriptBlock]::Create($source))
-}
+'@
 ```
 
 </details>
+
+<details><summary>Windows에서 알림 등록 문구가 물음표로 보일 때</summary><p>PowerShell에 <code>Colvia notification registration confirmed.</code>가 보이면 알림 등록이 끝났습니다. 뒤따르는 한글이 <code>?</code>로 보여도 이 때문에 설치 명령을 다시 실행할 필요는 없습니다.</p></details>
 
 **2. 작업할 폴더를 연결하세요.** Codex나 Claude Code에서 빈 폴더나 기존 프로젝트를 열고 이렇게 말씀하세요.
 
@@ -94,7 +100,7 @@
 
 설치할 때 **채팅에서 바로 연결하기** 설정을 권장합니다. 한 번 설정해 두면 새 폴더를 열 때마다 Colvia 설치 위치를 설명할 필요 없이 위 한 문장으로 시작할 수 있습니다. 에이전트가 Colvia를 찾지 못하면 [채팅 연결 설정과 다른 연결 방법](manual/ko/install.md#chat-setup)을 확인하세요.
 
-Windows에서 설치할 때 등록 안내가 나오지 않았다면 PowerShell에서 다음 명령을 한 번 실행하세요. 추가할 파일을 확인한 후 등록 여부를 선택할 수 있습니다.
+Windows에서 설치할 때 채팅 연결 설정을 묻지 않았다면 PowerShell에서 다음 명령을 한 번 실행하세요. 추가할 파일을 확인한 후 등록 여부를 선택할 수 있습니다.
 
 ~~~powershell
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
@@ -362,6 +368,16 @@ flowchart TD
 | [폴더 이동](manual/ko/records.md#move) · [연결 해제](manual/ko/maintenance.md#disconnect) | 프로젝트를 옮겨서 계속 쓸지, 이 폴더에서 Colvia 사용을 끝낼지 선택하세요. |
 | [앱만 제거](manual/ko/maintenance.md#uninstall) | 다음에 다시 쓰려면 프로젝트 연결과 Work 기록을 남겨 두세요. 기본 제거 방식입니다. |
 | [완전 제거](manual/ko/maintenance.md#remove-all) | 먼저 지울 목록을 확인하세요. 보관할 기록과 원복본을 따로 저장한 뒤 승인하세요. |
+
+### Windows에서 Claude 데스크톱 앱을 쓴다면
+
+제거하려면 먼저 “Colvia 제거 목록만 보여 줘. 아직 삭제하지 마.”라고 요청하세요. 앱만 제거하면 작업 기록이 남습니다. 완전 제거는 이 계정의 모든 프로젝트 기록과 내부 백업까지 지우며 되돌릴 수 없습니다. 필요한 자료는 먼저 Colvia 관리 폴더 밖에 저장하세요.
+
+Claude 앱 안에서는 제거 준비 중에 멈출 수 있습니다. 시작 메뉴에서 별도로 연 일반 Windows PowerShell에서 공식 제거 안내에 따라 목록을 다시 확인하고, 승인한 범위만 제거하세요.
+
+제거에도 5분 넘게 걸릴 수 있습니다. 도중에 멈췄다면 창과 출력을 그대로 두세요. 같은 명령을 반복하거나 폴더를 직접 지우지 말고, 작업이 시작됐는지와 복구 안내를 먼저 확인하세요. 목록이 달라지면 다시 검토하고 승인하세요.
+
+[앱만 제거](manual/ko/maintenance.md#uninstall) · [완전 제거](manual/ko/maintenance.md#remove-all)
 
 [문제 해결](manual/ko/reference.md#problems) · [릴리스 노트](https://github.com/colvia/downloads/releases)
 

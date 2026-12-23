@@ -34,6 +34,12 @@ def claude_diagnostics(value):
     passed = value.get('last_passed_step')
     if type(passed) is str and passed in _CLAUDE_PASSED:
         result['last_passed_step'] = passed
+    names = value.get('claude_notice_names')
+    if (type(names) is list and 0 < len(names) <= 16
+            and all(type(name) is str and len(name) <= 96 and
+                    re.fullmatch(r'system\.[A-Za-z][A-Za-z0-9_]{0,63}(?:\.[A-Za-z][A-Za-z0-9_]{0,63})?', name)
+                    for name in names)):
+        result['claude_notice_names'] = sorted(set(names))
     stderr = value.get('stderr_categories')
     if (type(stderr) is list and 0 < len(stderr) <= len(_CLAUDE_STDERR)
             and all(type(item) is str and item in _CLAUDE_STDERR for item in stderr)):
@@ -57,7 +63,7 @@ _CLAUDE_CHECK_KINDS = frozenset({
     'json-decode', 'frame-length', 'frame-structure', 'frame-projection', 'queue-limit',
     'rate-limit-shape', 'rate-limit-status', 'session-binding', 'retry-notice',
     'system-notice', 'compaction', 'result-usage', 'command-lifecycle',
-    'provider-init', 'startup-result', 'startup-read',
+    'provider-init', 'provider-plugins', 'provider-skills', 'startup-result', 'startup-read',
 })
 
 
@@ -157,7 +163,7 @@ def _path(service, head):
 
 def _read_first(service, head):
     try:
-        saved = _read(service,_path(service,head),2048)
+        saved = _read(service,_path(service,head),4096)
         if (type(saved) is dict and saved.get('anchor') == head.ref.sha256
                 and saved.get('action') in _INITIAL_STAGE and saved.get('stage') in _STAGES
                 and diagnostic(saved.get('first_failure'))):
@@ -320,11 +326,14 @@ def observation(service, head, chain, work, *, fallback=None):
         result['next_action'] = 'start-new-work'
     elif state == 'submission':
         result['next_action'] = 'open-review'
+    elif (state in ('approval','revision') and details['action']=='start' and
+          result['first_failure']=='protected-tool-codex-rg-verification-required'):
+        result['next_action'] = 'prepare-codex-search'
     elif result['first_failure'] == 'scoped-git-codex-runtime-changed':
         if state in ('approval','revision') and details['action']=='start':
-            result.update(next_action='restore-codex-and-start',action_command=_command(work,'start'))
+            result.update(next_action='check-codex-and-start',action_command=_command(work,'start'))
         elif state=='session' and details['action']=='submit':
-            result.update(next_action='restore-codex-and-submit',action_command=_command(work,'submit'))
+            result.update(next_action='check-records-and-submit',action_command=_command(work,'submit'))
     if state == 'start':
         try:
             receipt = service.closed_start_evidence(head)

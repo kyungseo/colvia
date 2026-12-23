@@ -193,7 +193,11 @@ class WindowsProcessTests(unittest.TestCase):
             ({30:event(1), 60:event(1)}, 14_400, False, 16384, None),
             (fresh, 999, True, 16384, 'process-cancelled'),
             ({}, 1800, False, 16384, None),
-            (terminal, 999, False, 16384, None),
+            # A completed turn can still drain informational output. A
+            # subsequent file change is a new effect and must stop the Job.
+            (dict((n, value if n <= 270 else b'{"type":"info","level":"info","message":"done"}\n')
+                  for n, value in terminal.items()), 999, False, 16384, None),
+            (terminal, 999, False, 16384, 'group-worker-turn-incomplete'),
             (fresh, 999, False, 1024, 'process-output-limit'),
         ):
             with self.subTest(failure=failure, finish=finish):

@@ -14,7 +14,8 @@ Colvia를 설치하거나 업데이트할 때, 또는 보호 Work 도구를 준�
 
 - 평소 쓰는 Codex나 Claude Code를 여세요. 둘 다 없다면 하나를 설치하고, 도구가 요청할 때 로그인하세요.
 - 사용 중인 운영체제와 에이전트가 [지원 환경](reference.md#environments)에 해당하는지 확인하세요.
-- 운영체제의 실행 허용, 알림 허용, Codex·Claude 구독 로그인은 사용자가 직접 해야 할 수 있습니다. Colvia 전용 Python은 설치 파일에 들어 있으므로 따로 설치할 필요가 없습니다.
+- 운영체제의 실행 허용이나 Codex·Claude 구독 로그인이 필요할 수 있습니다. Colvia 전용 Python은 설치 파일에 들어 있습니다.
+- Mac에서 첫 프로젝트를 연결할 때 알림 권한을 물으면 ‘허용’을 권장합니다. 검토할 결과가 준비되면 알려 드립니다. 거절해도 프로젝트에서 결과를 확인할 수 있습니다.
 - Mac에서는 Colvia를 사용할 계정으로 터미널을 여세요. 각 계정의 `~/Library/Application Support/Colvia`에 설치됩니다. `sudo` 없이 설치하세요. 다른 계정의 Colvia 기록과 Codex·Claude 로그인은 각 계정에 남습니다.
 
 Windows 설치 파일에는 보호 실행 도구(MXC)와 내부 검사용 Node.js가 포함되어 있습니다. Apple Silicon Mac 설치 파일에도 가명 사본 내부 검사에 쓰는 Node.js가 포함되어 있습니다.
@@ -23,7 +24,7 @@ Windows 설치 파일에는 보호 실행 도구(MXC)와 내부 검사용 Node.j
 
 ## 설치하기
 
-Windows에서는 시작 메뉴에서 관리자 권한 없이 PowerShell을 열어 설치 명령을 실행하세요. 앱 전용 셸에서 설치 위치를 확인할 수 없다는 안내가 나오면 일반 PowerShell에서 이어가세요. 디스크 공간이 부족하다는 안내가 나오면 표시된 필요 공간과 여유 공간을 확인하세요.
+Windows에서는 시작 메뉴에서 일반 Windows PowerShell을 열고 명령을 실행하세요. 관리자 권한은 필요 없습니다. 에이전트에게 설치를 부탁해도 됩니다. Claude 같은 데스크톱 앱에서 PowerShell을 열라는 안내가 나오면, 그 명령을 일반 PowerShell에서 한 번 실행하세요. 디스크 공간이 부족하면 표시된 필요 공간과 여유 공간을 확인하세요.
 
 [공식 설치 페이지](https://colvia.github.io/downloads/#ko)에서 운영체제에 맞는 설치 명령을 복사해 실행하세요. Colvia가 배포 파일을 내려받아 검증하고 전용 Python을 준비합니다. Preview 패키지는 Apple Silicon Mac(ARM64), Windows 11 ARM64, Windows 11 x64용으로 나뉩니다. Windows에서는 설정 → 시스템 → 정보의 시스템 종류에 맞는 패키지를 사용하세요. 준비가 끝나면 [설치한 버전](#check-installed-version)을 확인하세요. 설치가 중단되면 [설치·업데이트 복구](maintenance.md#update-recovery)를 참고하세요.
 

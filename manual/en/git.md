@@ -26,6 +26,15 @@ A design note committed to a shared repository lets colleagues read the reasonin
 
 **If connection files go missing**, preserve current changes before attempting recovery. Don’t reconnect or overwrite remaining files. Disconnection may also stop. Check commit history for tracked instructions or use `git stash list` to locate stashed changes. Compare the contents and recover only this project’s instruction sections and its launcher from this device. Look in local backups for an untracked launcher that wasn’t stashed. Don’t copy one from another machine. Colvia has no command to recreate missing connection files. If you have no backup, keep the remaining files and records intact and [report the problem](https://github.com/kyungseo/colvia/issues/new/choose). Omit private paths and file contents.
 
+<a id="group-launcher" name="group-launcher"></a>
+
+### Check launchers and guides before parallel work
+
+Do not copy the destination launcher to another working folder or commit it. In each folder, run `git ls-files -- colvia colvia.cmd` to see which launchers Git tracks.
+
+- If only an untracked device-specific launcher differs, you can add its exact path (`/colvia` or `/colvia.cmd`) to `info/exclude` in the common Git directory. This affects every worktree in this local repository. Review and approve this scope before an agent changes the file.
+- Exclusions have no effect on tracked launchers. Preserve local edits without overwriting launchers or guides. Agree with your team on which files to track, review guide differences and plan from matching working folders.
+
 ### When files have changed since acceptance
 
 > Show me the difference between the last accepted revision and the current file. Don’t commit yet.

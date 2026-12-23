@@ -1076,7 +1076,7 @@ class Arm64RoutingReady(unittest.TestCase):
         responses = {
             'initialize': {'platformOs': 'windows', 'platformFamily': 'windows', 'codexHome': str(launch.home)},
             'account/read': {'account': {'type': 'chatgpt'}},
-            'config/read': {},
+            'config/read': {}, 'experimentalFeature/list': {'data':[], 'nextCursor':None},
             'windowsSandbox/readiness': {'status': 'ready'},
             'mcpServerStatus/list': {},
         }

@@ -508,6 +508,7 @@ class ManagedMoveDiagnosisTests(unittest.TestCase):
               patch('colvia.managed_entry.Connections', return_value=connections),
               patch('colvia.managed_entry.LocalWorkspace'),
               patch('colvia.cli.read_locator', return_value=locator),
+              patch('colvia.adapters.git.needs_git', return_value=False),
               patch('colvia.connection_boundary.workspace_topology', side_effect=[alias, moved])):
             observed = ManagedEntry.workspace(entry, Path(alias.root.path), readonly=True)
             self.assertIs(store, observed[1])

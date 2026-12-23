@@ -137,7 +137,7 @@ class ReturnTests(unittest.TestCase):
         self.assertEqual([], list(self.origins.iterdir()))
         self.assertIsNone(self.read(self.finish("io"), "--chat-view")["chat"])
 
-    def test_private_record_rejects_foreign_or_changed_bytes_and_unknown_purge(self):
+    def test_private_record_rejects_foreign_or_changed_bytes_and_never_claims_unrelated_file(self):
         self.begin("one", self.prepare("one"), "claude-cli", SECOND)
         event = self.finish("one")
         path, = self.origins.iterdir()
@@ -153,9 +153,13 @@ class ReturnTests(unittest.TestCase):
             with self.assertRaises(RecordError):
                 origin.inventory_origins(self.home, lambda *args: None)
         path.write_bytes(original)
-        (self.origins / "unknown").write_bytes(original)
-        with self.assertRaises(RecordError):
-            origin.inventory_origins(self.home, lambda *args: None)
+        unknown = self.origins / "unknown"
+        unknown.write_bytes(original)
+        claimed.clear()
+        origin.inventory_origins(self.home, lambda *args: claimed.append(args))
+        self.assertIn((path, sha256(original).hexdigest()), claimed)
+        self.assertNotIn(unknown, [row[0] for row in claimed])
+        self.assertEqual(original, unknown.read_bytes())
 
     def test_wrong_generation_or_registration_suppresses_only_target(self):
         self.begin("check", self.prepare("check"))

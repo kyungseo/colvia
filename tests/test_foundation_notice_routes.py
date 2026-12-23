@@ -77,6 +77,16 @@ class NoticeRouteTests(unittest.TestCase):
         details=self.routes.details(event,self.entry)
         self.assertEqual('review',details['original']['state']);self.assertEqual('completed',details['current']['state'])
         self.assertIn('결과 수락 완료',detail_text(details))
+    def test_unreadable_git_marker_never_claims_a_current_connection(self):
+        event = self.emit()
+        before = self.store.root().ref
+        with patch('colvia.adapters.git.needs_git',side_effect=PermissionError()), patch.object(
+                self.entry,'observation_git',side_effect=AssertionError('unverified Git')):
+            details = self.routes.details(event,self.entry)
+        self.assertFalse(details['workspace_connected'])
+        self.assertIsNone(details['current']['current_matches'])
+        self.assertEqual(before,self.store.root().ref)
+
     def test_missing_connection_preserves_original_and_has_reconnect_guidance(self):
         event=self.emit();(self.root/'.colvia-link.json').unlink()
         details=self.routes.details(event,self.entry)

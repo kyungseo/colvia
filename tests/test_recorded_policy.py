@@ -8,6 +8,51 @@ from colvia import recorded_review as history
 
 
 class RecordedPolicyTests(TestCase):
+    def test_notice_diagnostics_are_bounded_and_do_not_hide_first_failure(self):
+        from pathlib import Path
+        from colvia.codec import canonical_bytes
+        from colvia.scoped_git_interruption import _read_first, claude_diagnostics
+        names = ['system.'+'n'*61+str(i).zfill(2)+'.'+'f'*25 for i in range(16)]
+        item = dict(claude_notice_names=names, stderr_categories=['auth','file-access','protocol'],
+                    last_passed_step='claude-terminal-verified')
+        self.assertEqual(claude_diagnostics(item), item)
+        for invalid in (names + ['system.more'], ['not a name'], [None], ['system.x.'+'a'*90]):
+            self.assertEqual(claude_diagnostics(dict(claude_notice_names=invalid)), {})
+        record = dict(item, anchor='a'*64, action='start', stage='edit',
+                      first_failure='x'*126, first_failure_step='claude-managed-policy',
+                      first_failure_diagnostic=dict(frame='system-status', reason='unexpected'))
+        raw = canonical_bytes(record)
+        self.assertGreater(len(raw), 2048)
+        head = SimpleNamespace(ref=SimpleNamespace(sha256=record['anchor']))
+        def read(path, limit):
+            self.assertLessEqual(len(raw), limit)
+            return raw
+        service = SimpleNamespace(authority=SimpleNamespace(root=Path('.'), files=SimpleNamespace(read=read)))
+        self.assertEqual(_read_first(service, head), record)
+
+    def test_no_downgrade_of_execution_proof_across_revisions(self):
+        from colvia import scoped_git_records as records
+        class Ref:
+            def __init__(self, kind, version=1, **edges):
+                self.kind = 'scoped-git.' + kind
+                self.version = version
+                self.ref = self
+                self.payload = dict(work='probe')
+                self.edges = edges
+        plan = Ref('plan')
+        approved = Ref('approval', previous=plan)
+        sealed = Ref('session', previous=Ref('start', 3))
+        revision = Ref('revision', previous=Ref('submission', previous=sealed), approval=approved)
+        head = Ref('start', 2, previous=revision)
+        with patch.object(records, 'link', lambda obj, name: obj.edges[name]):
+            with self.assertRaisesRegex(RecordError, 'agent-launch-unproven'):
+                records.read_work_chain(head,'probe',lambda obj:obj)
+            sealed.edges['previous'].version = 1
+            self.assertIs(records.read_work_chain(head, 'probe', lambda obj:obj)['plan'], plan)
+            plan.payload['agent_selection'] = 'installed'
+            with self.assertRaisesRegex(RecordError, 'agent-launch-unproven'):
+                records.read_work_chain(head,'probe',lambda obj:obj)
+
     def test_historical_policy_is_independent_of_new_launch_requirements(self):
         import json
         from hashlib import sha256

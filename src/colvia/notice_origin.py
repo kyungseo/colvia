@@ -117,6 +117,7 @@ def inventory_origins(home, claim):
         # Only recognize a complete, verified sibling of a private publication.
         # An interrupted partial file or an unrelated file must not be erased.
         match = re.fullmatch(r'([0-9a-f]{64})\.json(?:\.prepared-[0-9a-f]{32})?', path.name)
-        require(match is not None, _INVALID)
+        if match is None:
+            continue  # Collected separately in the complete removal preview.
         _, digest = _read(home.files, path, match.group(1))
         claim(path, digest)

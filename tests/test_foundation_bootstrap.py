@@ -123,6 +123,187 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('preview-local-removal',script)
         self.assertIn('$LocalRemovalProofSha256',script)
         self.assertIn('exit $result',script[branch:])
+        preview = script.index('$json = Invoke-ColviaInstalledRemoval')
+        self.assertLess(script.index('[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+                                     script.index('function Invoke-ColviaLocalRemoval')),preview)
+        self.assertLess(script.index('[Console]::Out.WriteLine($json)',preview),
+                        script.index('[Console]::OutputEncoding = $previousOutputEncoding',preview))
+        worker = script.index("$argsForWorker = @('-X','utf8','-I','-B',$manager")
+        call = script.index('& $python @argsForWorker',worker)
+        self.assertLess(script.index('[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',worker),call)
+        self.assertLess(script.index('$status = $LASTEXITCODE',call),
+                        script.index('[Console]::OutputEncoding = $previousOutputEncoding',call))
+
+    def test_installer_invocations_match_manager_parser(self):
+        """Exercise the rendered argument vectors without starting an installation."""
+        import argparse
+        import contextlib
+        import io
+        import re
+        import shlex
+        from unittest.mock import patch
+        from colvia.manager_entry import main
+
+        class Parsed(Exception):
+            pass
+
+        parse = argparse.ArgumentParser.parse_args
+
+        def stop_after_parse(parser, *args, **kwargs):
+            parse(parser, *args, **kwargs)
+            raise Parsed
+
+        def check(arch, args):
+            with self.subTest(arch=arch, action=args[0], flags=args[1:]), contextlib.redirect_stderr(io.StringIO()):
+                with patch.object(argparse.ArgumentParser, 'parse_args', stop_after_parse):
+                    with self.assertRaises(Parsed):
+                        main(args)
+
+        out, _ = self.archive()
+        bundle = inspect_bundle(out)
+        url = 'https://downloads.example.invalid/colvia/bundle.zip'
+        mac = render(bundle, url)
+        digest = 'a' * 64
+        stage = ['--management-root', 'home', '--bootstrap-stage', 'runtime', '--bootstrap-manifest-sha256', digest]
+        # Keep the macOS shell's actual command and option selection, without its filesystem steps.
+        start = mac.index('command=bootstrap-install-or-update\nif')
+        select = mac[start:mac.index('[ "$(/usr/bin/uname -s)"', start)]
+        cases = ['', '--install-status', '--resume-reinstall']
+        for actions, operands in (
+                ('--uninstall-preview --purge-preview --repair-runtime --resume-install --resume-repair '
+                 '--retry-install --quarantine-preview', 1),
+                ('--uninstall --resume-uninstall --restore-uninstall --purge --resume-purge '
+                 '--resume-legacy-update --replace-install --rollback-preview --resume-install', 2),
+                ('--refresh-install --rollback-update', 3)):
+            cases.extend(action + ' op' + (' ' + digest) * (operands - 1) for action in actions.split())
+        cases += ['--purge-preview op --exclude-unavailable', '--purge op ' + digest + ' --exclude-unavailable']
+        seen = set()
+        for case in cases:
+            result = subprocess.run(['/bin/sh', '-c', select + 'printf "%s\\n" "$command" "$@"',
+                                     'selection', *case.split()], capture_output=True, text=True, timeout=5, check=True)
+            command, *args = result.stdout.splitlines()
+            seen.add(command)
+            if command in ('bootstrap-install-or-update', 'bootstrap-resume-install',
+                           'bootstrap-retry-install', 'bootstrap-mac-legacy-update'):
+                args += ['--cleanup-preparation', digest, '1:1']
+            if not case:
+                args.append('--offer-agent-skills')
+            check('macos', [command, *stage, *args])
+        self.assertEqual(seen, set(re.findall(r'command=(bootstrap-[\w-]+)', mac)))
+
+        for arch in ('arm64', 'x64'):
+            script = render(replace(bundle, os_name='windows', architecture=arch, local_removal='fixture'), url)
+            suffix = re.search(r'& \$python .*? @managerArgs ([^\n|]+)', script)[1]
+            suffix = suffix.replace("(Join-Path $parent 'Colvia')", 'home')
+            common = ['b' * 32 if word == '$resultToken' else word for word in shlex.split(suffix)]
+            self.assertIn('--windows-result-token', common)
+            forms = re.findall(r"\$managerArgs = @\('([^']+)'([^)]*)\)", script)
+            self.assertEqual(len(forms), 19)
+            self.assertEqual(len(forms), script.count('$managerArgs = @('))
+            for command, rest in forms:
+                args = [command] + [digest if part.strip().startswith('$') else part.strip().strip("'")
+                                    for part in rest.split(',')[1:]]
+                check(arch, args + common)
+                if command in ('bootstrap-purge', 'bootstrap-purge-preview'):
+                    check(arch, args + ['--exclude-unavailable'] + common)
+                if command == 'bootstrap-resume-install':
+                    check(arch, args + ['--renewal', 'value'] + common)
+
+    def test_local_removal_requires_the_requested_result_before_cleanup(self):
+        """Check the actual PowerShell result handling with a synthetic child and no disk cleanup."""
+        import json
+        import shutil
+        from colvia.updates.windows_local_removal import WINDOWS_LOCAL_REMOVAL as source
+
+        import sys
+        shell = shutil.which('powershell.exe' if sys.platform == 'win32' else 'pwsh')
+        if not shell:
+            self.skipTest('PowerShell is unavailable')
+        functions = source[source.index('function Test-ColviaRemovalResult'):source.index('function Invoke-ColviaInstalledRemoval')]
+        start = source.index('        $previousOutputEncoding', source.index('$argsForWorker ='))
+        worker = source[start:source.index('        return $status', start)] + 'return $status'
+        preview = source[source.index('        if ($PreviewOnly) {'):source.index('        if ($output.Length -gt 8192')]
+        program = functions + r"""
+$ErrorActionPreference='Stop'
+function Close-ColviaRemovalHandles {}
+function Clear-ColviaRemovalTree { $script:cleaned = $true }
+function SimulateChild {
+    $script:LASTEXITCODE = $script:childCode
+    foreach ($line in $script:replyLines) { $line }
+}
+function Worker($Action) {
+    $python = 'SimulateChild'
+    $runtime = $pwd.Path
+    $Operation = 'trial'
+    $ready = @{stage='trial-stage'}
+    $argsForWorker = @()
+""" + worker + r"""
+}
+function Preview($Action,$output) {
+    $Operation = 'trial'
+    $PreviewOnly = $true
+""" + preview + r"""
+}
+"""
+        removed = dict(state='removed', operation='trial', records_preserved=True)
+        purged = dict(state='account-removed', excluded=[])
+        correct = json.dumps(removed)
+        cases = [
+            ('uninstall', [correct], 0, 0),
+            ('uninstall-resume', [correct], 0, 0),
+            ('purge', [json.dumps(purged)], 0, 0),
+            ('purge-resume', [json.dumps(dict(purged, excluded=[dict(project='a')]))], 0, 0),
+            ('purge', [correct], 0, 5),
+            ('purge', ['{"state":"account-removed","excluded":false}'], 0, 5),
+            ('uninstall', [correct], 1, 1),
+            ('uninstall', [], 0, 5),
+            ('uninstall', ['   '], 0, 5),
+            ('uninstall', [correct[:-1]], 0, 5),
+            ('uninstall', ['[' + correct + ']'], 0, 5),
+            ('uninstall', [correct, correct], 0, 5),
+            ('uninstall', ['text', correct], 0, 5),
+        ]
+        for extra in (dict(operation='Trial'), dict(operation=['trial']), dict(state=['removed']),
+                      dict(state='purge-resume-required'), dict(state='unknown'), dict(records_preserved='true'),
+                      dict(records_preserved=False), dict(error='failed')):
+            cases.append(('uninstall', [json.dumps(dict(removed, **extra))], 0, 5))
+        for index, (action, lines, child, status) in enumerate(cases):
+            cleanup = '$true' if status == 0 else '$false'
+            program += f"""
+$script:cleaned=$false
+$script:childCode={child}
+$script:replyLines=@({','.join(repr(line) for line in lines)})
+$rc=Worker '{action}'
+if ($rc -isnot [int] -or $rc -ne {status} -or $script:cleaned -ne {cleanup}) {{throw 'case {index}'}}
+"""
+        receipt = 'b' * 64
+        preview_cases = (
+            ('uninstall-preview', dict(state='uninstall-preview', operation='trial', receipt=receipt), True),
+            ('uninstall-preview', dict(state='uninstall-preview', operation='other', receipt=receipt), False),
+            ('purge-preview', dict(state='purge-preview', operation='trial', receipt=receipt), True),
+            ('purge-preview', dict(state='purge-preview', operation='trial', receipt=None), False),
+            ('purge-preview', dict(state='purge-active-work', operation='trial', receipt=None), True),
+            ('purge-preview', dict(state='purge-unavailable-folders', operation='trial', receipt=None), True),
+            ('purge-preview', dict(state='records-retained-after-uninstall', operation='prior', receipt=None), True),
+            ('purge-preview', dict(state='purge-resume-required', receipt=None), True),
+            ('purge-preview', dict(state='purge-resume-required', receipt=receipt), False),
+            ('purge-preview', dict(state='other', receipt=None), False),
+            ('purge-preview', {}, False),
+            ('purge-preview', '', False),
+        )
+        for index, (action, value, valid) in enumerate(preview_cases):
+            raw = json.dumps(value) if value != '' else ''
+            expected = '$true' if valid else '$false'
+            program += f"""
+$ok=$false
+try {{ $ok=(Preview '{action}' '{raw}') -ceq '{raw}' }} catch {{ $ok=$false }}
+if ($ok -ne {expected}) {{throw 'preview {index}'}}
+"""
+        program += "Write-Output 'complete'\n"
+        proc = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-Command', program],
+                              text=True, capture_output=True, timeout=45, errors='replace')
+        self.assertEqual(proc.returncode, 0, proc.stderr[-1600:])
+        self.assertEqual(proc.stdout.splitlines()[-1], 'complete')
 
     def test_unverified_bundle_cannot_generate_installer(self):
         out,_=self.archive(mutate=lambda name,raw:b'altered' if name=='product.py' else raw)
@@ -185,7 +366,22 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("[Diagnostics.ProcessStartInfo]::new($launcher.FullName, '--inspect-only')",script)
         initial = script.index(f"Assert-ColviaFreeSpace $native $parent {out.stat().st_size + expanded + allowance} 'download-and-expand'")
         recheck = script.index(f"Assert-ColviaFreeSpace $native $stage {expanded + allowance} 'expand'")
-        self.assertLess(initial, script.index('New-ColviaStageDirectory $stage $acl'))
+        created = script.index('New-ColviaStageDirectory $stage $acl -VerifyLocation')
+        self.assertLess(initial, created)
+        self.assertLess(created, script.index('[IO.File]::WriteAllText($ownerReceipt'))
+        self.assertLess(created, script.index("Receive-ColviaBundle 'https://"))
+        self.assertIn('Assert-ColviaStageLocation $native $Path -CreatedAt $born', script)
+        self.assertIn('Assert-ColviaStageLocation $native $stage', script)
+        self.assertIn('SetFileInformationByHandle($raw, 4, $info, 4)', script)
+        self.assertIn("@('--json', 'notice-register', '--automatic')", script)
+        self.assertLess(script.index('Update completion does not match'), script.index('Initialize-ColviaNotifications $homeItem.FullName'))
+        self.assertIn('Initialize-ColviaNotifications (Join-Path $parent', script)
+        start = script.index("if ($result.state -ceq 'enabled')")
+        self.assertIn('Colvia notification registration confirmed.', script[start:script.index('} catch', start)])
+        self.assertIn("'bootstrap-resume-repair','bootstrap-uninstall-restore'", script)
+        self.assertLess(script.index('New-ColviaStageDirectory $probe $acl -VerifyLocation -ProbeOnly'),
+                        script.index("Receive-ColviaBundle 'https://"))
+        self.assertIn('if (Test-ColviaRemovalRequest)', script)
         self.assertLess(initial, script.index("Receive-ColviaBundle 'https://"))
         self.assertLess(script.index("throw 'The Colvia download failed verification."), recheck)
         self.assertLess(recheck, script.index('New-ColviaStageDirectory $runtime $acl'))

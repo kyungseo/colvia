@@ -12,6 +12,7 @@ import stat
 from uuid import UUID, uuid4
 
 from ..adapters.bounded_rpc import JsonLines
+from .notice_fields import check_extensions, extension_key
 from ..codec import RecordError, canonical_bytes, require
 from ..execution.guards import checked_payload
 from ..scoped_git_interruption import claude_frame_kind
@@ -36,6 +37,20 @@ _LIFECYCLE_TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9
 _RATE_LIMIT_FIELDS = frozenset(('type', 'session_id', 'uuid', 'rate_limit_info'))
 _RATE_LIMIT_NAME = re.compile(r'[a-z][a-z0-9_]{0,63}')
 _RATE_LIMIT_STATES = ('allowed', 'allowed_warning', 'rejected')
+_NOTICE_NAME_LIMIT = 16
+_SYSTEM_CORE = {'init','status','api_retry','thinking_tokens','compact_boundary','permission_denied'}
+
+
+def _extra_system(subtype):
+    return (extension_key(subtype) and subtype not in _SYSTEM_CORE
+            and subtype not in ('hook_started','hook_progress','hook_response','local_command_output'))
+
+
+def _notice_fields(value, required, optional, *, allow_extensions=False):
+    require(required <= value.keys(), STARTUP_ERROR)
+    known = required | set(optional)
+    require(allow_extensions or value.keys() <= known, STARTUP_ERROR)
+    return check_extensions(value, known, STARTUP_ERROR)
 
 
 class ClaudeLifecycle:
@@ -139,7 +154,7 @@ def _check_rate_limit_event(value, session):
                 require(type(ratio) in (int, float) and 0 <= ratio < 2**64, USAGE_ERROR)
 
 
-def _check_system_notice(value, session):
+def _check_system_notice(value, session, *, allow_extensions=False):
     common = {'type', 'subtype', 'session_id', 'uuid'}
     subtype = value.get('subtype')
     if subtype == 'status':
@@ -151,8 +166,9 @@ def _check_system_notice(value, session):
         for field in ('estimated_tokens', 'estimated_tokens_delta'):
             count = value.get(field)
             require(type(count) is int and 0 <= count < 2**64, STARTUP_ERROR)
-    require(required <= value.keys() <= required | optional
-            and value['session_id'] == session, STARTUP_ERROR)
+    extras = _notice_fields(value, required, optional,
+                            allow_extensions=allow_extensions)
+    require(value['session_id'] == session, STARTUP_ERROR)
     for field in ('uuid', 'user_message_uuid'):
         if field in value:
             identifier = value[field]
@@ -162,27 +178,44 @@ def _check_system_notice(value, session):
         written = value['written_at']
         require(type(written) is str and _LIFECYCLE_TIME.fullmatch(written) is not None, STARTUP_ERROR)
         datetime.fromisoformat(written)
+    return extras
 
 
-def _check_notice_identity(value, session, required, optional=()):
+def _check_notice_identity(value, session, required, optional=(), *, allow_extensions=False):
     common = {'type', 'subtype', 'session_id', 'uuid'}
-    require(common | set(required) <= value.keys() <= common | set(required) | set(optional)
-            and value['session_id'] == session, STARTUP_ERROR)
+    extras = _notice_fields(value, common | set(required), optional, allow_extensions=allow_extensions)
+    require(value['session_id'] == session, STARTUP_ERROR)
     event = value['uuid']
     require(type(event) is str and len(event) == 36 and str(UUID(event)) == event, STARTUP_ERROR)
     if 'written_at' in value:
         written = value['written_at']
         require(type(written) is str and _LIFECYCLE_TIME.fullmatch(written) is not None, STARTUP_ERROR)
         datetime.fromisoformat(written)
+    return extras
+
+
+def _check_permission_denial(value, session):
+    require(set(value) == DENIAL_FIELDS and value['type'] == 'system'
+            and value['subtype'] == 'permission_denied', STARTUP_ERROR)
+    try:
+        _check_notice_identity(value, session,
+                               ('tool_name', 'tool_use_id', 'decision_reason_type', 'message', 'written_at'))
+    except ValueError:
+        raise RecordError(STARTUP_ERROR) from None
+    require(value['uuid'] != session and type(value['tool_name']) is str
+            and type(value['tool_use_id']) is str and 0 < len(value['tool_use_id']) < 128
+            and type(value['decision_reason_type']) is str
+            and type(value['message']) is str, STARTUP_ERROR)
 
 
 def _notice_count(value):
     require(type(value) is int and 0 <= value < 2**64, STARTUP_ERROR)
 
 
-def _check_retry_notice(value, session, *, existing_login=False):
-    _check_notice_identity(value, session,
-        ('attempt', 'max_retries', 'retry_delay_ms', 'error_status', 'error'), ('written_at',))
+def _check_retry_notice(value, session, *, existing_login=False, allow_extensions=False):
+    extras = _check_notice_identity(value, session,
+        ('attempt', 'max_retries', 'retry_delay_ms', 'error_status', 'error'), ('written_at',),
+        allow_extensions=allow_extensions)
     for field in ('attempt', 'max_retries', 'retry_delay_ms'):
         _notice_count(value[field])
     require(1 <= value['attempt'] <= value['max_retries'], STARTUP_ERROR)
@@ -192,9 +225,10 @@ def _check_retry_notice(value, session, *, existing_login=False):
         raise RecordError(LOGIN_REQUIRED)
     # The pinned Claude image can retry a connection failure before any HTTP response.
     if error == 'unknown' and status is None:
-        return
+        return extras
     require(type(error) is str and error in statuses and type(status) is int
             and status in statuses[error], STARTUP_ERROR)
+    return extras
 
 
 def _check_compaction_terminal_error(value, session):
@@ -214,9 +248,12 @@ def _check_compaction_terminal_error(value, session):
                 STARTUP_ERROR)
 
 
-def _informational_notice(value):
+def _informational_notice(value, *, allow_extensions=False):
+    subtype = value.get('subtype')
     return value.get('type') == 'rate_limit_event' or (
-        value.get('type') == 'system' and value.get('subtype') in ('status', 'thinking_tokens', 'api_retry', 'compact_boundary'))
+        value.get('type') == 'system' and
+        (subtype in ('status', 'thinking_tokens', 'api_retry', 'compact_boundary')
+         or allow_extensions and _extra_system(subtype)))
 
 
 class ClaudeJsonLines(JsonLines):
@@ -228,12 +265,24 @@ class ClaudeJsonLines(JsonLines):
         'protocol_queue_limit', 'protocol_chunk_limit',
     })
 
-    def __init__(self, *, rate_limit_session=None, existing_login=False, **limits):
+    def __init__(self, *, rate_limit_session=None, existing_login=False, allow_information_extensions=False, **limits):
         super().__init__(**limits)
         self.rate_limit_session = rate_limit_session
         self.existing_login = existing_login
+        self.allow_information_extensions = allow_information_extensions
+        self._notice_names = set()
+        self._denial_events = set()
         self.compaction = None
         self.first_failure_diagnostic = None
+
+    def notice_names(self):
+        return sorted(self._notice_names)
+
+    def _record_notice(self, subtype, fields=()):
+        names = ['system.'+subtype+'.'+field for field in sorted(fields)] if fields else ['system.'+subtype]
+        for name in names:
+            if len(name) <= 96 and len(self._notice_names)<_NOTICE_NAME_LIMIT:
+                self._notice_names.add(name)
 
     def _remember_frame_failure(self,kind,check):
         if self.rate_limit_session is not None and self.first_failure_diagnostic is None:
@@ -271,7 +320,8 @@ class ClaudeJsonLines(JsonLines):
 
     def pop(self):
         value = super().pop()
-        while self.rate_limit_session is not None and value is not None and _informational_notice(value):
+        while self.rate_limit_session is not None and value is not None and _informational_notice(
+                value,allow_extensions=self.allow_information_extensions):
             value = super().pop()
         return value
 
@@ -338,15 +388,38 @@ class ClaudeJsonLines(JsonLines):
                 if kind == 'result' and value.get('is_error') is True and value.get('api_error_status') == 401:
                     raise RecordError(LOGIN_REQUIRED)
             if kind == 'system' and subtype == 'api_retry':
-                _check_retry_notice(value, self.rate_limit_session, existing_login=self.existing_login)
+                fields = _check_retry_notice(value, self.rate_limit_session, existing_login=self.existing_login,
+                                            allow_extensions=self.allow_information_extensions)
+                if fields:
+                    self._record_notice(subtype,fields)
                 return {'type': 'system', 'subtype': subtype}
             if kind == 'system' and (subtype == 'compact_boundary' or
                     (subtype == 'status' and value.get('status') != 'requesting')):
                 return self._compaction_notice(value)
             require(self.compaction is None or terminal_error or kind == 'rate_limit_event' or
                     (kind == 'system' and subtype == 'thinking_tokens'), STARTUP_ERROR)
+            if kind == 'system' and subtype == 'permission_denied':
+                # This is proof of a tool refusal, not a display notification.
+                _check_permission_denial(value, self.rate_limit_session)
+                require(value['uuid'] not in self._denial_events, STARTUP_ERROR)
+                self._denial_events.add(value['uuid'])
+                return value
+            if self.allow_information_extensions and kind == 'system' and subtype not in ('init','status','thinking_tokens'):
+                require(_extra_system(subtype), STARTUP_ERROR)
+                try:
+                    fields = _check_notice_identity(value,self.rate_limit_session,(),('written_at','level'),
+                                                    allow_extensions=True)
+                except ValueError:
+                    raise RecordError(STARTUP_ERROR) from None
+                require(value['uuid']!=self.rate_limit_session and value.get('level','info')=='info',STARTUP_ERROR)
+                self._record_notice(subtype)
+                self._record_notice(subtype,fields)
+                return {'type':'system','subtype':subtype}
         if self.rate_limit_session is not None and value.get('type') == 'system' and value.get('subtype') in ('status', 'thinking_tokens'):
-            _check_system_notice(value, self.rate_limit_session)
+            fields = _check_system_notice(value, self.rate_limit_session,
+                                          allow_extensions=self.allow_information_extensions)
+            if fields:
+                self._record_notice(value['subtype'],fields)
             return {'type': 'system', 'subtype': value['subtype']}
         if value.get('type') == 'rate_limit_event' and self.rate_limit_session is not None:
             _check_rate_limit_event(value, self.rate_limit_session)
@@ -411,6 +484,7 @@ class ReadTurn:
         self.strict = strict
         self.pending = {}
         self.evidence = {}
+        self.denials = set()
         self.reply = ''
 
     def assistant(self, event):
@@ -442,9 +516,12 @@ class ReadTurn:
             self.pending[identity] = (tool, args[key], *case)
 
     def denied(self, event):
-        case = self.pending.get(event.get('tool_use_id'))
-        require(set(event) == DENIAL_FIELDS and case is not None and event.get('tool_name') == case[0]
+        identity = event.get('tool_use_id')
+        require(set(event) == DENIAL_FIELDS and type(identity) is str, READ_ERROR)
+        case = self.pending.get(identity)
+        require(case is not None and identity not in self.denials and event.get('tool_name') == case[0]
                 and case[2] != 'approved' and type(event.get('message')) is str, READ_ERROR)
+        self.denials.add(identity)
 
     def user(self, event):
         message = event.get('message')
@@ -501,7 +578,13 @@ def begin_claude(launch, channel, applied, fixtures, observe, deadline, *, progr
         lifecycle.read(channel, 'started', deadline)
         progress('claude-startup-started')
     startup = channel.read(deadline)
-    with _checked_frame(channel,startup,'provider-init'):
+    check = 'provider-init'
+    if type(startup) is dict and startup.get('type')=='system' and startup.get('subtype')=='init':
+        if startup.get('plugins') != []:
+            check = 'provider-plugins'
+        elif startup.get('skills') != []:
+            check = 'provider-skills'
+    with _checked_frame(channel,startup,check):
         require(_matches_provider(launch, startup, launch.session, image_sha256=applied.policy.image_sha256,
                                   seatbelt_memory_sha256=applied.seatbelt_memory_sha256),
                 STARTUP_ERROR)
@@ -527,6 +610,15 @@ def begin_claude(launch, channel, applied, fixtures, observe, deadline, *, progr
                         and type(row.get('tool_use_id')) is str
                         and reading.evidence.get(row['tool_use_id'],{}).get('error') is True
                         for row in denials), READ_ERROR)
+                denial_ids = {row['tool_use_id'] for row in denials}
+                require(len(denial_ids) == len(denials) and reading.denials <= denial_ids, READ_ERROR)
+                for denial in denials:
+                    read = reading.evidence[denial['tool_use_id']]
+                    require('tool_name' not in denial or denial['tool_name'] == read['tool'], READ_ERROR)
+                    if 'tool_input' in denial:
+                        key = 'file_path' if read['tool'] == 'Read' else 'command'
+                        operand = denial['tool_input']
+                        require(type(operand) is dict and operand.get(key) == read['operand'], READ_ERROR)
             if lifecycle is not None:
                 lifecycle.read(channel, 'completed', deadline)
             break

@@ -13,6 +13,7 @@ from subprocess import DEVNULL, PIPE, TimeoutExpired, run
 
 from ..codec import RecordError, canonical_bytes, decode_canonical, require
 from ..presentation import failure
+from .process import run as _catalog_process
 from ..ui_language import ui_text
 from ..release_protected_tools import (
     APPLE_SANDBOX_PATH, MAC_PPTX_CLAUDE_MINIMUM, MAC_PPTX_INSTALLED_NODE,
@@ -62,7 +63,16 @@ def _bundle_install_binding(home, selected, version_link, agent):
     return True
 
 
+def verified_builtin_ids(tool):
+    """Read the signed image catalog offline. Launch separately verifies --version and CDHash."""
+    return _inspect_claude(tool,inventory=True)
+
+
 def verify_claude(tool):
+    return _inspect_claude(tool,inventory=False)
+
+
+def _inspect_claude(tool, *, inventory):
     """Return the version and CodeDirectory hash of the approved installed image."""
     from ..protected_tools import _mac_sign
     from .darwin_scoped_git import inspect_approved_darwin_tool
@@ -100,6 +110,14 @@ def verify_claude(tool):
             '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")'
             ' (global-name "com.apple.securityd.xpc") (global-name "com.apple.secd"))',
         ))
+        if inventory:
+            from .claude_extensions import CATALOG, LIMIT, catalog
+            isolated = dict(env, HOME='/var/empty', DISABLE_ERROR_REPORTING='1',
+                            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1')
+            result = _catalog_process([APPLE_SANDBOX_PATH,'-p',policy,str(agent),*CATALOG],
+                             cwd='/',env=isolated,seconds=10,output_limit=LIMIT)
+            require(current_image() == before, ERROR)
+            return catalog(result, init_before_goal=True)
         version_probe = run([APPLE_SANDBOX_PATH,'-p',policy,str(agent),'--version'],cwd='/',
                       env=env,stdin=DEVNULL,stdout=PIPE,stderr=DEVNULL,timeout=10)
         require(version_probe.returncode == 0
@@ -116,20 +134,51 @@ def verify_claude(tool):
 
 def verify_tools(tools):
     """A plan names exact paths and image digests for this Work."""
+    require(tools.keys() == {'agent', 'checker', 'mxc'}, ERROR)
+    version, _ = verify_claude(tools['agent'])
+    verify_foundation(tools)
+    return version
+
+
+def verify_foundation(tools):
+    """Check the live Node and Apple sandbox without touching the provider."""
     from ..protected_tools import _mac_sign
     from .darwin_scoped_git import inspect_approved_darwin_tool
     from .darwin_pptx_sealed import inspect_apple_sandbox
 
     require(tools.keys() == {'agent', 'checker', 'mxc'}, ERROR)
-    version, _ = verify_claude(tools['agent'])
     node = tools['checker']
     require(node['sha256'] == MAC_PPTX_INSTALLED_NODE, ERROR)
-    before = inspect_approved_darwin_tool(node, role='checker')
-    require(before is not None, ERROR)
-    _mac_sign(node['path'], _NODE)
-    require(inspect_approved_darwin_tool(node, role='checker') == before, ERROR)
+    try:
+        before = inspect_approved_darwin_tool(node, role='checker')
+        require(before is not None, ERROR)
+        _mac_sign(node['path'], _NODE)
+        require(inspect_approved_darwin_tool(node, role='checker') == before, ERROR)
+    except (OSError, RuntimeError):
+        raise RecordError(ERROR) from None
     inspect_apple_sandbox(tools['mxc'])
-    return version
+
+
+def recorded_claude_version(tool):
+    version, _ = _installed_claude_layout(Path.home(), Path(tool['path']))
+    require(re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,4}){2}', version) is not None,
+            'scoped-git-mac-claude-install-layout-unsupported')
+    return tuple(map(int, version.split('.')))
+
+
+def _selected_claude_path():
+    try:
+        return (Path.home()/'.local/bin/claude').resolve(strict=True)
+    except FileNotFoundError:
+        raise RecordError(CLAUDE_MISSING) from None
+    except (OSError, RuntimeError):
+        raise RecordError('scoped-git-mac-claude-install-layout-unsupported') from None
+
+
+def current_claude_tool():
+    from .darwin_scoped_git import inspect_darwin_tool
+
+    return inspect_darwin_tool(str(_selected_claude_path()), role='agent')
 
 
 _OTHER_KEYCHAIN_SERVICES = '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.secd"))'
@@ -306,13 +355,7 @@ class InPlaceSetup:
         from .darwin_scoped_git import inspect_darwin_tool
 
         slot = ProtectedTools(self.entry, 'claude-code', True)._release_catalog()
-        home = Path.home()
-        try:
-            agent = (home/'.local/bin/claude').resolve(strict=True)
-        except FileNotFoundError:
-            raise RecordError(CLAUDE_MISSING) from None
-        except (OSError, RuntimeError):
-            raise RecordError('scoped-git-mac-claude-install-layout-unsupported') from None
+        agent = _selected_claude_path()
         node_path = self.node if self.node is not None else _bundled_node(self.entry, slot)
         node = _select_node(node_path)
         tools = {'agent':inspect_darwin_tool(str(agent), role='agent'), 'checker':node,

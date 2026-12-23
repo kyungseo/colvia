@@ -193,6 +193,12 @@ def registered(root, expected, exe, *, offer=False):
         require(slot.manifest_sha256 == expected['descriptor']['manifest_sha256'],
                 'winget-installed-build-differs')
         synchronize(home, register_from=exe)
+    try:
+        from colvia.platforms.windows_notices import WindowsNotices
+        WindowsNotices(home).prepare_installed(target)
+    except Exception:
+        print('Colvia is installed. To finish notification setup, open standard PowerShell from Start and run '
+              + manager_command('notice-register'), file=sys.stderr)
     if offer:
         offer_agent_skills(home, target)
     return 0

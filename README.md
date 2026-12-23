@@ -36,11 +36,15 @@ One agent is enough. Open the same project on the same device and user account t
 
 [Switch agents](#switch-agents) · [Workflow](#core) · [Sensitive documents and Git checks](#privacy) · [Knowledge portal](#portal) · [Long projects](#continuity) · [Product principles](#principles) · [Roadmap](#roadmap) · [Updates and backups](#manage)
 
+[Privacy notice](https://colvia.github.io/downloads/privacy/#en)
+
 <a id="install"></a>
 
 ## Quick install and first connection
 
-**1. Install Colvia.** Sign in to the computer account you use for Codex or Claude Code. Copy and run the command for your system from the [official installation page](https://colvia.github.io/downloads/#en) or expand it below. On Windows, open PowerShell without administrator rights. We recommend at least 1 GB of free space for installation and updates.
+**1. Install Colvia.** Sign in to the computer account you use for Codex or Claude Code. Copy and run the command for your system from the [official installation page](https://colvia.github.io/downloads/#en) or expand it below. On Windows, open Windows PowerShell from the Start menu and run the command as a regular user. You don’t need administrator rights. You can ask your agent to install Colvia. If a desktop app such as Claude asks you to open PowerShell, run the command once in that window. We recommend at least 1 GB of free space for installation and updates.
+
+Installation and updates take a few minutes and can take more than five minutes on Windows. Keep the window open even if no new output appears. Respond to any prompts.
 
 <details>
 <summary>Mac · Apple silicon · Terminal</summary>
@@ -65,13 +69,13 @@ One agent is enough. Open the same project on the same device and user account t
 <summary>Windows 11 · x64 · PowerShell</summary>
 
 ```powershell
-& {
+powershell.exe -NoProfile -Command @'
   $url = 'https://colvia.github.io/downloads/preview/windows-x64/install.ps1'
   $installer = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -ErrorAction Stop
   if ($installer.StatusCode -ne 200) { throw 'Colvia installer download failed.' }
-  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray())
+  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
   & ([ScriptBlock]::Create($source))
-}
+'@
 ```
 
 </details>
@@ -80,16 +84,18 @@ One agent is enough. Open the same project on the same device and user account t
 <summary>Windows 11 · ARM64 · PowerShell</summary>
 
 ```powershell
-& {
+powershell.exe -NoProfile -Command @'
   $url = 'https://colvia.github.io/downloads/preview/windows-arm64/install.ps1'
   $installer = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -ErrorAction Stop
   if ($installer.StatusCode -ne 200) { throw 'Colvia installer download failed.' }
-  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray())
+  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
   & ([ScriptBlock]::Create($source))
-}
+'@
 ```
 
 </details>
+
+<details><summary>If Windows shows question marks in the notification message</summary><p>If PowerShell shows <code>Colvia notification registration confirmed.</code>, notification registration succeeded. You don’t need to rerun the installer just because question marks appear in the Korean text that follows.</p></details>
 
 **2. Connect a folder.** Open an empty folder or an existing project in Codex or Claude Code and ask in chat.
 
@@ -363,6 +369,16 @@ flowchart TD
 | [Move a folder](manual/en/records.md#move) or [disconnect](manual/en/maintenance.md#disconnect) | Decide whether to continue at a new location or stop using Colvia in this folder. |
 | [Remove only the app](manual/en/maintenance.md#uninstall) | The default option keeps project connections and Work records for later use. |
 | [Remove everything Colvia manages](manual/en/maintenance.md#remove-all) | Preview the list. Save any records and restored files you need before approving removal. |
+
+### If you use Claude Desktop on Windows
+
+To remove Colvia, first ask “Show me what removing Colvia would delete. Don’t delete anything yet.” Removing just the app keeps your Work records. Complete removal permanently deletes records for every project in this account, including internal backups. Save anything you need outside the Colvia data folder first.
+
+Removal can stop during preparation inside Claude Desktop. Open a separate Windows PowerShell window from the Start menu as a regular user. Follow the official removal instructions, review the list again and remove only what you approved.
+
+Removal can also take more than five minutes. If interrupted, keep the window and its output open. Check whether removal started and read the recovery instructions before taking any action. Don’t repeat the command or delete folders manually. If the list changes, review and approve it again.
+
+[Remove only the app](manual/en/maintenance.md#uninstall) · [Complete removal](manual/en/maintenance.md#remove-all)
 
 [Troubleshooting](manual/en/reference.md#problems) · [Release notes](https://github.com/colvia/downloads/releases)
 

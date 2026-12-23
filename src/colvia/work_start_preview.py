@@ -140,7 +140,8 @@ def preview_work_start(entry, authority, store, workspace, args):
         if pseudonym:
             require(bool(args.pseudonym_grant),'scoped-git-pseudonym-owner-selection-required')
         extra={'pseudonym':True} if pseudonym else {}
-        missing = ['--'+name for name in ('title','input','arg') if not getattr(args,name)]
+        fields = ('title',) if pseudonym and not (args.input or args.arg) else ('title','input','arg')
+        missing = ['--'+name for name in fields if not getattr(args,name)]
         roles = ('mxc','agent','checker')
         if any(getattr(args,name) for name in roles):
             missing.extend('--'+name for name in roles if not getattr(args,name))
@@ -229,6 +230,12 @@ def preview_work_start(entry, authority, store, workspace, args):
         else:
             result['ordinary_command'] = 'ordinary plan'
     require(store.root().ref==root,'scoped-git-start-preview-changed')
+    if key[0] == 'windows':
+        from .protected_tools import protected_tool_arguments
+
+        # This preview checks the plan. It neither opens a login home nor starts a CLI.
+        result.update(login='not-checked',
+                      login_command='manage protected-tools-login '+protected_tool_arguments(key[2], pseudonym))
     network={'tools':'work-only','checker':'blocked'}
     return dict(result,state='protected-proposed',recommended='protected',proposal=proposal,network=network,
                 compatibility_notice='first-protected-record-blocks-older-writers',

@@ -30,6 +30,9 @@ from .tree import read_tree, submission_tree_delta
 _CARRY_CONTEXT=object()
 
 
+WORKSPACE_UNAVAILABLE = 'workspace-access-unavailable'
+
+
 def ordinary_scope(scope):
     from .tree import logical_path
     scope=list(scope)
@@ -251,6 +254,10 @@ class WorkService:
                 len(result.payload['checks'])==len(plan.payload['checks']),'check-report-mismatch')
         old_policy=decode_policy(link(baseline,'policy'),load);new_policy=decode_policy(link(observed,'policy'),load)
         old_policy=relocated_policy(old_policy,baseline.payload['common'],observed.payload['common'])
+        if result.ref.version == 2 and old_policy.tool!=new_policy.tool:
+            from .rework import _result_policy
+            require(old_policy==decode_policy(link(baseline,'policy'),load),'attribution-policy-changed')
+            old_policy = _result_policy(plan,baseline,new_policy,load)
         if result.ref.version == 3:
             require(result.payload['outside_count'] or
                     (baseline.payload['kind'] == 'git' and new_policy.tool != old_policy.tool),
@@ -742,7 +749,7 @@ class WorkService:
         try:self._compare_review(value,*self._result_expected(plan,result))
         except (OSError,RecordError) as exc:
             value['current_matches']=None
-            value['current_unavailable']=exc.code if isinstance(exc,RecordError) else 'workspace-access-unavailable'
+            value['current_unavailable']=exc.code if isinstance(exc,RecordError) else WORKSPACE_UNAVAILABLE
         if result.ref.version==2:
             from .rework import attribution_summary
             value['attribution']=attribution_summary(self,result)
@@ -868,7 +875,7 @@ class WorkService:
             obj=self._object(result);value.update(summary=obj.payload['summary'],files=obj.payload['changed'],revision=obj.payload['revision'])
             def unavailable(exc):
                 value['current_matches']=None
-                value['current_unavailable']=exc.code if isinstance(exc,RecordError) else 'workspace-access-unavailable'
+                value['current_unavailable']=exc.code if isinstance(exc,RecordError) else WORKSPACE_UNAVAILABLE
 
             def compare_result(scope,expected):
                 try:

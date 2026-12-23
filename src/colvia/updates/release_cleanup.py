@@ -194,7 +194,7 @@ def _past_device(home, saved, current, rows):
                         all(type(v) is int for v in identity) and identity[0] == saved[0], _ERROR)
 
 
-def _record(home, area, completed, *, history=False):
+def _record(home, area, completed, *, history=False, operation_dirs=None):
     files = home.files
     match = _JOURNAL.fullmatch(area.name)
     receipt = match.group(1)
@@ -218,7 +218,7 @@ def _record(home, area, completed, *, history=False):
         if row.get('retired') is not None:
             from .removal_history import retired_slots
             if retired is None:
-                retired = retired_slots(home)
+                retired = retired_slots(home, operation_dirs)
             require(operation in retired and row['slot'] is not None, _ERROR)
             retirement, index, node = retired[operation]
             require(row['retired'] == [retirement.operation, index] and
@@ -297,7 +297,7 @@ def _finish_holding(files, holding, seal):
     files.sync_directory(holding)
     remove_empty(files, holding, _fingerprint(files, holding))
 
-def _journals(home, completed):
+def _journals(home, completed, *, operation_dirs=None):
     retired_archives, retired_slots, pending, records = set(), {}, [], []
     for area in (home.root/'operations').iterdir():
         if not _JOURNAL.fullmatch(area.name):
@@ -306,7 +306,7 @@ def _journals(home, completed):
         if not any(area.iterdir()):
             pending.append(_JOURNAL.fullmatch(area.name).group(1))
             continue
-        receipt, plan, _, _, done = _record(home, area, completed, history=True)
+        receipt, plan, _, _, done = _record(home, area, completed, history=True, operation_dirs=operation_dirs)
         if not done:
             pending.append(receipt)
             continue
@@ -347,12 +347,13 @@ def completed_release_manifest(home, manifest_sha256):
     return completed_release_version(home, manifest_sha256) is not None
 
 
-def retirement_evidence(home):
-    """Return only completed evidence. Full removal cannot absorb partial cleanup."""
+def retirement_evidence(home, areas):
+    """Use the private operation directories already checked by removal."""
     if not any(_JOURNAL.fullmatch(area.name) for area in (home.root/'operations').iterdir()):
         return set(), {}, set(), []
-    completed, pending_slots = _release_records(home, _areas(home))
-    archives, slots, pending, records = _journals(home, completed)
+    verified = {a.name: a for a in areas if not _JOURNAL.fullmatch(a.name)}
+    completed, pending_slots = _release_records(home, verified)
+    archives, slots, pending, records = _journals(home, completed, operation_dirs=areas)
     _, selection = home.slots.selection()
     require(not pending, 'release-cleanup-resume-required')
     require(not slots.keys() & (_scope(selection) | pending_slots), _ERROR)

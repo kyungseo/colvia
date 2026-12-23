@@ -34,6 +34,11 @@ function run() {
         var rep=view.bitmapImageRepForCachingDisplayInRect(view.bounds);
         view.cacheDisplayInRectToBitmapImageRep(view.bounds,rep);
         var initial=previewButton ? (previewButton.enabled ? 'fit' : 'scroll') : 'ungated';
+        if (frame.readyHint) {
+            var expectedHint=initial==='scroll' ? frame.scrollHint : frame.readyHint;
+            if (!scrollHint || scrollHint.hidden || ObjC.unwrap(scrollHint.stringValue)!==expectedHint)
+                throw Error('Initial hint does not match viewport');
+        }
         if (expected && initial!==expected)
             throw Error('Unexpected first layout state: '+initial+' expected '+expected);
         if (initial==='scroll') {
@@ -46,6 +51,8 @@ function run() {
                 previewScroll.reflectScrolledClipView(clip);
                 if (!previewButton.enabled || !scrollVerified)
                     throw Error('The scroll event did not enable the action at the end');
+                if (frame.readyHint && (scrollHint.hidden || ObjC.unwrap(scrollHint.stringValue)!==frame.readyHint))
+                    throw Error('Ready hint missing after scroll');
                 checkButtonColors();
             }
         }

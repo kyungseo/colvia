@@ -41,6 +41,27 @@ class ProjectStatusTests(WorkFixture, unittest.TestCase):
         receipt = call('preview')['receipt']
         return call('apply', '--receipt', receipt)
 
+    def test_resume_combines_read_only_pages_and_refuses_a_moving_head(self):
+        self.start()
+        (self.root/'report.md').write_text('accepted')
+        self.submit()
+        self.service.accept(operation='accept',work='report',receipt=self.service.review('report')['receipt'],
+                            statement='수락')
+        self.plan('next')
+        before = self.store.root().ref
+        page = json.loads(self.output('--json','project','status','--resume'))
+        self.assertEqual(page['current'], json.loads(self.output('--json','project','status')))
+        self.assertEqual(page['accepted'], json.loads(self.output('--json','project','status','--accepted')))
+        self.assertEqual('report',page['accepted']['items'][0]['work'])
+        self.assertEqual('next',page['current']['items'][0]['work'])
+        self.assertEqual(before,self.store.root().ref)
+        self.assertEqual(human(page),self.output('project','status','--resume'))
+        from colvia.project_status import resume_status
+        with patch('colvia.project_status.project_status',
+                   side_effect=[page['current'],dict(page['accepted'],root='f'*64)]):
+            with self.assertRaisesRegex(RecordError,'list-changed'):
+                resume_status(self.store,self.workspace)
+
     def test_single_and_empty_readonly_including_files_and_database(self):
         self.assertFalse(self.status()['partial'])
         self.assertIn('없습니다', human(self.status()))

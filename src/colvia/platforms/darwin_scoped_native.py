@@ -288,6 +288,7 @@ class DarwinNativePort:
         return {'launch_sha256':launch.digest(), 'session':launch.session, 'child':'closed',
                 'policy_sha256':self.editor_policy.policy_sha256, 'closure':closure, 'exit':closure['returncode'],
                 'provider':startup, 'provider_session_id':session, 'probes':probes,
+                **({} if claude else {'codex_feature_audit':codex_policy.audit}),
                 'approved_goal_sha256':goal_digest, 'bound_launch_sha256':bound.digest()}
 
     def check(self, sealed, scratch, argv, tools, expected):

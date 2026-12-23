@@ -1,9 +1,9 @@
 """Resolve removable account files from installation, backup and connection receipts.
 
-No account-wide recursive deletion. Unknown files and unclaimed directories block
-the transition before the account is retired.
+Only a complete removal preview may collect additional account items. All
+later passes compare the exact reviewed set, including identity and content.
 """
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import os
 import re
@@ -53,8 +53,113 @@ def live(files, identity):
     return files.live(identity) if isinstance(files, RemovalVolume) else identity
 
 
+@contextmanager
+def removal_item(name, root=None):
+    """Annotate a failure with an account-relative location, never the target."""
+    try:
+        yield
+    except (RecordError, OSError, ValueError) as exc:
+        if not getattr(exc, 'removal_location', None):
+            parts = name.split('/')
+            if parts[0] in DEDICATED_PROVIDER_HOMES or parts[0].startswith('knowledge-'):
+                parts = parts[:1]
+            elif parts[0] == 'authorities':
+                # No file names inside editing, checking or restored copies.
+                parts = parts[:3] if len(parts) > 1 and re.fullmatch('[a-fA-F0-9-]{36}',parts[1]) else parts[:1]
+            label = '/'.join(parts)
+            if label and all(c.isprintable() for c in label) and len(label) <= 512:
+                if root and root.name.startswith(('Colvia-retired-','Colvia-removal-')):
+                    label = root.name + '/' + label
+                    exc.removal_beside_home = True
+                exc.removal_location = label
+        raise
+
+
+def _movable(st):
+    require(not getattr(st, 'st_flags', 0) & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE |
+            stat.UF_APPEND | stat.SF_APPEND) and (not stat.S_ISDIR(st.st_mode) or
+            st.st_mode & 0o700 == 0o700), 'purge-read-only-file')
+
+
+def _provider_symlink(path):
+    # Open each ancestor without following a link, including on resume.
+    error = 'purge-account-item-changed'
+    with ExitStack() as handles:
+        parent = None
+        for part in path.parts[:-1]:
+            parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=parent)
+            handles.callback(os.close, parent)
+        owner = os.fstat(parent)
+        require(owner.st_uid == os.getuid() and not owner.st_mode & 0o022, error)
+        st = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        require(stat.S_ISLNK(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1, error)
+        target = os.readlink(os.fsencode(path.name), dir_fd=parent)
+        after = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        require(os.path.samestat(st, after) and st.st_ctime_ns == after.st_ctime_ns, error)
+        birth = getattr(st, 'st_birthtime_ns', round(st.st_birthtime * 1_000_000_000))
+        require(birth > 0, error)
+        return dict(kind='provider-link', identity=[st.st_dev, st.st_ino, birth],
+                    sha256=hashlib.sha256(target).hexdigest())
+
+
+def _reparse_hash(data):
+    # REPARSE_DATA_BUFFER. Reject actual volume mounts and unknown tags.
+    error = 'windows-reparse-or-changing-file'
+    require(len(data) >= 16 and int.from_bytes(data[4:6], 'little') + 8 == len(data), error)
+    tag = int.from_bytes(data[:4], 'little')
+    require(tag in (0xa000000c, 0xa0000003), error)
+    start = 20 if tag == 0xa000000c else 16
+    offset, size = (int.from_bytes(data[i:i+2], 'little') for i in (8,10))
+    require(size > 0 and not (offset | size) & 1 and start + offset + size <= len(data), error)
+    if tag == 0xa0000003:
+        target = data[start+offset:start+offset+size].decode('utf-16-le')
+        require(re.match(r'^\\\?\?\\[A-Za-z]:\\',target) and '\0' not in target, error)
+    return hashlib.sha256(data).hexdigest()
+
+
+def windows_provider_leaf(files, path, kind, *, delete=None, journal=None):
+    """Observe the leaf, or dispose of the same reverified handle after claiming."""
+    import ctypes
+    api = files.api
+    link = kind == 'provider-link'
+    error = 'purge-account-item-changed'
+    access = 0x20080 if link or kind == 'directory' else 0x80020000
+    if delete is not None:
+        access |= 0x10000  # DELETE
+    with api.ancestors(path), api.opened(path, access=access, share=0 if delete is not None else 1) as h:
+        attrs = []
+        opaque = 'ordinary-leaf' if link else False
+        before = api.state(h, path, opaque_symlink=opaque, observed_attributes=attrs)
+        api.private(h)
+        require(before['links'] == 1 and before['symlink'] == link, error)
+        node = dict(kind=kind, identity=list(before['identity']), read_only=bool(attrs[0] & 1))
+        if kind == 'directory':
+            require(before['directory'] and node['read_only'], error)
+            node.update(provider_directory=True,mode='100644',permissions=0)
+        elif link:
+            raw = ctypes.create_string_buffer(16384)
+            used = api.W.DWORD()
+            api.ok(api.DeviceIoControl(h, 0x900a8, None, 0, raw, len(raw), ctypes.byref(used), None))
+            node.update(sha256=_reparse_hash(raw.raw[:used.value]), directory_link=before['directory'])
+        else:
+            require(not before['directory'] and node['read_only'], error)
+            with files._stream_handle(h) as stream:
+                node['sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        require(api.state(h, path, opaque_symlink=opaque, observed_attributes=attrs) == before
+                and attrs[0] == attrs[1], error)
+        if delete is not None:
+            require(node == delete and files.directory_identity(path.parent) == journal, error)
+            # FileDispositionInfoEx, DELETE | IGNORE_READONLY_ATTRIBUTE.
+            # Never change attributes by path, or leave a writable intermediate.
+            flags = api.W.DWORD(0x11 if node['read_only'] else 1)
+            api.ok(api.SetFileInformationByHandle(h, 21, ctypes.byref(flags), ctypes.sizeof(flags)))
+        return node
+
+
 def fingerprint(files, path, expected=None):
     node = _fingerprint(files, path, expected)
+    if expected and expected.get('additional'):
+        node['additional'] = True
     return dict(node, identity=durable(files, node['identity']))
 
 
@@ -71,8 +176,16 @@ def _fingerprint(files, path, expected=None):
     if expected and expected.get('provider_directory'):
         # A private provider home can contain inherited owner-only Windows
         # ACLs or POSIX directories created with the provider's normal umask.
-        return dict(_info(files,path,provider_directory=True),provider_directory=True)
+        node = dict(_info(files,path,provider_directory=True),provider_directory=True)
+        if hasattr(files,'api') and not expected.get('additional') and path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            node['read_only'] = True
+        return node
     kind = (expected or {}).get('kind')
+    if kind in ('provider-link','provider-read-only'):
+        if hasattr(files,'api'):
+            return windows_provider_leaf(files,path,kind)
+        require(kind == 'provider-link','purge-account-item-changed')
+        return _provider_symlink(path)
     if kind == 'root-cache-symlink':
         st = path.lstat()
         files.private_directory(path.parent)
@@ -266,8 +379,7 @@ def _restore_history(home, authority, pointer, claim, record, bindings, moves, p
         op = pointer['generation'][len('restore-'):]
         _token(op)
         area = home.root/'operations'/op
-        if not present(area/'restore-intent.json'):
-            break
+        require(present(area/'restore-intent.json'), error)
         require(pointer['instance'] not in instances, error)
         require(record(area/'restore-intent.json') == dict(version=1,operation=op), error)
         plan = record(area/'restore.json')
@@ -408,22 +520,23 @@ def inventory(home):
 
     def claim(path, digest=None, *, kind=None, provider_directory=False):
         name = path.relative_to(root).as_posix()
-        require(logical_path(name) == name, 'purge-invalid-account-path')
-        hint = dict(provider_directory=True) if provider_directory else dict(kind=kind)
-        node = fingerprint(files,path,hint)
-        if digest is not None:
-            require(node.get('sha256') == digest, 'purge-owned-file-changed')
-        allowed[name] = node
-        for ancestor in path.parents:
-            if ancestor == root:
-                break
-            key = ancestor.relative_to(root).as_posix()
-            if key not in allowed:
-                hint = None
-                if hasattr(files,'api') and ancestor == root/'trust/metadata/root_history':
-                    files.private_directory(ancestor.parent)
-                    hint = dict(cache_directory=True)
-                allowed[key] = fingerprint(files, ancestor, hint)
+        with removal_item(name):
+            require(logical_path(name) == name, 'purge-invalid-account-path')
+            hint = dict(provider_directory=True) if provider_directory else dict(kind=kind)
+            node = fingerprint(files,path,hint)
+            if digest is not None:
+                require(node.get('sha256') == digest, 'purge-owned-file-changed')
+            allowed[name] = node
+            for ancestor in path.parents:
+                if ancestor == root:
+                    break
+                key = ancestor.relative_to(root).as_posix()
+                if key not in allowed:
+                    hint = None
+                    if hasattr(files,'api') and ancestor == root/'trust/metadata/root_history':
+                        files.private_directory(ancestor.parent)
+                        hint = dict(cache_directory=True)
+                    allowed[key] = fingerprint(files, ancestor, hint)
         return node
 
     def record(path):
@@ -487,7 +600,8 @@ def inventory(home):
         routes = NoticeRoutes(home)
         claim(routes.root)
         for path in routes.root.iterdir():
-            require(path.suffix == '.json', 'purge-notice-route-changed')
+            if not re.fullmatch(r'[a-f0-9]{32}\.json', path.name):
+                continue
             routes.read(path.stem)
             claim(path)
     from ..notice_dispatch import DIRECTORY as dispatch_directory, read as read_dispatch
@@ -496,6 +610,8 @@ def inventory(home):
         directory = root / dispatch_directory
         claim(directory)
         for path in directory.iterdir():
+            if not re.fullmatch(r'[a-f0-9]{32}\.json', path.name):
+                continue
             raw, _ = read_dispatch(home, path)
             claim(path, hashlib.sha256(raw).hexdigest())
     metadata = root/'trust/metadata'
@@ -513,6 +629,8 @@ def inventory(home):
             claim(metadata/(role+'.json'),hashes[role])
         alias = metadata/'root.json'
         for path in (metadata/'root_history').iterdir():
+            if not path.name.endswith('.root.json'):
+                continue
             require(re.fullmatch(r'[1-9][0-9]*\.root\.json',path.name), 'purge-root-history-changed')
             version = int(path.name.split('.')[0])
             require(version <= versions['root'], 'purge-root-history-changed')
@@ -534,8 +652,19 @@ def inventory(home):
     from ..move_setup import MoveSetup
 
     mover = MoveSetup(home)
+    areas = []
     for area in (root/'operations').iterdir():
+        if not saved_plan_directory(area.name):
+            if stat.S_ISREG(area.lstat().st_mode):
+                continue
+            # Inspect names only after validating the owner, object and volume.
+            # Any possible operation record still needs a private parent.
+            node = fingerprint(files, area, dict(provider_directory=True))
+            require(node['identity'][0] == allowed['operations']['identity'][0], 'purge-parent-changed')
+            if not any(p.suffix.lower() in ('.json', '.sqlite3', '.db') for p in area.iterdir()):
+                continue
         files.private_directory(area)
+        areas.append(area)
         if present(area/'rebind.json'):
             info = record(area/'rebind.json')
             plan = info.get('plan')
@@ -572,18 +701,25 @@ def inventory(home):
                 _verified_bindings(store, bindings.pop((project,store.instance), ()))
             _verified_effects(files, base, store, imported, claim, previous_home)
             _verified_moves(home, store, pointer, moves)
+    # A prepared import is not part of the active chain. A completion file
+    # alone is insufficient: _restore_history must have verified this operation.
+    for area in areas:
+        for name in ('restore-intent.json','restore.json','restore-completed.json','import.sqlite3'):
+            path = area/name
+            require(not present(path) or path.relative_to(root).as_posix() in allowed,
+                    'purge-restore-unverified')
     require(not bindings, 'purge-restore-unverified')
     require(not moves, 'purge-move-unverified')
     from .release_cleanup import retirement_evidence
 
-    retired_archives, retired_slots, receiver_hashes, retirement_records = retirement_evidence(home)
+    retired_archives, retired_slots, receiver_hashes, retirement_records = retirement_evidence(home, areas)
     for path in retirement_records:
         record(path)
     retirement_areas = {path.parent for path in retirement_records}
     from .removal_history import closed_removals
     from .slots import verify_payload
     parked = set()
-    for history in closed_removals(home, (root/'operations').iterdir()):
+    for history in closed_removals(home, areas):
         area = root/'operations'/history.operation
         for path in history.records:
             record(path)
@@ -619,7 +755,7 @@ def inventory(home):
                         receiver_hashes.add(member['sha256'])
                     claim(path/member['path'], member['sha256'])
     completed_repairs = set()
-    for area in sorted((root / 'operations').iterdir()):
+    for area in sorted(areas):
         if area in retirement_areas:
             continue
         files.private_directory(area)
@@ -756,7 +892,8 @@ def inventory(home):
                 'purge-repair-record-changed')
         claim(path, hashlib.sha256(body).hexdigest())
     for pointer in pointers.values():
-        slot = home.slots.verify(pointer)
+        with removal_item('runtime/slots/'+pointer['slot']):
+            slot = home.slots.verify(pointer)
         folder = home.slots.root/'slots'/slot.slot
         manifest = record(folder/'manifest.json')
         for item in manifest['inventory']:
@@ -776,17 +913,32 @@ def inventory(home):
         directory = root/name
         if not present(directory):
             continue
-        identity = files.directory_identity(directory)
-        volume = claim(directory)['identity'][0]
-        pending = list(directory.iterdir())
-        while pending:
-            child = pending.pop()
-            inherited = name in DEDICATED_PROVIDER_HOMES and stat.S_ISDIR(child.lstat().st_mode)
-            node = claim(child,provider_directory=inherited)
-            require(node['identity'][0] == volume,'purge-protected-tool-volume-changed')
-            if node['kind'] == 'directory':
-                pending.extend(child.iterdir())
-        require(files.directory_identity(directory) == identity,'purge-account-item-changed')
+        with removal_item(name):
+            if not hasattr(files,'api'):
+                _movable(directory.lstat())
+            identity = files.directory_identity(directory)
+            volume = claim(directory)['identity'][0]
+            pending = list(directory.iterdir())
+            while pending:
+                child = pending.pop()
+                kind = None
+                inherited = False
+                if name in DEDICATED_PROVIDER_HOMES:
+                    st = child.lstat()
+                    if not hasattr(files,'api'):
+                        _movable(st)
+                    attrs = getattr(st, 'st_file_attributes', 0)
+                    if stat.S_ISLNK(st.st_mode) or attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        kind = 'provider-link'
+                    elif stat.S_ISDIR(st.st_mode):
+                        inherited = True
+                    elif attrs & stat.FILE_ATTRIBUTE_READONLY:
+                        kind = 'provider-read-only'
+                node = claim(child, kind=kind, provider_directory=inherited)
+                require(node['identity'][0] == volume,'purge-protected-tool-volume-changed')
+                if node['kind'] == 'directory':
+                    pending.extend(child.iterdir())
+            require(files.directory_identity(directory) == identity,'purge-account-item-changed')
     tools = root/'notification-tools'
     if present(tools):
         claim(tools)
@@ -796,22 +948,84 @@ def inventory(home):
             if home.os_name == 'windows' and path.name == NOTICE_ICON:
                 claim(path, NOTICE_ICON_SHA256)
             else:
+                if path.suffix.lower() != '.exe':
+                    continue
                 require(path.suffix == '.exe' and path.stem in receiver_hashes, 'purge-unclaimed-notice-tool')
                 claim(path, path.stem)
     return allowed
 
 
-def check_tree(root, files, approved, *, partial=False):
+def _additional(root, files, path, volume):
+    """Bind a local item to this preview, never to a product-wide allowlist."""
+    parts = path.relative_to(root).parts
+    name = '/'.join(parts)
+    error = 'purge-unclaimed-account-item'
+    logical_path(name)
+    # Private payloads, interrupted transactions and unverified database
+    # generations must not become eligible just because their proof is absent.
+    if parts[0] == 'authorities' and len(parts) >= 3:
+        require(parts[2] not in ('pseudonym-work','lifecycle','pending.json'), error)
+        require(parts[2] not in ('active.json','lifecycle.lock','effect.lock','detach.lock'), error)
+        if parts[2] == 'stores':
+            require(len(parts) > 3 and not any(p.lower().startswith('state.sqlite3') for p in parts[3:]), error)
+    require(not parts[0].startswith('.purge-'), error)
+    if parts[0] == 'backups':
+        require(not name.endswith(('.colvia-export','.sqlite3','.db')), error)
+    if parts[0] == 'trust':
+        require(not name.endswith('.json'), error)
+    st = path.lstat()
+    directory = stat.S_ISDIR(st.st_mode)
+    require(directory or stat.S_ISREG(st.st_mode), error)
+    if hasattr(files,'api'):
+        attrs = st.st_file_attributes
+        require(not (attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT) and
+                (directory or not attrs & stat.FILE_ATTRIBUTE_READONLY), error)
+    else:
+        require(not getattr(st,'st_flags',0) & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE |
+                stat.UF_APPEND | stat.SF_APPEND) and (not directory or st.st_mode & 0o700 == 0o700), error)
+    # The existing inherited-directory check still requires the current owner,
+    # an owner-only Windows DACL or a POSIX directory not writable by others.
+    hint = dict(additional=True, provider_directory=directory)
+    node = fingerprint(files, path, hint)
+    require(node['identity'][0] == volume and (node['kind'] == 'directory') == directory, error)
+    return node
+
+
+def check_tree(root, files, approved, *, partial=False, collect=False, resume=False):
+    """Discover extras only while computing a preview or reproducing its digest."""
+    require(not (partial and collect), 'purge-review-changed')
+    with removal_item('.',root):
+        if hasattr(files, 'api'):
+            require(not root.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY, 'purge-read-only-file')
+        else:
+            _movable(root.lstat())
+    volume = fingerprint(files, root)['identity'][0] if collect else None
     remaining = {}
-    def visit(directory):
-        for path in directory.iterdir():
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        with removal_item(directory.relative_to(root).as_posix(),root):
+            children = list(directory.iterdir())
+        for path in children:
             name = path.relative_to(root).as_posix()
-            require(name in approved, 'purge-unclaimed-account-item')
-            node = fingerprint(files, path, approved[name])
-            require(node == approved[name], 'purge-account-item-changed')
-            remaining[name] = node
-            if node['kind'] == 'directory':
-                visit(path)
-    visit(root)
-    require(partial or remaining == approved, 'purge-account-item-missing')
+            with removal_item(name,root):
+                if hasattr(files, 'api'):
+                    attrs = path.lstat().st_file_attributes
+                    require(not attrs & stat.FILE_ATTRIBUTE_READONLY
+                            or approved.get(name, {}).get('read_only'), 'purge-read-only-file')
+                if name in approved:
+                    node = fingerprint(files, path, approved[name])
+                    require(node == approved[name], 'purge-account-item-changed')
+                else:
+                    require(collect, 'purge-unclaimed-account-item')
+                    node = _additional(root, files, path, volume)
+                remaining[name] = node
+                if node['kind'] == 'directory':
+                    pending.append(path)
+    # Once approved.json exists, a resume may only shrink the set of
+    # additional items. New or changed entries still fail above.
+    if not partial:
+        for missing in approved.keys() - remaining.keys():
+            with removal_item(missing,root):
+                require(resume and approved[missing].get('additional'), 'purge-account-item-missing')
     return remaining

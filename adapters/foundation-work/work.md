@@ -26,6 +26,8 @@ Short ordinary example, only if verified:
 
 ## Explain a stopped Work
 
+After an agent update, inspect the existing Work first. For a closed protected edit, submit that same run with its recorded evidence and the original approved sealed checker. After a Colvia update, require the verified immediate recovery release and matching checker policy and tools. For a submitted result, open the exact review. Never switch CLI links or repeat a model run to submit a completed edit. If the proof is insufficient, preserve the copy and explain the stop. New runs and revisions need verified tools within the approved scope. If the Windows Codex search tool (rg) changed, preview the existing tool preparation and wait for approval. Then retry the same Work. Replacing an explicit pin or a legacy executable of uncertain selection requires a new plan before execution.
+
 Use the command's `interruption` object or reopen the same Work with `--json ordinary view WORK` or `--json scoped-git view WORK`. Lead with the title, stage, observed file state, review available to open, and the one `next_action`. A file comparison from a failed ordinary submission describes that observation. For an out-of-scope change, identify which Work owns it before suggesting any edits. When files differ from the review, show the difference before submitting an updated review. Preserve unidentified changes and leave acceptance with the user.
 
 For protected Work, report work-copy edits and original-project application separately. Use the supplied recovery command when application stopped. For a managed one-file Work use `managed view WORK` and, for a permission-pending publication, `managed permission-preview WORK`. Use `--json worker --destination WORKSPACE view APPLICATION` for an individual application or `--json group --destination WORKSPACE view GROUP` for grouped application. Keep the existing recovery conditions and owner decisions. If closure or application is unknown, read the status first and do not repeat the operation.
@@ -43,6 +45,14 @@ the next edit only when needed. Copy each pseudonym's exact spelling, spacing,
 and suffix from the approved copy. Keep the mask marks and leave ordinary
 technical terms intact. Do not invent new pseudonyms or ask the person to
 restate or upload the original.
+
+For a revision, explain which prior review the local confirmation will share.
+After the owner confirms, the worker may read the immediately preceding
+pseudonym review of this Work before the first edit. Use `read_result` with
+`previous_result_sha256` only when the ready response includes it. After
+editing, use the latest confirmed edit hash. Never paste a prior review into
+the request or substitute a project file. If the current masks block the prior
+review, preserve them and offer a fresh Work.
 
 ## Review and restore final pseudonym documents
 
@@ -292,6 +302,20 @@ For independent edits, agree which task stays in this folder and which files the
 
 ### Keep 2–8 plans and the final acceptance together
 
+Run group commands in the connected destination folder with its verified
+launcher. For each member plan, use the registered worktree as the workspace.
+A grouped worker does not need a copy of the destination launcher.
+Before planning members, compare the destination and each registered worktree.
+A shared Git commit alone does not establish a common starting state. Check
+local guides (`AGENTS.md`, `CLAUDE.md`), file modes, Git settings and the local
+launcher. Never copy, execute or commit a launcher from another folder.
+If an untracked launcher differs, explain that a repository-local exclusion
+for `/colvia` or `/colvia.cmd` affects **all worktrees**. Check for active Work and obtain
+permission before changing exclusions. Exclusions cannot fix a tracked launcher.
+Preserve local edits and ask how to reconcile any tracked differences.
+On `group-common-baseline-required`, resolve the differences and review
+fresh plans before grouping. Do not weaken checks or overwrite guides.
+
 Use this optional path within the same split-work conversation when the person wants one final decision. Use this flow on macOS or native Windows 11 (x64 or ARM64) with 2–8 context-free ordinary Works, one distinct registered source workspace per Work and an additional destination. Use one common Git repository at the same tree/policy/opaque baseline. Scopes must contain disjoint regular-file paths; no nested composition, alias overlap, changed ignore rules or delegated acceptance. Keep the ordinary individual path available when these conditions do not fit. Keep the destination unchanged until the group decision. Later worker applications into group workspaces are refused; a non-member ordinary Work can still start there, and its active state or changed files block group acceptance. Finish or discard that Work as appropriate; if the baseline changed, dissolve and prepare a new group with fresh approval. Do not promise a speedup. On macOS, use an approved restricted CLI worker flow when the host can enforce the scopes and confirm completion. The Claude Code CLI procedure is below. On Windows, check that the installed build supports this worker combination on the native architecture before presenting the plan. If it does not, explain which step is unavailable and offer individual Works. Never switch architectures, loosen file permissions, or repeat a failed dispatch automatically. Resume with the original group, journal and architecture.
 
 On Windows, if Colvia cannot verify a Codex worker's AGENTS.md, stop before requesting approval. Keep team rules intact. Offer separate Works without silently changing providers or scope.
@@ -469,6 +493,24 @@ two documents, follow “Review and restore final pseudonym documents” above. 
 in chat. For an actual request follow `guide plan`. If interrupted, check the
 existing Work and its delivery, review, restoration and application states first.
 
+## Optional Mac Codex status summary
+
+For an anonymous project summary with the separately registered
+`get_project_work_status`, call it once with no arguments. This takes
+precedence over the overview and resume commands below for that request.
+Report page counts and accepted revisions separately from previously
+accepted revisions. Never identify a Work by page order or infer that a
+revision is the latest. For partial results say what is missing. On failure
+report current status unknown. Do not retry, escalate or switch to a
+different lookup. Exact Work, evidence and change requests keep their own
+verification and approval rules.
+
+Only if requested, preview `project status-setup` (add `--remove` to
+disconnect). Show the project, settings file, scope and local path warning.
+Apply the exact receipt only after separate human approval. Portal approval
+does not cover status. Keep host trust and approvals. If blocked, let the
+user review the command in their own terminal.
+
 ## Local Project Knowledge
 
 In an ordinary local chat, when the user explicitly asks “이 프로젝트 지식 검색 포털 띄워줘”,
@@ -526,6 +568,47 @@ For “Where did we leave off?” and “What comes first?”, use
 `--json project status` from the connected project. Show only observed review
 needs, prerequisites and the recorded next action. Follow continuation before
 claiming the list is complete. Ask by title when several Works fit.
+
+For a handoff that needs both open and accepted Work, use
+`--json project status --resume` once. Check each list’s partial flag and
+continue it separately. Never reuse a previous result after the project changes.
+
+Only when the user asks for the saved revision numbers of one known Work,
+run `--json project recorded WORK_ID` from the connected primary Git root
+with a real `.git` directory. Ask for the ID if missing. Never fall back
+to this after a failed lookup. Report only the recorded submission and
+acceptance numbers. A null acceptance means no acceptance was recorded.
+Always say current Git and file state were not checked. Never infer the
+current phase, open content or authorize a change from this response.
+If refused, report that the saved revisions could not be verified and stop.
+
+Stop on Git signature, publisher, installation or path failures. For
+`managed-git-final-path-mismatch`, Windows opened a different Git path.
+Never grant persistent access. Do not request extra access, switch or
+re-register Git, or retry a write.
+Never infer Work state from a failed read.
+
+Mac status exception. The exact error `managed-git-host-trust-unavailable`
+means Colvia could verify neither Git nor the fixed Mac system tool. It
+establishes no trust and grants no access. This exception applies only on
+Mac when the installed Colvia launcher returns that error on the first attempt.
+Only these complete read arguments qualify, with no additions:
+
+- `--json project status`
+- `--json project status --accepted`
+- `--json project status --resume`
+
+Explain the failed check and show the exact command and project. Only if
+the host can limit approval to that single invocation, ask the person once
+for explicit approval through the host. If you cannot confirm one-time
+approval, stop. If confirmed, retry once with the same verified installed
+launcher, project, arguments and inputs. Colvia rechecks the path, publisher and signature.
+Do not run separate verification commands. Never use an automatic or
+persistent grant, a shell chain, a wrapper or added network access.
+Stop if declined, unavailable, uncertain, changed or already attempted for
+this request, even across turns. On any retry failure or partial result,
+report the gap and stop. Do not continue pages, retry another command or
+fall back to saved records. No other error or operation qualifies.
 
 For “What was accepted last?”, list candidates with
 `--json project status --accepted` and verify acceptance events using

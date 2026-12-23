@@ -74,6 +74,29 @@ _register('managed-git-source-unverified managed-git-source-invalid',
 _register('managed-git-path-changed managed-git-missing',
           '등록한 위치에 있던 Git을 확인할 수 없습니다. 설치 위치가 바뀌었다면 새 경로를 확인하고 등록하세요.',
           'Git could not be verified at its registered location. If it moved, verify and register the new path.')
+_register('managed-git-trust-unavailable',
+          'Git 설치 위치 또는 서명을 확인하지 못했습니다. 설치 위치와 배포처를 확인하세요. 확인 전에는 Git을 실행하지 않습니다.',
+          'Colvia could not verify the Git location or signature. Check the installation path and publisher. Git will not run until verification succeeds.')
+GIT_VERIFICATION_FAILURES = frozenset((
+    'managed-git-final-path-mismatch', 'managed-git-final-path-query-unavailable',
+    'managed-git-final-path-response-invalid', 'managed-git-host-trust-unavailable',
+    'managed-git-trust-unavailable', 'managed-git-signature-invalid', 'managed-git-provider-mismatch',
+))
+_register('managed-git-final-path-query-unavailable',
+          'Windows에서 Git의 실제 경로를 조회할 수 없어 중단했습니다. 현재 앱에서 Git 설치 위치에 접근할 수 있는지 확인하세요.',
+          'Windows could not report the final Git path. Colvia stopped. Check whether this app can access the Git installation.')
+_register('managed-git-final-path-response-invalid',
+          'Windows가 반환한 Git 경로를 검증할 수 없어 중단했습니다. 설치와 등록 상태를 유지하고 오류 코드를 알려 주세요.',
+          'Colvia could not validate the Git path returned by Windows. Leave the installation and registration as they are and report the error code.')
+_register('managed-git-final-path-mismatch',
+          'Windows에서 열린 Git의 실제 경로가 지정한 경로와 달라 중단했습니다. 권한을 늘리거나 Git을 다시 등록하지 마세요. 설치 위치를 확인하세요. PowerShell에서도 경로가 다르면 중단하세요.',
+          'Windows opened a different Git path. Colvia stopped. Do not grant more access or register Git again. Check the installation. If the path also differs in PowerShell, stop.')
+_register('managed-git-host-trust-unavailable',
+          'Mac에서 Git과 시스템 도구의 서명 확인이 모두 실패했습니다. 작업 현황 조회(--json project status, 옵션 없음 또는 --accepted나 --resume 한 개)만 같은 명령을 한 번 더 실행하도록 직접 승인할 수 있습니다. 일회성 승인이 불가능하거나 재확인에 실패하면 중단하세요. 변경 명령은 다시 실행하지 마세요.',
+          'On Mac, neither the Git signature nor the system tool signature could be verified. You can explicitly approve one retry of the same command only for --json project status with no option or just --accepted or --resume. Stop if one-time approval is unavailable or verification fails again. Never retry a write.')
+_register('protected-tool-host-trust-unavailable',
+          '이 환경에서는 작업 도구와 Mac 시스템 도구의 서명을 모두 확인하지 못했습니다. Mac의 서명 확인 환경과 도구의 배포처를 확인한 뒤 작업 상태를 확인하세요.',
+          'This environment could not verify the tool or a Mac system tool. Check Mac signature verification and the tool publisher, then check the Work state.')
 _register('managed-git-provider-mismatch managed-git-signature-invalid',
           '등록한 Git의 배포처와 현재 서명이 일치하는지 확인하세요. 신뢰할 수 있는 설치본을 확인하기 전에는 실행하지 마세요.',
           'Check the Git publisher and signature against the registration. Verify the installation before running it.')
@@ -106,7 +129,167 @@ _SPECIFIC['nontext or NUL document'] = (
           'Colvia could not read the document as text. Keep the original and check the file type and encoding.')
 
 
-def specific(code):
+_CLAUDE_SIGN_IN = (
+    '보호 Work에는 Claude 개인 구독이 필요합니다. API 키나 다른 공급자 대신 안내된 Claude Code에서 개인 계정으로 로그인하세요.',
+    'Protected Work requires a personal Claude subscription. Sign in to the indicated Claude Code with your personal account. API keys and other providers are unsupported.')
+_SPECIFIC.update({
+    'scoped-git-agent-login-required': _CLAUDE_SIGN_IN,
+    'scoped-git-mac-claude-login-required': _CLAUDE_SIGN_IN,
+    'scoped-git-codex-login-required': (
+        '보호 Work에는 ChatGPT 로그인이 필요합니다. API 키 대신 전용 Codex에서 ChatGPT 개인 계정으로 로그인하세요.',
+        'Protected Work requires ChatGPT sign-in. Use your personal ChatGPT account in the dedicated Codex environment. API keys are unsupported.'),
+    'group-worker-claude-managed-policy-unverified': (
+        'Claude Code의 조직 관리 설정을 확인할 수 없어 중단했습니다. 관리자에게 보호 Work와 호환되는지 확인해 주세요.',
+        'Colvia stopped because it could not verify managed Claude Code settings. Ask your administrator about protected Work compatibility.'),
+    'scoped-git-claude-managed-server-unverified': (
+        'Claude의 개인 구독이나 서버 관리 정책을 확인하지 못했습니다. API 키 대신 개인 계정으로 로그인했는지 확인하고, 조직 정책은 관리자에게 문의하세요.',
+        'Colvia could not verify your Claude subscription or server policy. Check your personal sign-in and ask your administrator about managed settings.'),
+    'scoped-git-codex-managed-policy-unsupported': (
+        'Codex 관리 정책과 보호 Work의 실행 조건이 맞지 않습니다. 관리자에게 호환 여부를 확인한 뒤 다시 시작하세요.',
+        'The managed Codex policy is incompatible with protected Work. Check with your administrator before restarting.'),
+})
+
+
+def _report_hint():
+    return ui_text('\nColvia 문제로 보이면 work report-draft로 제보 초안을 만들 수 있습니다.',
+                   '\nIf you suspect a Colvia issue, use work report-draft to prepare a local report.')
+
+
+_STARTUP = {'scoped-git-claude-startup-unproven':'Claude Code',
+            'scoped-git-codex-startup-unproven':'Codex'}
+
+
+_SPECIFIC.update({
+    'scoped-git-pseudonym-preview-changed': (
+        '현재 사본이 승인한 미리보기와 달라 전송하지 않았습니다. 기존 기록은 그대로입니다. 새 Work에서 원본을 다시 선택하고 가림 내용을 확인하세요.',
+        'The copy differs from the approved preview. Nothing was sent. Existing records are unchanged. Select the source again in a new Work and review the masks.'),
+    'scoped-git-pseudonym-default-check-unproven': (
+        '설치판의 기본 검사가 승인한 조건과 일치하는지 확인할 수 없습니다. 설치 상태와 Work 기록을 확인하세요.',
+        'Colvia could not verify the built-in check against the approved scope. Check the installation and Work record.'),
+    'scoped-git-pseudonym-check-inputs-incomplete': (
+        '직접 지정한 검사에는 명령과 입력 파일이 모두 필요합니다. 두 항목을 모두 생략하면 기본 검사를 사용합니다.',
+        'A custom check needs both a command and input files. Omit both to use the built-in check.'),
+    'scoped-git-pseudonym-default-check-conflict': (
+        '프로젝트에 기본 검사와 같은 이름의 파일이 있습니다. 기존 파일은 그대로 두고 다른 프로젝트를 선택하거나 별도 검사를 지정하세요.',
+        'A project file has the same name as the built-in check. Leave it in place and choose another project or specify a custom check.'),
+    'scoped-git-pseudonym-arguments': (
+        '에이전트가 보낸 요청 형식이 맞지 않습니다.',
+        'The agent sent an invalid request.'),
+    'scoped-git-pseudonym-identity': (
+        '요청한 프로젝트나 문서가 승인한 사본과 일치하지 않습니다.',
+        'The project, document or copy does not match the approval.'),
+    'scoped-git-pseudonym-section': (
+        '요청한 구간이 승인한 사본의 범위를 벗어났습니다.',
+        'The requested section is outside the approved copy.'),
+    'scoped-git-pseudonym-delivery': (
+        '이 요청에 사용할 사본의 전달 상태를 확인할 수 없습니다.',
+        'Colvia could not verify delivery of the copy for this request.'),
+    'scoped-git-pseudonym-result-early': (
+        '편집이 완료되기 전에 에이전트가 결과를 요청했습니다.',
+        'The agent requested the result before an edit was confirmed.'),
+    'scoped-git-pseudonym-result-version': (
+        '에이전트가 요청한 결과가 마지막으로 저장된 판과 다릅니다.',
+        'The agent requested a different version from the last saved result.'),
+    'scoped-git-pseudonym-result-check': (
+        '편집 결과를 다시 읽는 데 필요한 검사를 통과하지 못했습니다. 마지막 편집 상태를 확인하세요.',
+        'Colvia could not verify the request to read the result. Check the latest edit.'),
+    'scoped-git-pseudonym-target': (
+        '편집 사본이 마지막 확인 상태와 같은지 확인할 수 없습니다.',
+        'Colvia could not match the working copy to its last verified state.'),
+    'scoped-git-pseudonym-missing-version': (
+        '부분 수정 요청에 기준이 되는 파일의 지문이 없습니다.',
+        'The partial edit is missing the file hash it must match.'),
+    'scoped-git-pseudonym-version': (
+        '편집 요청의 파일 지문이 현재 사본과 다릅니다.',
+        'The edit request does not match the current file hash.'),
+    'scoped-git-pseudonym-overwrite': (
+        '이미 편집한 결과를 통째로 덮어쓰려는 요청을 차단했습니다.',
+        'Colvia blocked a request to overwrite an edited result.'),
+    'scoped-git-pseudonym-anchor': (
+        '부분 수정에 실패했습니다. 바꿀 문구가 한 곳에만 있는지, 결과가 비어 있지 않은지 확인하세요.',
+        'The partial edit failed. Check that the passage occurs exactly once and the result is not empty.'),
+    'scoped-git-pseudonym-safety': (
+        '작성한 결과가 가명 사본의 보호 검사를 통과하지 못했습니다. 원본을 채팅에 붙여넣지 마세요.',
+        'The result failed the privacy check. Do not paste the original into chat.'),
+    'scoped-git-pseudonym-unchanged': (
+        '요청한 수정 내용이 현재 사본과 같습니다.',
+        'The requested edit leaves the working copy unchanged.'),
+    'scoped-git-pseudonym-write': (
+        '편집 결과가 요청한 내용대로 저장됐는지 확인할 수 없습니다.',
+        'Colvia could not verify that the saved edit matched the request.'),
+})
+
+
+# Catalog checks run before the worker. A live init can follow the request.
+for _suffixes, _ko, _en in (
+    ('catalog-exit catalog-timeout catalog-unavailable catalog-profile',
+     '실행 전에 Claude Code의 내장 플러그인 목록을 가져오지 못했습니다.',
+     'Colvia could not retrieve the built-in Claude Code plugin list before starting the worker.'),
+    ('catalog-limit catalog-json catalog-shape catalog-wrapped catalog-id catalog-duplicate',
+     '실행 전에 Claude Code의 내장 플러그인 목록을 검증하지 못했습니다.',
+     'Colvia could not validate the built-in Claude Code plugin list before starting the worker.'),
+    ('init-plugins-missing init-plugins-invalid',
+     'Claude Code의 시작 응답에서 플러그인 상태를 확인하지 못해 중단했습니다.',
+     'Colvia stopped because the Claude Code startup response did not confirm the plugin state.'),
+    ('init-skills-missing init-skills-invalid',
+     'Claude Code의 시작 응답에서 스킬 상태를 확인하지 못해 중단했습니다.',
+     'Colvia stopped because the Claude Code startup response did not confirm the skill state.'),
+    ('init-plugins-active', 'Claude Code가 플러그인을 켠 채 시작해 중단했습니다.',
+     'Colvia stopped because Claude Code started with plugins enabled.'),
+    ('init-skills-active', 'Claude Code가 스킬을 켠 채 시작해 중단했습니다.',
+     'Colvia stopped because Claude Code started with skills enabled.'),
+    ('init-cwd', 'Claude Code가 승인된 폴더에서 시작했는지 확인하지 못해 중단했습니다.',
+     'Colvia stopped because it could not verify the Claude Code working folder.'),
+    ('init-tools init-permission init-mcp',
+     'Claude Code가 승인된 도구와 권한만 사용하는지 확인하지 못해 중단했습니다.',
+     'Colvia stopped because it could not verify the Claude Code tools and permissions.'),
+):
+    _register(' '.join('scoped-git-windows-claude-'+suffix for suffix in _suffixes.split()),
+              _ko+' 권한은 그대로 두고 Work 기록과 Colvia 업데이트를 확인하세요.',
+              _en+' Keep permissions unchanged. Check the Work record and look for a Colvia update.')
+
+
+def specific(code, *, stopped=None):
+    if code == 'scoped-git-pseudonym-copy-unproven' and stopped:
+        status = stopped.get('pseudonym')
+        state = status.get('copy') if isinstance(status, dict) else None
+        if state == 'delivered':
+            return ui_text('사본을 전달한 뒤 작업이 멈췄습니다. Work 기록에서 편집 상태를 확인하세요.',
+                           'Work stopped after the copy was delivered. Check the edit status in Work.')
+        if state == 'not-delivered':
+            return ui_text('사본을 전달하지 못했습니다. 로컬 미리보기에서 승인 상태를 확인하세요.',
+                           'The copy was not delivered. Check approval in the local preview.')
+    if tool := _STARTUP.get(code):
+        lines = [ui_text(f'{tool}의 시작 상태가 보호 Work의 실행 조건과 일치하지 않습니다. 최근 업데이트가 원인일 수 있습니다.',
+                         f'{tool} started with settings that do not match protected Work requirements. A recent update may be the cause.')]
+        # A startup error can recur during a turn. The code alone is not delivery evidence.
+        if (stopped and stopped.get('action') == stopped.get('stage') == 'start'
+                and stopped.get('new_review') == 'none' and stopped.get('work_copy') in ('unknown','not-edited')
+                and stopped.get('project_application') in ('not-applied','check-required')
+                and (stopped.get('pseudonym') or {}).get('copy') in (None,'unknown','not-delivered')):
+            step = stopped.get('last_passed_step')
+            before_goal = (stopped.get('execution_status') == 'not-launched' and not step
+                           or tool == 'Claude Code' and stopped.get('first_failure_step') == 'darwin-active'
+                           and step in (
+                               'claude-startup-request-sent','claude-startup-queued',
+                               'claude-startup-started','claude-provider-initialized')
+                           or tool == 'Codex' and not step and stopped.get('first_failure_step') in (
+                               'app-server-startup','native-startup-observation','native-startup-binding'))
+            if before_goal:
+                if 'pseudonym' in stopped and (stopped.get('pseudonym') or {}).get('copy') != 'not-delivered':
+                    lines.append(ui_text('작업 지시를 보내기 전에 멈췄습니다.',
+                                         'Colvia stopped before sending the Work instructions.'))
+                else:
+                    lines.append(ui_text('이번 실행에서 작업 지시나 사본을 보내지 않았습니다.',
+                                         'No Work instructions or copy were sent in this run.'))
+            if (stopped.get('work_state') == 'abandoned' and stopped.get('execution_status') in ('closed','not-launched')
+                    and stopped.get('project_application') == 'not-applied' and 'pseudonym' not in stopped
+                    and stopped.get('next_action') == 'start-new-work'):
+                lines.append(ui_text('보호가 필요 없는 작업이라면 일반 Work로 새로 시작할 수 있습니다.',
+                                     'If this task does not need protection, you can start a new ordinary Work.'))
+        lines.append(ui_text('권한을 넓히거나 설정을 바꾸지 마세요. 보호 Work는 Colvia를 업데이트한 뒤 다시 시작하세요.',
+                             'Do not grant more permissions or change settings. Update Colvia before restarting protected Work.'))
+        return '\n'.join(lines) + _report_hint()
     pair = _SPECIFIC.get(code)
     return ui_text(*pair) if pair else None
 
@@ -200,4 +383,4 @@ def fallback(code):
     if action := recovery_area(code):
         return ui_text(*action)
     return ui_text('요청이 어디까지 처리됐는지 확인하지 못했습니다. 다시 실행하기 전에 현재 상태와 실행 기록을 확인해 주세요.',
-                   'Colvia could not confirm the result. Check the current status and operation record before retrying.')
+                   'Colvia could not confirm the result. Check the current status and operation record before retrying.') + _report_hint()

@@ -180,6 +180,36 @@ class GroupFixture(GitFixture):
 
 @unittest.skipUnless(sys.platform=='darwin' and available(),'macOS group effects unavailable')
 class GroupTests(GroupFixture,unittest.TestCase):
+    def test_destination_only_launcher_refused_with_preparation_help(self):
+        from unittest.mock import patch
+        from colvia.presentation import failure
+
+        (self.root/'colvia.cmd').write_bytes(b'local launcher')
+        self.plans()
+        with self.assertRaisesRegex(RecordError,'group-common-baseline-required'):
+            self.create()
+        for language, warning in [('ko','복사하지'), ('en','Do not copy')]:
+            with patch('colvia.ui_language.language_status',return_value={'language':language}):
+                shown = failure('group-common-baseline-required')
+                for part in (warning,'colvia.cmd','AGENTS.md','CLAUDE.md','Git'):
+                    self.assertIn(part,shown)
+
+    def test_shared_exclusion_of_untracked_launcher_allows_same_baseline(self):
+        with (self.root/'.git/info/exclude').open('ab') as stream:
+            stream.write(b'\n/colvia.cmd\n')
+        (self.root/'colvia.cmd').write_bytes(b'local launcher')
+        self.plans()
+        self.assertEqual(self.create()['state'],'planned')
+
+    def test_excluding_launcher_does_not_hide_guide_changes(self):
+        with (self.root/'.git/info/exclude').open('ab') as stream:
+            stream.write(b'\n/colvia\n')
+        (self.root/'colvia').write_bytes(b'local launcher')
+        (self.root/'AGENTS.md').write_bytes(b'local guide')
+        self.plans()
+        with self.assertRaisesRegex(RecordError,'group-common-baseline-required'):
+            self.create()
+
     def test_group_member_start_does_not_use_ordinary_exclusions(self):
         self.plans()
         shown = self.create()

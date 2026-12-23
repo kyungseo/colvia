@@ -86,7 +86,9 @@ class NoticeRoutes:
                 work = request.payload['work']
             service = WorkService(store, UnavailableWorkspace())
             try:
-                git=entry.observation_git();root=Path(workspace.root.path)
+                root=Path(workspace.root.path)
+                from .managed_entry import observation_git_for
+                git=observation_git_for(entry, root)
                 service.workspace=LocalWorkspace(store,root,workspace.workspace,git=git,locator_reader=lambda:read_locator(root,git))
             except (OSError,RecordError) as exc:
                 service.workspace=UnavailableWorkspace(exc.code if isinstance(exc,RecordError) else 'workspace-access-unavailable')

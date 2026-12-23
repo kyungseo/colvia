@@ -108,7 +108,6 @@ def deliver(entry, event, nonce):
     scope = None
     try:
         if isinstance(port, WindowsNotices):
-            port.prepare_branded_emission = True
             if isinstance(entry, ManagedEntry):
                 scope = NoticeScope()
                 authority._notice_scope = scope

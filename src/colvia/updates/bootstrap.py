@@ -108,6 +108,15 @@ function New-ColviaPreflightNative {
     $method = $type.DefinePInvokeMethod('GetFileInformationByHandle', 'kernel32.dll', $flags,
         $convention, [bool], [Type[]]@([IntPtr], [IntPtr]), $winapi, $unicode)
     $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
+    $method = $type.DefinePInvokeMethod('CreateFileW', 'kernel32.dll', $flags, $convention, [IntPtr],
+        [Type[]]@([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr]), $winapi, $unicode)
+    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
+    $method = $type.DefinePInvokeMethod('GetFinalPathNameByHandleW', 'kernel32.dll', $flags, $convention, [uint32],
+        [Type[]]@([IntPtr], [Text.StringBuilder], [uint32], [uint32]), $winapi, $unicode)
+    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
+    $method = $type.DefinePInvokeMethod('SetFileInformationByHandle', 'kernel32.dll', $flags, $convention, [bool],
+        [Type[]]@([IntPtr], [int], [IntPtr], [uint32]), $winapi, $unicode)
+    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
     return $type.CreateType()
 }
 
@@ -122,8 +131,57 @@ function Assert-ColviaNativeArchitecture([Type]$Native, [uint16]$Expected) {
     if ($nativeMachine -ne $Expected) { throw 'This installer does not match the native Windows architecture.' }
 }
 
+function Test-ColviaRemovalRequest {
+    return ((Get-Variable -Name Uninstall -ErrorAction SilentlyContinue) -and
+            ($Uninstall -or $UninstallPreview -or $Purge -or $PurgePreview -or $ResumeUninstall -or $RestoreUninstall -or $ResumePurge)) -or
+           ((Get-Variable -Name Action -ErrorAction SilentlyContinue) -and ($Action -in @('uninstall','purge')))
+}
+
+function Assert-ColviaStageLocation([Type]$Native, [string]$Path, [long]$CreatedAt = 0, [switch]$ProbeOnly) {
+    $item = Get-Item -LiteralPath $Path -Force
+    Assert-ColviaPrivateEntry $item $true
+    $born = $item.CreationTimeUtc.ToFileTimeUtc()
+    if ($CreatedAt -ne 0 -and $CreatedAt -ne $born) { throw 'bootstrap-directory-changed' }
+    $access = if ($CreatedAt -ne 0) { [uint32]0x10080 } else { [uint32]0x80 }
+    $raw = $Native::CreateFileW($Path, $access, 3, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    $handle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($raw, $true)
+    try {
+        if ($handle.IsInvalid) { throw 'bootstrap-directory-unavailable' }
+        $name = [Text.StringBuilder]::new(32768)
+        $size = $Native::GetFinalPathNameByHandleW($raw, $name, [uint32]$name.Capacity, 0)
+        if ($size -eq 0 -or $size -ge $name.Capacity) { throw 'bootstrap-directory-unverified' }
+        $info = [Runtime.InteropServices.Marshal]::AllocHGlobal(52)
+        try {
+            if (-not $Native::GetFileInformationByHandle($raw, $info) -or
+                ([Runtime.InteropServices.Marshal]::ReadInt32($info, 0) -band 0x410) -ne 0x10 -or
+                [Runtime.InteropServices.Marshal]::ReadInt64($info, 4) -ne $born) {
+                throw 'bootstrap-directory-changed'
+            }
+            $same = [string]::Equals($name.ToString(), ('\\?\' + $Path), [StringComparison]::OrdinalIgnoreCase)
+            if ($same -and -not $ProbeOnly) { return }
+            $message = 'bootstrap-app-context. Windows redirected the preparation folder. No installation changes were made. Open standard Windows PowerShell from Start and run the same command there once. / Windows가 준비 폴더를 다른 위치에 만들었습니다. 설치된 항목은 없습니다. 시작 메뉴에서 일반 Windows PowerShell을 열고 같은 명령을 한 번 실행하세요.'
+            if (Test-ColviaRemovalRequest) {
+                $message = 'bootstrap-app-context. The preparation path differs. Open standard Windows PowerShell from Start. Check status first, then get a fresh preview and approval before starting removal. / 준비 경로가 다릅니다. 시작 메뉴에서 일반 Windows PowerShell을 열고 상태를 확인하세요. 제거를 시작하려면 목록을 다시 보여 주고 새 승인을 받으세요.'
+            }
+            # Only this newly created empty directory, by the same pinned
+            # handle. FileDispositionInfo refuses a non-empty directory.
+            if ($CreatedAt -ne 0) {
+                [Runtime.InteropServices.Marshal]::WriteInt32($info, 1)
+                if (-not $Native::SetFileInformationByHandle($raw, 4, $info, 4)) {
+                    if ($same) { throw 'bootstrap-location-check-cleanup-incomplete' }
+                    $message += ' The preparation folder remains. / 준비 폴더가 남아 있습니다.'
+                }
+            }
+            if (-not $same) { throw $message }
+        } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($info) }
+    } finally { $handle.Dispose() }
+}
+
 function Get-ColviaInstallParent([Type]$Native) {
-    $guidance = 'Open Windows PowerShell from Start and run the same Colvia installation command there.'
+    $guidance = 'No installation changes were made. Open standard Windows PowerShell from Start and run the same installation command once. / 설치된 항목은 없습니다. 시작 메뉴에서 일반 Windows PowerShell을 열고 같은 설치 명령을 한 번 실행하세요.'
+    if (Test-ColviaRemovalRequest) {
+        $guidance = 'Open Windows PowerShell from Start. Check status and get a fresh removal preview and approval before starting. / 시작 메뉴에서 일반 Windows PowerShell을 열어 상태부터 확인하세요. 제거를 시작하려면 목록을 다시 확인하고 승인을 받으세요.'
+    }
     $length = [uint32]0
     try { $packageStatus = $Native::GetCurrentPackageFullName([ref]$length, [IntPtr]::Zero) }
     catch { throw "bootstrap-package-query-unavailable. $guidance" }
@@ -286,7 +344,7 @@ fi
 
 
 def offer_macos_agent_skills(root):
-    """Offer the optional guide after first-install publication and cleanup."""
+    """Offer the optional guide after first installation, before removing the preparation directory."""
     import os
     import subprocess
     import sys
@@ -428,6 +486,28 @@ function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architect
             $path -ne [IO.Path]::GetFullPath($path)) { throw 'Invalid installed runtime path.' }
     }
     return $command
+}
+function Initialize-ColviaNotifications([string]$Root, [Type]$Native, [string]$Architecture, $Current) {
+    $savedExit = $global:LASTEXITCODE
+    try {
+        if ($null -eq $Current) {
+            $Current = @(Get-ColviaInstalledCommand (Get-ColviaExistingHome $Root) $Native $Architecture)
+        }
+        $arguments = @($Current[1..9]) + @('--json', 'notice-register', '--automatic')
+        $raw = & $Current[0] @arguments
+        if ($LASTEXITCODE -ne 0) { throw 'notification registration did not finish' }
+        $result = ConvertFrom-Json -InputObject ($raw -join [Environment]::NewLine)
+        if ($null -eq $result -or $result.state -isnot [string] -or $result.state -cnotin @('enabled','skipped') -or
+            $result.changed -isnot [bool]) { throw 'notification registration unconfirmed' }
+        if ($result.state -ceq 'enabled') {
+            [Console]::Out.WriteLine('Colvia notification registration confirmed. / Colvia 알림 등록을 확인했습니다.')
+        }
+    } catch {
+        [Console]::Error.WriteLine('Colvia is installed. Check notification setup from standard PowerShell opened from Start. / Colvia 설치는 끝났습니다. 시작 메뉴에서 일반 PowerShell을 열고 알림 등록을 확인하세요.')
+        [Console]::Error.WriteLine('& (Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''Colvia\bin\colvia-manage.exe'') notice-registration-status')
+    } finally {
+        $global:LASTEXITCODE = $savedExit
+    }
 }
 function Show-ColviaAgentSkills([bool]$AcceptInput, [string]$Root, [Type]$Native, [string]$Architecture) {
     $command = '& (Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''Colvia\bin\colvia-manage.exe'') agent-skills offer'
@@ -806,6 +886,7 @@ if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
         }} catch {{
             throw ('Colvia could not confirm the update result. Check update-status for the same operation before retrying. / Colvia 갱신 결과를 확인하지 못했습니다. 같은 실행의 update-status를 확인한 뒤 재시도하세요. ' + $operation)
         }}
+        Initialize-ColviaNotifications $homeItem.FullName $native '{bundle.architecture}' $current
         # An installed manager can finish the update while its archive remains.
         # Only the verified current manager can clean the confirmed operation.
         if ($proof.state -ceq 'updated') {{
@@ -828,11 +909,15 @@ $acl.SetAccessRuleProtection($true, $false)
 $rule = New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
 $acl.AddAccessRule($rule)
 if ($null -ne (Get-ColviaStageItem $stage)) {{
+    Assert-ColviaStageLocation $native $stage
     Assert-ColviaPreparationStage
+    # An existing directory can be shared even when new siblings are redirected.
+    $probe = Join-Path $parent ('Colvia-check-' + [Guid]::NewGuid().ToString('N'))
+    New-ColviaStageDirectory $probe $acl -VerifyLocation -ProbeOnly
     Clear-ColviaPreparationRuntime
 }} else {{
     Assert-ColviaFreeSpace $native $parent {bundle.length + bundle.expanded_length + STAGING_ALLOWANCE} 'download-and-expand'
-    try {{ New-ColviaStageDirectory $stage $acl }} catch {{ Stop-ColviaDiskWrite $_ 'prepare' $stage }}
+    try {{ New-ColviaStageDirectory $stage $acl -VerifyLocation }} catch {{ Stop-ColviaDiskWrite $_ 'prepare' $stage }}
     [IO.File]::WriteAllText($ownerReceipt, ('colvia-windows-preparation-v2:' + $bootstrapSha))
 }}
 $cleanup = $true
@@ -894,6 +979,11 @@ if (-not $confirmed) {{ throw 'Colvia could not confirm the result. Keep the ver
         if ($locked) {{ $lease.ReleaseMutex() }}
         $lease.Dispose()
     }}
+}}
+if ($confirmed -and $managerArgs[0] -cin @('bootstrap-install-or-update','bootstrap-resume-install',
+        'bootstrap-retry-install','bootstrap-replace-install','bootstrap-reinstall-resume',
+        'bootstrap-repair-runtime','bootstrap-resume-repair','bootstrap-uninstall-restore')) {{
+    Initialize-ColviaNotifications (Join-Path $parent 'Colvia') $native '{bundle.architecture}' $null
 }}
 if ($confirmed -and ($freshInstall -or $managerArgs[0] -cin @('bootstrap-resume-install', 'bootstrap-retry-install'))) {{
     Show-ColviaAgentSkills (-not $NoAgentSkillsPrompt) (Join-Path $parent 'Colvia') $native '{bundle.architecture}'

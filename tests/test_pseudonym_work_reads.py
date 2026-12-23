@@ -8,6 +8,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from colvia.platforms.darwin_claude_installed import _FAILURE_CODES, _refusal_code
+from colvia.presentation import failure, protected_interruption_message
+from colvia.work_support import report
 from colvia.codec import RecordError, canonical_bytes
 from colvia.platforms.darwin_claude_pptx import HOST_TOOLS
 from colvia.platforms.darwin_claude_pptx_backend import HostTools
@@ -70,6 +73,166 @@ class Fixture:
     def checkpoint(self):
         if self.revoked:
             raise RecordError('fixture-approval-revoked')
+
+
+
+class MacEditContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name).resolve()
+        self.path = root/'notes.md'
+        self.files = PosixFiles()
+        self.files.create(self.path, INITIAL)
+        self.fixture = Fixture(root, self.path, lambda: self.files.read(self.path))
+        self.host = HostTools(self.fixture.work, self.files, self.path, THREAD)
+        self.host.begin_turn(THREAD, TURN)
+        self.args = dict(IDS, markdown='Synthetic phrase. NEXT')
+
+    def deliver(self):
+        self.ready = self.host.invoke('prepare_copy', IDS)
+        self.host.response_sent('prepare_copy', self.ready)
+        self.initial = self.ready['before_sha256']
+
+    def refused(self, code, args, tool='edit_copy'):
+        before = self.path.read_bytes(), self.host.edited
+        with self.assertRaises(RecordError) as caught:
+            self.host.invoke(tool, args)
+        self.assertEqual(caught.exception.code, 'scoped-git-pseudonym-'+code)
+        self.assertEqual(_refusal_code(caught.exception), caught.exception.code)
+        self.assertEqual(before, (self.path.read_bytes(), self.host.edited))
+
+    def test_declared_edit_keys_before_and_after_each_initial_edit(self):
+        schema = next(t for t in self.host.tools() if t['name']=='edit_copy')['inputSchema']
+        self.assertEqual(set(schema['required']), set(IDS) | {'markdown'})
+        self.assertFalse(schema['additionalProperties'])
+        self.assertEqual(schema['dependentRequired'], {'old_text': ['before_sha256']})
+        optional = set(schema['properties']) - set(schema['required'])
+        self.assertEqual(optional, {'old_text', 'before_sha256'})
+        for previous in (None, 'whole', 'versioned', 'anchor'):
+            for anchor in (False, True):
+                for versioned in (False, True):
+                    with self.subTest(previous=previous, anchor=anchor, versioned=versioned):
+                        case = type(self)()
+                        self.addCleanup(case.doCleanups)
+                        case.setUp()
+                        case.deliver()
+                        if previous:
+                            first = dict(case.args)
+                            if previous != 'whole':
+                                first['before_sha256'] = case.initial
+                            if previous == 'anchor':
+                                first['old_text'] = INITIAL.decode()
+                            case.host.invoke('edit_copy', first)
+                        before = case.path.read_bytes()
+                        args = dict(IDS, markdown='최종 문서')
+                        if anchor:
+                            args['old_text'] = before.decode()
+                        if versioned:
+                            args['before_sha256'] = digest(before)
+                        if anchor and not versioned:
+                            case.refused('missing-version', args)
+                        elif previous and not anchor:
+                            case.refused('overwrite', args)
+                        else:
+                            receipt = case.host.invoke('edit_copy', json.loads(json.dumps(args)))
+                            self.assertEqual(case.path.read_bytes(), args['markdown'].encode())
+                            self.assertEqual(receipt['after_sha256'], digest(case.path.read_bytes()))
+
+    def test_schema_and_edit_sequence(self):
+        schema = next(t for t in self.host.tools() if t['name']=='edit_copy')['inputSchema']
+        self.assertNotIn('before_sha256', schema['required'])
+        self.assertIn('before_sha256', schema['properties'])
+        self.refused('delivery', self.args)
+        self.deliver()
+        self.refused('result-early', dict(IDS, sha256=self.initial), READ_RESULT)
+        self.refused('section', dict(IDS, part=self.ready['parts']+1), 'prepare_copy')
+        self.refused('version', dict(self.args, before_sha256='0'*64))
+        for invalid in ('', None, 'F'*64, True):
+            self.refused('arguments', dict(self.args, before_sha256=invalid))
+            self.refused('arguments', dict(IDS, part=invalid), 'prepare_copy')
+            self.refused('arguments', dict(IDS, sha256=invalid), READ_RESULT)
+        result = self.host.invoke('edit_copy', dict(self.args, before_sha256=self.initial))
+        current = result['after_sha256']
+        self.assertEqual(current, digest(self.path.read_bytes()))
+        self.refused('overwrite', self.args)
+        self.refused('overwrite', dict(self.args, before_sha256=current))
+        self.refused('missing-version', dict(self.args, old_text='NEXT'))
+        self.refused('version', dict(self.args, old_text='NEXT', before_sha256=self.initial))
+        self.refused('anchor', dict(self.args, old_text='absent', before_sha256=current))
+        self.refused('result-version', dict(IDS, sha256=self.initial), READ_RESULT)
+        self.refused('result-check', dict(IDS, sha256=current, part=2), READ_RESULT)
+        receipt = self.host.invoke('edit_copy', dict(IDS, old_text='NEXT', before_sha256=current, markdown='Done'))
+        page = self.host.invoke(READ_RESULT, dict(IDS, sha256=receipt['after_sha256']))
+        self.assertEqual(page['markdown'], 'Synthetic phrase. Done')
+
+    def test_same_checks_for_legacy_and_explicit_hash(self):
+        self.deliver()
+        for extra in ({}, {'before_sha256':self.initial}):
+            base = dict(self.args, **extra)
+            with self.subTest(has_hash=bool(extra)):
+                self.refused('identity', dict(base, copy_id='other'))
+                self.refused('arguments', dict(base, extra='bad'))
+                self.refused('arguments', dict(base, markdown=chr(0xd800)))
+                self.refused('arguments', dict(base, markdown=None))
+                self.refused('arguments', dict(base, markdown=''))
+                self.refused('unchanged', dict(base, markdown=INITIAL.decode()))
+                self.refused('safety', dict(base, markdown='FORBIDDEN FIXTURE'))
+                self.refused('edit-too-large', dict(base, markdown='가'*7000))
+        result = self.host.invoke('edit_copy', dict(IDS, markdown='again again'))
+        self.refused('anchor', dict(self.args, old_text='again', before_sha256=result['after_sha256']))
+
+    def test_initial_anchor_and_empty_replacement(self):
+        self.deliver()
+        self.refused('anchor', dict(IDS, markdown='', old_text=INITIAL.decode(), before_sha256=self.initial))
+        receipt = self.host.invoke('edit_copy', dict(self.args, old_text=INITIAL.decode(), before_sha256=self.initial))
+        self.assertEqual(receipt['after_sha256'], digest(self.path.read_bytes()))
+
+    def test_same_bytes_replacement_and_revocation(self):
+        self.deliver()
+        self.fixture.revoked = True
+        with self.assertRaisesRegex(RecordError, 'fixture-approval-revoked'):
+            self.host.invoke('edit_copy', self.args)
+        self.fixture.revoked = False
+        other = self.path.with_suffix('.new')
+        self.files.create(other, INITIAL)
+        other.replace(self.path)
+        self.refused('target', dict(self.args, before_sha256=self.initial))
+
+    def test_failure_guidance_and_private_draft(self):
+        codes = {c for c in _FAILURE_CODES if c.startswith('scoped-git-pseudonym-')}
+        self.assertIn('scoped-git-pseudonym-version', codes)
+        self.assertEqual(_refusal_code(RecordError('scoped-git-pseudonym-private-string')),
+                         'scoped-git-claude-runtime-refused')
+        for language in ('ko', 'en'):
+            with patch('colvia.ui_language.language_status', return_value={'language':language}):
+                row = dict(work='private-work', stage='edit', work_state='abandoned', execution_status='closed',
+                           action='start', project_application='not-applied', work_copy='unknown', new_review='none',
+                           first_failure_step='claude-turn', next_action='start-new-work',
+                           pseudonym=dict(masking='confirmed', copy='delivered', local_restoration='unknown', v4_review='none'))
+                for code in codes:
+                    row.update(first_failure=code, detail='FORBIDDEN FIXTURE', path='/private/secret.md', sha='d'*64)
+                    output = report(dict(state='abandoned', interruption=row), mode='protected', channel='bug', language=language)
+                    self.assertEqual(output['diagnosis']['first_failure'], code)
+                    for secret in ('FORBIDDEN FIXTURE', '/private/secret.md', 'd'*64):
+                        self.assertNotIn(secret, str(output))
+                    text = protected_interruption_message(row)
+                    self.assertNotIn('work report-draft', text)
+                    self.assertIn(code, text)
+                    if code.endswith('copy-unproven'):
+                        self.assertIn('전달한 뒤' if language=='ko' else 'after the copy was delivered', text)
+                    else:
+                        self.assertIn(failure(code).splitlines()[0].split('. ')[0], text)
+                row['first_failure'] = 'scoped-git-pseudonym-copy-unproven'
+                row['pseudonym']['copy'] = 'not-delivered'
+                self.assertIn('전달하지 못' if language=='ko' else 'not delivered', protected_interruption_message(row))
+                row['pseudonym']['copy'] = 'unknown'
+                for status in (row['pseudonym'], 'legacy', {'copy':'unknown'}):
+                    row['pseudonym'] = status
+                    neutral = protected_interruption_message(row)
+                    self.assertNotIn('열어' if language=='ko' else 'open the local', neutral)
+                    self.assertNotIn('전달한 뒤' if language=='ko' else 'after the copy was delivered', neutral)
+
 
 
 class PseudonymReadTests(unittest.TestCase):

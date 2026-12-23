@@ -382,6 +382,11 @@ class WorkerAdapterTests(unittest.TestCase):
         def examine(*args, **kwargs):
             self.assertEqual(kwargs['architecture'], 'x64')
             self.assertEqual(active,[True])
+            login=Path('/existing-real-login')
+            if 'expected_login' in kwargs:
+                self.assertEqual(kwargs['expected_login'],login)
+                self.assertEqual(args[3]['CLAUDE_CODE_DISABLE_FEATURE_FLAGS'],'1')
+            return login
 
         def run(*args, **kwargs):
             self.assertEqual(active,[True])
@@ -392,7 +397,7 @@ class WorkerAdapterTests(unittest.TestCase):
               patch('colvia.protected_tools.ProtectedTools') as provision,
               patch('colvia.platforms.windows_scoped_git.opened_tool',side_effect=image),
               patch('colvia.platforms.windows_group_workers.verified_scoped_paths',return_value=[Path('/synthetic/approved')]),
-              patch('colvia.platforms.windows_group_workers.env_for_worker',return_value={}),
+              patch('colvia.platforms.windows_group_workers.env_for_worker',return_value={'USERPROFILE':str(Path(tmp)/'user')}),
               patch('colvia.platforms.windows_group_workers.examine',side_effect=examine) as preflight,
               patch('colvia.platforms.windows_claude_worker.run',side_effect=run) as execute):
             service = provision.return_value
@@ -410,7 +415,7 @@ class WorkerAdapterTests(unittest.TestCase):
                     workers(item,'changed',Path(tmp))
             service.find_live_claude.assert_called_once_with()
             self.assertEqual(service.live_claude_version.call_count,3)
-            preflight.assert_called_once()
+            self.assertEqual(preflight.call_count,2)
             execute.assert_called_once()
             self.assertFalse(active)
 
@@ -506,6 +511,7 @@ class WorkerAdapterTests(unittest.TestCase):
                     verify_codex_project_config(work, home)
                 existing.remove(dot_codex)
 
+    @patch('colvia.platforms.claude_extensions.windows_inventory',new=lambda *a,**k:('future@builtin',))
     def test_claude_native_pipe_classifies_stops_and_closes_its_job(self):
         session = 'fixture-session'
         root = Path.cwd()
@@ -515,7 +521,7 @@ class WorkerAdapterTests(unittest.TestCase):
             {'type':'control_response','response':{'subtype':'success','request_id':'mcp',
                                                   'response':{'mcpServers':[]}}},
             {'type':'system','subtype':'init','session_id':session,'cwd':str(root),
-             'tools':['Read','Edit','Write'],'mcp_servers':[],'permissionMode':'manual'},
+             'tools':['Read','Edit','Write'],'plugins':[],'skills':[],'mcp_servers':[],'permissionMode':'manual'},
         ]
         terminal = {'type':'result','session_id':session,'subtype':'success','is_error':False}
         error = {'type':'assistant','session_id':session,'isApiErrorMessage':True,
@@ -540,7 +546,7 @@ class WorkerAdapterTests(unittest.TestCase):
                 api.write_pipe.side_effect = lambda handle,data: len(data)
                 with patch('colvia.platforms.windows_job.JobAPI',return_value=api):
                     with self.assertRaisesRegex(ClaudeWorkerFailure, code) as result:
-                        run_claude_worker(root/'irrelevant.exe',root,[root/'approved.txt'],session,{},
+                        run_claude_worker(root/'irrelevant.exe',root,[root/'approved.txt'],session,{'TEMP':str(root)},
                                           'synthetic goal',cancelled=threading.Event(),startup_seconds=3)
                 self.assertNotIn('--model',api.start.call_args.args[0])
                 self.assertNotIn('--max-turns',api.start.call_args.args[0])
@@ -552,6 +558,7 @@ class WorkerAdapterTests(unittest.TestCase):
                 job.stop.assert_called_once_with()
                 job.close.assert_called_once_with()
 
+    @patch('colvia.platforms.claude_extensions.windows_inventory',new=lambda *a,**k:('future@builtin',))
     def test_claude_parallel_continues_when_real_turn_messages_arrive(self):
         from queue import Queue
         from types import SimpleNamespace
@@ -566,7 +573,7 @@ class WorkerAdapterTests(unittest.TestCase):
             {'type':'control_response','response':{'subtype':'success','request_id':'mcp',
                                                   'response':{'mcpServers':[]}}},
             {'type':'system','subtype':'init','session_id':session,'cwd':str(root),
-             'tools':['Read','Edit','Write'],'mcp_servers':[],'permissionMode':'manual'},
+             'tools':['Read','Edit','Write'],'plugins':[],'skills':[],'mcp_servers':[],'permissionMode':'manual'},
         ]
         edit = {'type':'tool_use','name':'Edit','id':'edit-call','input':{'file_path':str(approved)}}
         messages = [dict(type='assistant', session_id=session,
@@ -598,7 +605,7 @@ class WorkerAdapterTests(unittest.TestCase):
              patch.object(windows_claude_worker, 'Queue', SimulatedProvider), \
              patch.object(windows_claude_worker, 'time',
                           SimpleNamespace(monotonic=lambda:clock.now, monotonic_ns=lambda:clock.now*10**9)):
-            outcome = run_claude_worker(root/'unused.exe',root,[approved],session,{},
+            outcome = run_claude_worker(root/'unused.exe',root,[approved],session,{'TEMP':str(root)},
                                         'synthetic goal',cancelled=threading.Event(),startup_seconds=90)
         self.assertEqual(outcome['writes'], ['approved.txt'])
         self.assertTrue(outcome['job_closed'])
@@ -617,16 +624,38 @@ class WorkerAdapterTests(unittest.TestCase):
             ('max', 'claude.ai', 'bedrock', False),
         )
         for plan, method, provider, allowed in cases:
-            status = {'loggedIn':True,'authMethod':method,'apiProvider':provider,'subscriptionType':plan}
+            status = {'loggedIn':True,'authMethod':method,'apiProvider':provider,'subscriptionType':plan,'configDirectory':str(Path.cwd())}
             result = ProcessResult(0,json.dumps(status).encode(),b'')
             with (self.subTest(plan=plan,method=method,provider=provider),
                   patch('colvia.platforms.windows_group_workers.claude_managed_absent'),
                   patch('colvia.platforms.windows_process.run',return_value=result)):
                 if allowed:
-                    examine('claude','unused',Path.cwd(),{},threading.Event())
+                    self.assertEqual(examine('claude','unused',Path.cwd(),{},threading.Event()),Path.cwd())
                 else:
                     with self.assertRaisesRegex(ClaudeWorkerFailure,'group-worker-subscription-unavailable'):
                         examine('claude','unused',Path.cwd(),{},threading.Event())
+
+    def test_claude_feature_environment_keeps_the_observed_login_root(self):
+        from colvia.platforms.windows_group_workers import examine
+        from colvia.platforms.claude_extensions import windows_feature_environment
+        root=Path.cwd()
+        status={'loggedIn':True,'authMethod':'claude.ai','apiProvider':'firstParty',
+                'subscriptionType':'pro','configDirectory':str(root)}
+        with patch('colvia.platforms.windows_group_workers.claude_managed_absent'), patch(
+                'colvia.platforms.windows_process.run',side_effect=[
+                    ProcessResult(0,json.dumps(status).encode(),b''),
+                    ProcessResult(0,json.dumps(status).encode(),b''),
+                    ProcessResult(0,json.dumps(dict(status,configDirectory=str(root/'changed'))).encode(),b''),
+                ]) as run:
+            env={'USERPROFILE':'original-home','APPDATA':'original-appdata'}
+            login=examine('claude','unused',root,env,threading.Event())
+            limited=windows_feature_environment(env)
+            self.assertEqual(examine('claude','unused',root,limited,threading.Event(),expected_login=login),login)
+            self.assertEqual(limited['USERPROFILE'],env['USERPROFILE'])
+            self.assertNotIn('CLAUDE_CONFIG_DIR',limited)
+            with self.assertRaisesRegex(ClaudeWorkerFailure,'group-worker-subscription-unavailable'):
+                examine('claude','unused',root,limited,threading.Event(),expected_login=login)
+            self.assertEqual(run.call_count,3)
 
     def test_claude_preflight_records_only_confirmed_login_failure(self):
         from colvia.platforms.windows_group_workers import examine
@@ -735,8 +764,177 @@ class ParallelStreamTests(unittest.TestCase):
     @staticmethod
     def fill(head, tail, size):
         notice = b'{"type":"assistant","session_id":"s","message":{"content":[]}}\n'
+        if head.startswith(b'{"type":"thread.started"'):
+            notice = b'{"type":"notice.info","level":"info","message":"display"}\n'
         count, rest = divmod(size - len(head) - len(tail), 8192)
         return head + (notice[:-1].ljust(8191) + b'\n') * count + b' ' * rest + tail
+
+    # Captured from exec --json 0.179.0 with an isolated local provider.
+    turn = b'{"type":"turn.started"}\n'
+    wrapper = b'{"type":"item.started","item":{"id":"item_0","type":"tool_call","tool":"exec"}}\n'
+
+    def test_exec_tool_wrappers_do_not_credit_progress_or_edits(self):
+        from colvia.platforms.windows_group_workers import CodexProgress
+
+        closed = self.wrapper.replace(b'item.started', b'item.completed')
+        stream = CodexProgress(version='0.179.0')
+        self.assertFalse(stream(self.opened + self.turn))
+        self.assertFalse(stream(self.wrapper))
+        self.assertTrue(stream(self.edited))
+        for tool in (b'exec', b'update_plan', b'apply_patch', b'write_stdin', b'wait'):
+            # Completion may arrive without a start. Splitting a line or
+            # repeating it must never reset the inactivity timer.
+            wire = closed.replace(b'exec', tool)
+            for chunk in (wire[:12], wire[12:], wire):
+                self.assertFalse(stream(chunk))
+        self.assertEqual(stream.counts['activity_events'], 1)
+        self.assertEqual(stream.notices, {'item.tool_call'})
+        self.assertEqual(len(stream.seen), 1)
+        stream(self.done.rstrip())
+        self.assertEqual(stream.finish(), 'test')
+        raw = self.opened + self.turn + self.wrapper + self.edited + closed + self.done
+        self.assertEqual(read_codex_events(raw), 'test')
+        for events in (raw.replace(self.edited, b''), raw.replace(self.done, b''),
+                       raw.replace(self.done, b'{"type":"turn.failed"}\n'),
+                       raw + b'{"type":"error"}\n'):
+            with self.subTest(events=events), self.assertRaises(RecordError):
+                read_codex_events(events)
+
+    def test_exec_only_credits_known_activity_across_protocol_extensions(self):
+        from colvia.platforms.windows_group_workers import CodexProgress
+
+        # Shapes seen in exec --json followed by deliberately unrecognized
+        # labels. These are one-way reports, never host tool requests.
+        items = [
+            dict(type='tool_call', tool=name, status='completed', call_id='c', arguments='{}')
+            for name in ('request_user_input', 'request_permissions', 'get_account_info',
+                         'confirm_plan', 'list_agent_models', 'no_such_tool', 'vendor.tool')
+        ] + [
+            dict(type='mcp_tool_call', server='codex', tool='list_mcp_resource_templates',
+                 arguments={}, result={'content':[], 'structured_content':None}),
+            dict(type='collab_tool_call', tool='wait', receiver_thread_ids=[]),
+            dict(type='context_compaction'), dict(type='function_call', tool='exec'),
+            dict(type='tool_activity', payload={'permission':'unknown'}),
+            dict(type='image_view', path='private'), dict(type='plan', text='private'),
+            dict(type='usage_report', tokens=3), dict(type='error', severity='warning'),
+        ]
+        def wire(event):
+            return json.dumps(event).encode() + b'\n'
+
+        frames = [wire(dict(type='future.action', level='unknown', request_id='r'))]
+        for stage in ('started', 'updated', 'completed'):
+            frames.extend(wire(dict(type='item.' + stage, item=dict(i, id='extension')))
+                          for i in items)
+        stream = CodexProgress(version='0.179.0')
+        stream(self.opened + self.turn)
+        for frame in frames:
+            self.assertFalse(stream(frame))
+        self.assertFalse(stream.seen)
+        self.assertEqual(stream.counts['activity_events'], 0)
+        self.assertNotIn('private', str(stream.notices))
+        self.assertTrue(stream(wire(dict(type='item.completed', item=dict(type='file_change',
+            id='a', error=None, call_id='c', changes=[dict(path_uri='file:///a', diff='edit')])))))
+        self.assertEqual(stream.counts['activity_events'], 1)
+        self.assertTrue(stream(wire(dict(type='turn.completed', status='completed', stop_reason='end'))))
+        self.assertFalse(stream(b''.join(frames)))
+        self.assertEqual(stream.finish(), 'test')
+        for end in (self.done, b'', self.done + b'{"type":"error"}'):
+            with self.assertRaises(RecordError):
+                read_codex_events(self.opened + self.turn + b''.join(frames) + end)
+
+    def test_known_failure_beats_any_extensions_and_success_exit(self):
+        payload = self.opened + self.turn + self.wrapper + self.edited
+        for events in (payload, payload + self.done * 2, self.opened + payload + self.done,
+                       payload + b'{"type":"turn.failed"}\n' + self.done,
+                       payload + self.done + b'{"type":"error"}'):
+            with self.subTest(events=events), self.assertRaises(CodexExecFailure):
+                codex_exec_identity(ProcessResult(0, events, b''), 1)
+        with self.assertRaises(CodexExecFailure):
+            codex_exec_identity(ProcessResult(1, payload + self.done, b''), 1)
+
+    def test_extensions_do_not_relax_json_validation_or_allow_late_activity(self):
+        end = self.opened + self.edited + self.done
+        for bad in (b'{"type":"error","type":"turn.completed"}',
+                    b'{"type":"turn.completed","usage":{"n":1,"n":2}}',
+                    b'{"type":"turn.completed","usage":NaN}',
+                    b'{"type":"turn.completed","future":Infinity}',
+                    b'{"type":"turn.completed","x":-Infinity}', b'{'):
+            with self.subTest(bad=bad), self.assertRaises(RecordError):
+                read_codex_events(self.opened + self.edited + bad)
+        for stage in ('started','updated','completed'):
+            for activity in ('file_change','command_execution'):
+                wire = json.dumps(dict(type='item.' + stage, item=dict(type=activity,id='late'))).encode()
+                for suffix in (b'', b'\n'):
+                    with self.subTest(stage=stage, activity=activity, suffix=suffix), self.assertRaises(RecordError):
+                        read_codex_events(end + wire + suffix)
+
+    def test_late_edit_stops_job_but_an_unknown_report_does_not(self):
+        from test_foundation_windows_process import Pipes
+        from colvia.platforms.windows_group_workers import CodexProgress
+        from colvia.platforms.windows_process import run_provider
+
+        for late in (False, True):
+            stream = CodexProgress()
+            api = Pipes(out=self.opened + self.edited + self.done + self.wrapper +
+                        (self.edited if late else b''))
+            def run():
+                return run_provider(['fixture'], cwd='.', env={}, input_bytes=b'', api=api,
+                                    output_limit=self.mib, progress=stream, retain_stdout=False,
+                                    cancelled=lambda: False)
+            if late:
+                with self.assertRaisesRegex(RecordError, 'group-worker-turn-incomplete'):
+                    run()
+                self.assertTrue(api.job.stopped)
+            else:
+                self.assertEqual(codex_exec_identity(run(), 1, stream), 'test')
+            self.assertTrue(api.job.closed)
+
+    def test_exec_warning_is_not_an_error_or_evidence_of_work(self):
+        from colvia.platforms.windows_group_workers import CodexProgress, isolated_prefix
+        # Captured exec --json 0.179.0, with the local config path substituted.
+        warning = dict(id='item_0', type='error', severity='warning', message=(
+            'Under-development features enabled: skip_host_skill_discovery. '
+            'Under-development features are incomplete and may behave unpredictably. '
+            'To suppress this warning, set `suppress_unstable_features_warning = true` in HOME/config.toml.'))
+        def wire(item):
+            return json.dumps(dict(type='item.completed',item=item)).encode()+b'\n'
+        prefix = isolated_prefix('codex',[], 'launch','scratch','home','guide','canary')
+        for option in ('features.skip_host_skill_discovery=true','suppress_unstable_features_warning=true'):
+            i = prefix.index(option)
+            self.assertEqual(prefix[i-1], '-c')
+        stream = CodexProgress()
+        self.assertFalse(stream(self.opened + wire(warning)))
+        self.assertFalse(stream(wire(dict(warning,id='item_1',message=(
+            'Model metadata for `stub-model` not found. Defaulting to fallback metadata; '
+            'this can degrade performance and cause issues.')))))
+        self.assertTrue(stream(self.edited + self.done))
+        self.assertFalse(stream(wire(warning)))
+        self.assertEqual(stream.finish(),'test')
+        self.assertEqual(stream.notices, {'item.error.warning'})
+        self.assertEqual(stream.counts['activity_events'], 1)
+        with self.assertRaises(RecordError):
+            read_codex_events(self.opened+wire(warning)+self.done)
+
+    def test_legacy_exec_startup_item_is_distinct_from_network_error(self):
+        from colvia.platforms.windows_group_workers import CodexProgress
+        # Actual 0.172 framing, synthetic model and no local paths.
+        startup = (b'{"type":"item.completed","item":{"id":"item_1","type":"error",'
+                   b'"message":"Model metadata for `stub-model` not found. Defaulting to fallback metadata; '
+                   b'this can degrade performance and cause issues."}}\n')
+        turn = b'{"type":"turn.started"}\n'
+        network = b'{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}\n'
+        for version in ('0.172.0','0.175.0','0.177.0'):
+            stream=CodexProgress(version=version)
+            self.assertFalse(stream(self.opened+startup+turn))
+            self.assertEqual(stream.counts['activity_events'],0)
+            self.assertEqual(stream.notices,{'item.error'})
+            stream(self.edited+self.done)
+            self.assertEqual(stream.finish(),'test')
+            for extra in (network,b'{"type":"turn.failed"}\n'):
+                with self.subTest(version=version),self.assertRaises(RecordError):
+                    stream=CodexProgress(version=version)
+                    stream(self.opened+startup+turn+extra+self.edited+self.done)
+                    stream.finish()
 
     def test_codex_stream_does_not_charge_stdout_or_stderr_to_turn(self):
         from test_foundation_windows_process import Pipes
@@ -830,6 +1028,7 @@ class ParallelStreamTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError, 'group-worker-output-limit'):
             list(parallel_lines(pending, b'!\n'))
 
+    @patch('colvia.platforms.claude_extensions.windows_inventory',new=lambda *a,**k:('future@builtin',))
     def claude(self, size, suffix=b'', *, cancel=False, failure=None, close_failure=False, slow=False):
         from test_foundation_windows_process import Pipes
 
@@ -841,7 +1040,7 @@ class ParallelStreamTests(unittest.TestCase):
             {'type':'control_response','response':{'subtype':'success','request_id':'mcp',
                                                    'response':{'mcpServers':[]}}},
             {'type':'system','subtype':'init','session_id':'s','cwd':str(root),
-             'tools':['Read','Edit','Write'],'mcp_servers':[],'permissionMode':'manual'},
+             'tools':['Read','Edit','Write'],'plugins':[],'skills':[],'mcp_servers':[],'permissionMode':'manual'},
             {'type':'assistant','session_id':'s','message':{'content':[
                 {'type':'tool_use','name':'Edit','id':'a','input':{'file_path':str(approved)}}]}},
             {'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'a'}]}},
@@ -877,7 +1076,7 @@ class ParallelStreamTests(unittest.TestCase):
         with (patch('colvia.platforms.windows_job.JobAPI',return_value=api),
               patch('colvia.platforms.windows_claude_worker.Queue', PausedConsumer if slow or cancel else Queue)):
             def start():
-                return run_claude_worker(root/'unused.exe',root,[approved],'s',{},'test',
+                return run_claude_worker(root/'unused.exe',root,[approved],'s',{'TEMP':str(root)},'test',
                                          cancelled=cancelled,startup_seconds=10)
             if failure:
                 with self.assertRaisesRegex(ClaudeWorkerFailure, failure) as caught:

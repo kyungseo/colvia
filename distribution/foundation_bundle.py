@@ -182,7 +182,7 @@ def windows_removal_guide(architecture):
     [switch]$ExcludeUnavailable
 )
 $OnlineRemovalRecovery = $false
-$managerArgs = @('bootstrap-' + $Action, '--operation', $Operation)
+$managerArgs = @(('bootstrap-' + $Action), '--operation', $Operation)
 """
     return (options + _windows_parent_check(machine) + render_windows_local_removal(architecture)).encode('utf-8')
 

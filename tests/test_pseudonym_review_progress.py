@@ -59,6 +59,15 @@ class ReviewProgressTests(unittest.TestCase):
                 ('전체 3개 중 {0}번째' if ko else 'Section {0} of 3').format(page+1) if count>1 else ''
                 for page in range(count)])
             self.assertTrue(all(f['requireEnd'] for f in previews[:count]))
+            for frame in previews:
+                primary=dict(frame['actions']).get('accept') or dict(frame['actions'])['next']
+                closing = '이 창이 닫히면' if ko else 'When this window closes'
+                self.assertEqual(closing in frame['below'], 'accept' in dict(frame['actions']))
+                for field in ('readyHint','scrollHint'):
+                    self.assertIn(primary,frame[field])
+                    self.assertIn('작업 범위 확인' if ko else 'Review Work scope',frame[field])
+                self.assertNotIn('스크롤' if ko else 'Scroll',frame['readyHint'])
+                self.assertIn('스크롤' if ko else 'Scroll',frame['scrollHint'])
             current=previews[-2] if count>1 else previews[-1]
             self.assertIn(changes,current['progress'])
             self.assertTrue(current['requireEnd'])
@@ -97,8 +106,32 @@ class ReviewProgressTests(unittest.TestCase):
                 self.assertEqual(frame['progress'],'')
                 self.assertEqual(dict(frame['actions'])['accept'],
                                  '에이전트에게 사본 보내기' if lang=='ko' else 'Send the copy to the agent')
+                for key in ('readyHint','scrollHint'):
+                    self.assertIn(dict(frame['actions'])['accept'],frame[key])
+                    self.assertNotIn('작업 범위 확인' if lang=='ko' else 'Review Work scope',frame[key])
                 self.assertIn('Claude Code',frame['below'])
                 self.assertIn('requirements.md',frame['below'])
+
+    def test_previous_review_notice_requires_scope_and_confirms_no_saved_changes_on_refusal(self):
+        from colvia.presentation import failure, known_failure
+        code='scoped-git-pseudonym-previous-review-unsafe'
+        for lang in ('ko','en'):
+            with self.subTest(language=lang), patch(
+                    'colvia.ui_language.language_status',return_value={'language':lang}):
+                frames=[]
+                def close(frame):
+                    frames.append(frame)
+                    return {'action':'cancel'}
+                review=Review(b'Keep the previous heading.\n','.txt',{},None,close,
+                              scope='draft.md',editable_names=False,agent='codex',
+                              previous=(2,'b'*64,'c'*64))
+                self.assertIsNone(review.finish())
+                frame,=frames
+                for item in ('draft.md','Codex','b'*12,'2판' if lang=='ko' else 'revision 2'):
+                    self.assertIn(item,frame['below'])
+                self.assertNotIn('c'*12,frame['below'])
+                self.assertTrue(known_failure(code))
+                self.assertIn('저장되지 않았습니다' if lang=='ko' else 'were not saved',failure(code))
 
     def test_source_errors_explain_recovery_without_repeating_delivery_status(self):
         for lang in ('ko','en'):

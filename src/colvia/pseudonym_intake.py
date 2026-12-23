@@ -25,7 +25,8 @@ class PseudonymSourcePathRefused(RecordError):
 
 _SOURCE_PATH_REFUSALS = frozenset({
     'windows-reparse-or-changing-file', 'windows-sync-placeholder-unavailable',
-    'windows-local-ntfs-required', 'windows-final-path-mismatch',
+    'windows-local-ntfs-required', 'windows-final-path-query-unavailable',
+    'windows-final-path-response-invalid', 'windows-final-path-mismatch',
     'windows-local-path-required', 'windows-path-alias', 'windows-path-noncanonical',
     'windows-parent-not-directory',
 })

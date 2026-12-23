@@ -25,11 +25,12 @@ colviaInstallEditMenu(app);
 var input = $.NSFileHandle.fileHandleWithStandardInput;
 var output = $.NSFileHandle.fileHandleWithStandardOutput;
 var pending = '', reply, fields, boxes, buttons, controls, focusOrder, window, capture = null;
-var previewScroll, previewButton, scrollVerified, observation, selectionCount, scrollHint, previewState, previousScroll;
+var readyHint, previewScroll, previewButton, scrollVerified, observation, selectionCount, scrollHint, previewState, previousScroll;
 var activeFrame, activeScroll, userSize, renderedSize, layingOut=false, resizePending=false;
 function checkEnd() {
     if (!previewButton || !previewScroll || scrollVerified) return;
     var document=previewScroll.documentView, area=previewScroll.documentVisibleRect;
+    if (!(area.size.height>0 && area.size.width>0 && document.bounds.size.height>0)) return;
     scrollVerified = document.isFlipped ? area.origin.y + area.size.height >= document.bounds.size.height - 4 :
                                           area.origin.y <= 4;
     if (scrollVerified) unlockPreview();
@@ -38,8 +39,11 @@ function unlockPreview() {
     scrollVerified=true;
     previewButton.enabled=true;
     previewButton.bezelColor=$.NSColor.controlAccentColor;
-    previewButton.accessibilityHelp='';
-    if (scrollHint) scrollHint.hidden=true;
+    previewButton.accessibilityHelp=readyHint;
+    if (scrollHint) {
+        if (readyHint) scrollHint.stringValue=readyHint;
+        else scrollHint.hidden=true;
+    }
 }
 
 function nextRequest() {
@@ -460,6 +464,7 @@ function renderFrame(frame) {
     fields=[]; boxes=[]; controls=[]; focusOrder=[]; buttons=frame.actions.slice();
     previewScroll=null; previewButton=null; scrollVerified=false; observation=null; selectionCount=null;
     previewState=null; scrollHint=null;
+    readyHint=frame.readyHint || '';
     var footer=placeButtons(view,width,frame);
     var finalCard=frame.cards && footer.order.some(function(button) {return buttons[button.tag][0]==='accept';});
     var documentNote=frame.cards && (!finalCard || width<540 || maxHeight<490) ? frame.below : '';
@@ -468,8 +473,9 @@ function renderFrame(frame) {
             textHeight(frame.below,contentWidth,$.NSFont.systemFontOfSize(12)),contentWidth,12,0,
             $.NSColor.secondaryLabelColor).frame.size.height+8;
     }
-    if (frame.requireEnd && frame.scrollHint) {
-        var hintWidth=Math.min(485,contentWidth), message=frame.scrollHint;
+    if ((frame.requireEnd && frame.scrollHint) || readyHint) {
+        var hintWidth=readyHint ? contentWidth : Math.min(485,contentWidth);
+        var message=frame.requireEnd ? frame.scrollHint : readyHint;
         var noteHeight=textHeight(message,hintWidth,$.NSFont.systemFontOfSize(12));
         scrollHint=label(view,message,width-24-hintWidth,footer.top+noteHeight+5,hintWidth,12,0,$.NSColor.secondaryLabelColor);
         scrollHint.alignment=2;
@@ -563,7 +569,7 @@ function renderFrame(frame) {
         scroll.autohidesScrollers=true;
         var content=cardsView(frame,contentWidth-16,available,compact,documentNote);
         scroll.documentView=content.view;
-        if (scrollHint) {
+        if (scrollHint && !readyHint) {
             var extra=scrollHint.frame.size.height+5;
             var rect=scroll.frame;
             var viewport=scroll.contentView.bounds.size.height;
@@ -1215,8 +1221,9 @@ try {
             }
         }
         if ($frame.below) {Row $root (Label $frame.below $form.Font)}
-        if ($preview -and $frame.scrollHint) {
-            $scrollHint=Label $frame.scrollHint $form.Font
+        if (($preview -and $frame.scrollHint) -or $frame.readyHint) {
+            $message=if ($preview) {$frame.scrollHint} else {$frame.readyHint}
+            $scrollHint=Label $message $form.Font
             $scrollHint.TextAlign='MiddleRight'
             Row $root $scrollHint
         }
@@ -1247,7 +1254,9 @@ try {
         }
         while (!$script:answer) {
             [Windows.Forms.Application]::DoEvents()
-            if ($preview -and !$preview.Enabled) {
+            if ($preview -and !$preview.Enabled -and $form.WindowState -ne 'Minimized' -and
+                $body.IsHandleCreated -and $body.Visible -and $body.ClientSize.Width -gt 0 -and
+                $body.ClientSize.Height -gt 0 -and $root.ClientSize.Height -gt 0) {
                 $end=$body.GetPositionFromCharIndex($last)
                 $bottom=$end.Y+$body.Font.Height
                 if ($end.Y -ge 0 -and $bottom -le $body.ClientSize.Height) {
@@ -1259,8 +1268,12 @@ try {
                 }
                 if ($end.Y -ge 0 -and $bottom -le $body.ClientSize.Height -and
                     $top+$end.Y -ge 0 -and $overflow -le 0) {
-                    $preview.AccessibleDescription=''; $preview.Enabled=$true; Accent $preview
-                    if ($scrollHint) {$scrollHint.Visible=$false}
+                    $preview.AccessibleDescription=[string]$frame.readyHint
+                    $preview.Enabled=$true; Accent $preview
+                    if ($scrollHint -and $frame.readyHint) {
+                        $scrollHint.Text=$frame.readyHint
+                        FitFrame
+                    } elseif ($scrollHint) {$scrollHint.Visible=$false}
                 }
             }
             Start-Sleep -Milliseconds 15

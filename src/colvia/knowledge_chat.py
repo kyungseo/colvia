@@ -29,6 +29,7 @@ PORTAL_INSTRUCTIONS = (
     "Show which project settings file needs review. Keep other tools and existing settings. "
     "Before Git staging or sharing, tell the user the generated registration carries local installation paths. "
     "If the registration is blocked, offer the connected launcher's knowledge open command. "
+    "For a Mac Codex status summary with separately registered get_project_work_status, use only that tool once. "
     "For where work left off or what to do first, start with "
     "the connected launcher’s --json project status. Show review needs, blocked work and the recorded next action. "
     "Use the selected Work’s history and exact acceptance lookup for revision or acceptance questions. "
@@ -80,12 +81,12 @@ def configuration(entry, root, *, _setup_stack=None):
     return workspace, binding, {"command": str(launcher), "args": args}
 
 
-def codex_section(spec):
+def codex_section(spec, *, server=SERVER_NAME, tool=TOOL_NAME):
     return (
-        "[mcp_servers.colvia_knowledge]\n"
+        f"[mcp_servers.{server}]\n"
         f"command = {json.dumps(spec['command'], ensure_ascii=False)}\n"
         f"args = {json.dumps(spec['args'], ensure_ascii=False)}\n"
-        f'enabled_tools = ["{TOOL_NAME}"]\n'
+        f'enabled_tools = ["{tool}"]\n'
     )
 
 
@@ -202,10 +203,22 @@ class ChatSetupBlocked(RecordError):
                        "error":code,"state":"blocked","settings":rows,"host_approval_required":True}
 
 
-def setup(entry, root, client="both", *, receipt=None):
+def setup(entry, root, client="both", *, receipt=None, status_action=None):
     """Review one connected project's exact registration changes before writing."""
     require(client == "both" or client in CLIENT_PATHS, "knowledge-chat-client-invalid")
-    workspace, binding, spec = configuration(entry, root)
+    if status_action:
+        from . import status_chat
+        require(client == "codex" and entry.home.os_name == "macos"
+                and status_action in ("register", "remove"), "status-registration-invalid")
+
+    def registration(stack=None):
+        workspace, binding, command = configuration(entry, root, _setup_stack=stack)
+        if status_action:
+            command = status_chat.spec(entry, binding, command["command"])
+        return workspace, binding, command
+
+    read = status_chat.read if status_action else read_configuration
+    workspace, binding, spec = registration()
     files = entry.home.files
     clients = CLIENT_PATHS if client == "both" else (client,)
     rows, changes = [], []
@@ -215,12 +228,13 @@ def setup(entry, root, client="both", *, receipt=None):
         row = {"client":name,"path":relative}
         rows.append(row)
         try:
-            previous = read_configuration(files, path)
+            previous = read(files, path)
         except (RecordError, OSError):
             row.update(state="check-settings",error="knowledge-chat-settings-unreadable")
             continue
         try:
-            proposed = proposed_settings(name, previous, spec)
+            proposed = (status_chat.settings(previous, spec, status_action == "remove")
+                        if status_action else proposed_settings(name, previous, spec))
             require(proposed is not None and len(proposed) <= CONFIG_LIMIT,"knowledge-chat-settings-limit")
         except RecordError as error:
             row.update(state="check-settings",error=error.code)
@@ -234,18 +248,20 @@ def setup(entry, root, client="both", *, receipt=None):
     stamp = {"binding":list(binding),"root":str(workspace),"client":client,
              "changes":[{"client":row["client"],"prior":sha256(previous).hexdigest() if previous is not None else None,
                          "proposed":sha256(proposed).hexdigest()} for row,_,previous,proposed in changes]}
+    if status_action:
+        stamp["purpose"] = "project-status-" + status_action
     basis = sha256(canonical_bytes(stamp)).hexdigest()
     if receipt is not None:
         stale = "knowledge-chat-setup-stale"
         if receipt != basis:
             raise ChatSetupBlocked(stale,client,rows)
         # Acquire once during the fresh binding lookup, before any settings write.
-        with ExitStack() as registration:
-            if configuration(entry, root, _setup_stack=registration) != (workspace,binding,spec):
+        with ExitStack() as lock:
+            if registration(lock) != (workspace,binding,spec):
                 raise ChatSetupBlocked(stale,client,rows)
             for row,path,previous,_ in changes:
                 try:
-                    current = read_configuration(files,path)
+                    current = read(files,path)
                 except (RecordError,OSError):
                     row.update(state="check-settings",error="knowledge-chat-settings-unreadable")
                     raise ChatSetupBlocked(stale,client,rows) from None
@@ -266,12 +282,12 @@ def setup(entry, root, client="both", *, receipt=None):
                     else:
                         files.replace(path,proposed,previous)
                     row["state"] = "registered"
-                require(all(read_configuration(files,path) == proposed for _,path,_,proposed in changes),
+                require(all(read(files,path) == proposed for _,path,_,proposed in changes),
                         "knowledge-chat-setup-unconfirmed")
             except (RecordError,OSError):
                 for row,path,previous,proposed in changes:
                     try:
-                        actual = read_configuration(files,path)
+                        actual = read(files,path)
                     except (RecordError,OSError):
                         row["state"] = "unconfirmed"
                     else:
@@ -513,8 +529,11 @@ def call(portal, params):
     }
 
 
-def serve_stdio(portal, source, target):
+def serve_stdio(portal, source, target, *, profile=None):
     """Handle only the MCP lifecycle and the one local action."""
+    if profile is None:
+        profile = ("colvia-knowledge", PORTAL_INSTRUCTIONS, TOOL, lambda params: call(portal, params))
+    name, instructions, tool, invoke = profile
     initialized = False
 
     def reply(id_, *, result=None, error=None):
@@ -555,17 +574,17 @@ def serve_stdio(portal, source, target):
                 reply(id_, result={
                     "protocolVersion": requested if requested == "2025-03-26" else PROTOCOL,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "colvia-knowledge", "version": "1"},
-                    "instructions": PORTAL_INSTRUCTIONS,
+                    "serverInfo": {"name": name, "version": "1"},
+                    "instructions": instructions,
                 })
             elif method == "ping":
                 reply(id_, result={})
             elif not initialized:
                 reply(id_, error=(-32002, "Server not initialized"))
             elif method == "tools/list":
-                reply(id_, result={"tools": [TOOL]})
+                reply(id_, result={"tools": [tool]})
             elif method == "tools/call":
-                reply(id_, result=call(portal, message.get("params")))
+                reply(id_, result=invoke(message.get("params")))
             else:
                 reply(id_, error=(-32601, "Method not found"))
     except BrokenPipeError:

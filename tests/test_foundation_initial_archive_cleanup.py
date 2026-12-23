@@ -302,3 +302,57 @@ class CombinedBootstrapRouteTests(unittest.TestCase):
                     self.assertIsNotNone(archive)
                     self.assertEqual(stage.parent/'bundle.zip', archive.path)
                     self.assertEqual('a'*64, archive.manifest_sha256)
+
+class MacFirstConnectionOfferTests(unittest.TestCase):
+    def bootstrap(self, *, state='installed', offer=True, error=None, cleanup_error=None):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from colvia import manager_entry
+        from colvia.updates import bootstrap, purge_stage
+
+        root = Path('/synthetic/Colvia')
+        stage = root.parent / ('Colvia-bootstrap-' + 'a' * 16 + '-test')
+        args = ['bootstrap-install-or-update', '--management-root', str(root),
+                '--bootstrap-stage', str(stage / 'runtime'), '--bootstrap-manifest-sha256', 'b' * 64,
+                '--cleanup-preparation', 'a' * 64, '1:2']
+        if offer:
+            args.append('--offer-agent-skills')
+        events = []
+
+        def show(path):
+            events.append(('offer', path))
+            if error:
+                raise error
+
+        def clean(path, digest, identity):
+            events.append(('clean', path, digest, identity))
+            if cleanup_error:
+                raise cleanup_error
+
+        with (
+            patch.object(manager_entry.sys, 'platform', 'darwin'),
+            patch.object(installation, 'bootstrap', return_value={'state': state},
+                         side_effect=OSError() if state == 'failed' else None),
+            patch.object(bootstrap, 'offer_macos_agent_skills', side_effect=show),
+            patch.object(purge_stage, 'clean_macos', side_effect=clean),
+            redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out,
+        ):
+            result = manager_entry.main(args)
+        self.assertEqual(result, 2 if state == 'failed' else 0)
+        wanted = [('offer', root)] if offer and state == 'installed' else []
+        self.assertEqual(events, wanted + [('clean', stage, 'a' * 64, '1:2')])
+        if wanted:
+            self.assertRegex(out.getvalue(), '알림 권한|notifications')
+        self.assertEqual(bool(err.getvalue()), bool(error or cleanup_error))
+
+    def test_published_install_offers_before_cleanup(self):
+        self.bootstrap()
+        self.bootstrap(offer=False)
+        self.bootstrap(state='reinstalled')
+        self.bootstrap(state='failed')
+
+    def test_guide_failure_does_not_change_installation_or_skip_cleanup(self):
+        for error in (ImportError(), RecordError('native-entry-changed'), KeyboardInterrupt()):
+            with self.subTest(error=type(error)):
+                self.bootstrap(error=error)
+        self.bootstrap(cleanup_error=OSError())

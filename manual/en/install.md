@@ -14,7 +14,8 @@ We recommend at least 1 GB of free disk space before you install or update Colvi
 
 - Open the Codex or Claude Code installation you already use. If you do not have either, install one. Sign in when your tool asks you to.
 - Check that your operating system and agent are among the [supported environments](reference.md#environments).
-- You may need to approve OS execution or notifications and sign in to your Codex or Claude subscription yourself. Colvia includes its own Python runtime, so you don’t need to install Python separately.
+- You may need to approve the app launch or sign in to your Codex or Claude subscription. Colvia includes its own Python runtime.
+- If your Mac asks about notifications when you connect your first project, we recommend choosing Allow. You’ll get an alert when a result is ready for review. If you decline, you can still check results in the project.
 
 - On Mac, open Terminal in the account that will use Colvia. It installs into that account’s `~/Library/Application Support/Colvia`. Run the command without `sudo`. Each account keeps its own Colvia records and Codex or Claude login.
 
@@ -24,7 +25,7 @@ On Windows, Colvia includes Microsoft Execution Containers (MXC) and Node.js for
 
 ## Install
 
-On Windows, open PowerShell from the Start menu without administrator rights. If Colvia reports that it cannot verify the installation location from an app shell, continue in ordinary PowerShell. If it reports a lack of disk space, check the required and available space shown in the message.
+On Windows, open Windows PowerShell from the Start menu and run the command as a regular user. You don’t need administrator rights. You can ask your agent to install Colvia. If a desktop app such as Claude asks you to open PowerShell, run the command once in that window. If disk space is low, check the required and available space shown.
 
 Copy and run the installation command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and prepares its own Python runtime. The Preview packages are for macOS on Apple Silicon (ARM64), Windows 11 on ARM64, and Windows 11 on x64. On Windows, match the package to the system type under Settings → System → About. When setup completes, [check the installed version](#check-installed-version). If installation stops, see [installation and update recovery](maintenance.md#update-recovery).
 

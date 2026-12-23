@@ -114,6 +114,89 @@ class InstalledToolRouteTests(TestCase):
                                          'agent-choice-required')
                 cached.assert_not_called()
 
+    def test_changed_search_member_requires_one_preparation_before_reuse(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from colvia.platforms import windows_codex_search as search
+
+        for arch in ('arm64','x64'):
+            entry = self.windows_entry(arch)
+            entry.home.root.chmod(0o700)
+            entry.home.files.create(entry.home.root/'management.lock',b'')
+            root = entry.home.root/'vendor'
+            supply = ProtectedTools(entry,'codex',False)
+            platform = search._WINDOWS_SOURCE_ARCH[arch]
+            asset = 'ripgrep-16.0.0-'+platform+'-pc-windows-msvc'
+            def origin(version, architecture, member):
+                data = BytesIO()
+                with ZipFile(data,'w') as archive:
+                    archive.writestr(asset+'/rg.exe',content)
+                raw = data.getvalue()
+                item = dict(size=len(raw),digest=sha256(raw).hexdigest(),path=asset+'/rg.exe',
+                            format='zip',hash='sha256',providers=[dict(url=search._RIPGREP_RELEASE+'16.0.0/'+asset+'.zip')])
+                descriptor = b'#!/usr/bin/env dotslash\n'+canonical_bytes(
+                    dict(name='rg',platforms={'windows-'+platform:item}))
+                return verify(version,architecture,member,descriptor=lambda _:descriptor,
+                              download_archive=lambda _: (raw,))
+            verify = search.verify_search_origin
+            def inventory(*args):
+                return nullcontext((('bin/codex.exe',128,sha256(version.encode()).hexdigest()),
+                                    (search.MEMBER,len(content),sha256(content).hexdigest())))
+            with (self.subTest(arch=arch),
+                  patch('colvia.protected_tools.sys',SimpleNamespace(platform='win32')),
+                  patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
+                  patch('colvia.platforms.windows_protected_tool_sources.installed_codex_roots',
+                        side_effect=lambda *_:[(root,version)]),
+                  patch('colvia.platforms.windows_protected_tool_sources.observe_installed_codex',side_effect=inventory),
+                  patch('colvia.platforms.windows_codex_native_inputs.hold_package_search_path',return_value=nullcontext()),
+                  patch('colvia.platforms.windows_protected_tool_sources.open_image',return_value=nullcontext()),
+                  patch('colvia.platforms.windows_codex_mxc_check.probe_process_container'),
+                  patch('colvia.platforms.windows_scoped_git._host_env',return_value={}),
+                  patch.object(search,'verify_search_origin',side_effect=origin) as fetched):
+                version, content = '0.175.0', b'approved search'
+                original = supply.preview()
+                self.assertEqual(original['state'],'download-required',original)
+                self.assertEqual(supply.prepare(original['receipt'])['state'],'ready')
+                version, content = '0.176.0', b'updated search'
+                with self.assertRaisesRegex(RecordError,'rg-verification-required'):
+                    supply.current_verified_codex()
+                with self.assertRaisesRegex(RecordError,'preflight-changed'):
+                    supply.prepare(original['receipt'])
+                self.assertEqual(fetched.call_count,1)
+                updated = supply.preview()
+                self.assertEqual(updated['rg_verification_download_max_bytes'],search.RG_ARCHIVE_LIMIT)
+                self.assertEqual(supply.prepare(updated['receipt'])['state'],'ready')
+                for version in ('0.176.0','0.177.0'):
+                    for pseudonym in (True,False):
+                        tool=ProtectedTools(entry,'codex',pseudonym)
+                        self.assertEqual(tool.current_verified_codex()['rg_sha256'],sha256(content).hexdigest())
+                        self.assertEqual(tool.preview()['state'],'ready')
+                self.assertEqual(fetched.call_count,2)
+
+    def test_windows_start_only_passes_installed_selection_for_automatic_plans(self):
+        from colvia import managed_scoped_git as managed
+        for arch in ('arm64','x64'):
+            key = ('windows',arch,'codex')
+            service = Mock()
+            tools = {'agent':{'path':'recorded'}}
+            entry = SimpleNamespace()
+            for marker in ({'agent_selection':'installed'}, {}, {'fixed_agent':True}):
+                payload = dict(marker, admission={'agent':'codex'}, tools=tools)
+                service.get.return_value = object(), {'plan':SimpleNamespace(payload=payload)}
+                runner = Mock()
+                with (self.subTest(arch=arch, marker=marker),
+                      patch.object(managed,'profile_key',return_value=key),
+                      patch.object(managed,'_installed_tools',return_value=True),
+                      patch.object(managed,'qualified_profile',return_value=('profile',{})),
+                      patch.object(managed,'_codex_runner',return_value=runner)):
+                    active = managed_service(entry,None,None,None,'start','copy',None,service=service)
+                    if marker.get('fixed_agent'):
+                        self.assertIsNone(active.select_start_tools)
+                        continue
+                    active.select_start_tools(tools,previous_session=None)
+                    args = {'installed_selection':True} if marker else {}
+                    runner.inspect_start_tools.assert_called_once_with(tools,previous_session=None,**args)
+
     def test_history_dispatch_does_not_qualify_or_provision_a_new_agent(self):
         for platform in (('windows', 'x64'), ('windows', 'arm64'), ('macos', 'arm64')):
             entry = SimpleNamespace(home=SimpleNamespace(os_name=platform[0], architecture=platform[1]))
@@ -132,6 +215,8 @@ class InstalledToolRouteTests(TestCase):
                 self.assertIs(managed_service(entry, None, store, None, 'view', 'previous', None,
                                               service=recorded), recorded)
             self.assertEqual(recorded.mock_calls, [])
+            self.assertIsNone(recorded.tool_inspector)
+            self.assertIs(recorded.requires_pseudonym_owner_review,False)
 
     def test_windows_readiness_checks_os_and_git_before_the_provider(self):
         for architecture in ('x64', 'arm64'):
