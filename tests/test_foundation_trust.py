@@ -1,10 +1,9 @@
 """Fixed signed upstream fixture; no keys, network or installation."""
 import datetime,hashlib,json,tempfile,unittest
 from pathlib import Path
-from tuf.ngclient import Updater
 from tuf.ngclient.fetcher import FetcherInterface
 from tuf.api.exceptions import RepositoryError,DownloadHTTPError,DownloadError
-from colvia.updates.trust import Trust
+from colvia.updates.trust import Trust,updater_factory
 from colvia.codec import RecordError,canonical_bytes
 FIXTURE=Path(__file__).parent/'fixtures/tuf-fixed'
 META='https://updates.example.invalid/metadata/'
@@ -26,7 +25,7 @@ class MemoryFetcher(FetcherInterface):
 
 def fixed_factory(year):
     def factory(**kw):
-        u=Updater(**kw)
+        u=updater_factory(**kw)
         # Pinned-client test seam only. Never exposed in user input/production.
         u._trusted_set.reference_time=datetime.datetime(year,1,1,tzinfo=datetime.timezone.utc)
         return u
@@ -50,6 +49,25 @@ class TrustTests(unittest.TestCase):
             self.assertIsInstance(raised.exception.__cause__,RecordError)
             self.assertEqual('renewal-target-download-forbidden',raised.exception.__cause__.code)
         self.assertEqual(count,len(self.fetch.calls))
+
+    def test_check_verifies_metadata_without_changing_prepared_update_or_downloading(self):
+        trust=self.initialize()
+        staged=trust.stage('file1.txt',destination=self.base/'staged')
+        def bytes_in_trust():
+            return {path.relative_to(trust.root):path.read_bytes()
+                    for path in trust.root.rglob('*') if path.is_file()}
+        before=bytes_in_trust()
+        self.fetch.calls.clear();self.clock[0]+=1
+        preview=trust.inspect('file1.txt')
+        self.assertEqual(staged['sha256'],preview['sha256'])
+        self.assertTrue(self.fetch.calls)
+        self.assertTrue(all(url.startswith(META) for url in self.fetch.calls))
+        self.assertEqual(before,bytes_in_trust())
+        trust.activation_check(staged)
+        self.fetch.bad_timestamp=True
+        with self.assertRaises(RepositoryError):
+            trust.inspect('file1.txt')
+        self.assertEqual(before,bytes_in_trust())
 
     def test_missing_target_preserves_learned_counters_and_clock(self):
         t=self.initialize()

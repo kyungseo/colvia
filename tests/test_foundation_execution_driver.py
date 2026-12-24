@@ -1,6 +1,6 @@
 """Live driver ownership with durable synthetic records and no OS/model process."""
 import unittest
-from contextlib import contextmanager,nullcontext
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 from colvia.codec import RecordError
@@ -22,8 +22,7 @@ class Held:
         try:yield
         finally:self.locked=False
     def exclusion(self,**kwargs):return self.hold()
-    def _root(self):return nullcontext()
-    def _authority(self):return nullcontext()
+    def verify_roots(self):pass
 
 class DriverTests(JournalFixture,unittest.TestCase):
     def driver(self,*,cancel=False):

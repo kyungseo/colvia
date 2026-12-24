@@ -11,11 +11,23 @@ from .binding import _uuid
 from .tree import logical_path, read_tree, build_tree
 from .maps import read_map, build_map
 from .worker_state import path_namespace, transitions
+from .platforms.windows_process import PROTECTED_MXC_PROCESS_SECONDS, WINDOWS_MXC_SHUTDOWN_SECONDS
 
 
 MAX_MEMBERS = 8
 WINDOWS_GROUP_VERSION = 3
 WINDOWS_GROUP_PLATFORM = 'windows-x64'
+WINDOWS_ARM64_GROUP_VERSION = 4
+WINDOWS_GROUP_ARCHITECTURES = {WINDOWS_GROUP_VERSION: 'x64', WINDOWS_ARM64_GROUP_VERSION: 'arm64'}
+
+
+def require_plan_host(plan):
+    if architecture := WINDOWS_GROUP_ARCHITECTURES.get(plan.ref.version):
+        from .platforms.windows_architecture import require_group_architecture
+
+        require(plan.payload.get('platform') == 'windows-' + architecture, 'group-platform-unqualified')
+        return require_group_architecture(architecture)
+    return None
 WINDOWS_PATH_RESERVED = re.compile(
     r'(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\..*)?\Z', re.IGNORECASE)
 MEMBER_FIELDS = {'head':'heads', 'approval':'approvals', 'completed':'completed'}
@@ -29,7 +41,7 @@ def pinned_group_version(obj):
 def pinned_decision_version(obj):
     auth=link(obj,'authorization')
     require(auth is not None and auth.kind=='group.authorization' and
-            (obj.ref.version,auth.version) in ((2,1),(3,2),(4,WINDOWS_GROUP_VERSION)), 'group-decision-version-required')
+            (obj.ref.version,auth.version) in ((2,1),(3,2),(4,WINDOWS_GROUP_VERSION),(5,WINDOWS_ARM64_GROUP_VERSION)), 'group-decision-version-required')
 
 
 def member_refs(obj,field,plan,load):
@@ -47,7 +59,7 @@ def member_links(version,field,works,refs=None):
     if version==1:
         require(len(works)==2, 'group-two-distinct-works-required')
         return {field+str(i):('decision',refs[i] if refs is not None else None) for i in range(2)},[]
-    require(version in (2, WINDOWS_GROUP_VERSION) and 2<=len(works)<=MAX_MEMBERS,'group-member-count-unsupported')
+    require(version in (2, *WINDOWS_GROUP_ARCHITECTURES) and 2<=len(works)<=MAX_MEMBERS,'group-member-count-unsupported')
     if refs is None: return {MEMBER_FIELDS[field]:('decision',None)},[]
     require(len(refs)==len(works),'group-member-map-mismatch')
     mapping=build_map(zip(works,refs))
@@ -63,7 +75,7 @@ def union_limits(before,after,scope,changes):
                      if e['path'] in selected and e['kind']=='regular'])
     # Conservative macOS stat identity widths exceed the native 64-bit values.
     # Include full envelope/ancestor/item overhead before preparing any stage.
-    native=dict(volume='9'*32,inode='9'*32,birth_ns=10**32-1)
+    native=dict(volume='9'*39,inode='9'*32,birth_ns=10**32-1)
     ancestors={}
     items=[]
     for i,item in enumerate(changes):
@@ -133,14 +145,14 @@ def windows_definitions(checks):
                 'group-invalid-windows-check-script')
         if check['cwd'] != '.':
             windows_path(check['cwd'])
-        require(type(check['timeout_seconds']) is int and 1 <= check['timeout_seconds'] <= 45,
+        require(type(check['timeout_seconds']) is int and 1 <= check['timeout_seconds'] <= PROTECTED_MXC_PROCESS_SECONDS - WINDOWS_MXC_SHUTDOWN_SECONDS,
                 'group-invalid-check-timeout')
         require(type(check['output_bytes']) is int and 1024 <= check['output_bytes'] <= 1048576,
                 'group-invalid-check-output-limit')
 
 
 def definition_digest(plan, definition):
-    if plan.ref.version == WINDOWS_GROUP_VERSION:
+    if plan.ref.version in WINDOWS_GROUP_ARCHITECTURES:
         return digest(dict(platform=plan.payload['platform'], definition=definition))
     return digest(definition)
 
@@ -237,9 +249,9 @@ def _plan_v2(p):
     definitions(p['checks'])
 
 
-def _windows_plan(p):
+def _windows_plan(p, platform=WINDOWS_GROUP_PLATFORM):
     fields(p,{'group','works','sources','destination','checks','acknowledgement','platform'})
-    require(p['platform'] == WINDOWS_GROUP_PLATFORM, 'group-platform-unqualified')
+    require(p['platform'] == platform, 'group-platform-unqualified')
     _mapped_plan(p)
     windows_definitions(p['checks'])
 
@@ -262,6 +274,52 @@ def _effect_v2(p):
     require(bool(p['links']['completed'])==(p['state']=='completed'),'group-completion-set-required')
 
 
+def _destination(payload):
+    fields(payload, {'git_basis','git_origin','settings'})
+    one(payload, 'baseline')
+    for key in ('git_basis','git_origin'):
+        value=payload[key]
+        if key=='git_origin' and value is None:
+            continue
+        require(type(value) is str and re.fullmatch('[0-9a-f]{64}',value),'invalid-typed-payload')
+    if payload['settings'] != {}:
+        from .configuration_evidence import validate
+        validate(payload['settings'])
+
+
+def baseline_for(plan, load):
+    obj = get(link(plan,'baseline'), load)
+    return get(link(obj,'baseline'), load) if obj.ref.kind == 'group.destination' else obj
+
+
+def _recheck(payload):
+    fields(payload, set())
+    for field in ('previous','authorization','review','manifest'):
+        one(payload,field)
+
+
+def manifest_ref(effect,load):
+    ref = link(effect,'manifest')
+    return link(get(ref,load),'manifest') if ref.kind == 'group.recheck' else ref
+
+
+def effective_review(effect, original, load):
+    ref = link(effect,'manifest')
+    if ref.kind != 'group.recheck':
+        return original
+    proof = get(ref,load)
+    require(link(proof,'authorization') == link(effect,'authorization'), 'group-request-mismatch')
+    updated = get(link(proof,'review'),load)
+    require_checks(updated,load)
+    first = get(link(original,'candidate'),load)
+    second = get(link(updated,'candidate'),load)
+    require(all(link(first,k) == link(second,k) for k in ('approval','heads','after'))
+            and link(plan_for(first.ref,load),'baseline').kind == 'group.destination',
+            'group-recheck-mismatch')
+    return updated
+
+
+
 def schemas():
     def schema(kind, validator, targets, content, version=1):
         return Schema(kind,version,{k:('provenance' if k in ('previous','backup_root') else 'integrity' if k in ('tree','after','baseline','manifest','progress','stdout','stderr') else 'decision') for k in targets},validator,
@@ -278,7 +336,10 @@ def schemas():
         schema('group.effect',_effect,dict(authorization=['group.authorization'],manifest=['worker.manifest'],progress=['worker.progress'],previous=['group.effect'],completed0=['work.head'],completed1=['work.head']),validate_effect),
     ]
     modern = [
-        schema('group.plan',_plan_v2,dict(heads=MAP_KINDS,baseline=['observation.snapshot'],destination_registration=['workspace.registration'],backup_root=['state.root']),validate_plan,2),
+        schema('group.destination',_destination,dict(baseline=['observation.snapshot']),None,2),
+        schema('group.recheck',_recheck,dict(authorization=['group.authorization'],review=['group.review'],
+            manifest=['worker.manifest'],previous=['group.effect']),None,2),
+        schema('group.plan',_plan_v2,dict(heads=MAP_KINDS,baseline=['observation.snapshot','group.destination'],destination_registration=['workspace.registration'],backup_root=['state.root']),validate_plan,2),
         schema('group.member',_member,dict(plan=['group.plan']),validate_member,2),
         schema('group.approval',_approval_v2,dict(plan=['group.plan'],approvals=MAP_KINDS),validate_approval,2),
         schema('group.candidate',_candidate_v2,dict(approval=['group.approval'],heads=MAP_KINDS,tree=TREE_KINDS,after=MAP_KINDS),validate_candidate,2),
@@ -286,14 +347,19 @@ def schemas():
         schema('group.review',_review,dict(candidate=['group.candidate'],evidence=MAP_KINDS),validate_review,2),
         schema('group.authorization',_authorization,dict(review=['group.review']),validate_authorization,2),
         schema('group.dissolution',_dissolution,dict(plan=['group.plan'],selection=['group.plan','group.approval','group.candidate','group.review']),validate_dissolution,2),
-        schema('group.effect',_effect_v2,dict(authorization=['group.authorization'],manifest=['worker.manifest'],progress=['worker.progress'],previous=['group.effect'],completed=MAP_KINDS),validate_effect,2),
+        schema('group.effect',_effect_v2,dict(authorization=['group.authorization'],manifest=['worker.manifest','group.recheck'],progress=['worker.progress'],previous=['group.effect'],completed=MAP_KINDS),validate_effect,2),
     ]
     windows = [
         replace(s, version=WINDOWS_GROUP_VERSION,
                 payload={'group.plan': _windows_plan, 'group.evidence': _windows_evidence}.get(s.kind, s.payload))
         for s in modern
     ]
-    return legacy + modern + windows
+    arm64 = [
+        replace(s, version=WINDOWS_ARM64_GROUP_VERSION,
+                payload=(lambda p: _windows_plan(p, 'windows-arm64')) if s.kind == 'group.plan' else s.payload)
+        for s in windows
+    ]
+    return legacy + modern + windows + arm64
 
 
 
@@ -309,10 +375,15 @@ def plan_for(ref,load):
 
 
 def validate_plan(ref,load):
-    p=get(ref,load); baseline=get(link(p,'baseline'),load); before=read_tree(link(baseline,'tree'),load)
+    p=get(ref,load); baseline=baseline_for(p,load); before=read_tree(link(baseline,'tree'),load)
     require(baseline.payload['kind']=='git' and link(baseline,'workspace')==link(p,'destination_registration') and
             get(link(p,'destination_registration'),load).payload['workspace']==p.payload['destination'], 'group-destination-mismatch')
-    if p.ref.version==WINDOWS_GROUP_VERSION:
+    if link(p,'baseline').kind=='group.destination':
+        evidence=get(link(p,'baseline'),load).payload['settings']
+        require({e['path']:e.get('sha256') for e in before if e['path'] in evidence
+                 and e['kind']=='regular' and e['mode']=='100644'} ==
+                {path:pair[0] for path,pair in evidence.items()},'group-recheck-mismatch')
+    if p.ref.version in WINDOWS_GROUP_ARCHITECTURES:
         for entry in before:
             require(entry['kind']=='regular', 'group-windows-entry-kind-unsupported')
             windows_path(entry['path'])
@@ -381,7 +452,7 @@ def candidate_parts(ref,load):
 
 def _candidate_parts(ref,load):
     candidate=get(ref,load); approval=get(link(candidate,'approval'),load); plan=get(link(approval,'plan'),load)
-    baseline=get(link(plan,'baseline'),load); before=read_tree(link(baseline,'tree'),load)
+    baseline=baseline_for(plan,load); before=read_tree(link(baseline,'tree'),load)
     after={e['path']:e for e in before}; bodies={}; scopes=[]; members=[]
     from .work import WorkService
     validator=WorkService(None,None)
@@ -399,11 +470,24 @@ def _candidate_parts(ref,load):
             after.pop(path,None)
             if path in entries: after[path]=entries[path]
         bodies.update(read_map(link(result,'after'),load)); members.append((h,wp,result))
+    # A refreshed union may differ only outside every approved member scope.
+    # Reconstruct its preimage with the original targets, never with live files.
+    if link(plan,'baseline').kind == 'group.destination':
+        from .group_refresh import index, outside
+        original = index(before)
+        proposed = index(read_tree(link(candidate,'tree'),load))
+        selected = set(scopes)
+        require(all(after.get(p) == proposed.get(p) for p in selected), 'group-union-mismatch')
+        restored = {p:e for p,e in proposed.items() if p not in selected}
+        restored.update((p,e) for p,e in original.items() if p in selected)
+        outside(original, restored, selected, plan)
+        before = sorted(restored.values(),key=lambda e:e['path'].encode())
+        after = proposed
     after=sorted(after.values(),key=lambda e:e['path'].encode())
     path_namespace(scopes+[e['path'] for e in before]+[e['path'] for e in after])
     changes=transitions(before,after,scopes)
     if plan.ref.version!=1: union_limits(before,after,scopes,changes)
-    if plan.ref.version==WINDOWS_GROUP_VERSION:
+    if plan.ref.version in WINDOWS_GROUP_ARCHITECTURES:
         for entry in after:
             require(entry['kind']=='regular', 'group-windows-entry-kind-unsupported')
             windows_path(entry['path'])
@@ -469,7 +553,8 @@ def validate_decision(ref,load):
 def validate_effect(ref,load):
     effect=get(ref,load); auth,review=validate_authorization(link(effect,'authorization'),load)
     require(effect.payload['application']==auth.payload['application'],'group-application-mismatch')
-    changes=candidate_parts(link(review,'candidate'),load)[6]; manifest=get(link(effect,'manifest'),load)
+    review=effective_review(effect,review,load)
+    changes=candidate_parts(link(review,'candidate'),load)[6]; manifest=get(manifest_ref(effect,load),load)
     require(manifest.payload['application']==effect.payload['application'] and
             [{k:item[k] for k in ('path','pre','post')} for item in manifest.payload['items']]==list(changes), 'group-effect-union-mismatch')
     if effect.payload['state']=='completed':

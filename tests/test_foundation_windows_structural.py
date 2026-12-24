@@ -24,6 +24,17 @@ class WindowsStructuralTests(unittest.TestCase):
         result=self.check();self.assertEqual(frozenset({'.claude/worktrees'}),result.containers)
         self.assertIn('.git',result.boundaries);self.assertIn('.claude/worktrees',result.boundaries)
         self.assertNotIn('.claude/worktrees/one',result.boundaries)
+    def test_ordinary_mixed_parent_keeps_unregistered_child_visible(self):
+        self.registrations.pop()
+        previous={'.claude/worktrees'}
+        result=self.check(previous_containers=previous,ordinary=True)
+        self.assertEqual(result.containers,previous)
+        self.assertNotIn('.claude/worktrees',result.boundaries)
+        self.assertIn('.claude/worktrees/one',result.boundaries)
+        self.assertNotIn('.claude/worktrees/two',result.boundaries)
+        (self.container/'unrelated').mkdir()
+        with self.assertRaisesRegex(RecordError,'structural-container-changed'):
+            self.check(previous_containers=previous,ordinary=True)
     def test_unregistered_sibling_cannot_hide_under_old_parent(self):
         (self.container/'unregistered').mkdir()
         with self.assertRaisesRegex(RecordError,'structural-container-changed'):self.check(previous_containers={'.claude/worktrees'})

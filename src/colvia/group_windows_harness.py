@@ -33,7 +33,7 @@ def main():
         return 0
     if mode != 'supervise':
         raise SystemExit('Unrecognized file-check mode.')
-    ready_nonce, *paths = inputs
+    ready_nonce, seconds, *paths = inputs
     require_protection(paths)
     print('COLVIA-FILE-CHECK-READY', ready_nonce, os.getpid(), flush=True)
     # The parent supplies the payload only after authenticating this waiting
@@ -42,7 +42,12 @@ def main():
     if delimiter != b'\n' or len(result_nonce) != 32 or not raw or len(raw) > 65536:
         raise SystemExit('Approved file check input is unavailable.')
     identity = hashlib.sha256(raw).hexdigest()
-    child = subprocess.run([sys.executable, '-I', '-B', '-S', '-X', 'utf8', __file__, 'check', *paths], input=raw)
+    try:
+        child = subprocess.run([sys.executable, '-I', '-B', '-S', '-X', 'utf8', __file__, 'check', *paths],
+                               input=raw, timeout=int(seconds))
+    except subprocess.TimeoutExpired:
+        print('\nCOLVIA-FILE-CHECK-RESULT', result_nonce.decode('ascii'), identity, 'timeout', flush=True)
+        return 124
     print('\nCOLVIA-FILE-CHECK-RESULT', result_nonce.decode('ascii'), identity, child.returncode, flush=True)
     return child.returncode
 

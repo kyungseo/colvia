@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import io
 from pathlib import Path
 import unittest
@@ -59,10 +60,25 @@ class LocalDecisionTests(unittest.TestCase):
         import sys
         entry = Mock()
         entry.workspace.return_value = (Mock(), Mock(), Mock())
-        with patch.object(sys, 'platform', 'win32'), patch('colvia.platforms.windows_owner_console.OwnerConsole'), patch.object(ui,'select_group',return_value=None):
+        with patch.object(sys, 'platform', 'win32'), patch('colvia.platforms.windows_architecture.require_group_architecture', return_value='x64'), patch('colvia.platforms.windows_owner_console.OwnerConsole'), patch.object(ui,'select_group',return_value=None):
             self.assertFalse(command_readonly(parser(managed=True).parse_args(['parallel'])))
             self.assertEqual(main(['parallel'], entry=entry), 0)
             self.assertEqual(entry.workspace.call_args.kwargs, {'readonly': False})
+
+    def test_arm64_explains_individual_work_before_opening_console_or_workspace(self):
+        import sys
+
+        entry = Mock()
+        with (patch.object(sys, 'platform', 'win32'),
+              patch('colvia.platforms.windows_architecture.require_group_architecture', return_value='arm64'),
+              patch('colvia.group_windows_runner.ManagedFileCheck.available', return_value=False),
+              patch('colvia.platforms.windows_owner_console.OwnerConsole') as console,
+              patch('colvia.ui_language.ui_language', return_value='en'),
+              patch('sys.stdout', new_callable=io.StringIO) as error):
+            self.assertNotEqual(main(['parallel'], entry=entry), 0)
+            self.assertTrue('개별' in error.getvalue() or 'individual' in error.getvalue())
+        console.assert_not_called()
+        entry.workspace.assert_not_called()
 
     def test_incomplete_group_reopen_only_displays(self):
         entry, group, console = Mock(), Mock(), Mock()
@@ -73,6 +89,90 @@ class LocalDecisionTests(unittest.TestCase):
             dispatch.return_value.run.assert_not_called()
             dispatch.return_value.resume.assert_not_called()
             console.ask.assert_not_called()
+
+    def test_unverified_worker_instructions_stop_before_approval(self):
+        from colvia.presentation import failure
+        for lang, hint in (('ko','팀 규칙'),('en','team rules')):
+            with patch('colvia.ui_language.ui_language', return_value=lang):
+                self.assertIn(hint, failure('group-worker-managed-instruction-unverified'))
+                self.assertIn('승인 범위' if lang == 'ko' else 'parallel scope',
+                              failure('group-worker-instruction-in-write-scope'))
+        entry, grouped, console = Mock(), Mock(), Mock()
+        grouped.view.return_value = dict(state='planned',member_count=2,head='h')
+        grouped._selected.return_value.ref.kind = 'group.plan'
+        grouped._selected.return_value.ref.sha256 = 'h'
+        with (patch('colvia.platforms.windows_group_workers.open_workers'),
+              patch('colvia.platforms.windows_group_workers.check_instruction_inputs',
+                    side_effect=RecordError('group-worker-managed-instruction-unverified')),
+              patch.object(ui,'journal_location',return_value=Path('journal')),
+              patch.object(ui,'Dispatch') as journal,
+              patch.object(ui,'prepare_plan',return_value=({'members':[]},{})),
+              patch.object(ui,'confirmed') as confirm):
+            journal.return_value.path.exists.return_value = False
+            with self.assertRaisesRegex(RecordError,'group-worker-managed-instruction-unverified'):
+                ui.inspect_or_run(entry,grouped,'pair',console)
+            confirm.assert_not_called()
+            journal.return_value.run.assert_not_called()
+            entry.home.files.create_directory.assert_not_called()
+
+    def test_planned_group_keeps_the_verified_workers_through_dispatch(self):
+        entry, grouped, console, worker = Mock(), Mock(), Mock(), Mock()
+        grouped.view.return_value = dict(state='planned',member_count=2,head='h')
+        grouped._selected.return_value.ref.kind = 'group.plan'
+        grouped._selected.return_value.ref.sha256 = 'h'
+        worker.executables = {'codex': {'path': 'canonical'}}
+        plan = {'dispatch_receipt': 'review-receipt', 'members': []}
+        proposal = {'required_checks': []}
+        stages = []
+
+        @contextmanager
+        def open_workers(observed_entry,providers):
+            self.assertIs(observed_entry,entry)
+            self.assertEqual(providers,{'codex'})
+            stages.append('held')
+            yield worker
+            stages.append('closed')
+
+        def confirm(_console, action, display):
+            self.assertEqual((stages,action,display),(['held'],'START',proposal))
+            return True
+
+        def dispatch(_plan, *, receipt, statement, native, first_dispatch_check):
+            self.assertEqual(stages,['held'])
+            self.assertEqual(receipt,plan['dispatch_receipt'])
+            self.assertIs(native,worker)
+            first_dispatch_check()
+            return dict(ready_for_group_candidate=True,submitted=2)
+
+        def checks(*args,**kwargs):
+            self.assertEqual(stages,['held','closed'])
+            return 'checked'
+
+        with (patch('colvia.platforms.windows_group_workers.open_workers',side_effect=open_workers),
+              patch.object(ui,'journal_location',return_value=Path('journal')),
+              patch.object(ui,'Dispatch') as journal,
+              patch.object(ui,'prepare_plan',return_value=(plan,proposal)) as prepare,
+              patch.object(ui,'confirmed',side_effect=confirm),
+              patch.object(ui,'check_results',side_effect=checks)):
+            journal.return_value.path.exists.return_value = False
+            journal.return_value.run.side_effect = dispatch
+            self.assertEqual(ui.inspect_or_run(entry,grouped,'pair',console),'checked')
+            self.assertEqual(prepare.call_count,2)
+            self.assertIs(prepare.call_args.args[2],worker.executables)
+
+    def test_changed_plan_is_refused_before_workers_open(self):
+        entry, grouped, console = Mock(), Mock(), Mock()
+        grouped.view.return_value = dict(state='planned', member_count=2, head='displayed')
+        grouped._selected.return_value.ref.kind = 'group.plan'
+        grouped._selected.return_value.ref.sha256 = 'replaced'
+        with (patch.object(ui, 'journal_location', return_value=Path('journal')),
+              patch.object(ui, 'Dispatch') as journal,
+              patch('colvia.platforms.windows_group_workers.open_workers') as workers):
+            journal.return_value.path.exists.return_value = False
+            with self.assertRaisesRegex(RecordError, 'group-view-changed'):
+                ui.inspect_or_run(entry, grouped, 'pair', console)
+        workers.assert_not_called()
+        console.ask.assert_not_called()
 
     def test_final_review_rejects_replaced_submission(self):
         group = Mock()

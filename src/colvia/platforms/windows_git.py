@@ -69,7 +69,8 @@ class WindowsGit(GitCandidate):
     def check(self,m,*,index='old',ref='old'):
         require(index=='old' and ref=='old','windows-git-admission-phase')
         self.verify_manifest(m);now,_,_=self.snapshot(m['paths']);expected=dict(m['context']);expected.pop('native_index');expected.pop('native_objects')
-        require(now==expected and self.index_port(m).state(m['context']['native_index']['manifest'])=='old','git-integration-context-changed')
+        from ..git_registration import same_context
+        require(same_context(self.git,now,expected) and self.index_port(m).state(m['context']['native_index']['manifest'])=='old','git-integration-context-changed')
     def owner(self,path):
         birth=self.birth(os.getpid());require(birth is not None,'git-lock-owner-unavailable')
         return dict(native=self.file_id(path),pid=os.getpid(),birth=birth)

@@ -6,14 +6,15 @@ import os
 import uuid
 import time
 
+from .platforms.owned_install_files import present
 from .adapters.git import read_file
 from .binding import NativeLocation
 from .storage.sqlite import _token
-from .git_registration import _registration_plan, _REVIEW_SECONDS, register_locked
-from .managed_entry import configured_git
+from .git_registration import _registered_git_locked, _registration_plan, _REVIEW_SECONDS, register_locked
+from .ui_language import ui_text
 from .codec import canonical_bytes, decode_canonical, require
 from .platforms.observation_port import location
-from .platforms.owned_install_files import capture, move, present
+from .platforms.owned_install_files import capture, move
 from .platforms.process import run
 from .project_setup import sha
 from .storage.authority import Authority
@@ -53,7 +54,7 @@ def git_preview(setup, plain, *, executable=None, expires_at=None):
     reason = unavailable_reason(setup.home, basis)
     require(reason is None, reason)
     registration = None
-    question = '등록한 Git으로 빈 main 브랜치를 만들고 이 폴더를 연결할까요?'
+    question = ui_text('등록한 Git으로 빈 main 브랜치를 만들고 이 폴더를 연결할까요?', 'Create an empty main branch with the registered Git and connect this folder?')
     if executable is None:
         git = tool_identity(setup)
     else:
@@ -64,12 +65,12 @@ def git_preview(setup, plain, *, executable=None, expires_at=None):
         registration, _, previous, _ = _registration_plan(setup.home,setup.runtime_lease,executable,expiry)
         require(previous is None, 'git-registration-replacement-required')
         git = dict(path=registration['executable'], sha256=registration['sha256'])
-        question = '선택한 Git을 이 계정에 등록하고, 빈 main 브랜치를 만들어 이 폴더를 연결할까요? 등록이 끝나면 연결을 중단해도 계정에 남습니다.'
+        question = ui_text('선택한 Git을 이 계정에 등록하고, 빈 main 브랜치를 만들어 이 폴더를 연결할까요? 등록이 끝나면 연결을 중단해도 계정에 남습니다.', 'Register the selected Git for this account, create an empty main branch and connect this folder? The registration will remain if the connection stops after registration.')
     plan = dict(action='first-connect-git', branch='main', git=git, registration=registration, basis=basis)
     paths = [c['path'] for c in basis['changes'] if c['role'] != 'locator']
     return dict(plan=plan, receipt=sha(canonical_bytes(plan)),
                 files=['.git/', *paths, '.git/colvia/connection.json'],
-                question=question+' 기존 자료는 스테이징하지 않습니다.')
+                question=question+ui_text(' 기존 자료는 스테이징하지 않습니다.', ' Existing files will be left unstaged.'))
 
 
 def project_plan(setup, basis, operation):
@@ -80,7 +81,7 @@ def project_plan(setup, basis, operation):
 def begin(setup, operation, plan, receipt, statement):
     basis = plan['basis']
     if setup.runtime_lease is not None:
-        setup.git = configured_git(setup.home)
+        setup.git = _registered_git_locked(setup.home)
     registration = plan.get('registration')
     actual = git_preview(setup, dict(plan=project_plan(setup, basis, None)),
                          executable=registration['executable'] if registration else None,
@@ -222,29 +223,29 @@ def prepare_repository(setup, area, plan, event):
     destination = root/'.git'
     seal = area/'repository.json'
     if not files.exists(seal):
-        require(not os.path.lexists(destination), 'first-git-repository-changed')
+        require(not present(destination), 'first-git-repository-changed')
         prepared = seed_repository(setup, area)
         files.create(seal, canonical_bytes(prepared))
         event('first-git-prepared')
     prepared = decode_canonical(files.read(seal))
     stage = area/prepared['seed']/'.git'
     identity = prepared['identity']
-    if not os.path.lexists(destination):
+    if not present(destination):
         require(files.directory_identity(stage) == identity and empty_repository(stage) == prepared['digest'],
                 'first-git-repository-changed')
         require(canonical_bytes(project_plan(setup,basis,area.name)) == canonical_bytes(basis),
                 'connect-review-changed')
         publish_repository(files, stage, destination, identity, basis['topology']['root'])
         event('first-git-published')
-    require(not os.path.lexists(stage) and files.directory_identity(destination) == identity
-            and empty_repository(destination, integrating=os.path.lexists(area/'connect.json')) == prepared['digest'],
+    require(not present(stage) and files.directory_identity(destination) == identity
+            and empty_repository(destination, integrating=present(area/'connect.json')) == prepared['digest'],
             'first-git-repository-changed')
 
 
 def prepare_authority(setup, area, plan, operation, statement, event):
     files = setup.home.files
     target = setup.home.root/'authorities'/plan['project']
-    if not os.path.lexists(target):
+    if not present(target):
         current = project_plan(setup, plan, operation)
         require(canonical_bytes(current) == canonical_bytes(plan), 'connect-review-changed')
         # Publish a complete authority. An interrupted build remains private to this operation.
@@ -276,21 +277,21 @@ def resume(setup, area, operation, event):
         release_reservation(setup.home, basis, operation)
         return dict(operation=operation, state='connected', project=basis['project'])
     if not files.exists(reservation):
-        require(not os.path.lexists(root/'.git') and
+        require(not present(root/'.git') and
                 sha(canonical_bytes(project_plan(setup, basis, None))) == sha(canonical_bytes(basis)),
                 'connect-review-changed')
         files.create(reservation, ticket)
     check_reservation(setup.home, native, operation)
-    if not os.path.lexists(root/'.git'):
+    if not present(root/'.git'):
         require(canonical_bytes(project_plan(setup, basis, operation)) == canonical_bytes(basis),
                 'connect-review-changed')
     if setup.runtime_lease is not None:
-        setup.git = configured_git(setup.home)
+        setup.git = _registered_git_locked(setup.home)
     registration = plan['registration']
     if registration and setup.git is None:
         require(not files.exists(area/'registration.json'), 'managed-git-changed')
         register_locked(setup.home,setup.runtime_lease,registration,sha(canonical_bytes(registration)),approved=True)
-        setup.git = configured_git(setup.home)
+        setup.git = _registered_git_locked(setup.home)
     selected = tool_identity(setup)
     require(all(selected.get(k)==v for k,v in plan['git'].items()), 'managed-git-changed')
     if registration and not files.exists(area/'registration.json'):
@@ -306,9 +307,10 @@ def resume(setup, area, operation, event):
                 'first-git-repository-changed')
     else:
         prepare_repository(setup, area, plan, event)
-    if not os.path.lexists(journal):
+    if not present(journal):
         git_plan = project_plan(setup, basis, operation)
         require(git_plan['topology']['kind'] == 'git' and git_plan['locator_root'] == str(root/'.git')
+                and git_plan.get('shared') == basis.get('shared')
                 and git_plan['changes'][:-1] == basis['changes'][:-1]
                 and git_plan['entry'] == basis['entry'], 'connect-review-changed')
         files.create(journal, canonical_bytes(dict(version=1, operation=operation, plan=git_plan,

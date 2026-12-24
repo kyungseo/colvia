@@ -1,0 +1,21 @@
+name: "Idea or question · 개선 제안이나 질문"
+description: "Suggest an improvement or ask for help. 아이디어나 막힌 지점을 알려 주세요."
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Korean is fine. Use a fictional example. Omit personal data, original documents and logs.
+        한글이나 영어로 가상의 사례만 적고 개인정보·원본·로그는 제외해 주세요.
+        [Security issues go here · 취약점 비공개 신고](https://github.com/kyungseo/colvia/security/advisories/new)
+  - type: textarea
+    id: goal
+    attributes:
+      label: "What are you trying to do? · 무엇을 하고 싶으세요?"
+      placeholder: "I want to see why a decision changed. 예전 결정이 바뀐 이유를 찾고 싶어요."
+    validations:
+      required: true
+  - type: textarea
+    id: improvement
+    attributes:
+      label: "What would help? · 무엇이 달라지면 좋을까요?"
+      description: "Current workaround or a sign of success. 지금 쓰는 방법이나 기대하는 결과도 좋아요."

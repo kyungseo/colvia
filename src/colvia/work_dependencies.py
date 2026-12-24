@@ -7,11 +7,11 @@ from .effects import guard
 from .graph import Schema
 from .maps import map_get
 from .records import application_registry, fields, head_summary, link, one, record, text
+from .scoped_git_records import WORK_HEAD_KINDS, read_work_chain, select_work_head
 from .storage.sqlite import _token
 
 KIND = 'planning.dependency'
 KEY = 'project:work-dependencies'
-MAX_EDGES = 256
 ROLES = ('dependent', 'removed', 'added')
 LABELS = {'accepted': '수락됨', 'waiting': '수락 대기', 'reassign': '선행 조건 재지정 필요',
           'recheck': '하위 결과 재확인 필요', 'unknown': '확인 불가'}
@@ -30,7 +30,7 @@ def _names(dependent, removed, added):
 
 
 def _edges(rows):
-    require(type(rows) is list and len(rows) <= MAX_EDGES, 'dependency-limit')
+    require(type(rows) is list, 'invalid-dependency-graph')
     for row in rows:
         require(type(row) is list and len(row) == 2, 'invalid-dependency-graph')
         _names(row[0], None, row[1])
@@ -86,8 +86,7 @@ def validate(ref, load):
     refs = [link(obj,k) for k in ROLES]
     for key, selected in zip(ROLES, refs):
         if selected:
-            head = _inspect(selected, load)
-            require(head.payload['work'] == p[key], 'dependency-endpoint-mismatch')
+            _endpoint(selected, p[key], load)
     previous = link(obj,'previous')
     prior = _inspect(previous,load).payload if previous else None
     require(not prior or prior['project'] == p['project'], 'dependency-project-mismatch')
@@ -100,7 +99,7 @@ def validate(ref, load):
 
 def schema():
     roles = {k:'decision' for k in ROLES}
-    targets = {k:frozenset({'work.head'}) for k in ROLES}
+    targets = {k:WORK_HEAD_KINDS | {'work.head'} for k in ROLES}
     return Schema(KIND,1,dict(roles,previous='provenance'),payload,
                   dict(targets,previous=frozenset({KIND})),content=validate)
 
@@ -112,25 +111,24 @@ def check_graph(rows, children=None):
     for dependent, prerequisite in rows:
         neighbors.setdefault(dependent,set()).add(prerequisite)
     visiting, visited = set(), set()
-    visits = 0
-    def visit(name):
-        nonlocal visits
-        require(spellings.setdefault(name.casefold(), name) == name, 'invalid-dependency-selection')
-        require(name not in visiting,'dependency-cycle')
-        if name in visited:
-            return
-        visiting.add(name)
-        explicit = neighbors.get(name,set())
-        implicit = set(children(name)) if children else set()
-        require(not explicit.intersection(implicit),'dependency-composition-duplicate')
-        visits += len(explicit) + len(implicit)
-        require(visits <= MAX_EDGES, 'dependency-limit')
-        for other in explicit | implicit:
-            visit(other)
-        visiting.remove(name)
-        visited.add(name)
-    for name in neighbors:
-        visit(name)
+    for start in neighbors:
+        pending = [(start, False)]
+        while pending:
+            name, leaving = pending.pop()
+            if leaving:
+                visiting.remove(name)
+                visited.add(name)
+                continue
+            require(spellings.setdefault(name.casefold(), name) == name, 'invalid-dependency-selection')
+            require(name not in visiting, 'dependency-cycle')
+            if name in visited:
+                continue
+            visiting.add(name)
+            explicit = neighbors.get(name, set())
+            implicit = set(children(name)) if children else set()
+            require(not explicit.intersection(implicit), 'dependency-composition-duplicate')
+            pending.append((name, True))
+            pending.extend((other, False) for other in explicit | implicit)
 
 
 def _snapshot(project, heads, load):
@@ -179,7 +177,6 @@ def check_composition_change(parent, before, after, project):
     require(not new.intersection(neighbors.get(parent, ())), 'composition-dependency-duplicate')
     pending = list(new)
     seen = set()
-    visits = 0
     while pending:
         child = pending.pop()
         require(child != parent, 'dependency-cycle')
@@ -187,8 +184,6 @@ def check_composition_change(parent, before, after, project):
             continue
         seen.add(child)
         successors = neighbors.get(child, set()).union(composition_children(child, after.head, load))
-        visits += len(successors)
-        require(visits <= MAX_EDGES, 'dependency-limit')
         pending.extend(successors - seen)
 
 
@@ -206,6 +201,14 @@ class GraphReader:
         return self.load(ref)
 
 
+def _endpoint(ref, work, load):
+    if ref.kind in WORK_HEAD_KINDS:
+        return read_work_chain(ref, work, lambda item: _inspect(item, load))['plan']
+    head = _inspect(ref, load)
+    require(ref.kind == 'work.head' and head.payload['work'] == work, 'dependency-endpoint-mismatch')
+    return head
+
+
 def _proposal(store, dependent, removed, added):
     _names(dependent, removed, added)
     root = store.root()
@@ -215,26 +218,25 @@ def _proposal(store, dependent, removed, added):
     expected = {KEY:prev}
     refs = []
     titles = {}
-    for name in (dependent, removed, added):
-        ref = head('work:'+name) if name else None
-        if name:
-            require(ref is not None and ref.kind == 'work.head','dependency-work-required')
-            obj = _inspect(ref,load)
-            require(obj.payload['work'] == name,'dependency-endpoint-mismatch')
-            if added and name in (dependent,added):
-                require(obj.payload['phase'] != 'discarded','dependency-discarded')
-            expected['work:'+name] = ref
-            titles[name] = obj.payload['title']
-        refs.append(ref)
-    after = transition(_edges(rows),dependent,removed,added)
     def pinned(key):
         expected[key] = head(key)
         return expected[key]
+    for name in (dependent, removed, added):
+        ref = None
+        if name:
+            _, ref = select_work_head(pinned, name)
+            require(ref is not None, 'dependency-work-required')
+            obj = _endpoint(ref, name, load)
+            if added and name in (dependent,added):
+                require(obj.payload.get('phase') != 'discarded','dependency-discarded')
+            titles[name] = obj.payload['title']
+        refs.append(ref)
+    after = transition(_edges(rows),dependent,removed,added)
     def children(name):
-        endpoint = head('work:' + name)
-        require(endpoint and endpoint.kind == 'work.head' and
-                _inspect(endpoint, load).payload['work'] == name, 'dependency-endpoint-mismatch')
-        return composition_children(name, pinned, load)
+        _, endpoint = select_work_head(pinned, name)
+        require(endpoint is not None, 'dependency-endpoint-mismatch')
+        _endpoint(endpoint, name, load)
+        return composition_children(name, pinned, load) if endpoint.kind == 'work.head' else ()
     check_graph(after, children)
     basis = _basis(store.project,store.instance,refs,prev)
     return (dict(kind='dependency-preview',dependent=dependent,removed=removed,added=added,titles=titles,
@@ -296,8 +298,20 @@ class SnapshotReader:
 
 
 def _outcome(name, heads, load):
-    ref = map_get(heads,'work:'+name,load)
+    _, ref = select_work_head(lambda key: map_get(heads, key, load), name)
     require(ref is not None,'dependency-work-required')
+    if ref.kind in WORK_HEAD_KINDS:
+        chain = read_work_chain(ref, name, lambda item: _inspect(item, load))
+        state = next(iter(chain))
+        plan = chain['plan']
+        info = dict(work=name, title=plan.payload['title'], state=state, archived=False, status='waiting',
+                    view_command='scoped-git view ' + name)
+        if state == 'acceptance':
+            result = chain['submission']
+            revision = chain.get('revision')
+            info.update(status='accepted', plan=plan.ref.sha256, submission=result.ref.sha256,
+                        revision=revision.payload['number'] if revision else 1, decision=ref.sha256)
+        return info
     head,plan,result,decision = head_summary(ref,load)
     p = head.payload
     require(p['work']==name,'dependency-endpoint-mismatch')
@@ -418,7 +432,7 @@ def show(store, work, cursor=None):
     root = store.root()
     budget = ReadBudget(store)
     load = budget.load
-    selected = map_get(root.heads, 'work:' + work, load)
+    _, selected = select_work_head(lambda key: map_get(root.heads, key, load), work)
     require(selected is not None, 'dependency-work-required')
     try:
         _, rows = _snapshot(store.project, root.heads, load)
@@ -431,9 +445,8 @@ def show(store, work, cursor=None):
                 cursor['root']==root.ref.sha256 and cursor['work']==work,'invalid-dependency-cursor')
         offset = cursor['offset']
     budget.row = 0
-    selected_head = _inspect(selected, load)
-    require(selected.kind == 'work.head' and selected_head.payload['work'] == work, 'dependency-endpoint-mismatch')
-    gate = parent_gate(selected_head, root.heads, load)
+    selected_head = _endpoint(selected, work, load)
+    gate = parent_gate(selected_head, root.heads, load) if selected.kind == 'work.head' else None
     def next_item():
         budget.row = 0
         return budget.total + ROW_BYTES <= WINDOW_BYTES
@@ -451,7 +464,8 @@ def history(store, work, cursor=None):
     root = store.root()
     budget = ReadBudget(store)
     load = budget.load
-    require(map_get(root.heads,'work:'+work,load) is not None,'dependency-work-required')
+    _, selected = select_work_head(lambda key: map_get(root.heads, key, load), work)
+    require(selected is not None,'dependency-work-required')
     ref = map_get(root.heads,KEY,load)
     if cursor is not None:
         # Continue only at a genuine, immutable project operation and its previous event.

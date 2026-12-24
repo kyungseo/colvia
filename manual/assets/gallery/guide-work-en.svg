@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 332" width="960" height="332" role="img" aria-labelledby="guide-work-en-title guide-work-en-desc">
+<title id="guide-work-en-title">From plan to acceptance</title><desc id="guide-work-en-desc">The agent proposes a plan. You approve the scope and choose which revision to accept.</desc>
+<defs><marker id="guide-work-en-tip" markerUnits="userSpaceOnUse" viewBox="0 0 8 8" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#1F5F5B"/></marker></defs>
+<rect width="960" height="332" fill="#FAFBF9"/>
+<g font-family="Pretendard, -apple-system, 'Segoe UI', sans-serif">
+<rect x="26" y="30" width="200" height="110" rx="16" fill="#FFFFFF" stroke="#C6D8D3"/>
+<g transform="translate(46 50)">
+<path d="M4 3h16q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 1-2 M8 9h9 M8 13h5" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="80" y="70" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="start">Agent</text>
+<text x="126" y="111" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="middle">Propose a plan</text>
+<path d="M231 85L254 85" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-work-en-tip)"/>
+<rect x="262" y="30" width="200" height="110" rx="16" fill="#1F5F5B" stroke="#1F5F5B"/>
+<g transform="translate(282 50)">
+<path d="M5 21v-2q0-5 7-5t7 5v2 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="316" y="70" font-size="18" fill="#FFFFFF" font-weight="700" text-anchor="start">You</text>
+<text x="362" y="111" font-size="19" fill="#FFFFFF" font-weight="700" text-anchor="middle">Approve scope</text>
+<path d="M467 85L490 85" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-work-en-tip)"/>
+<rect x="498" y="30" width="200" height="110" rx="16" fill="#FFFFFF" stroke="#C6D8D3"/>
+<g transform="translate(518 50)">
+<path d="M4 3h16q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 1-2 M8 9h9 M8 13h5" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="552" y="70" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="start">Agent</text>
+<text x="598" y="111" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="middle">Edit, check, submit</text>
+<path d="M703 85L726 85" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-work-en-tip)"/>
+<rect x="734" y="30" width="200" height="110" rx="16" fill="#1F5F5B" stroke="#1F5F5B"/>
+<g transform="translate(754 50)">
+<path d="M5 21v-2q0-5 7-5t7 5v2 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="788" y="70" font-size="18" fill="#FFFFFF" font-weight="700" text-anchor="start">You</text>
+<text x="834" y="111" font-size="19" fill="#FFFFFF" font-weight="700" text-anchor="middle">Review and accept</text>
+<path d="M834 147V176H598V149" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#guide-work-en-tip)"/>
+<text x="716" y="204" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="middle">Revise and resubmit</text>
+<rect x="26" y="226" width="908" height="80" rx="16" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(50 254)">
+<path d="M12 2l9 4v5q0 7-9 11-9-4-9-11V6z M8 12l3 3 5-6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="90" y="258" font-size="21" fill="#1F5F5B" font-weight="700" text-anchor="start">Colvia checks the submission against the approved scope.</text>
+<text x="90" y="285" font-size="18" fill="#475E59" font-weight="400" text-anchor="start">Reopen the revision and decision in your next conversation.</text></g></svg>

@@ -135,6 +135,12 @@ When asked to save progress, let the agent record what it did, what it checked, 
 
 The [first-submission implementation record](FEAT-20261119-002-pre-submission-progress.md) tracks the local candidate and its compatibility boundary.
 
+### Follow-up candidate: automatic resumption of interrupted Work (Loop Runner)
+
+An agent in an active conversation can already edit, run checks and revise within the approved scope. If that conversation ends while approved steps remain, the user may have to ask the agent to continue. First record how often this happens in real Work, why a person intervened, and whether the current host can resume with the existing progress record. Distinguish a routine restart from a decision only the user can make.
+
+Consider a separate runner only if interruptions still require repeated manual restarts. A later trial would have to read the current state of the same Work, recognize a step that already finished even if its response was lost, and continue without duplicating edits or submissions. It must respect the agreed retry limit and stop conditions. The user decides scope changes and whether to accept the exact submission. This entry records a candidate. A trial and product inclusion each require a separate decision.
+
 ### P1: Pause, end or replace a Work
 
 Let the user pause a Work for later resumption or end it with a reason. When a changed goal calls for a different Work, confirm the disposition of the old Work, link it to the replacement and remove it from the active list. Preserve the old Work's approvals, submissions and files. Show how unfinished edits will be handled, and obtain approval for the replacement's own scope. Build on the [existing continuation](README.md#continuation-scope-and-remaining-criteria) and [successor criteria](README.md#verifiable-slicing).

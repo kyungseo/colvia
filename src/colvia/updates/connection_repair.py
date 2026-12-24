@@ -10,7 +10,7 @@ from contextlib import contextmanager
 import hashlib
 from ..codec import canonical_bytes,decode_canonical,decode_envelope,ObjectRef,require
 from ..records import application_registry,operation_closure,link
-from ..graph import validate_closure,AuditBudget
+from ..graph import validate_closure,BACKUP_GRAPH
 from ..maps import map_get
 from ..effects import PENDING
 from ..connection import PROJECT_KEY,workspace_key
@@ -160,13 +160,13 @@ class ConnectionRepair:
         finally:store.close()
         scratch=area/'a';self.files.create_directory(scratch)
         result=export_backup(authority,destination=area/'b.colvia-export',scratch=scratch,operation=area.name,
-                             graph_budget=AuditBudget(2_000_000,8_000_000,64*1024**3),registry=self.registry)
+                             graph_budget=BACKUP_GRAPH,registry=self.registry)
         require(result['published'] and result['root']==next(x['root'] for x in review['authorities'] if x['project']==review['project']),'connect-repair-backup-unconfirmed')
         result['file_sha256']=self._backup_digest(area/'b.colvia-export',result['bytes'])
         self.files.create(area/'backup.json',canonical_bytes(result))
 
     def _backup_digest(self,path,size):
-        require(type(size) is int and 0<size<=64*1024**3,'connect-repair-backup-size')
+        require(type(size) is int and 0<size<=BACKUP_GRAPH.total_bytes,'connect-repair-backup-size')
         hashed=hashlib.sha256();count=0
         with self.files.read_stream(path,size) as stream:
             while raw:=stream.read(1024*1024):
@@ -227,8 +227,20 @@ class _RepairGit:
 
     @cached_property
     def git(self):
-        from ..managed_entry import configured_git
-        return configured_git(self.home)
+        from ..git_registration import _registered_git_locked
+        image = _registered_git_locked(self.home, publish=False)
+        require(not getattr(image, 'changed_since_registration', False), 'managed-git-changed')
+        return image
+
+    @property
+    def registered_image(self):
+        return self.git
+
+    def __getattr__(self, name):
+        if name not in ('executable', 'version', 'sha256'):
+            raise AttributeError(name)
+        require(self.git is not None, 'git-prerequisite-required')
+        return getattr(self.git, name)
 
     def topology(self, root):
         require(self.git is not None, 'git-prerequisite-required')

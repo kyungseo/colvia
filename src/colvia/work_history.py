@@ -5,6 +5,7 @@ from . import progress, work_lifecycle
 from .codec import RecordError, require
 from .maps import map_get
 from .records import application_registry, head_summary, link
+from .scoped_git_records import PREFIX, read_work_chain, select_work_head
 from .storage.sqlite import _token
 
 WINDOW = 100
@@ -13,6 +14,8 @@ LABELS = {
     'plan': '계획', 'approve': '범위 승인', 'scope': '범위 추가 승인', 'progress': '진행 메모',
     'submit': '제출', 'accept': '수락', 'request-changes': '수정 요청',
     'pause': '일시정지', 'resume': '재개', 'discard': '폐기', 'replace': '대체',
+    'start': '보호 실행 시작', 'session': '보호 실행 종료', 'abandoned': '보호 실행 중단',
+    'effect': '반영 시작', 'released': '현재 파일 유지',
     'other-change': '작업 기록', 'note-removed': '메모 연결', 'issue': '기록 상태',
 }
 
@@ -41,9 +44,32 @@ class PageReader:
         require(root.payload['project'] == self.store.project, 'work-history-record-mismatch')
         return root
 
-    def selection(self, root, work):
+    def selection(self, root, key, work):
         heads = link(root, 'heads')
-        return (map_get(heads, 'work:' + work, self.load), map_get(heads, 'progress:' + work, self.load))
+        current = map_get(heads, key, self.load)
+        note = map_get(heads, ('handoff:' if key.startswith(PREFIX) else 'progress:') + work, self.load)
+        return current, note
+
+
+def _scoped_event(reader, work, current, previous):
+    chain = read_work_chain(current, work, lambda ref: reader.object(ref, ref.kind))
+    state, head = next(iter(chain.items()))
+    plan = chain['plan']
+    predecessor = None if state == 'plan' else link(head, 'previous')
+    require(predecessor == previous, 'work-history-record-mismatch')
+    kind = {'approval': 'approve', 'revision': 'request-changes',
+            'submission': 'submit', 'acceptance': 'accept'}.get(state, state)
+    statement = head.payload.get('statement') or head.payload.get('reason') or (
+        plan.payload['title'] if state == 'plan' else LABELS[kind])
+    item = dict(kind=kind, source=current.sha256, head=current.sha256, plan=plan.ref.sha256,
+                text=statement, view_command='scoped-git view ' + work)
+    if state == 'revision':
+        result = reader.object(predecessor, 'scoped-git.submission')
+        item.update(submission=result.ref.sha256, revision=head.payload['number'] - 1)
+    elif result := chain.get('submission'):
+        revision = chain.get('revision')
+        item.update(submission=result.ref.sha256, revision=revision.payload['number'] if revision else 1)
+    return item
 
 
 def _head_event(reader, work, current, previous):
@@ -111,6 +137,14 @@ def _head_event(reader, work, current, previous):
 
 
 def _note_event(reader, work, head, prior_head, note, prior_note):
+    if head.kind.startswith('scoped-git.'):
+        from .planning import validate_handoff
+        require(note.kind=='planning.handoff','progress-work-mismatch')
+        saved,plan=validate_handoff(note,reader.load)
+        require(saved.payload['work']==work and head==prior_head==link(saved,'active')
+                and link(saved,'previous')==prior_note,'progress-work-mismatch')
+        return dict(kind='progress',source=note.sha256,head=head.sha256,plan=plan.sha256,
+                    text='work handoff '+work)
     saved = reader.object(note, 'work.progress')
     active = progress.validate_content(note, reader.load)
     require(saved.payload['work'] == work and link(saved, 'previous') == prior_note
@@ -148,20 +182,21 @@ def history(store, work, *, limit=20, cursor=None):
     stopped = None
     sequence = operation = None
     try:
-        require(map_get(latest.heads, 'work:' + work, reader.load) is not None, 'work-not-found')
+        key, head = select_work_head(lambda name: map_get(latest.heads, name, reader.load), work)
+        require(head is not None, 'work-not-found')
         where = latest.ref
         if start['before'] is not None:
             where = map_get(latest.operations, start['before'], reader.load)
             require(where is not None, 'work-history-cursor')
         current = reader.publication(where)
-        selected = reader.selection(current, work)
+        selected = reader.selection(current, key, work)
         for _ in range(WINDOW):
             sequence, operation = current.payload['sequence'], current.payload['operation']
             if selected[0] is None:
                 break
             previous = reader.publication(link(current, 'previous'))
             require(previous.payload['sequence'] + 1 == sequence, 'invalid-root-lineage')
-            older = reader.selection(previous, work)
+            older = reader.selection(previous, key, work)
             if location['slot']:
                 require(selected[1] != older[1], 'work-history-cursor')
             for slot in range(location['slot'], 2):
@@ -175,7 +210,8 @@ def history(store, work, *, limit=20, cursor=None):
                 source = new or current.ref
                 try:
                     if slot == 0:
-                        item = _head_event(reader, work, new, old)
+                        read_event = _scoped_event if key.startswith(PREFIX) else _head_event
+                        item = read_event(reader, work, new, old)
                     elif new is None:
                         item = dict(kind='note-removed', source=source.sha256, text='진행 메모 연결 해제')
                     else:
@@ -193,7 +229,7 @@ def history(store, work, *, limit=20, cursor=None):
         else:
             more = location
     except RecordError as exc:
-        if exc.code in ('work-not-found', 'work-history-cursor'):
+        if exc.code in ('work-not-found', 'work-history-cursor', 'work-selection-ambiguous'):
             raise
         if exc.code == 'work-history-read-limit' and location != start:
             more = location
@@ -230,7 +266,7 @@ def render(page, printable):
                               for label, key in zip(labels, progress.NOTE_FIELDS))
         else:
             text = printable(item['text'])
-        for key, field in [('reason','사유'), ('target','대체 Work'), ('next_action','다음 행동')]:
+        for key, field in [('reason','사유'), ('target','대체 Work'), ('next_action','다음 행동'), ('view_command','다시 열기')]:
             if item.get(key):
                 text += ' · ' + field + ' ' + printable(item[key])
         lines.append(label + ' · ' + text + ' [' + item['source'][:12] + ']')

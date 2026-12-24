@@ -5,11 +5,14 @@ an externally pinned root. Existing installations never fall back to bootstrap.
 Fixed test clocks belong to the test updater factory, not a user option.
 """
 import hashlib,os,stat,sys,time,datetime
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path,PurePosixPath
 from urllib.parse import urlsplit
 from ..codec import require,RecordError,canonical_bytes,decode_canonical
 from ..storage.files import platform_files
 from .space import require_space, write_space
+from .package import descriptor
 
 PINNED_TUF='7.0.1'
 ROLES=('root','timestamp','snapshot','targets')
@@ -26,18 +29,56 @@ def _target(value):
             all(c.isalnum() or c in '-_./' for c in value),'invalid-update-target')
     return value
 
-def updater_factory(**kwargs):
+def updater_factory(*, transient=False, **kwargs):
     try:
         import tuf
         from tuf.ngclient import Updater
     except ImportError:raise RecordError('update-verifier-unavailable') from None
     require(tuf.__version__==PINNED_TUF,'update-verifier-version')
-    return Updater(**kwargs)
+    if not transient:
+        return Updater(**kwargs)
+
+    class MetadataProbe(Updater):
+        # The pinned verifier still authenticates the root chain, timestamp,
+        # snapshot and targets. Its probe must not replace the live cache of
+        # an interrupted or concurrently prepared installation.
+        def _load_timestamp(self):
+            # In the pinned client only a signed timestamp or its signed
+            # snapshot version going backwards escapes here as BadVersion.
+            # Equal versions are handled by the client. Never accept a fallback.
+            from tuf.api.exceptions import BadVersionNumberError
+            try:
+                super()._load_timestamp()
+            except BadVersionNumberError as exc:
+                raise RecordError('update-version-rollback') from exc
+
+        def _persist_metadata(self, rolename, data):
+            pass
+
+        def _persist_root(self, version, data):
+            pass
+
+        def _update_root_symlink(self):
+            pass
+
+    return MetadataProbe(**kwargs)
 
 def _versions(updater):
     # This small private API seam is covered against the exact pinned client.
     trusted=updater._trusted_set
     return {role:getattr(trusted,role).version for role in ROLES}
+
+
+@dataclass(frozen=True)
+class BootstrapArchive:
+    path: Path
+    manifest_sha256: str
+    release: str
+    sequence: int
+    channel: str
+    os_name: str
+    architecture: str
+
 
 class Trust:
     def __init__(self,root,*,metadata_url,target_url,fetcher,files=None,
@@ -83,51 +124,110 @@ class Trust:
         files.create(root/'state.json',canonical_bytes(state));files.sync_directory(root.parent)
         return cls(root,metadata_url=metadata_url,target_url=target_url,fetcher=fetcher,
                    files=files,clock_ns=clock_ns,factory=factory)
-    def stage(self,target,*,destination,max_bytes=512*1024*1024,cancelled=lambda:False,already_present=lambda _:False):
+    def _refresh(self,state,*,transient=False):
+        require((self.root/'metadata/root.json').is_file(),'update-trust-repair-required')
+        options={'transient':True} if transient else {}
+        updater=self.factory(metadata_dir=str(self.root/'metadata'),metadata_base_url=self.metadata_url,
+            target_base_url=self.target_url,fetcher=self.fetcher,bootstrap=None,**options)
+        updater.refresh()
+        versions=_versions(updater)
+        require(all(versions[role]>=state['versions'][role] for role in ROLES),'update-version-rollback')
+        return updater,versions
+
+    def _target_info(self,updater,target,max_bytes):
+        info=updater.get_targetinfo(target)
+        require(info is not None,'update-target-unavailable')
+        require(target in updater._trusted_set.targets.targets,'delegated-update-target-unavailable')
+        require(info.length<=max_bytes and 'sha256' in info.hashes,'update-target-limit')
+        return info
+
+    def inspect(self,target):
+        _target(target)
+        with self.files.exclusion(self.root/'update.lock',shared=True):
+            _,state=self.state()
+            now=self.clock_ns()
+            require(type(now) is int and now>=state['verified_ns'],'update-clock-rollback')
+            updater,_=self._refresh(state,transient=True)
+            info=self._target_info(updater,target,512*1024*1024)
+            return dict(path=target,length=info.length,sha256=info.hashes['sha256'],
+                        custom=info.unrecognized_fields.get('custom'))
+
+    def _bootstrap_stream(self, held, bootstrap, info, description, *, max_bytes):
+        if bootstrap is None:
+            return None
+        signed = descriptor(description['custom'], channel=bootstrap.channel,
+                            os_name=bootstrap.os_name, architecture=bootstrap.architecture)
+        if signed['manifest_sha256'] != bootstrap.manifest_sha256:
+            return None
+        require((signed['release'], signed['sequence']) == (bootstrap.release, bootstrap.sequence),
+                'package-release-mismatch')
+        self.files.private_directory(bootstrap.path.parent)
+        try:
+            stream = held.enter_context(self.files.read_stream(bootstrap.path, max_bytes))
+        except FileNotFoundError:
+            return None
+        from tuf.api.exceptions import LengthOrHashMismatchError
+        try:
+            info.verify_length_and_hashes(stream)
+        except LengthOrHashMismatchError:
+            # A different well-formed bootstrap file is not an authenticated target.
+            return None
+        stream.seek(0)
+        return stream
+
+    def stage(self,target,*,destination,max_bytes=512*1024*1024,cancelled=lambda:False,already_present=lambda _:False,staging=None,bootstrap=None):
         _target(target);destination=Path(destination)
         require(destination.is_absolute() and not destination.exists(),'update-stage-exists')
         require(type(max_bytes) is int and 0<max_bytes<=2*1024**3,'update-size-limit')
         with self.files.exclusion(self.root/'update.lock'):
             old,state=self.state();now=self.clock_ns()
             require(type(now) is int and now>=state['verified_ns'],'update-clock-rollback')
-            require((self.root/'metadata/root.json').is_file(),'update-trust-repair-required')
-            updater=self.factory(metadata_dir=str(self.root/'metadata'),metadata_base_url=self.metadata_url,
-                target_base_url=self.target_url,fetcher=self.fetcher,bootstrap=None)
-            updater.refresh()
-            versions=_versions(updater)
-            require(all(versions[r]>=state['versions'][r] for r in ROLES),'update-version-rollback')
+            updater,versions=self._refresh(state)
             state=dict(state,verified_ns=now,versions=versions)
             # Preserve learned monotonic counters before any activation/download.
             self.files.replace(self.root/'state.json',canonical_bytes(state),old)
-            info=updater.get_targetinfo(target)
-            require(info is not None,'update-target-unavailable')
-            require(target in updater._trusted_set.targets.targets,'delegated-update-target-unavailable')
-            require(info.length<=max_bytes and 'sha256' in info.hashes,'update-target-limit')
+            info=self._target_info(updater,target,max_bytes)
             require(not cancelled(),'update-cancelled')
             for parent in destination.parents:require(not parent.is_symlink(),'update-stage-symlink')
             expiry=min(int(getattr(updater._trusted_set,role).expires.timestamp()*1_000_000_000) for role in ROLES)
             description=dict(path=target,length=info.length,sha256=info.hashes['sha256'],
                 custom=info.unrecognized_fields.get('custom'),versions=versions,verified_ns=now,
                 expires_ns=expiry,metadata=self.metadata_digests(versions))
-            if already_present(description):
+            current = already_present(description)
+            if staging is not None and staging.reuse(description, info.verify_length_and_hashes, wanted=not current):
+                return dict(description, staged=str(destination))
+            if current:
                 return dict(description,staged=None)
-            if sys.platform == 'win32':
-                require_space(destination.parent, info.length, 'target-download')
-            name=target
-            if updater._trusted_set.root.consistent_snapshot:
-                parent,sep,base=name.rpartition('/');name=parent+sep+next(iter(info.hashes.values()))+'.'+base
-            count=0
-            with write_space(destination.parent, 'target-download'):
-                with self.files.create_stream(destination) as stream:
-                    chunks=iter(self.fetcher.fetch(self.target_url+name))
-                    try:
-                        for chunk in chunks:
-                            require(not cancelled(),'update-cancelled')
-                            require(type(chunk) is bytes and len(chunk)<=1024*1024,'update-chunk-limit')
-                            count+=len(chunk);require(count<=info.length,'update-target-limit');stream.write(chunk)
-                    finally:
-                        if hasattr(chunks,'close'):chunks.close()
-                    stream.flush();stream.seek(0);info.verify_length_and_hashes(stream)
+            with ExitStack() as held:
+                source = self._bootstrap_stream(held, bootstrap, info, description, max_bytes=max_bytes)
+                require(not cancelled(), 'update-cancelled')
+                if sys.platform == 'win32':
+                    require_space(destination.parent, info.length, 'target-download')
+                count=0
+                with write_space(destination.parent, 'target-download'):
+                    with self.files.create_stream(destination) as stream:
+                        if staging is not None:
+                            staging.download_created(description, stream)
+                        if source is None:
+                            name=target
+                            if updater._trusted_set.root.consistent_snapshot:
+                                parent,sep,base=name.rpartition('/');name=parent+sep+next(iter(info.hashes.values()))+'.'+base
+                            url=self.target_url+name
+                            fetch_target=getattr(type(self.fetcher),'fetch_target',None)
+                            chunks=iter(fetch_target(self.fetcher,url,length=info.length,cancelled=cancelled)
+                                        if fetch_target is not None else self.fetcher.fetch(url))
+                        else:
+                            chunks=iter(lambda: source.read(1024*1024), b'')
+                        try:
+                            for chunk in chunks:
+                                require(not cancelled(),'update-cancelled')
+                                require(type(chunk) is bytes and len(chunk)<=1024*1024,'update-chunk-limit')
+                                count+=len(chunk);require(count<=info.length,'update-target-limit');stream.write(chunk)
+                        except KeyboardInterrupt:
+                            raise RecordError('update-cancelled') from None
+                        finally:
+                            if hasattr(chunks,'close'):chunks.close()
+                        stream.flush();stream.seek(0);info.verify_length_and_hashes(stream)
 
             # Return a verified staging description, never an installed release.
             return dict(description,staged=str(destination))

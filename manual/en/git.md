@@ -18,6 +18,29 @@ If you later commit the accepted file, Git keeps its contents too. A colleague w
 
 A design note committed to a shared repository lets colleagues read the reasoning behind a decision. On the device that recorded the Work, Colvia can also show which revision the reviewer read and what changes they requested. A colleague cloning the repository receives the committed document. The local Work records stay on the recording device.
 
+### Decide which connection files belong in Git
+
+- Keep the device-specific launcher, `colvia` or `colvia.cmd`, out of commits. If it’s untracked, you can add its path to the local exclude file for this repository (`.git/info/exclude`). Discuss shared ignore rules with the team.
+- Agree on whether to share the Colvia sections in `AGENTS.md` and `CLAUDE.md`. Review the diff for changes to existing rules and for personal information.
+- Check which files would be affected before you or your agent discard changes with `git restore .` or clean files with `git clean`. Before using `git stash`, also check that the project instructions and launcher will stay in place.
+
+**If connection files go missing**, preserve current changes before attempting recovery. Don’t reconnect or overwrite remaining files. Disconnection may also stop. Check commit history for tracked instructions or use `git stash list` to locate stashed changes. Compare the contents and recover only this project’s instruction sections and its launcher from this device. Look in local backups for an untracked launcher that wasn’t stashed. Don’t copy one from another machine. Colvia has no command to recreate missing connection files. If you have no backup, keep the remaining files and records intact and [report the problem](https://github.com/kyungseo/colvia/issues/new/choose). Omit private paths and file contents.
+
+<a id="group-launcher" name="group-launcher"></a>
+
+### Check launchers and guides before parallel work
+
+Do not copy the destination launcher to another working folder or commit it. In each folder, run `git ls-files -- colvia colvia.cmd` to see which launchers Git tracks.
+
+- If only an untracked device-specific launcher differs, you can add its exact path (`/colvia` or `/colvia.cmd`) to `info/exclude` in the common Git directory. This affects every worktree in this local repository. Review and approve this scope before an agent changes the file.
+- Exclusions have no effect on tracked launchers. Preserve local edits without overwriting launchers or guides. Agree with your team on which files to track, review guide differences and plan from matching working folders.
+
+### When files have changed since acceptance
+
+> Show me the difference between the last accepted revision and the current file. Don’t commit yet.
+
+Colvia stops the commit if a target file has changed since acceptance. Find out why. To keep the changes, submit, review and accept a new revision. Start a new Work if the previous one was accepted as part of a group. It can’t be reopened. If the edit was accidental, preserve unrelated changes, restore the intended content and compare again. Check a fresh commit preview either way. [Compare decisions with the accepted result](knowledge-portal.md#compare-revisions)
+
 <a id="adopt-git"></a>
 
 ## Start using Git in a connected folder
@@ -38,9 +61,13 @@ After an interruption, ask the agent to resume the Git conversion. It uses the s
 
 Git registration applies to the account’s Colvia installation, so you do not need to repeat it for each project. If Git is already registered, ask to [connect the repository root](install.md#connect). A folder that stays without Git does not need registration.
 
+After Git updates, you can still connect a project if Colvia verifies the same path and publisher and the version is at least the registered version. If Git changes after you preview a repository connection, ask for a fresh preview. If an older Colvia release blocks an update because Git changed, check the path and publisher, register only the verified Git installation again, then resume the update.
+
 If the connection preview asks you to register Git, or you want to register it in advance, ask:
 
 > Register the Git executable I use for this project with Colvia.
+
+If the folder is not connected yet, [set up chat](install.md#chat-setup) or [register Git manually](#git-register-cli).
 
 The agent can find the executable in its current environment and prepare a registration preview. If it finds several paths, choose the Git installation you use. Check the path in the preview and approve the registration. The agent then applies the original preview. To change an existing registration, review the replacement path and approve the replacement separately. The replacement applies to every project using the registered Git executable in this account. Once registration is confirmed, ask to [connect the repository root](install.md#connect).
 
@@ -66,12 +93,16 @@ This preview does not run Git. Read the file to check the path, file hash and `r
 
 **macOS.** Open a terminal in a local folder that does not already contain `git-registration.json`. Replace `/path/to/git` with the absolute path to the Git executable you use. Save the preview, review it as above, then replace `RECEIPT_FROM_PREVIEW` with the value in the approved preview and apply it.
 
+If registration refuses `/usr/bin/git` and Xcode or Command Line Tools is already installed, run `/usr/bin/xcrun --find git` to find its Git executable. If you use a separate Git installation, choose its absolute executable path.
+
 ```sh
 "$HOME/Library/Application Support/Colvia/bin/colvia" manage git-register-preview "/path/to/git" > git-registration.json
 "$HOME/Library/Application Support/Colvia/bin/colvia" manage git-register --plan git-registration.json --receipt "RECEIPT_FROM_PREVIEW"
 ```
 
-When applying a registration, the manager verifies the selected executable’s hash and checks its version. The hash covers that executable; you still need to trust the Git installation and its dependencies.
+If Colvia reports a change after a Git update, preview the new Git executable. The preview shows the existing registration under `previous` and the new path and SHA-256 under `plan`. To check the version before approval, run the executable from a Git installation you trust with `--version`. The preview lists the path and argument under `version_check`.
+
+Once you approve the replacement, apply it with `--replace`. Colvia checks the executable’s hash again and displays the registered path, version, and SHA-256. Reopen the same Work in an already connected project. If you cancel before applying, the existing registration stays in place. If Colvia cannot confirm the outcome, check `previous` in a fresh preview before continuing. Registering Git leaves your project files and index intact.
 
 <a id="git-worktree-registration" name="git-worktree-registration"></a>
 
@@ -92,17 +123,49 @@ Git’s bulk cleanup can affect several registrations. Preserve the contents of 
 
 ## Put an accepted result into Git
 
-To put [the version you accepted](#git-and-colvia-records) into Git, review the selected files, the change preview and your current staging area, then approve the integration separately.
+After you [accept a result](#git-and-colvia-records) in a connected project, say **“Commit this.”** Your agent identifies the revision and starts Colvia’s checks. If several results match, choose the one you want. If none is accepted, review the submission first.
+
+Check the files, changes including earlier edits, commit message and any unchecked items. Approve that preview separately to commit. Other staged files stay staged. Nothing is pushed.
+
+If a check blocks the commit or the result cannot be verified, the agent stops. It will not use a direct Git commit to bypass the check. See below for what to fix.
 
 <a id="git-credential-check" name="git-credential-check"></a>
+<a id="credential-coverage"></a>
+
+### Files and credentials checked before a commit
+
+**Paths that block additions and edits regardless of content**
+
+| Category | Files and folders |
+| --- | --- |
+| Environment settings and secrets | `.env`, `.env.local`, `.env.production` and every file under a `secrets/` directory |
+| Login files and keystores | `.netrc`, `_netrc` and files ending in `.p12`, `.pfx`, `.jks` or `.keystore` |
+| Terraform state and backups | `*.tfstate`, `*.tfstate.backup` and `*.tfstate.<digits>.backup` |
+
+These rules apply at any depth in the project and ignore case. When you delete a tracked file at a protected path, the preview shows only the deletion. Share settings in `.env.example` or `.env.template` outside `secrets/` and keep real keys out of these templates.
+
+Colvia checks the contents of `.env.example` too. Leave the value empty (`API_KEY=`), refer to an environment variable (`API_KEY=${API_KEY}`) or use `API_KEY=<your-api-key>`. A literal example such as `API_KEY=changeme` stops the commit.
+
+**Credentials Colvia looks for in text**
+
+| Category | Examples |
+| --- | --- |
+| Values written directly into settings or code | Passwords, keys or tokens assigned to fields such as `password`, `secret`, `api_key`, `private_key`, `access_token` or `refresh_token` |
+| Recognizable keys and tokens | Some API keys starting with `sk-`, GitHub tokens, AWS access key IDs, Bearer tokens and Stripe live secret keys |
+| Private keys | PEM or PGP private key headers |
+| Connection details | Passwords embedded in URLs and credentials written directly into `.npmrc` |
+
+The check relies on recognizable formats and context, so it can miss secrets. Git commands you run outside Colvia do not trigger this check.
+
+To review and mask names and contact details before sharing a document with your agent, use a [pseudonymized copy](pseudonym-copy.md#mask-coverage).
+
+<a id="git-credential-help"></a>
 
 <a id="if-the-credential-check-stops-a-commit--v020"></a>
 
 ### If the credential check stops a commit
 
-Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit the message. This check covers Git changes prepared through Colvia. Previously stored Work and Git history keep their original contents.
-
-Colvia blocks additions and edits to `.env`, `.env.local`, `.env.production`, and any file inside a `secrets/` directory. These names are matched case-insensitively at every level of the project. To share settings, keep `.env.example` or `.env.template` outside `secrets/` and use environment references for real values. Templates still go through the content check. The same protection covers `.netrc` (including `_netrc` on Windows), Terraform state files (`*.tfstate`), and backups (`*.tfstate.backup` or `*.tfstate.<digits>.backup`). Keystores (`.p12`, `.pfx`, `.jks`, `.keystore`) are also protected by path. When you delete a tracked file at a protected path, the preview shows the deletion and withholds its contents.
+Before creating Git objects, Colvia checks the selected files and their paths, the commit message, the branch name, the author’s name and email, and the operation ID on your device. It looks for recognizable keys and tokens, private keys, passwords embedded in URLs, and secrets written directly into settings. The check stops at the first finding. It shows the location and, when available, the type and line number. The value stays hidden. Before submitting a revision, you can ask your agent to check the other selected files for the same kind of value and report only the locations. For example, replace a key written directly into Python code with a reference such as `api_key = os.getenv("OPENAI_API_KEY")`, then submit and accept the revision. For a finding in the message, edit only the message. In either case, review and approve a fresh preview. Previously stored Work and Git history keep their original contents.
 
 You can share a project `.npmrc`. Colvia blocks literal credentials in settings such as `_authToken`, `_auth`, and `_password`. Keep the registry settings and reference an environment variable such as `${NPM_TOKEN}` for the credential. When you replace a stored token with a reference, the preview shows the new configuration and withholds the old contents.
 
@@ -110,17 +173,25 @@ If you delete a protected file and include an exact copy of its contents at anot
 
 **Including images and fonts.** Colvia accepts PNG, JPEG (`.jpg` or `.jpeg`), GIF, WebP and ICO images, and WOFF, WOFF2, TTF and OTF fonts, when the extension matches the file signature. It skips credential checks inside these files. Before approving the commit, review each path and format in the preview or in the JSON field `unchecked_assets` (for example, `{"logo.png": "PNG"}`). Protected paths and exact-copy checks still apply. SVG files go through the text check.
 
-**When another file stops the candidate.** An image or font with a mismatched signature, a PDF, an archive, a database, an executable or another unsupported binary stops preparation. You can first integrate Works that exclude that file. If the file needs a separate commit, review its contents yourself before committing it with Git. Keep private keys and actual passwords out of the commit. Text must be UTF-8. Any line longer than 256 KiB stops the candidate, including in minified JavaScript or CSS.
+**When another file stops the candidate.** An image or font with a mismatched signature, a PDF, an archive, a database, an executable or another unsupported binary stops preparation. You can first integrate Works that exclude that file. Review the blocked file’s format and contents yourself. Keep private keys and actual passwords out of the commit. Text must be UTF-8. Any line longer than 256 KiB stops the candidate, including in minified JavaScript or CSS.
 
 When the previous contents of the same file contain a recognized credential or cannot be inspected, the preview identifies the deletion or shows the new content with the old side withheld. If Colvia says the previous preview contains material it cannot display, prepare a new preview. Preparing a commit candidate creates Git objects. Applying it to your current branch and staging area is approved separately, after you review the candidate.
 
 ### Check staging and repository state
 
+For pseudonymous work, check only the accepted project output. Keep restored copies and mappings out of the commit. If a protected Work commit is interrupted, finish [recovery](#git-recovery) with the same version first. Older versions may not read the new record.
+
 Colvia preserves changes staged for other files. To protect your staged changes, Colvia stops if the staged content for a selected file matches neither the current commit nor the accepted result.
+
+After you resolve and commit a merge, Colvia preserves Git's conflict undo records and unrelated staging when it applies an approved commit. Automatic integration verifies the checksum of Git index versions 2, 3 and 4. Git's `feature.manyFiles` can use version 4 and omit the checksum by default. If a checksum is absent, or the repository uses split or sparse index, keep the current index and settings. Check which workflow your project supports. Finish any active Git operation or unresolved conflict before opening a new Colvia preview.
 
 Changing branches, pulling or rebasing during a Work does not automatically approve a new baseline. Colvia keeps changes outside the scope visible and requires checking how to continue. Independently connecting a repository subfolder, or automatically converting a folder between Git and non-Git operation, is outside the current Preview’s supported workflow. Symlinks and submodules can remain protected, but are not editable targets.
 
-If hooks are present or automatic integration conditions are not met, Colvia does not disable hooks or reset the index on its own. When continuing through manual Git operations, compare the accepted result with the contents you intend to commit.
+If hooks are present or automatic integration conditions are not met, Colvia does not disable hooks or reset the index on its own. Registering Git LFS alone does not block a commit. Colvia stops if a filter applies to a selected file or if it cannot verify the attributes. Ask “Which files need a conversion?” Windows settings such as `core.autocrlf=true` or `input` alone do not block a commit. Accepted LF text can proceed when Git would keep those bytes and explicit line-ending rules agree. A file with LF endings and an explicit CRLF rule stops the commit.
+
+For both ordinary and protected Work, say “Commit this” to preview any line-ending conversions. For example, if Git would store the 12 CRLF endings in `report.md` as LF and restore them as CRLF on checkout with the same settings, the preview lists the file and count separately. Approve the commit including the conversions to proceed. The accepted revision and working file keep their original CRLF bytes.
+
+Colvia stops if the text to convert has mixed endings or a lone CR, if the indexed file already contains CRLF, or if the conversion is uncertain. Submit and accept any file changes before preparing another preview. Colvia also stops if explicit `core.safecrlf=true` or `warn` could flag a checkout change, or if a conversion policy is active while committing `.gitattributes`. Signing requirements and hooks can also stop a commit. Keep these safeguards in place.
 
 <a id="git-recovery" name="git-recovery"></a>
 

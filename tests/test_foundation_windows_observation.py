@@ -41,6 +41,33 @@ class WindowsObservationTests(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
     def snapshot(self,**kw):return self.port.snapshot(self.root,self.budget,**kw)
 
+    def test_scoped_git_prunes_whole_folder_but_never_overlaps(self):
+        from types import SimpleNamespace
+        from colvia.outside_observation import NestedRepositories
+        child = self.root/'vendor'
+        marker = child/'.git'
+        (marker/'objects').mkdir(parents=True)
+        (marker/'refs').mkdir()
+        (marker/'HEAD').write_bytes(b'ref: refs/heads/main\n')
+        (child/'hidden').write_bytes(b'no')
+        def cut(paths=(),index=()):
+            return NestedRepositories(('report.md',),paths,index,
+                    SimpleNamespace(root=SimpleNamespace(path=str(self.root)),members=()),())
+        def walk(exclusions):
+            return self.snapshot(reject_nested_git=True,repositories=exclusions)
+        gate = cut()
+        view = walk(gate)
+        gate.finish_pass()
+        self.assertIn('vendor',gate.previous)
+        self.assertFalse(any(s.native_path.startswith('vendor/') for s in view.inventory))
+        self.assertFalse(any(e['path'].startswith('vendor/') for e in view.entries))
+        for blocked in (cut(['vendor/prior']),cut(['Vendor/new']),cut(index=['vendor/existing'])):
+            with self.assertRaisesRegex(RecordError,'boundary-swallows-protected'):
+                walk(blocked)
+        marker.rename(child/'old')
+        with self.assertRaisesRegex(RecordError,'structural-boundary-changed'):
+            walk(gate)
+
     def test_regular_bytes_git_modes_and_selected_match(self):
         modes={'report.md':'100755'};view=self.snapshot(modes=modes,git_algorithm='sha1')
         expected=dict(path='report.md',kind='regular',mode='100755',size=11,sha256=hashlib.sha256(b'unchanged\r\n').hexdigest())

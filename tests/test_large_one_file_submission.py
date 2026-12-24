@@ -186,17 +186,50 @@ class LargeSubmissionTests(GitWorkFixture, unittest.TestCase):
                 self.begin()
                 self.edit()
 
+    def test_preserve_unrelated_user_guidance_outside_large_submission(self):
+        self.begin()
+        self.edit()
+        peer = self.folder / 'AGENTS.md'
+        peer.write_bytes(b'keep this edit')
+        review = self.submit()
+        self.assertEqual(review['files'], ['report.md'])
+        item, = review['excluded_changes']['items']
+        self.assertEqual(item['path'], 'peers/AGENTS.md')
+        self.assertNotIn('keep this edit', str(review))
+        self.assertEqual(peer.read_bytes(), b'keep this edit')
+        self.assertEqual(self.index, (self.root / '.git/index').read_bytes())
+
+    def test_excluded_edit_uses_bounded_delta_and_cannot_enter_result(self):
+        self.begin()
+        self.edit()
+        peer = self.folder / 'f135'
+        peer.write_bytes(b'separate private text')
+        saved = self.head()
+        with patch.object(sqlite, 'PUBLICATION_METADATA_BYTES', 1024):
+            with self.assertRaisesRegex(RecordError, 'publication-metadata-limit'):
+                self.submit()
+        self.assertEqual(saved, self.head())
+        self.assertFalse(self.store.has_active_imports())
+        with patch.object(sqlite, 'PUBLICATION_METADATA_BYTES', 64 * 1024):
+            review = self.service.submit(operation='retry', work='report', summary='retry',
+                checks=[dict(name='본문 확인', status='passed', detail='ok')])
+        self.assertEqual(review['files'], ['report.md'])
+        self.assertEqual([e['path'] for e in review['excluded_changes']['items']], ['peers/f135'])
+        self.assertNotIn('separate private text', str(review))
+        self.assertEqual(peer.read_bytes(), b'separate private text')
+        self.assertEqual((self.root / '.git/index').read_bytes(), self.index)
+
     def test_refuse_outside_edit_and_oversize_delta(self):
         self.begin()
         self.edit()
         saved = self.head()
-        peer = self.folder / 'f000'
+        peer = self.folder / '.colvia'
         peer.write_bytes(b'keep this edit')
         with self.assertRaisesRegex(RecordError, 'outside-scope-change'):
             self.submit()
         self.assertEqual(peer.read_bytes(), b'keep this edit')
         self.assertEqual(self.head(), saved)
-        peer.write_bytes(b'original\n')
+        peer.unlink()
         with patch.object(sqlite, 'PUBLICATION_METADATA_BYTES', 1024), self.assertRaisesRegex(RecordError, 'publication-metadata-limit'):
             self.submit()
         self.assertEqual(self.head(), saved)

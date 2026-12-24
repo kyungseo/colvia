@@ -28,3 +28,9 @@ Focused documentation checks passed for diff whitespace, 16 added local links an
 The new draft is at [Post-Release Maintenance](../MAINTAINING.md#post-release-maintenance). The existing [evidence reuse rules](../MAINTAINING.md#evidence-reuse-and-selection) remain in place. The development index links to this record.
 
 The proposed operating defaults await Owner adoption. Decide at adoption whether to add a direct link from the main documentation index. The Owner authorized a topic-branch commit and push after review and verification. Operational actions and checks require the scope and authorization applicable to their own work.
+
+## Integrated Maintenance Guidance — 2026-12-12
+
+The 0.7 source integrates the operating and recovery procedures into [Maintaining](../MAINTAINING.md#post-release-maintenance). The four-to-six-week pin review above preserves the original draft. The maintained checklist reviews provider compatibility and the available fixed fallback only where offered. An existing official CLI is checked against its platform's admission and protection conditions. A changed provider key or unverified supply still requires a separate qualification decision.
+
+[Building and verifying Preview packages](preview-build-and-release.md) describes assembly and verification from repository-owned tools with explicit external supply inputs. Starting a monitoring schedule, changing support, and signing or publishing remain separate operational decisions.

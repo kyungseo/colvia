@@ -8,6 +8,18 @@ from ..storage.sqlite import _token
 from .trust import Trust
 
 
+def home_pin(files, path, live):
+    from ..platforms.owned_install_files import directory_pin
+    return directory_pin(files, path, live, 'initial-install-identity-changed')
+
+
+def matches_home(files, path, identity):
+    current = files.directory_identity(path)
+    if identity == current:
+        return True
+    return identity == home_pin(files, path, current)
+
+
 def initial_intent(operation,target):
     return dict(version=1,operation=operation,target=target)
 
@@ -19,10 +31,14 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
     marker=None
     try:
         home=ManagerHome.create(stage,os_name=os_name,architecture=architecture,files=files)
+        # Only the fresh installer publishes this intent. Never infer it on update.
+        from ..notice_defaults import MODE_FILE, PENDING
+        files.create(stage / MODE_FILE, PENDING)
         checkpoint('home-created')
         saved={k:config[k] for k in ('version','channel','metadata_url','target_url','target')}
         files.create(stage/'updates.json',canonical_bytes(saved));checkpoint('configuration-saved')
-        marker=dict(version=1,operation=operation,final_root=str(root),identity=files.directory_identity(stage),
+        live = files.directory_identity(stage)
+        marker=dict(version=1,operation=operation,final_root=str(root),identity=home_pin(files, stage, live),
                     payload_sha256=payload_digest,config=saved,anchor_sha256=hashlib.sha256(anchor).hexdigest())
         files.create(stage/'initial-install.json',canonical_bytes(marker));checkpoint('identity-saved')
         area=stage/'operations'/operation;files.create_directory(area)
@@ -31,7 +47,7 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
         trust_type.initialize(stage/'trust',anchor=anchor,anchor_sha256=marker['anchor_sha256'],
             metadata_url=config['metadata_url'],target_url=config['target_url'],fetcher=fetcher,files=files)
         checkpoint('trust-initialized')
-        files.publish_directory(stage,root,marker['identity']);checkpoint('home-published')
+        files.publish_directory(stage,root,live);checkpoint('home-published')
         # Never carry a path-bound staging object into the final installation.
         home=ManagerHome(root,os_name=os_name,architecture=architecture,files=files)
         trust=trust_type(root/'trust',metadata_url=config['metadata_url'],target_url=config['target_url'],fetcher=fetcher,files=files)
@@ -41,10 +57,27 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
         # Classification is read-only; unknown identity never becomes adoption.
         try:
             if present(stage) and not present(root):exc.publication='unpublished'
-            elif marker is not None and not present(stage) and files.directory_identity(root)==marker['identity']:exc.publication='published'
+            elif marker is not None and not present(stage) and matches_home(files,root,marker['identity']):exc.publication='published'
             else:exc.publication='unknown'
         except (OSError,ValueError,RecordError):exc.publication='unknown'
         raise
+
+
+def require_initial_completion(home, target):
+    # A first install can publish the runtime selector before it writes the
+    # completion receipt. Only the explicit bootstrap resume may close it.
+    area = home.root/'operations'/target['slot']
+    files = home.files
+    if not files.exists(area/'install-intent.json'):
+        return
+    done = area/'completed.json'
+    if not files.exists(done):
+        error = RecordError('initial-install-recovery-required')
+        error.operation = target['slot']
+        raise error
+    completed = decode_canonical(files.read(done))
+    require(completed['version'] == 1 and completed['selection']['selected'] == target,
+            'installation-completion-changed')
 
 
 def initial_head(home,trust,config,anchor):
@@ -52,7 +85,7 @@ def initial_head(home,trust,config,anchor):
     saved={k:config[k] for k in ('version','channel','metadata_url','target_url','target')}
     require(type(marker) is dict and set(marker)=={'version','operation','final_root','identity','payload_sha256','config','anchor_sha256'} and
             type(marker['version']) is int and marker['version']==1 and marker['final_root']==str(home.root) and
-            marker['identity']==f.directory_identity(home.root) and marker['config']==saved,'initial-install-identity-changed')
+            matches_home(f,home.root,marker['identity']) and marker['config']==saved,'initial-install-identity-changed')
     require(marker['anchor_sha256']==hashlib.sha256(anchor).hexdigest()==trust.state()[1]['anchor_sha256'],'initial-install-anchor-changed')
     operation=marker['operation'];seen=set()
     while True:

@@ -3,7 +3,7 @@
 Windows needs its own qualified locking/replace adapter; source success here is
 not Windows qualification. No cache reset, application setting or OS grant occurs.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import stat
@@ -73,18 +73,80 @@ class PosixFiles:
             return raw
         finally: os.close(fd)
 
+    def read_under(self,root,relative,limit=16384,*,root_identity=None,
+                   size_error='invalid-lifecycle-file'):
+        """Read a regular file under a pinned private directory without following links."""
+        from ..platforms.posix import open_directory
+        from ..tree import logical_path
+
+        require(logical_path(relative)==relative,'invalid-scoped-read-path')
+        parts=relative.split('/')
+        private_flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+
+        def directory_stamp(info):
+            return (info.st_dev,info.st_ino,info.st_uid,info.st_mode)
+
+        def check_private(info):
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and info.st_mode&0o077==0,
+                    'lifecycle-root-not-private')
+
+        def file_stamp(info):
+            return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,
+                    info.st_uid,info.st_gid,info.st_mode,info.st_nlink)
+
+        with ExitStack() as held:
+            root_fd=open_directory(root)
+            held.callback(os.close,root_fd)
+            root_info=os.fstat(root_fd)
+            check_private(root_info)
+            require(root_identity is None or list(root_identity)==[root_info.st_dev,root_info.st_ino],
+                    'scoped-read-root-changed')
+            chain=[]
+            parent=root_fd
+            for component in parts[:-1]:
+                child=os.open(component,private_flags,dir_fd=parent)
+                held.callback(os.close,child)
+                info=os.fstat(child)
+                check_private(info)
+                chain.append((parent,component,child,directory_stamp(info)))
+                parent=child
+
+            leaf=parts[-1]
+            fd=os.open(leaf,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+            held.callback(os.close,fd)
+            before=os.fstat(fd)
+            require(stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and
+                    before.st_nlink==1,'invalid-lifecycle-file')
+            require(before.st_size<=limit,size_error)
+            raw=os.read(fd,limit+1)
+            current=os.stat(leaf,dir_fd=parent,follow_symlinks=False)
+            require(len(raw)<=limit and len(raw)==before.st_size and
+                    file_stamp(before)==file_stamp(os.fstat(fd))==file_stamp(current),'lifecycle-file-changed')
+            for directory,component,child,stamp in reversed(chain):
+                current=os.stat(component,dir_fd=directory,follow_symlinks=False)
+                require(stamp==directory_stamp(os.fstat(child))==directory_stamp(current),
+                        'scoped-read-directory-changed')
+            reopened=open_directory(root)
+            held.callback(os.close,reopened)
+            require(directory_stamp(root_info)==directory_stamp(os.fstat(reopened))==directory_stamp(os.fstat(root_fd)),
+                    'scoped-read-root-changed')
+            return raw
+
     @contextmanager
-    def read_stream(self,path,limit):
+    def read_stream(self,path,limit,*,with_stamp=False):
         path=Path(path)
         for parent in path.parents:require(not parent.is_symlink(),'symlink-lifecycle-path')
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,'rb') as stream:
             before=os.fstat(stream.fileno())
             require(stat.S_ISREG(before.st_mode) and before.st_nlink==1 and before.st_size<=limit,'invalid-lifecycle-file')
             signature=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode,s.st_nlink)
             def verify():
                 require(signature(before)==signature(os.fstat(stream.fileno()))==signature(path.lstat()),'lifecycle-file-changed')
-            verify();yield stream;verify()
+            stamp = signature(before) if before.st_ino and before.st_ctime_ns > 0 else None
+            verify()
+            yield (stream,stamp) if with_stamp else stream
+            verify()
 
     @contextmanager
     def create_stream(self,path,*,executable=False):
@@ -138,20 +200,66 @@ class PosixFiles:
             except OSError as exc:raise RecordError('lifecycle-create-outcome-unknown') from exc
         finally:os.close(directory)
 
-    def replace(self,path:Path,raw:bytes,expected:bytes):
-        require(self.read(path)==expected,'lifecycle-pointer-conflict')
+    def replace(self,path:Path,raw:bytes,expected:bytes,*,limit=16384):
+        require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
         temporary=path.parent/(path.name+'.prepared-'+uuid.uuid4().hex)
         self.create(temporary,raw)
-        require(self.read(path)==expected,'lifecycle-pointer-conflict')
+        require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
         os.replace(temporary,path)
         try:
             self.sync_directory(path.parent)
-            require(self.read(path)==raw,'lifecycle-replace-unconfirmed')
+            require(self.read(path,limit)==raw,'lifecycle-replace-unconfirmed')
         except (OSError,RecordError) as exc:raise RecordError('lifecycle-replace-durability-unknown') from exc
 
     def remove(self,path:Path,expected:bytes):
         require(self.read(path)==expected,'lifecycle-pointer-conflict')
         path.unlink(); self.sync_directory(path.parent)
+
+    def remove_failed_check_input(self, path, expected, identity, parent_identity):
+        from ..platforms.exclusive import rename
+        from ..platforms.posix import open_directory
+
+        path = Path(path)
+        self.private_directory(path.parent)
+        parent = open_directory(path.parent)
+        try:
+            directory = os.fstat(parent)
+            require([directory.st_dev, directory.st_ino] == parent_identity and
+                    directory.st_uid == os.getuid() and directory.st_mode & 0o077 == 0,
+                    'lifecycle-parent-changed')
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, 'rb') as stream:
+                def stamp(info):
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                            info.st_nlink == 1 and info.st_mode & 0o077 == 0, 'invalid-lifecycle-file')
+                    birth = getattr(info, 'st_birthtime_ns', round(getattr(info, 'st_birthtime', 0) * 10**9))
+                    return [info.st_dev, info.st_ino, birth]
+
+                require(stamp(os.fstat(stream.fileno())) == identity and
+                        stream.read(len(expected)+1) == expected and
+                        stamp(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) == identity,
+                        'lifecycle-file-changed')
+                temporary = '.colvia-check-cleanup-' + uuid.uuid4().hex
+                rename(parent, path.name, parent, temporary)
+                try:
+                    moved = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+                    stream.seek(0)
+                    require(stamp(moved) == identity and os.fstat(stream.fileno()) == moved and
+                            stream.read(len(expected)+1) == expected and
+                            stamp(os.stat(temporary, dir_fd=parent, follow_symlinks=False)) == identity,
+                            'lifecycle-file-changed')
+                except (OSError, RecordError):
+                    # Recover a raced replacement only if its original name is still free.
+                    # If restoration is uncertain, preserve it under the temporary name.
+                    try:
+                        rename(parent, temporary, parent, path.name)
+                    except (OSError, RecordError):
+                        pass
+                    raise
+                os.unlink(temporary, dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            os.close(parent)
 
     def empty_lock(self, path):
         try:

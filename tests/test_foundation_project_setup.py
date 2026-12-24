@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from colvia.codec import RecordError,canonical_bytes
 from colvia.management import ManagerHome
-from colvia.project_setup import ProjectSetup,BLOCK
+from colvia.project_setup import ProjectSetup,BLOCK,LEGACY_BLOCK
 from colvia.effects import PENDING
 from colvia.connection import PROJECT_KEY
 from test_foundation_git import GitFixture
@@ -42,9 +42,40 @@ class SetupTests(SetupFixture,unittest.TestCase):
     def test_existing_project_rules_preserved_and_not_committed(self):
         (self.root/'AGENTS.md').write_bytes(b'User rules without newline');(self.root/'report.md').write_bytes(b'Existing report')
         self.begin();self.finish()
-        self.assertEqual(b'User rules without newline\n'+BLOCK,(self.root/'AGENTS.md').read_bytes())
+        self.assertEqual(b'User rules without newline\n\n'+BLOCK,(self.root/'AGENTS.md').read_bytes())
+        self.assertEqual(BLOCK, (self.root/'CLAUDE.md').read_bytes())
+        from colvia.platforms.project_launcher import project_block
+        windows = project_block(BLOCK, 'windows')
+        self.assertIn(b'In an ordinary local chat', windows)
+        self.assertIn(b'call it with no arguments as the first action', windows)
+        self.assertLess(windows.index(b'open_project_knowledge_portal'),
+                        windows.index(b'.\\colvia.cmd guide'))
+        self.assertIn(b'For other tasks or if the tool is unavailable', windows)
+        self.assertIn(b'.\\colvia.cmd --json project status', windows)
+        self.assertIn(b'.\\colvia.cmd --json project status --accepted', windows)
+        self.assertNotIn(b'ordinary list', windows)
         self.assertEqual(b'Existing report',(self.root/'report.md').read_bytes())
         self.assertFalse((self.root/'.git').exists())
+    def test_plain_connection_question_respects_saved_display_language(self):
+        from colvia.ui_language import set_ui_preference, ui_scope
+
+        report = self.root / 'report.md'
+        report.write_bytes(b'Existing report')
+        for chosen, system, expected in (
+            ('en', 'ko-KR', 'Connect this as an ordinary folder?'),
+            ('ko', 'en-US', '일반 폴더로 연결할까요?'),
+        ):
+            with self.subTest(choice=chosen), patch('colvia.ui_language._system_name', return_value=system):
+                with ui_scope(self.manager):
+                    set_ui_preference(chosen)
+                    plan = self.setup.preview(self.root)
+                self.assertTrue(plan['git_choice_available'])
+                self.assertTrue(plan['question'].startswith(expected), plan['question'])
+                self.assertEqual(hashlib.sha256(canonical_bytes(plan['plan'])).hexdigest(), plan['receipt'])
+                self.assertEqual((), self.manager.projects())
+                self.assertFalse((self.root / '.colvia-link.json').exists())
+                self.assertEqual(b'Existing report', report.read_bytes())
+
     def test_changed_preview_refuses_before_authority_creation(self):
         p=self.setup.preview(self.root);(self.root/'AGENTS.md').write_bytes(b'New rule')
         with self.assertRaisesRegex(RecordError,'review-changed'):
@@ -78,6 +109,143 @@ class SetupTests(SetupFixture,unittest.TestCase):
             self.assertFalse((self.root/'CLAUDE.md').exists());self.assertFalse((self.root/'.colvia-link.json').exists())
         finally:store.close()
         with self.assertRaisesRegex(RecordError,'reconnect-or-move-review-required'):self.setup.preview(self.root)
+
+    def test_instruction_boundaries_across_platforms_and_guide_versions(self):
+        from colvia.lifecycle import owned_block
+        from colvia.platforms.project_launcher import project_block
+        from colvia.project_setup import PORTAL_BLOCK
+        for os_name in ('macos','windows'):
+            for version in (LEGACY_BLOCK, PORTAL_BLOCK, BLOCK):
+                block = project_block(version,os_name)
+                for original in (b'',b'one',b'one\n',b'one\r\n',b'one\r',b'\xef\xbb\xbfrule'):
+                    owned = (b'\n' if original and not original.endswith(b'\n') else b'') + block
+                    self.assertEqual(owned_block(original+owned,owned),original)
+                    for after in (b'next',b'\nnext',b'\r\nnext'):
+                        sep = b'\n' if original and not original.endswith((b'\n',b'\r')) and after==b'next' else b''
+                        self.assertEqual(owned_block(original+owned+after,owned),original+sep+after)
+                self.assertEqual(owned_block(b'added'+block+b'later',block),b'added\nlater')
+                for formatted in (block.replace(b'\n',b'\r\n'),block.rstrip(b'\n')):
+                    self.assertEqual(owned_block(formatted,block),b'')
+                for altered in (block+block, block.replace(b'Colvia',b'changed'),
+                                block + block.replace(b'Colvia',b'changed'), b'<!-- colvia:managed:end -->\n'+block):
+                    with self.assertRaisesRegex(RecordError,'detach-entry-edited-or-ambiguous'):
+                        owned_block(altered, block)
+                with self.assertRaisesRegex(RecordError,'detach-entry-edited-or-ambiguous'):
+                    owned_block(b'one'+block,b'\n'+block)
+
+    def test_distinct_rules_survive_edit_stale_detach_and_fresh_approval(self):
+        agents, claude = self.root/'AGENTS.md', self.root/'CLAUDE.md'
+        agents.write_bytes(b'\xef\xbb\xbfFirst')
+        claude.write_bytes(b'Other\r\n')
+        self.begin()
+        self.finish()
+        project = self.preview['plan']['project']
+        agents.write_bytes(b'Edited\n'+agents.read_bytes()+b'Later\n')
+        _,store,service,changes = self.setup.detach_context(project,self.root)
+        with closing(store):
+            receipt = service.preview(changes)['receipt']
+        claude.write_bytes(claude.read_bytes()+b'New rule\r\n')
+        before = [path.read_bytes() for path in (agents,claude)]
+        with self.assertRaisesRegex(RecordError,'detach-review-changed'):
+            self.setup.detach_begin(operation='stale',project=project,root=self.root,
+                                    receipt=receipt,statement='Disconnect')
+        self.assertEqual(before,[path.read_bytes() for path in (agents,claude)])
+        _,store,service,changes = self.setup.detach_context(project,self.root)
+        with closing(store):
+            receipt = service.preview(changes)['receipt']
+            service.begin(operation='fresh',changes=changes,receipt=receipt,statement='Disconnect')
+            for _ in changes:
+                result = service.advance('fresh')
+        self.assertEqual(result['state'],'detached')
+        self.assertEqual(agents.read_bytes(),b'Edited\n\xef\xbb\xbfFirst\nLater\n')
+        self.assertEqual(claude.read_bytes(),b'Other\r\nNew rule\r\n')
+
+    def test_strict_shared_guide_format_and_variants(self):
+        from colvia.guide_blocks import recognized, suffix
+        from colvia.lifecycle import owned_block
+        from colvia.project_setup import PREVIOUS_BLOCK
+        for block in (PREVIOUS_BLOCK, BLOCK):
+            for formatted in (block,block.rstrip(),block.replace(b'\n',b'\r\n'),
+                              b'  '+block.rstrip().replace(b'\n',b'\n  ')):
+                self.assertTrue(recognized(formatted))
+                self.assertEqual(owned_block(b'Team\n'+formatted,block),b'Team\n')
+            for bad in (block*2,block.replace(b'Colvia',b'Edited'),b'bad'+block,block.rstrip()+b'extra'):
+                self.assertFalse(recognized(bad))
+        lead=b'\xef\xbb\xbfteam\r\n'
+        for original in (b'Team',b'Team\n'):
+            owned=suffix(original, BLOCK, 'windows')
+            converted=(original+owned).replace(b'\n',b'\r\n')
+            self.assertEqual(owned_block(converted,owned),original.replace(b'\n',b'\r\n'))
+        appendix=suffix(lead,BLOCK,'windows')
+        self.assertNotIn(b'\n',appendix.replace(b'\r\n',b''))
+        self.assertEqual(owned_block(lead+appendix+b'after',appendix),lead+b'after')
+
+    def test_same_size_shared_guide_change_stops_resume(self):
+        guide=self.root/'AGENTS.md'
+        guide.write_bytes(b'a\n'+BLOCK)
+        self.begin()
+        guide.write_bytes(b'b\n'+BLOCK)
+        with self.assertRaisesRegex(RecordError,'connect-review-changed'):
+            self.setup.resume('connect')
+        self.assertFalse((self.root/'CLAUDE.md').exists())
+        self.assertFalse((self.root/'colvia').exists())
+
+    def test_instruction_aliases_are_not_followed_or_replaced(self):
+        import os
+        agents, claude = self.root/'AGENTS.md', self.root/'CLAUDE.md'
+        agents.write_bytes(b'team')
+        for link in (os.link,os.symlink):
+            try:
+                link(agents,claude)
+            except OSError as exc:
+                if link is os.symlink and getattr(exc,'winerror',None) == 1314:
+                    self.skipTest('Creating a symbolic link requires a Windows privilege')
+                raise
+            with self.assertRaises((RecordError,OSError)):
+                self.setup.preview(self.root)
+            self.assertEqual(agents.read_bytes(),b'team')
+            self.assertTrue(claude.samefile(agents))
+            claude.unlink()
+
+    def test_existing_connection_uses_its_recorded_guide_for_detach(self):
+        original = b'User rules\n'
+        (self.root/'AGENTS.md').write_bytes(original)
+        with patch('colvia.project_setup.BLOCK', LEGACY_BLOCK):
+            self.begin()
+            self.finish()
+        old_guide = original + LEGACY_BLOCK
+        project = self.preview['plan']['project']
+        self.assertEqual(old_guide, (self.root/'AGENTS.md').read_bytes())
+        _, store, _, changes = self.setup.detach_context(project, self.root)
+        try:
+            by_path = {change['path']: change for change in changes}
+            self.assertEqual(old_guide, by_path['AGENTS.md']['before'])
+            self.assertEqual(original, by_path['AGENTS.md']['after'])
+            self.assertEqual(LEGACY_BLOCK, by_path['CLAUDE.md']['before'])
+            self.assertIsNone(by_path['CLAUDE.md']['after'])
+            self.assertEqual(old_guide, (self.root/'AGENTS.md').read_bytes())
+        finally:
+            store.close()
+
+    def test_standard_mac_launcher_pins_home_without_naming_account(self):
+        import subprocess
+        from colvia.platforms.project_launcher import project_launcher
+        home=self.root/'Account (test)'
+        manager=home/'Library/Application Support/Colvia'
+        executable=manager/'bin/colvia'
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b'#!/bin/sh\nprintf "%s" "$2"\n')
+        executable.chmod(0o700)
+        with patch.object(Path,'home',return_value=home):
+            _,_,data=project_launcher(executable,manager,'macos')
+        self.assertNotIn(bytes(home),data)
+        script=self.root/'colvia'
+        script.write_bytes(data)
+        for selected in (home,str(home)+'/',self.root,''):
+            result=subprocess.run(['/bin/sh',str(script),'guide'],env={'HOME':str(selected),'PATH':'/bin:/usr/bin'},
+                                  capture_output=True,check=False)
+            self.assertEqual(result.returncode,0 if Path(selected)==home else 1)
+            self.assertEqual(result.stdout,bytes(manager) if Path(selected)==home else b'')
 
     def test_existing_launcher_or_binding_requires_explicit_repair(self):
         (self.root/'colvia').write_bytes(b'Existing launcher')
@@ -227,6 +395,83 @@ class SetupTests(SetupFixture,unittest.TestCase):
 class GitSetupTests(SetupFixture,GitFixture,unittest.TestCase):
     def setUp(self):
         GitFixture.setUp(self);self.manager_fixture(self.home,self.git)
+    def test_git_restore_uses_backed_up_registration_not_new_instance(self):
+        from types import SimpleNamespace
+        from colvia.backup_service import export_backup
+        from colvia.graph import AuditBudget
+        from colvia.records import application_registry
+        from colvia.restore_manager import RestoreManager
+        from colvia.restored_setup import RestoredSetup
+        from colvia.storage.sqlite import runtime_capabilities
+        from test_foundation_slots import SlotTests
+
+        manager=self.manager.slots
+        caps=tuple(c for c in runtime_capabilities() if c!='foundation-v1')
+        manager.initialize(SlotTests.slot(SimpleNamespace(manager=manager),'one',1,extra=caps))
+        self.begin()
+        self.finish()
+        project=self.preview['plan']['project']
+        linked=self.home/'linked'
+        self.command('worktree','add','-q','-b','other',str(linked))
+        guides=('AGENTS.md','CLAUDE.md')
+        for name in guides:
+            (linked/name).write_bytes((self.root/name).read_bytes())
+        scratch=self.home/'scratch'
+        scratch.mkdir()
+        archive=self.home/'backup.export'
+        export_backup(self.manager.authority(project),destination=archive,scratch=scratch,operation='save',
+                      graph_budget=AuditBudget(10000,20000,32*1024**2),registry=application_registry())
+        restore=RestoreManager(self.manager)
+        p=restore.prepare(operation='restore',archive=archive)
+        self.assertEqual(restore.apply(operation='restore',receipt=p['receipt'])['state'],'restored-needs-rebind')
+        service=RestoredSetup(self.manager,self.git)
+        for target in (self.root,linked):
+            plan=service.preview(project,target)['plan']
+            owned={item['path'] for item in plan['entries']}
+            self.assertEqual(owned.intersection(guides),set(guides) if target==self.root else set())
+        selected=service.preview(project,linked)
+        service.start(operation='reconnect',plan=selected['plan'],receipt=selected['receipt'],
+                      statement='Synthetic reconnect')
+        for _ in selected['plan']['changes']:
+            result=service.resume('reconnect')
+        self.assertEqual(result['state'],'connected')
+        for name in guides:
+            self.assertEqual((linked/name).read_bytes(),(self.root/name).read_bytes())
+
+    def test_clone_keeps_team_instructions_after_local_disconnect(self):
+        from colvia.platforms.project_launcher import project_block
+        from colvia.project_setup import PREVIOUS_BLOCK
+        from colvia.guide_blocks import recognized
+        before = b'Team\n\n'+project_block(PREVIOUS_BLOCK,'windows').replace(b'\n',b'\r\n')
+        for name in ('AGENTS.md','CLAUDE.md'):
+            (self.root/name).write_bytes(before)
+        self.assertTrue(recognized(before))
+        self.command('add','AGENTS.md','CLAUDE.md')
+        self.command('commit','-m','Shared guides')
+        dst=self.home/'clone'
+        self.command('clone','--quiet','--no-local',str(self.root),str(dst),root=self.home)
+        guide=dst/'AGENTS.md'
+        raw=guide.read_bytes()
+        p=self.setup.preview(dst)
+        self.assertEqual(['colvia','colvia/connection.json'],p['files'])
+        guide.write_bytes(b'Edit\n'+raw)
+        with self.assertRaisesRegex(RecordError,'connect-review-changed'):
+            self.setup.start(operation='stale',plan=p['plan'],receipt=p['receipt'],statement='approve')
+        guide.write_bytes(raw)
+        self.setup.start(operation='fresh',plan=p['plan'],receipt=p['receipt'],statement='approve')
+        for _ in p['files']:
+            result=self.setup.resume('fresh')
+        self.assertEqual(result['state'],'connected')
+        _,store,svc,changes=self.setup.detach_context(p['plan']['project'],dst)
+        with closing(store):
+            self.assertEqual([row['path'] for row in changes],p['files'])
+            svc.begin(operation='disconnect',changes=changes,receipt=svc.preview(changes)['receipt'],statement='disconnect')
+            for _ in changes:
+                result=svc.advance('disconnect')
+        self.assertEqual(result['state'],'detached')
+        self.assertEqual(guide.read_bytes(),raw)
+        self.assertFalse((dst/'colvia').exists())
+
     def test_git_connection_only_at_root_and_no_git_commit(self):
         old=self.command('rev-parse','HEAD');(self.root/'sub').mkdir()
         with self.assertRaisesRegex(RecordError,'root-required'):self.setup.preview(self.root/'sub')

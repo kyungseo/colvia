@@ -11,7 +11,7 @@ def snapshot(ref,heads,load,workspace,*,details=True):
     selected=gr.get(ref,load); plan=gr.plan_for(ref,load); group=plan.payload['group']; members=[]
     candidate=None; review=None
     if ref.kind=='group.effect':
-        auth=gr.get(link(selected,'authorization'),load); review=gr.get(link(auth,'review'),load)
+        auth=gr.get(link(selected,'authorization'),load); review=gr.effective_review(selected,gr.get(link(auth,'review'),load),load)
     elif ref.kind=='group.review': review=selected
     if review: candidate=gr.get(link(review,'candidate'),load)
     elif ref.kind=='group.candidate': candidate=selected
@@ -75,10 +75,22 @@ def view(service,group):
     value=snapshot(ref,root.heads,service.store.load,service.destination.workspace)
     if ref.kind!='group.effect': value['dissolve_receipt']=service._receipt('dissolve',group,ref)
     if ref.kind=='group.plan': value['receipt']=service._receipt('approve',group,ref)
+    if ref.kind in ('group.candidate','group.review') and not value['stale']:
+        from .group_refresh import inputs
+        candidate=link(gr.get(ref,service.store.load),'candidate') if ref.kind=='group.review' else ref
+        parts=gr.candidate_parts(candidate,service.store.load)
+        try:
+            if inputs(service,parts)!=parts[4]:
+                value.update(state='checks-required',group='unavailable',stale=True,recheck_required=True,
+                             next_action='바뀐 폴더에서 같은 제출본을 다시 검사한 뒤 새 결과 확인하기')
+        except (OSError,RecordError) as error:
+            value.update(state='checks-required',group='unavailable',stale=True,
+                         blocked=error.code if isinstance(error,RecordError) else 'effect-path-unavailable',
+                         next_action='반영할 파일과 프로젝트 설정의 변경 확인하기')
     if ref.kind=='group.review' and value['state']=='review': value['receipt']=service._receipt('accept',group,ref)
     value['destination_path']=str(service.destination.root)
     if ref.kind=='group.effect':
-        from .group_effects import _parts, _manifest, _states, _live
+        from .group_effects import _parts, _manifest, _live
         from .storage.sqlite import ValidationView
         effect,auth,review,parts=_parts(service,ref,service.store.load)
         value.update(application=effect.payload['application'],request=auth.payload['request'],receipt=auth.payload['receipt'],actor=auth.payload['actor'],statement=auth.payload['statement'])
@@ -87,10 +99,27 @@ def view(service,group):
             port=service._port(version=effect.ref.version)
             with port.exclusion(create=False):
                 if effect.payload['state']=='pending': _live(service,ValidationView(root,service.store.load),effect,auth,parts)
-                states=_states(service,port,effect,parts)
-                value['paths']=[dict(path=item['path'],state=state) for item,state in zip(parts[6],states)]
+                manifest=_manifest(service,effect)
+                value['paths']=[]
+                for i,item in enumerate(parts[6]):
+                    try:
+                        state=port.state(manifest,i)
+                    except (OSError,RecordError) as error:
+                        state='unknown'
+                        value['blocked']=error.code if isinstance(error,RecordError) else 'effect-path-unavailable'
+                    value['paths'].append(dict(path=item['path'],state=state))
+                if effect.payload['state']=='pending' and not value['blocked']:
+                    from .group_refresh import inputs
+                    from .group_effects import require_progress
+                    require_progress(tuple(row['state'] for row in value['paths']),effect,service.store.load)
+                    if inputs(service,parts,pending=True)!=parts[4]:
+                        value.update(stale=True,recheck_required=True,
+                                     next_action='같은 요청으로 다시 검사하고 남은 파일만 반영하기')
         except (OSError,RecordError) as error:
             value['blocked']=error.code if isinstance(error,RecordError) else 'effect-path-unavailable'
+    if value.get('stale') or value.get('blocked'):
+        for check in value['checks']:
+            check['current']=False
     require(service.store.root().ref==root.ref,'group-view-changed')
     return value
 

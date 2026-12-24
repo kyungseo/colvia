@@ -17,11 +17,22 @@ ORDER={'routing':0,'entry':1,'locator':2}
 
 
 def owned_block(current,installed):
-    """Remove only the exact installed block; preserve all surrounding bytes."""
+    """Prefer exact bytes. Accept known presentation variants of the recorded block only."""
     require(type(current) is bytes and type(installed) is bytes and 0<len(installed)<=1024*1024,
             'detach-owned-block-required')
-    require(current.count(installed)==1,'detach-entry-edited-or-ambiguous')
-    return current.replace(installed,b'',1)
+    prefix, match, suffix = current.partition(installed)
+    if not match:
+        from .guide_blocks import remove_formatted
+        return remove_formatted(current, installed)
+    marker = b'<!-- colvia:managed:'
+    require(match and installed not in suffix and marker not in prefix and marker not in suffix,
+            'detach-entry-edited-or-ambiguous')
+    # Keep one block line break only where two user lines would otherwise
+    # join. This also covers rules added on both sides after connection.
+    if (installed.endswith(b'\n') and prefix and suffix
+            and not prefix.endswith((b'\n', b'\r')) and not suffix.startswith((b'\n', b'\r'))):
+        return prefix + b'\n' + suffix
+    return prefix + suffix
 
 
 def describe_manifest(m):

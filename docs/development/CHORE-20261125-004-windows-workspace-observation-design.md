@@ -106,3 +106,28 @@ The Owner kept relative open on hold, closed metadata hash hints and watcher wor
 The existing observer makes checkpoint-based observations of path and object state. A metadata-only handle did not prevent all namespace changes in the bounded test. The code does not establish uninterrupted registered-path identity between the observed points. The workspace symlink path uses a path-based target read with surrounding checks. The native trial did not establish detection of a transient replacement during that read. Treat these as scope limits when describing observer behavior.
 
 The Owner authorized integrating Phase D onto the existing PR head, followed by this documentation-only result. Exact executable, test and runtime equivalence is the basis for reusing Phase D evidence. A separately authorized synthetic folder-pinning trial is design evidence and has no product change in this PR.
+
+## Two-submission acceptance latency
+
+On 2026-11-27 the Owner authorized registration and planning for this extension of the grouped verification cadence candidate. It can be selected independently of worker coordination, the 0.6.1 release and large-workspace development.
+
+### Evidence and first target
+
+One launcher-to-exit sample per command and platform used signed v0.6.0 installations and two identical CSV submissions. Both applied files matched the expected column order (`item,total`) and amounts (17 and 31). Native Windows x64 used two Codex workers. macOS prepared the same submitted contents with a script. Timing starts after submission and excludes worker execution and collection.
+
+| Command | macOS | Windows 11 x64 | Difference |
+| --- | ---: | ---: | ---: |
+| Group check | 1.67 s | 13.33 s | 11.66 s |
+| Group accept and apply | 4.96 s | 52.56 s | 47.60 s |
+
+Acceptance accounts for about 80% of the 59.26 s additional wait in this pair. A prior instrumented macOS prototype on a different baseline reused candidate parts inside effect validation. At two members the number of candidate reconstructions fell from 21 to 11 and total measured acceptance changed from 2.536 s to 2.446 s. At eight members reconstructions fell from 33 to 23 and elapsed time increased in that single pair. The existing estimate of 9–19 s saved concerns eight members only. The installed two-member measurements do not isolate any particular cause.
+
+### Proposed work after selection
+
+1. Attribute the native x64 two-member acceptance time on fresh equivalent groups. Separate launcher overhead, guarded reads and candidate reconstruction, live file and Git observations, file application and publication. Count repeated validations of the same submission and immutable records inside one validation. Use separate instrumented samples for counts and uninstrumented samples for elapsed time. Reuse the existing prototype as a comparison: current source already reuses candidate parts in the publication view. The prototype also scopes reuse to the effect loader and preserves the outer scope when nested under that same loader.
+2. If the measured contribution is material, change only the common repeated validation within that exact view, generation, head and candidate. Discard reused results at writes, view changes and recovery. If another cost dominates, report its measured contribution and revise the target before implementation. Keep current live checks immediately before replacing originals and during recovery. Reject a changed original, staged file or reviewed submission. Apply only the exact reviewed pair with passing required checks.
+3. Interrupt after the first applied file, after all files are checked but before the decision is recorded, and after the decision is recorded but before the response arrives. Inspect files and acceptance records separately. Require zero or two recorded acceptances at each boundary and safe retry of the same request without duplicate application or records.
+4. Compare equivalent installed candidates before and after on both platforms. Use the same CSVs, checks and launcher boundaries, enough fresh paired samples to report the spread, and compare validation counts separately. Confirm exact file bytes and membership each time. Use two members for the user wait and eight only for upper-bound regression coverage.
+5. Investigate group check second. Separate shared workspace observation from Windows check-copy preparation, isolated process startup and post-check verification. If the large-workspace change lands first, rebaseline affected paths before assigning savings.
+
+Planning estimate for the first target: 1–2 hours for attribution, 2–4 hours for one bounded change and focused protection/recovery checks if supported by the evidence, and 1–2 hours for matched native comparisons on both platforms. This 4–8 hour estimate assumes ready devices, a reusable fixture and one implementation target. Required review, any broader regression and queue time must be budgeted at selection. Second-priority integration-check attribution is a separate 0.5–1 hour estimate. Selection, review and device allocations, an execution limit, any product change and Git publication require applicable authorization.

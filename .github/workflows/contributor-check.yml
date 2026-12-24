@@ -1,0 +1,33 @@
+name: Contributor checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - '.github/workflows/contributor-check.yml'
+permissions:
+  contents: read
+concurrency:
+  group: contributor-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  synthetic:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.7'
+      - name: Check records, approval, scope, revisions and recovery
+        env:
+          PYTHONPATH: src:tests
+        run: |
+          python -B -m unittest test_foundation_codec \
+            test_foundation_work.WorkTests.test_one_approval_submission_prepares_review_and_one_acceptance \
+            test_foundation_work.WorkTests.test_outside_scope_change_never_enters_submission \
+            test_foundation_work.WorkTests.test_rework_retains_old_body_and_old_receipt_is_stale \
+            test_foundation_work.WorkTests.test_new_service_resumes_exact_pending_result

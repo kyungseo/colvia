@@ -113,7 +113,7 @@ class DeliveryService:
                 if capture:
                     for key,value in capture['pinned'].items():require(view.head(key)==value,'attribution-peer-changed')
                     if capture['pinned_root'] is not None:require(view.root().ref==capture['pinned_root'],'attribution-heads-changed')
-                    self.service._recheck_observation(capture['current'],capture['scope'])
+                    self.service._recheck_observation(capture['current'],capture['scope'],pages=capture['pages'])
             self.store.commit_heads(operation=operation,expected={prepared_key(delivery):None},changes={prepared_key(delivery):pair[0]},
                 objects=[*objects,pair],import_id=operation if capture else None,validate=validate)
         return dict(delivery=delivery,work=work,title=head.payload['title'],deadline_ns=deadline_ns,action=action,receiver=receiver,
@@ -133,7 +133,7 @@ class DeliveryService:
         registration,_,_=self.service.workspace.verify()
         require(registration==link(request,'registration') and effects.root==self.service.workspace.root,'delivery-native-workspace')
         # Concrete port rechecks root and private lock-area identities.
-        with effects._root(),effects._authority():pass
+        effects.verify_roots()
     def claim(self,*,operation,delivery,effects):
         state,request=self.read(delivery);require(state.payload['phase']=='queued' and request.payload['action']!='inspect','delivery-not-claimable')
         self._held(effects,request)

@@ -6,6 +6,16 @@ Colvia is a local workflow tool for working with AI agents. Approve the scope pr
 
 [Who does what](#roles) · [Three decisions](#decisions) · [The flow of one Work](#work) · [What is kept where](#where) · [What Colvia does not do](#not)
 
+For file tasks on Windows, Colvia checks whether protected Git Work is available first. You may need a separate sign-in. [Setup requirements](work.md#protected-tool-preparation)
+
+| Goal | Start here |
+| --- | --- |
+| Draft requirements from a sensitive file | [Review a copy locally before sharing](pseudonym-copy.md) |
+| Find the reason behind a change | [Compare the proposal with the decision](knowledge-portal.md) |
+| Commit your work | [Review the accepted revision and credential check](git.md#git-integration) |
+
+Use the portal to search locally in your browser. If you know a Work by title, you can ask for its history in chat. When searching across the project, the agent can quote only the documents and Work records you’ve allowed for chat excerpts. Read accepted revisions of pseudonymized work in the portal.
+
 <a id="roles" name="roles"></a>
 
 ## Who does what
@@ -113,8 +123,8 @@ As a result:
 
 ## What Colvia does not do
 
-- **It does not control file access.** Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia compares changes in the files covered by the check with the approved scope and stops the submission if it finds a change outside that scope.
-- **It does not run agents itself.** Start document work in your usual Codex or Claude Code session.
+- **Ordinary Work follows the agent’s permissions.** Start work in your usual app or CLI. At submission, Colvia shows other edits separately. It stops if it cannot verify the approved files or where the result belongs.
+- **Protected Work starts a verified CLI.** In a [supported environment](reference.md#protected-git-environments), Colvia uses a protected session to limit the agent’s direct writes to approved files. In [pseudonym-copy Work](work.md#pseudonym-copy), the agent works on an approved copy and local restoration is tracked separately from the review.
 - **It does not coordinate concurrent editing by several agents.** Keeping several Works is different from letting several agents edit the same files concurrently.
 - **It does not put results into Git automatically.** You review the changes to commit and the staging state, then approve separately.
 - **It does not handle your conversations.** Messages and materials you share with an agent follow the AI service’s data handling settings.

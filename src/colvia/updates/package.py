@@ -13,7 +13,7 @@ from ..storage.sqlite import _token
 from ..storage.files import platform_files
 from ..worker_state import path_namespace
 from .slots import verify_slot
-from .space import STAGING_ALLOWANCE, require_space, write_space
+from .space import ExpansionSpace, write_space
 
 
 def descriptor(custom,*,channel,os_name,architecture):
@@ -38,7 +38,7 @@ def _portable(path):
     return path
 
 
-def stage_archive(archive,*,root,slot,target,channel,os_name,architecture,files=None,cancelled=lambda:False):
+def stage_archive(archive,*,root,slot,target,channel,os_name,architecture,files=None,cancelled=lambda:False,staging=None):
     """Target is the trusted downloader result; recheck its bytes on the held fd."""
     _token(slot);archive=Path(archive);root=Path(root);files=files or platform_files()
     require(type(target) is dict and type(target.get('length')) is int and 0<target['length']<=2*1024**3 and
@@ -56,6 +56,7 @@ def stage_archive(archive,*,root,slot,target,channel,os_name,architecture,files=
         require(digest.hexdigest()==target['sha256'],'package-digest-mismatch');source.seek(0)
         with zipfile.ZipFile(source) as bundle:
             items=bundle.infolist();require(0<len(items)<=100001,'package-entry-limit');names=[];total=0
+            space = ExpansionSpace(root/'slots')
             for item in items:
                 require(not item.is_dir() and not item.flag_bits&1 and item.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED) and not item.extra,
                         'package-entry-unsupported')
@@ -64,6 +65,7 @@ def stage_archive(archive,*,root,slot,target,channel,os_name,architecture,files=
                 require(stat.S_IFMT(mode) in (0,stat.S_IFREG) and not mode&0o7000,'package-entry-not-regular')
                 names.append(_portable(item.filename));total+=item.file_size
                 require(0<=item.file_size<=1024**3 and total<=4*1024**3,'package-size-limit')
+                space.remaining += space.allocated(item.file_size)
             require(len(names)==len(set(names)) and 'manifest.json' in names,'package-duplicate-or-missing-manifest')
             path_namespace(names)
             manifest_info=bundle.getinfo('manifest.json');require(manifest_info.file_size<=4*1024**2,'package-manifest-limit')
@@ -73,11 +75,14 @@ def stage_archive(archive,*,root,slot,target,channel,os_name,architecture,files=
             inventory=canonical_entries(manifest['inventory']);indexed={e['path']:e for e in inventory}
             require(all(e['kind']=='regular' for e in inventory) and set(names)==set(indexed)|{'manifest.json'},'package-inventory-mismatch')
             require(all(manifest.get(k)==d[k] for k in ('release','sequence','os','architecture')),'package-release-mismatch')
-            require_space(root/'slots', total + STAGING_ALLOWANCE, 'slot-expand', code='package-space-unavailable')
-            with write_space(root/'slots', 'slot-expand'):
+            space.check()
+            with write_space(root/'slots', 'slot-expand', expansion=space):
                 files.create_directory(destination)
+                if staging is not None:
+                    staging.expansion_created(destination)
                 for item in items:
                     require(not cancelled(),'package-cancelled');path=destination/item.filename
+                    space.before_file(item.file_size)
                     parent=destination
                     for part in item.filename.split('/')[:-1]:
                         parent=parent/part
@@ -94,7 +99,9 @@ def stage_archive(archive,*,root,slot,target,channel,os_name,architecture,files=
                                 view=memoryview(raw)
                                 while view:
                                     written=output.write(view);require(written>0,'package-short-write');view=view[written:]
+                                space.progress(len(raw))
                         require(count==size and h.hexdigest()==sha,'package-content-mismatch')
+                    space.finish_file(size)
 
     verified=verify_slot(root,slot,d['manifest_sha256'],os_name=os_name,architecture=architecture,files=files,cancelled=cancelled)
     return verified

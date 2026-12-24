@@ -55,11 +55,34 @@ class WindowsGroupRecordTests(unittest.TestCase):
         store=SimpleNamespace(project=P, instance=I, generation='test')
         destination=SimpleNamespace(store=store, root=Path('destination'))
         group=GroupService(store,destination,authority=Path('authority'))
-        with patch('colvia.platforms.windows_architecture.native_x64', return_value=True), \
+        with patch('colvia.platforms.windows_architecture.require_group_architecture', return_value='x64'), \
              patch('colvia.platforms.effects_port.sys', SimpleNamespace(platform='win32')), \
              patch('colvia.platforms.windows_effects.WindowsEffects') as port:
             self.assertIs(group._port(version=WINDOWS_GROUP_VERSION),port.return_value)
         port.assert_called_once_with(destination.root,group.authority,native_entries=False,grouped=True)
+
+
+    def test_windows_check_supported_duration_matches_owned_runner_budget(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from colvia import group_records as gr
+        from colvia.group_windows_runner import _policy
+        from colvia.platforms.windows_process import (
+            WINDOWS_MXC_SHUTDOWN_SECONDS, PROTECTED_MXC_PROCESS_SECONDS,
+        )
+
+        check = {'name':'synthetic', 'script':'print(1)', 'cwd':'.',
+                 'timeout_seconds':46, 'output_bytes':1024}
+        for seconds in (46, 180, PROTECTED_MXC_PROCESS_SECONDS - WINDOWS_MXC_SHUTDOWN_SECONDS):
+            gr.windows_definitions([check | {'timeout_seconds':seconds}])
+        with patch('colvia.group_windows_runner.local_path'):
+            root = Path.cwd()
+            policy = _policy(root/'runtime/python.exe', root/'harness.py', b'a'*32,
+                             [], root, root, root/'scratch', root/'system', [], 180)
+        self.assertEqual(policy['process']['timeout'], 185000)
+        self.assertIn(' 180', policy['process']['commandLine'])
+        with self.assertRaisesRegex(RecordError, 'group-invalid-check-timeout'):
+            gr.windows_definitions([check | {'timeout_seconds':PROTECTED_MXC_PROCESS_SECONDS}])
 
     def test_native_paths_refuse_escape_and_windows_aliases(self):
         from colvia.group_records import windows_path
@@ -157,6 +180,46 @@ class GroupFixture(GitFixture):
 
 @unittest.skipUnless(sys.platform=='darwin' and available(),'macOS group effects unavailable')
 class GroupTests(GroupFixture,unittest.TestCase):
+    def test_destination_only_launcher_refused_with_preparation_help(self):
+        from unittest.mock import patch
+        from colvia.presentation import failure
+
+        (self.root/'colvia.cmd').write_bytes(b'local launcher')
+        self.plans()
+        with self.assertRaisesRegex(RecordError,'group-common-baseline-required'):
+            self.create()
+        for language, warning in [('ko','복사하지'), ('en','Do not copy')]:
+            with patch('colvia.ui_language.language_status',return_value={'language':language}):
+                shown = failure('group-common-baseline-required')
+                for part in (warning,'colvia.cmd','AGENTS.md','CLAUDE.md','Git'):
+                    self.assertIn(part,shown)
+
+    def test_shared_exclusion_of_untracked_launcher_allows_same_baseline(self):
+        with (self.root/'.git/info/exclude').open('ab') as stream:
+            stream.write(b'\n/colvia.cmd\n')
+        (self.root/'colvia.cmd').write_bytes(b'local launcher')
+        self.plans()
+        self.assertEqual(self.create()['state'],'planned')
+
+    def test_excluding_launcher_does_not_hide_guide_changes(self):
+        with (self.root/'.git/info/exclude').open('ab') as stream:
+            stream.write(b'\n/colvia\n')
+        (self.root/'colvia').write_bytes(b'local launcher')
+        (self.root/'AGENTS.md').write_bytes(b'local guide')
+        self.plans()
+        with self.assertRaisesRegex(RecordError,'group-common-baseline-required'):
+            self.create()
+
+    def test_group_member_start_does_not_use_ordinary_exclusions(self):
+        self.plans()
+        shown = self.create()
+        self.group.approve(operation=self.op(),group='pair',receipt=shown['receipt'],statement='Approve both')
+        (self.paths[0]/'.DS_Store').write_text('metadata')
+        original = self.store.root().ref
+        with self.assertRaisesRegex(RecordError, 'plan-baseline-changed'):
+            self.sources[0].start(operation=self.op(),work='member0')
+        self.assertEqual(self.store.root().ref, original)
+
     def test_backup_gate_before_first_publication(self):
         self.plans(); before=self.store.root().ref
         with self.assertRaisesRegex(RecordError,'group-pre-feature-backup-required'): self.create(backup=False)
@@ -602,6 +665,12 @@ class GroupTests(GroupFixture,unittest.TestCase):
         self.assertEqual('pair',value['items'][0]['work']);self.assertEqual('unavailable',value['items'][0]['group'])
 
     def test_windows_records_reuse_exact_group_publication_with_separate_capability(self):
+        self.check_windows_pipeline('x64', 3)
+
+    def test_native_arm64_group_refuses_cross_host_resume_and_preserves_unaccepted_changes(self):
+        self.check_windows_pipeline('arm64', 4)
+
+    def check_windows_pipeline(self, architecture, version):
         from types import SimpleNamespace
         from unittest.mock import patch
         from colvia import group_records as gr
@@ -610,20 +679,22 @@ class GroupTests(GroupFixture,unittest.TestCase):
         self.checks = [dict(name="file check", script="print('verify candidate files')",
                             cwd=".", timeout_seconds=3, output_bytes=1024)]
         pre = self.store.requirements()["read"]
-        self.assertNotIn("schema:group.plan:3", pre)
+        self.assertNotIn(f"schema:group.plan:{version}", pre)
         self.group.windows_runner = object()
         native_port = self.group._port()
-        with patch.object(self.group, "_port", return_value=native_port):
+        with (patch.object(self.group, "_port", return_value=native_port),
+              patch("colvia.platforms.windows_architecture.require_group_architecture", return_value=architecture)):
             self.plans()
             self.backup()
-            with patch("colvia.group.sys", SimpleNamespace(platform="win32")):
+            with (patch("colvia.group.sys", SimpleNamespace(platform="win32")),
+                  patch("colvia.platforms.windows_architecture.require_group_architecture", return_value=architecture)):
                 shown = self.create(backup=False)
             plan = self.store.head(gr.key("pair"))
-            self.assertEqual(3, plan.version)
-            self.assertIn("schema:group.plan:3", self.store.requirements()["read"])
+            self.assertEqual(version, plan.version)
+            self.assertIn(f"schema:group.plan:{version}", self.store.requirements()["read"])
             schemas = application_registry()._schemas
             old = Registry(v for (name, version), v in schemas.items()
-                           if not (name.startswith("group.") and version == 3) and (name, version) != ("work.decision",4))
+                           if not (name.startswith("group.") and version == plan.version) and (name, version) != ("work.decision",plan.version + 1))
             with self.assertRaisesRegex(RecordError, "unknown-required-kind"):
                 old.inspect(plan, self.store.load(plan), required=True)
             self.group.approve(operation=self.op(), group="pair", receipt=shown["receipt"], statement="Approve exact plans")
@@ -645,9 +716,47 @@ class GroupTests(GroupFixture,unittest.TestCase):
             passed = dict(outcome="exited", exit_code=0, elapsed_ns=1, runtime=runtime), b"verified files", b"", True
             with patch("colvia.group_checks._windows_check", return_value=passed):
                 tested = self.group.check(operation=self.op(), group="pair")
-            self.assertEqual(2, self.execute(tested)["accepted"])
-            self.assertEqual(2, self.execute(tested)["accepted"])
-            self.assertIn("schema:work.decision:4", self.store.requirements()["read"])
+            if architecture == 'arm64':
+                original = (self.root/'report.md').read_bytes()
+                runner = object()
+                self.group.windows_runner = None
+                reviewed = self.store.root().ref
+                with self.assertRaisesRegex(RecordError,'group-windows-arm64-unavailable'):
+                    self.execute(tested)
+                self.assertEqual(self.store.root().ref,reviewed)
+                self.assertEqual((self.root/'report.md').read_bytes(),original)
+
+                def stop(stage):
+                    if stage == 'reserved':
+                        raise InterruptedError
+                self.group.windows_runner = runner
+                with self.assertRaises(InterruptedError):
+                    self.execute(tested,event=stop)
+                self.group.windows_runner = None
+                pending=self.store.root().ref
+                with patch("colvia.platforms.windows_architecture.require_group_architecture",
+                           side_effect=RecordError('group-plan-host-mismatch')):
+                    with self.assertRaisesRegex(RecordError,'group-plan-host-mismatch'):
+                        self.execute(tested)
+                    with self.assertRaisesRegex(RecordError,'group-plan-host-mismatch'):
+                        self.group.cancel(operation=self.op(),group='pair')
+                self.assertEqual(self.store.root().ref,pending)
+                self.assertEqual((self.root/'report.md').read_bytes(),original)
+                self.assertEqual(self.accepted(),0)
+                self.assertEqual(self.group.cancel(operation=self.op(),group='pair')['state'],'cancelled')
+                self.assertEqual((self.root/'report.md').read_bytes(),original)
+                self.group.windows_runner = runner
+                args=dict(group='pair',application='group-pair-retry',request='retry-pair',
+                          receipt=tested['receipt'],statement='Accept both')
+                with self.assertRaises(InterruptedError):
+                    self.group.execute(operation=self.op(),event=stop,**args)
+                self.group.windows_runner = None
+                self.assertEqual(2,self.group.execute(operation=self.op(),**args)['accepted'])
+                self.assertEqual(2,self.group.execute(operation=self.op(),**args)['accepted'])
+            else:
+                self.assertEqual(2, self.execute(tested)["accepted"])
+                self.assertEqual(2, self.execute(tested)["accepted"])
+            self.assertIn(f"schema:work.decision:{version+1}", self.store.requirements()["read"])
             self.backup()
 
     def test_unqualified_group_refuses_before_publication(self):

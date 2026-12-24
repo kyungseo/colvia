@@ -11,30 +11,43 @@ import ntpath,os,re,sys,time,uuid
 from ..codec import RecordError,require
 
 
-_INVALID_COMPONENT_CHARACTERS = re.compile(r'[\x00-\x1f:<>"|?*]')
-_DOS_DEVICE_STEMS = frozenset({
-    'CON', 'PRN', 'AUX', 'NUL',
-    *(f'COM{i}' for i in range(1, 10)),
-    *(f'LPT{i}' for i in range(1, 10)),
-})
-
-
 def local_path(value):
     return _admitted_path(os.fspath(value))
 
 
+LOCAL_PATH_LIMIT = 247
+_FSCTL_SET_COMPRESSION = 0x0009C040
+_COMPRESSION_FORMAT_DEFAULT = 1
+_CLEANUP_PLAN_COMPRESSION_MIN = 64 * 1024
+WINDOWS_SYNC_PLACEHOLDER = 'windows-sync-placeholder-unavailable'
+# OFFLINE and RECALL_ON_DATA_ACCESS apply to both metadata sources.
+# 0x40000 means RECALL_ON_OPEN only during directory enumeration.
+_NONLOCAL_CONTENT = 0x1000 | 0x400000
+
+
+def require_local_content(attributes, *, from_handle=False):
+    mask = _NONLOCAL_CONTENT if from_handle else _NONLOCAL_CONTENT | 0x40000
+    require(not attributes & mask, WINDOWS_SYNC_PLACEHOLDER)
+
+
 def _admitted_path(s):
+    return _path_spelling(s, limit=LOCAL_PATH_LIMIT)
+
+
+def _path_spelling(s, *, limit=None):
     p=PureWindowsPath(s)
     require(type(s) is str and len(p.drive)==2 and p.drive[1]==':' and p.root and
-            not s.startswith(('\\\\','//')) and len(s.encode('utf-16-le'))//2<248,'windows-local-path-required')
+            not s.startswith(('\\\\','//')) and (limit is None or len(s.encode('utf-16-le'))//2 <= limit),'windows-local-path-required')
     for part in p.parts[1:]:
         require(part not in ('.','..') and
-                not part.endswith((' ','.')) and not _INVALID_COMPONENT_CHARACTERS.search(part) and
-                part.split('.')[0].upper() not in
-                _DOS_DEVICE_STEMS,'windows-path-alias')
+                not ntpath.isreserved(part),'windows-path-alias')
     # PureWindowsPath normalizes dot/duplicate separators, so reject those in input.
     require(str(p)==s.replace('/','\\'),'windows-path-noncanonical')
     return str(p)
+
+
+def prepared_path(path, token):
+    return path.with_name(path.name+'.prepared-'+token)
 
 
 class _PathSpellings:
@@ -90,9 +103,12 @@ class API:
             ('DuplicateHandle',W.BOOL,(W.HANDLE,W.HANDLE,W.HANDLE,C.POINTER(W.HANDLE),W.DWORD,W.BOOL,W.DWORD)),
             ('GetCurrentProcess',W.HANDLE,()),('LocalFree',C.c_void_p,(C.c_void_p,)),
             ('GetFileInformationByHandleEx',W.BOOL,(W.HANDLE,C.c_int,C.c_void_p,W.DWORD)),
+            ('SetFileInformationByHandle',W.BOOL,(W.HANDLE,C.c_int,C.c_void_p,W.DWORD)),
             ('GetFinalPathNameByHandleW',W.DWORD,(W.HANDLE,W.LPWSTR,W.DWORD,W.DWORD)),
             ('GetVolumeInformationByHandleW',W.BOOL,(W.HANDLE,W.LPWSTR,W.DWORD,C.POINTER(W.DWORD),C.POINTER(W.DWORD),C.POINTER(W.DWORD),W.LPWSTR,W.DWORD)),
             ('GetDriveTypeW',W.UINT,(W.LPCWSTR,)),('FlushFileBuffers',W.BOOL,(W.HANDLE,)),
+            ('DeviceIoControl',W.BOOL,(W.HANDLE,W.DWORD,C.c_void_p,W.DWORD,
+                                     C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p)),
             ('ReadFile',W.BOOL,(W.HANDLE,C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p)),
             ('WriteFile',W.BOOL,(W.HANDLE,C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p)),
             ('RemoveDirectoryW',W.BOOL,(W.LPCWSTR,)),('MoveFileExW',W.BOOL,(W.LPCWSTR,W.LPCWSTR,W.DWORD)),('DeleteFileW',W.BOOL,(W.LPCWSTR,)),
@@ -153,9 +169,12 @@ class API:
         require(allowed&0x1f01ff==0x1f01ff,permission_error)
 
     @contextmanager
-    def opened(self,path,*,access=0x20080,share=3,disposition=3,security=None,path_spelling=None):
+    def opened(self,path,*,access=0x20080,share=3,disposition=3,security=None,path_spelling=None,extended=False):
         spell = local_path if path_spelling is None else path_spelling
-        h=self.CreateFileW(spell(path),access,share,security,disposition,0x02200000,None)
+        name = spell(path)
+        if extended:
+            name = rf'\\?\{name}'
+        h=self.CreateFileW(name,access,share,security,disposition,0x02200000,None)
         if h==self.invalid:raise C.WinError(C.get_last_error())
         try:yield h
         finally:self.close(h)
@@ -166,9 +185,12 @@ class API:
         tag,id_,s,b=self.Tag(),self.Id(),self.Standard(),self.Basic()
         for kind,value in ((9,tag),(18,id_),(1,s),(0,b)):
             self.ok(self.GetFileInformationByHandleEx(h,kind,C.byref(value),C.sizeof(value)))
+        require_local_content(tag.attributes | b.attributes, from_handle=True)
         reparse=bool(tag.attributes&0x400)
         require(not s.deleted and tag.attributes==b.attributes and
-                ((not reparse and not tag.tag) or (opaque_symlink and reparse and tag.tag==0xa000000c)),
+                ((not reparse and not tag.tag) or (opaque_symlink and reparse and
+                 (tag.tag==0xa000000c or (opaque_symlink == 'ordinary-leaf' and
+                                         tag.tag==0xa0000003 and s.directory)))),
                 'windows-reparse-or-changing-file')
         if path_spelling is None:
             self.check_final_path(h,path)
@@ -178,7 +200,7 @@ class API:
             observed_attributes.append(int(b.attributes))
         return dict(identity=(int(id_.volume),bytes(id_.identifier).hex(),int(b.creation)),directory=bool(s.directory),
                     links=int(s.links),size=int(s.size),write=int(b.write),change=int(b.change),symlink=reparse)
-    def check_final_path(self,h,path,*,path_spelling=None):
+    def check_final_path(self,h,path,*,path_spelling=None,exact=False):
         spell = local_path if path_spelling is None else path_spelling
         # Admitted DOS paths are under 248 UTF-16 units. Allow the final-path
         # prefix and terminator without clearing the maximum buffer every time.
@@ -187,18 +209,29 @@ class API:
         if n>=len(name):
             name=C.create_unicode_buffer(32768)
             n=self.GetFinalPathNameByHandleW(h,name,len(name),0)
-        require(0<n<len(name) and name.value.startswith('\\\\?\\') and
-                name.value[4:].casefold()==spell(path).casefold(),'windows-final-path-mismatch')
+        require(n != 0, 'windows-final-path-query-unavailable')
+        require(0 < n < len(name), 'windows-final-path-response-invalid')
+        try:
+            value = name.value
+            units = len(value.encode('utf-16-le')) // 2
+        except (UnicodeError, ValueError):
+            raise RecordError('windows-final-path-response-invalid') from None
+        require(units == n and len(value) > 4 and value.startswith('\\\\?\\'),
+                'windows-final-path-response-invalid')
+        actual,expected=value[4:],spell(path)
+        matched=(actual[:2].upper()==expected[:2].upper() and actual[2:]==expected[2:]) if exact else actual.casefold()==expected.casefold()
+        require(matched,'windows-final-path-mismatch')
 
     @contextmanager
-    def ancestors(self,path,*,spellings=None):
+    def ancestors(self,path,*,spellings=None,extended=False):
         spell = local_path if spellings is None else spellings
         path=PureWindowsPath(spell(path))
         options = {} if spellings is None else {'path_spelling': spellings}
         with ExitStack() as stack:
             for parent in reversed(path.parents):
                 name = str(parent)
-                handle = stack.enter_context(self.opened(name, **options))
+                opening = dict(options, extended=True) if extended else options
+                handle = stack.enter_context(self.opened(name, **opening))
                 info = self.state(handle, name, **options)
                 require(info['directory'],'windows-parent-not-directory')
             yield
@@ -241,11 +274,13 @@ class WindowsFiles:
         with a.ancestors(path),a.opened(path) as h:
             s=a.state(h,path);require(not s['directory'] and s['links']==1,'unsafe-store-file');a.private(h)
             return s['identity']
-    def read(self,path,limit=16384):
+    def read(self,path,limit=16384,*,expected_identity=None,size_error='invalid-lifecycle-file'):
         a=self.api
         with a.ancestors(path),a.opened(path,access=0x80020000,share=5) as h:
             before=a.state(h,path);a.private(h)
-            require(not before['directory'] and before['links']==1 and 0<=before['size']<=limit,'invalid-lifecycle-file')
+            require(not before['directory'] and before['links']==1 and 0<=before['size'],'invalid-lifecycle-file')
+            require(before['size']<=limit,size_error)
+            require(expected_identity is None or before['identity']==expected_identity,'lifecycle-file-changed')
             parts=[];total=0
             while total<=limit:
                 buf=C.create_string_buffer(min(1024*1024,limit+1-total));count=a.W.DWORD()
@@ -285,12 +320,14 @@ class WindowsFiles:
         with os.fdopen(fd,'r+b' if write else 'rb') as stream:yield stream
 
     @contextmanager
-    def read_stream(self,path,limit):
+    def read_stream(self,path,limit,*,with_stamp=False):
         a=self.api
         with a.ancestors(path),a.opened(path,access=0x80020000,share=1) as handle:
             before=a.state(handle,path);a.private(handle)
             require(not before['directory'] and before['links']==1 and before['size']<=limit,'invalid-lifecycle-file')
-            with self._stream_handle(handle) as stream:yield stream
+            stamp = (before['identity'],before['links'],before['size'],before['write'],before['change']) if with_stamp and before['change'] > 0 else None
+            with self._stream_handle(handle) as stream:
+                yield (stream,stamp) if with_stamp else stream
             require(a.state(handle,path)==before,'lifecycle-file-changed')
             with a.opened(path,share=1) as current:require(a.state(current,path)['identity']==before['identity'],'lifecycle-file-changed')
 
@@ -309,10 +346,19 @@ class WindowsFiles:
         # chmod bit. ACLs and the executable format determine native execution.
         self.sync_directory(Path(path).parent)
 
-    def _write_new(self,path,raw):
+    def _write_new(self,path,raw,*,compress=False):
         a=self.api;self.private_directory(Path(path).parent)
-        with a.ancestors(path),a.security() as sd,a.opened(path,access=0x40020080,share=0,disposition=1,security=sd) as h:
+        access = 0xc0020080 if compress else 0x40020080
+        with a.ancestors(path),a.security() as sd,a.opened(path,access=access,share=0,disposition=1,security=sd) as h:
             a.private(h);state=a.state(h,path);require(not state['directory'] and state['links']==1,'unsafe-store-file')
+            if compress:
+                # Request transparent compression on the new empty file only.
+                # A volume can refuse this optional attribute. Publication must
+                # still use the ordinary write, flush and exclusive rename.
+                fmt = a.W.USHORT(_COMPRESSION_FORMAT_DEFAULT)
+                returned = a.W.DWORD()
+                a.DeviceIoControl(h,_FSCTL_SET_COMPRESSION,C.byref(fmt),C.sizeof(fmt),
+                                  None,0,C.byref(returned),None)
             offset=0
             while offset<len(raw):
                 part=raw[offset:offset+1024*1024];buf=C.create_string_buffer(part);count=a.W.DWORD()
@@ -324,9 +370,28 @@ class WindowsFiles:
         except FileNotFoundError:return False
         return True
     def create(self,path,raw,*,executable=False):
+        path = Path(path)
+        self._publish_new(path, prepared_path(path, uuid.uuid4().hex), raw)
+
+    def create_private_output(self,path,raw):
+        # Private Work output can use a short independently named sibling.
+        # The final path still passes the same local path and ACL checks.
+        path = Path(path)
+        temporary = path.with_name('.prepared-' + uuid.uuid4().hex)
+        local_path(path)
+        self._publish_new(path, temporary, raw)
+
+    def create_release_cleanup_plan(self,path,raw):
+        path = Path(path)
+        self._publish_new(path, prepared_path(path, uuid.uuid4().hex), raw,
+                          compress=len(raw) >= _CLEANUP_PLAN_COMPRESSION_MIN)
+
+    def _publish_new(self,path,temporary,raw,*,compress=False):
         a=self.api
-        temporary=Path(path).with_name(Path(path).name+'.prepared-'+uuid.uuid4().hex)
-        self._write_new(temporary,raw)
+        if compress:
+            self._write_new(temporary,raw,compress=True)
+        else:
+            self._write_new(temporary,raw)
         with a.ancestors(path):
             # No replacement and no cross-volume copy. Partial bytes never take
             # a final marker name. Preserve prepared files on ambiguous failure.
@@ -344,7 +409,12 @@ class WindowsFiles:
         self.api.ok(self.api.FlushFileBuffers(msvcrt.get_osfhandle(fd)))
     def replace(self,path,raw,expected,*,limit=16384):
         a=self.api;require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
-        temporary=Path(path).with_name(Path(path).name+'.prepared-'+uuid.uuid4().hex);self.create(temporary,raw)
+        # The replacement is already unpublished and uniquely named. Creating
+        # it through create() would append a second preparation suffix.
+        temporary=prepared_path(Path(path),uuid.uuid4().hex)
+        local_path(temporary)
+        self._write_new(temporary,raw)
+        require(self.read(temporary,len(raw))==raw,'lifecycle-file-changed')
         with a.ancestors(path):
             require(self.read(path,limit)==expected,'lifecycle-pointer-conflict')
             a.ok(a.MoveFileExW(local_path(temporary),local_path(path),9)) # REPLACE_EXISTING | WRITE_THROUGH, no copy
@@ -356,6 +426,24 @@ class WindowsFiles:
         with a.ancestors(path):
             require(self.read(path)==expected,'lifecycle-pointer-conflict');a.ok(a.DeleteFileW(local_path(path)))
         self.sync_directory(Path(path).parent)
+    def remove_failed_check_input(self, path, expected, identity, parent_identity):
+        path = Path(path)
+        a = self.api
+        # The exclusive handle prevents a writer, link, rename or replacement
+        # between verification and marking this exact NTFS file for deletion.
+        with a.ancestors(path), a.opened(path, access=0x80030000, share=0) as handle:
+            before = a.state(handle, path)
+            a.private(handle)
+            require(self.directory_identity(path.parent) == parent_identity and
+                    list(before['identity']) == identity and not before['directory'] and
+                    before['links'] == 1 and before['size'] == len(expected), 'lifecycle-file-changed')
+            with self._stream_handle(handle) as stream:
+                require(stream.read(len(expected)+1) == expected, 'lifecycle-file-changed')
+            require(a.state(handle, path) == before, 'lifecycle-file-changed')
+            disposition = a.W.BOOL(True)
+            a.ok(a.SetFileInformationByHandle(handle, 4, C.byref(disposition), C.sizeof(disposition)))
+        self.sync_directory(path.parent)
+
     def empty_lock(self, path):
         return self.exclusion(path, create_empty=True)
 

@@ -58,6 +58,7 @@ class Destination:
         with a.security() as sd,a.opened(path,access=0xc0020080,share=0,disposition=1,security=sd) as h:
             before=a.state(h,path);a.private(h)
             require(not before['directory'] and before['links']==1,'backup-file-identity')
+            self._created = (name, before['identity'])
             with self.files._stream_handle(h,write=True) as stream:
                 yield stream
                 stream.flush();a.ok(a.FlushFileBuffers(h))
@@ -65,6 +66,19 @@ class Destination:
         self.files.sync_directory(self.parent);self.check()
 
     def read(self,name,limit):return self.files.read_stream(self.path(name),limit)
+
+    def discard_verified(self,name,expected):
+        import ctypes as C
+        self.check()
+        path=self.path(name)
+        require(self._created==(name, expected['identity']), 'backup-file-changed')
+        a=self.api
+        with a.opened(path,access=0x80030000,share=0) as h:
+            a.private(h)
+            require(expected['links']==1 and not expected['directory'] and a.state(h,path)==expected,
+                    'backup-file-changed')
+            disposition=a.W.BOOL(True)
+            a.ok(a.SetFileInformationByHandle(h,4,C.byref(disposition),C.sizeof(disposition)))
 
     def publish(self,prepared,name,expected):
         require(self.stamp(prepared)==expected,'backup-file-changed')

@@ -135,9 +135,16 @@ class WorkTests(WorkFixture,unittest.TestCase):
 
     def test_outside_scope_change_never_enters_submission(self):
         self.start();(self.root/'report.md').write_text('report');(self.root/'source.csv').write_text('changed')
+        review = self.submit()
+        self.assertEqual(review['files'], ['report.md'])
+        self.assertEqual(review['excluded_changes']['items'], [{'path':'source.csv','change':'modification'}])
+        from colvia.maps import read_map
+        self.assertEqual(set(read_map(link(self.result(),'after'),self.store.load)), {'report.md'})
         before=self.store.root().ref
-        with self.assertRaisesRegex(RecordError,'outside-scope-change'):self.submit()
-        self.assertEqual(before,self.store.root().ref);self.assertEqual('active',self.service.view('report')['state'])
+        with self.assertRaisesRegex(RecordError,'confirm-excluded-changes'):
+            self.service.accept(operation='blocked',work='report',receipt=review['receipt'],statement='수락')
+        self.assertEqual(before,self.store.root().ref)
+        self.assertEqual('review',self.service.view('report')['state'])
 
     def test_changed_file_after_review_refuses_same_receipt(self):
         self.start();(self.root/'report.md').write_text('reviewed');review=self.submit()
@@ -177,7 +184,7 @@ class WorkTests(WorkFixture,unittest.TestCase):
         plan=self.plan()
         with self.assertRaisesRegex(RecordError,'plan-approval-required'):self.service.start(operation='early',work='report')
         self.service.approve(operation='approve',work='report',receipt=plan['receipt'],statement='진행')
-        (self.root/'source.csv').write_bytes(b'changed before starting')
+        (self.root/'report.md').write_bytes(b'changed before starting')
         with self.assertRaisesRegex(RecordError,'plan-baseline-changed'):self.service.start(operation='late',work='report')
 
     def test_archive_keeps_decision_body_and_current_file_disagreement(self):

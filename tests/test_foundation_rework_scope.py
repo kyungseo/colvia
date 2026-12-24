@@ -35,6 +35,18 @@ class ReworkScopeTests(ScopeCommands, WorkFixture, TestCase):
         preview = work_lifecycle.proposal(*args)[0]
         work_lifecycle.apply(*args, preview['receipt'], action)
 
+    def test_approved_extension_does_not_authorize_moving_another_file(self):
+        other = self.root/'other.csv'
+        other.write_text('independent')
+        self.request_revision()
+        self.extend('source.csv', edit=True)
+        target = self.root/'source.csv'
+        other.replace(target)
+        target.write_text('third')
+        other.write_text('independent')
+        with self.assertRaisesRegex(RecordError, 'outside-scope-change'):
+            self.submit(operation='second')
+
     def test_multiple_grants_reopen_pause_and_three_revisions(self):
         self.request_revision(accepted=True)
         note = self.store.head('progress:report')
@@ -116,11 +128,16 @@ class ReworkScopeTests(ScopeCommands, WorkFixture, TestCase):
 
     def test_refuses_partial_peer_history_and_keeps_head(self):
         self.request_revision()
-        self.extend('extra.md')
         self.plan('other', ('other.md',))
+        self.extend('extra.md')
+        (self.root/'extra.md').write_text('ours')
         before = self.store.root().ref
-        with patch('colvia.scope_addition.MAX_HEADS', 0):
-            with self.assertRaisesRegex(RecordError, 'scope-peer-read-limit'):
+        from colvia.scope_addition import peer_heads
+        def incomplete(head_map, work, load):
+            values = peer_heads(head_map, work, load)
+            return values if head_map != self.store.root().heads else {}
+        with patch('colvia.scope_addition.peer_heads', side_effect=incomplete):
+            with self.assertRaisesRegex(RecordError, 'scope-peer-history-uncertain'):
                 self.submit(operation='uncertain')
         self.assertEqual(before, self.store.root().ref)
 

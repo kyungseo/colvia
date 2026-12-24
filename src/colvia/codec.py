@@ -74,6 +74,21 @@ def canonical_bytes(value: object) -> bytes:
     return raw
 
 
+def canonical_list_digest(items) -> str:
+    """Hash a canonical JSON array without buffering it as a metadata object."""
+    checksum = hashlib.sha256()
+    separator = b'['
+    for item in items:
+        checksum.update(separator + b'\n')
+        for index, line in enumerate(canonical_bytes(item).splitlines()):
+            if index:
+                checksum.update(b'\n')
+            checksum.update(b'  ' + line)
+        separator = b','
+    checksum.update(b'[]\n' if separator == b'[' else b'\n]\n')
+    return checksum.hexdigest()
+
+
 def _pairs(pairs: list[tuple[str, object]]) -> dict:
     result = {}
     for key, value in pairs:

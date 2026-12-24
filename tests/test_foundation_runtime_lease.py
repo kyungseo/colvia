@@ -5,6 +5,8 @@ from colvia.storage.sqlite import runtime_capabilities
 from colvia.updates.lease import open_managed_store
 import test_foundation_slots as slot_fixture
 from test_foundation_binding import P,I
+import test_foundation_installation as installation_fixture
+from test_foundation_release_update import DownloadDouble
 
 class RuntimeLeaseTests(unittest.TestCase):
     setUp=slot_fixture.SlotTests.setUp
@@ -80,3 +82,63 @@ class RuntimeLeaseTests(unittest.TestCase):
                 self.assertFalse(finished.wait(.08));outer.check();self.assertEqual(raw,self.manager.selection()[0])
             self.assertTrue(finished.wait(3));thread.join();self.assertEqual([],errors)
         finally:store.close()
+
+
+class RuntimeUpdateLeaseTests(unittest.TestCase):
+    setUp = installation_fixture.InstallationTests.setUp
+    tearDown = installation_fixture.InstallationTests.tearDown
+    archive = installation_fixture.InstallationTests.archive
+    install = installation_fixture.InstallationTests.install
+
+    def test_prepared_update_waits_for_active_work_and_resumes_without_another_download(self):
+        import hashlib
+        from colvia.updates.lease import RuntimeLease
+        from colvia.updates.release import ReleaseUpdate, inspect_release
+
+        self.install()
+        entry = self.home.root / 'bin/colvia'
+        old_entry = entry.read_bytes()
+        before, selection = self.manager.selection()
+        active = self.manager.verify(selection['selected'])
+        self.content['bin/colvia'] = b'new inert v1 native entry'
+        self.manifest['sequence'] = 2
+        self.manifest['inventory'] = [
+            dict(path=path, kind='regular', mode='100755' if path.startswith('bin/') else '100644',
+                 size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            for path, data in sorted(self.content.items()) if path != 'manifest.json'
+        ]
+        archive, target = self.archive()
+        target['custom']['colvia']['sequence'] = 2
+        trust = DownloadDouble(archive, target)
+        updater = ReleaseUpdate(self.home, trust, channel='preview')
+        work = RuntimeLease(self.manager)
+        operation = 'concurrent-release'
+        with work.hold():
+            plan = updater.prepare(operation=operation, target='release.zip')
+            self.assertEqual('prepared', plan['state'])
+            self.assertTrue((self.manager.root / 'slots' / operation / 'manifest.json').is_file())
+            with self.assertRaisesRegex(RecordError, '^lifecycle-busy$'):
+                updater.apply(operation=operation, receipt=plan['receipt'])
+            status = inspect_release(self.home, operation)
+            self.assertEqual('prepared', status['state'])
+            self.assertFalse(status['selected'])
+            self.assertFalse(status['automatic_retry'])
+            self.assertEqual(plan['receipt'], status['receipt'])
+            self.assertEqual([{'operation': operation+'-activate', 'state': 'not-activated'}],
+                             status['activations'])
+            self.assertEqual(before, self.manager.selection()[0])
+            self.assertEqual(old_entry, entry.read_bytes())
+            self.assertEqual(active, self.manager.verify(selection['selected']))
+            self.assertFalse(any((self.home.root / 'backups').iterdir()))
+            work.check()
+
+        result = updater.resume(operation=operation, receipt=status['receipt'])
+        self.assertEqual('updated', result['state'])
+        self.assertEqual(1, trust.calls)
+        status = inspect_release(self.home, operation)
+        self.assertEqual('updated', status['state'])
+        self.assertEqual('completed', status['activations'][-1]['state'])
+        self.assertEqual(self.content['bin/colvia'], entry.read_bytes())
+        self.assertEqual(active, self.manager.verify(self.manager.selection()[1]['recovery']))
+        with self.assertRaisesRegex(RecordError, 'runtime-selection-changed'):
+            work.check()

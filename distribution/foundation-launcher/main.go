@@ -515,16 +515,15 @@ prepared:
 			command = append(command, "--receiver-source", self)
 		}
 	}
-	command = append(command, args...)
 	if inspect {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"source_inspection_only": true, "command": command})
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"source_inspection_only": true, "command": append(command, args...)})
 	}
 	if !repair {
-		if handled, err := platformNotice(root, manager, args); handled {
+		if handled, err := platformNotice(root, manager, args, command); handled {
 			return err
 		}
 	}
-	return runProduct(command)
+	return runProduct(append(command, args...))
 }
 
 // Only outcomes from the verified product child receive this classification.

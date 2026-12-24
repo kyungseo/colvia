@@ -49,13 +49,70 @@ class BackupServiceTests(unittest.TestCase):
         def checkpoint(phase):
             if phase=='verified':self.destination.write_bytes(b'concurrent winner')
         with self.assertRaisesRegex(RecordError,'effect-destination-occupied'):self.export(checkpoint=checkpoint)
+        self.assertFalse(list(self.base.glob('.colvia-export-*')))
         self.assertEqual(b'concurrent winner',self.destination.read_bytes());self.assertFalse(backup_status(self.authority)['verified_export_recorded'])
     def test_cancel_after_verification_never_publishes(self):
+        prior=self.base/'.colvia-export-old'
+        prior.write_bytes(b'old')
         stop=[False]
         def checkpoint(phase):
             if phase=='verified':stop[0]=True
         with self.assertRaisesRegex(RecordError,'export-cancelled'):self.export(checkpoint=checkpoint,cancelled=lambda:stop[0])
         self.assertFalse(self.destination.exists());self.assertFalse(backup_status(self.authority)['verified_export_recorded'])
+        self.assertEqual(list(self.base.glob('.colvia-export-*')),[prior])
+        self.assertEqual(prior.read_bytes(),b'old')
+    def test_folder_change_explains_how_to_check_before_retry(self):
+        from colvia.presentation import failure
+        for lang, expected in (('ko','이전 백업'),('en','Keep earlier backups')):
+            with patch('colvia.ui_language.ui_language',return_value=lang):
+                self.assertIn(expected,failure('backup-directory-changed'))
+    def test_moved_directory_preserves_both_owners(self):
+        folder=self.base/'chosen'
+        prior=self.base/'moved'
+        folder.mkdir(mode=0o700)
+        self.destination=folder/'new.backup'
+        (folder/'old').write_bytes(b'old')
+        def swap(phase):
+            if phase=='verified':
+                folder.rename(prior)
+                folder.mkdir(mode=0o700)
+                (folder/'sentinel').write_bytes(b'other owner')
+        with self.assertRaisesRegex(RecordError,'backup-directory-changed'):
+            self.export(checkpoint=swap)
+        self.assertEqual(list(prior.iterdir()),[prior/'old'])
+        self.assertEqual((prior/'old').read_bytes(),b'old')
+        self.assertEqual(list(folder.iterdir()),[folder/'sentinel'])
+        self.assertEqual((folder/'sentinel').read_bytes(),b'other owner')
+        self.assertFalse(backup_status(self.authority)['verified_export_recorded'])
+    def test_replaced_or_linked_temporary_is_never_cleaned(self):
+        import os
+        for kind in ('hard','symbolic','different'):
+            folder=self.base/kind
+            folder.mkdir(mode=0o700)
+            self.destination=folder/'chosen'
+            def replace(phase):
+                if phase=='verified':
+                    temp,=folder.glob('.colvia-export-*')
+                    other=folder/'other'
+                    if kind=='hard':
+                        os.link(temp,other)
+                    else:
+                        temp.unlink()
+                        other.write_bytes(b'other')
+                        if kind=='symbolic':
+                            temp.symlink_to(other)
+                        else:
+                            temp.write_bytes(b'new owner')
+                    raise InterruptedError('stop')
+            with self.assertRaisesRegex(InterruptedError,'stop'):
+                self.export(operation=kind,checkpoint=replace)
+            temp,=folder.glob('.colvia-export-*')
+            self.assertFalse(self.destination.exists())
+            if kind=='hard':
+                self.assertTrue(temp.samefile(folder/'other'))
+            else:
+                self.assertEqual((folder/'other').read_bytes(),b'other')
+                self.assertEqual(temp.read_bytes(),b'other' if kind=='symbolic' else b'new owner')
     def test_failed_receipt_reports_successful_file_separately(self):
         def checkpoint(phase):
             if phase=='receipt':raise OSError('injected local receipt failure')

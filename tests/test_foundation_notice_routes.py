@@ -11,6 +11,41 @@ from test_foundation_managed_entry import ManagedEntryTests
 from test_foundation_work import WorkFixture
 from test_foundation_delivery import DeliveryTests
 
+class NoticePresentationTests(unittest.TestCase):
+    def test_execution_status_and_unknown_document_effect_do_not_imply_a_review(self):
+        from colvia.notice_routes import notice_presentation, notice_text
+
+        original = {'kind':'executed','status':'interrupted','document_write_effect':'unknown',
+                    'work_submitted':False}
+        first = notice_presentation(original)
+        full = notice_presentation(original,{'state':'active','revision':2,'title':'Synthetic task'},connected=True)
+        for view in (first,full):
+            self.assertEqual(view['tone'],'attention')
+            self.assertIn('실행 중단',view['status'])
+            self.assertIn('확인할 수 없습니다',view['source_impact'])
+            self.assertIn('새 검토판을 제출하지 않았습니다',view['review'])
+            self.assertNotIn('결과가 준비되었습니다',notice_text(view))
+        self.assertIn('진행 중',full['status'])
+        self.assertEqual('Synthetic task',full['title'])
+        self.assertEqual('',full['revision'])
+
+    def test_connected_state_does_not_replace_the_notified_revision(self):
+        from colvia.notice_routes import notice_presentation
+
+        original = {'kind':'submitted','title':'Synthetic title','summary':'Old review summary',
+                    'state':'review','revision':1,'files':['old.md']}
+        newer = {'state':'review','revision':2,'current_matches':False,'files':['new.md']}
+        view = notice_presentation(original,newer,connected=True)
+        self.assertIn('1판',view['revision'])
+        self.assertIn('2판',view['revision'])
+        self.assertEqual('Old review summary',view['result'])
+        self.assertEqual(['old.md'],view['files'])
+        offline = notice_presentation(original,{},connected=False)
+        self.assertIn('연결',offline['next_action'])
+        self.assertEqual(['old.md'],offline['files'])
+        self.assertIn('아직 확인하지 못했습니다',offline['source_impact'])
+
+
 class ReceiverDouble:
     def __init__(self):self.calls=[]
     def check(self,identity):
@@ -42,6 +77,16 @@ class NoticeRouteTests(unittest.TestCase):
         details=self.routes.details(event,self.entry)
         self.assertEqual('review',details['original']['state']);self.assertEqual('completed',details['current']['state'])
         self.assertIn('결과 수락 완료',detail_text(details))
+    def test_unreadable_git_marker_never_claims_a_current_connection(self):
+        event = self.emit()
+        before = self.store.root().ref
+        with patch('colvia.adapters.git.needs_git',side_effect=PermissionError()), patch.object(
+                self.entry,'observation_git',side_effect=AssertionError('unverified Git')):
+            details = self.routes.details(event,self.entry)
+        self.assertFalse(details['workspace_connected'])
+        self.assertIsNone(details['current']['current_matches'])
+        self.assertEqual(before,self.store.root().ref)
+
     def test_missing_connection_preserves_original_and_has_reconnect_guidance(self):
         event=self.emit();(self.root/'.colvia-link.json').unlink()
         details=self.routes.details(event,self.entry)
@@ -235,7 +280,7 @@ class NoticeRouteTests(unittest.TestCase):
     def test_route_failure_after_emission_intent_never_calls_receiver_or_retries(self):
         with patch.object(self.routes,'persist',side_effect=OSError('synthetic disk failure')):
             result=self.notices.emit(operation='send',delivery='handoff',port=RoutedReceiver(self.routes,self.receiver))
-        self.assertEqual('unknown',result['notification']);self.assertEqual([],self.receiver.calls)
+        self.assertEqual('failed',result['notification']);self.assertEqual([],self.receiver.calls)
         with self.assertRaisesRegex(RecordError,'already-attempted'):self.emit()
     def test_invalid_identifier_cannot_open_arbitrary_path(self):
         for event in ('../home','A'*32,'a'*31,'a'*33):

@@ -3,7 +3,7 @@ import ctypes as C
 from contextlib import contextmanager
 from hashlib import sha256
 
-from ..codec import require
+from ..codec import RecordError, require
 from ..managed_inputs import metadata, windows_security
 from ..storage.windows import local_path
 from .windows_effects import WindowsEffects
@@ -12,6 +12,12 @@ from .windows_effects import WindowsEffects
 class ManagedWindowsEffects(WindowsEffects):
     # The journal retains an independently created private preimage. The
     # original object is never parked under a second readable name.
+    @contextmanager
+    def _destination_with_parent(self, path, ancestors):
+        with self.destination(path, ancestors) as target:
+            require(target is not None, 'effect-ancestor-missing')
+            yield target
+
     def recovery_inputs(self, manifest, body, expected):
         item = manifest['items'][0]
         stage, _ = self.stage(manifest['application'], expected=manifest['stage'])
@@ -21,23 +27,27 @@ class ManagedWindowsEffects(WindowsEffects):
                 stream.write(block)
         entry, identity = self.inspect(saved, item['path'])
         require(entry == item['pre'], 'managed-private-backup-changed')
-        with self.destination(item['path'], {}) as target, self.api.opened(target) as handle:
+        with self._destination_with_parent(item['path'], manifest['ancestors']) as target, self.api.opened(target) as handle:
             descriptor = windows_security(self.api, handle, retained_original=False, raw=True)
             require(sha256(descriptor).hexdigest() == expected['security'], 'managed-target-metadata-changed')
-            a = self.api
-            a.bind(a.adv,'ConvertSecurityDescriptorToStringSecurityDescriptorW',a.W.BOOL,
-                   (C.c_void_p,a.W.DWORD,a.W.DWORD,C.POINTER(a.W.LPWSTR),C.c_void_p))
-            value = a.W.LPWSTR()
-            a.ok(a.ConvertSecurityDescriptorToStringSecurityDescriptorW(C.create_string_buffer(descriptor),
-                                                                       1,7,C.byref(value),None))
-            try:
-                sddl = value.value
-            finally:
-                a.LocalFree(C.cast(value,C.c_void_p))
+            sddl = self.descriptor_text(descriptor)
         require(expected['attributes'] == 0x20, 'managed-file-attributes')
         self.prove_descriptor(stage, sddl, expected['security'])
         self.files.sync_directory(stage)
         return dict(backup=identity, descriptor=sddl)
+
+    def descriptor_text(self, descriptor):
+        a = self.api
+        a.bind(a.adv,'ConvertSecurityDescriptorToStringSecurityDescriptorW',a.W.BOOL,
+               (C.c_void_p,a.W.DWORD,a.W.DWORD,C.POINTER(a.W.LPWSTR),C.c_void_p))
+        value = a.W.LPWSTR()
+        a.ok(a.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            C.create_string_buffer(descriptor) if isinstance(descriptor,bytes) else descriptor,
+            1,7,C.byref(value),None))
+        try:
+            return value.value
+        finally:
+            a.LocalFree(C.cast(value,C.c_void_p))
 
     def prove_descriptor(self, stage, sddl, fingerprint):
         # Check round-tripping under the current token before touching the
@@ -50,8 +60,10 @@ class ManagedWindowsEffects(WindowsEffects):
                 raise C.WinError(C.get_last_error())
             try:
                 self.apply_descriptor(handle, sddl)
-                require(windows_security(a,handle,retained_original=False) == fingerprint,
+                actual=windows_security(a,handle,retained_original=False,raw=True)
+                require((self.descriptor_text(actual)==sddl) if fingerprint is None else (sha256(actual).hexdigest()==fingerprint),
                         'managed-target-permissions-unsupported')
+                return sha256(actual).hexdigest()
             finally:
                 a.close(handle)
 
@@ -72,7 +84,10 @@ class ManagedWindowsEffects(WindowsEffects):
 
     def removal_marker(self, manifest, reverse):
         stage, _ = self.stage(manifest['application'], expected=manifest['stage'])
-        return stage / ('remove-post.intent' if reverse else 'remove-pre.intent')
+        name = 'remove-post.intent' if reverse else 'remove-pre.intent'
+        if manifest.get('scoped_batch'):
+            name = manifest['items'][0]['evacuated_name']+'.'+name
+        return stage/name
 
     def mark_removal(self, manifest, reverse):
         path = self.removal_marker(manifest, reverse)
@@ -111,7 +126,7 @@ class ManagedWindowsEffects(WindowsEffects):
         # The actual disposition is set on the very handle whose identity,
         # body and descriptor we have verified. No path-based delete.
         with a.opened(target, access=0x80030080, share=0) as h:
-            info = a.state(h, target)
+            info = self._effect_state(h, target)
             require(list(info['identity']) == identity and info['links'] == 1 and
                     not info['directory'] and info['size'] == entry['size'], 'managed-target-changed')
             with self.files._stream_handle(h) as stream:
@@ -158,8 +173,8 @@ class ManagedWindowsEffects(WindowsEffects):
                 self.inspect(source,item['path'])[0] is None,'managed-permission-choice-unavailable')
         prepared = self.files.read(self.permission_marker(source,'prepared')).decode('ascii')
         a = self.api
-        with self.destination(item['path'], {}) as target, a.opened(target,access=0x80020080,share=0) as h:
-            info = a.state(h,target)
+        with self._destination_with_parent(item['path'], manifest['ancestors']) as target, a.opened(target,access=0x80020080,share=0) as h:
+            info = self._effect_state(h,target)
             identity = list(info['identity'])
             require(identity[:2] == native[:2] and not info['directory'] and info['links'] == 1 and
                     info['size'] == entry['size'],'managed-target-changed')
@@ -196,10 +211,10 @@ class ManagedWindowsEffects(WindowsEffects):
                 'managed-permission-outcome-unknown')
         require(self.inspect(source, item['path'])[0] is None, 'managed-private-copy-changed')
         a = self.api
-        with self.destination(item['path'], {}) as target, a.opened(target, access=0xc0070080, share=0) as h:
-            info = a.state(h, target)
-            require(list(info['identity'][:2]) == native[:2] and
-                    info['identity'][2] in (native[2], item['pre_native'][2], item['post_native'][2]) and
+        with self._destination_with_parent(item['path'], manifest['ancestors']) as target, a.opened(target, access=0xc0070080, share=0) as h:
+            info = self._effect_state(h, target)
+            births = {identity[2] for identity in (native,item['pre_native'],item['post_native']) if identity is not None}
+            require(list(info['identity'][:2]) == native[:2] and info['identity'][2] in births and
                     not info['directory'] and info['links'] == 1 and info['size'] == entry['size'],
                     'managed-target-changed')
             a.private(h)
@@ -215,23 +230,47 @@ class ManagedWindowsEffects(WindowsEffects):
 
     def classify(self, manifest, recovery, expected):
         item = manifest['items'][0]
-        with self.destination(item['path'], {}) as target:
+        with self._destination_with_parent(item['path'], manifest['ancestors']) as target:
             current, identity = self.inspect(target, item['path'])
             if current is None:
                 return 'missing'
-            for state, entry, native in [('original',item['pre'],item['pre_native']),
-                                         ('published',item['post'],item['post_native']),
-                                         ('restored',item['pre'],recovery['backup'])]:
-                if current == entry and identity[:2] == native[:2]:
-                    require(identity[2] in {native[2],item['pre_native'][2],item['post_native'][2]},
-                            'managed-target-changed')
-                    actual = metadata(target, self)
-                    if (state in ('published', 'restored') and actual['security'] != expected['security']
-                            and actual['attributes'] == expected['attributes']):
-                        return state + '-permission-pending'
-                    require(actual == expected, 'managed-target-metadata-changed')
-                    return state
+            return self.classify_observed(item, recovery, expected, current, identity,
+                                          lambda: metadata(target, self))
+
+    def classify_observed(self, item, recovery, expected, current, identity, observe_metadata):
+        for state, entry, native in [('original',item['pre'],item['pre_native']),
+                                     ('published',item['post'],item['post_native']),
+                                     ('restored',item['pre'],recovery['backup'])]:
+            if current == entry and identity[:2] == native[:2]:
+                require(identity[2] in {native[2],item['pre_native'][2],item['post_native'][2]},
+                        'managed-target-changed')
+                actual = observe_metadata()
+                if (state in ('published', 'restored') and actual['security'] != expected['security']
+                        and actual['attributes'] == expected['attributes']):
+                    return state + '-permission-pending'
+                require(actual == expected, 'managed-target-metadata-changed')
+                return state
         return 'foreign'
+
+    def describe_recovery_target(self, manifest, recovery, expected):
+        item=manifest['items'][0]
+        name=item['path']
+        with self.destination(name,manifest['ancestors']) as target:
+            if target is None:
+                return dict(state='unverifiable',current=None,native=None,protection=None,
+                            reason='effect-ancestor-missing')
+            current,identity=self.inspect(target,name)
+            if current is None:
+                return dict(state='missing',current=None,native=None,protection=None)
+            actual=metadata(target,self)
+            require(self.inspect(target,name)==(current,identity) and metadata(target,self)==actual,
+                    'managed-target-changed')
+            try:
+                state=self.classify_observed(item,recovery,expected,current,identity,lambda:actual)
+            except RecordError as error:
+                return dict(state='unverifiable',current=current,native=identity,protection=actual,
+                            reason=error.code)
+            return dict(state=state,current=current,native=identity,protection=actual)
 
     def install_private(self, manifest, recovery, expected, original):
         item = manifest['items'][0]
@@ -240,7 +279,8 @@ class ManagedWindowsEffects(WindowsEffects):
         native = recovery['backup'] if original else item['post_native']
         self.verify_copy(manifest, recovery, original)
         a = self.api
-        with a.ancestors(source), self.destination(item['path'], {}) as dest:
+        with a.ancestors(source), self.destination(item['path'], manifest['ancestors']) as dest:
+            require(dest is not None,'effect-ancestor-missing')
             with a.opened(source, access=0xc0070080, share=0) as h:
                 info = a.state(h, source)
                 require(list(info['identity']) == native and info['links'] == 1 and
@@ -256,7 +296,7 @@ class ManagedWindowsEffects(WindowsEffects):
                 else:
                     self.files.create(marker, private_digest)
                 a.rename(h, dest)  # ReplaceIfExists is false.
-                require(a.state(h, dest)['identity'][:2] == tuple(native[:2]), 'managed-target-changed')
+                require(self._effect_state(h, dest)['identity'][:2] == tuple(native[:2]), 'managed-target-changed')
                 self.finish_permissions(h, source, recovery, expected)
             self.files.sync_directory(dest.parent)
             self.files.sync_directory(source.parent)
@@ -286,8 +326,8 @@ class ManagedWindowsEffects(WindowsEffects):
     @contextmanager
     def pin_final(self, manifest, recovery, expected, *, restoring):
         item = manifest['items'][0]
-        with self.destination(item['path'],{}) as target, self.api.opened(target,access=0x80020080,share=1) as h:
+        with self._destination_with_parent(item['path'],manifest['ancestors']) as target, self.api.opened(target,access=0x80020080,share=1) as h:
             state = self.classify(manifest,recovery,expected)
             require(state in (('original','restored') if restoring else ('published',)), 'managed-target-changed')
-            self.api.state(h,target)
+            self._effect_state(h,target)
             yield

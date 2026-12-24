@@ -69,6 +69,10 @@ class UninstallTests(unittest.TestCase):
             self.work_before = store.head(work_key('report'))
 
     def test_remove_then_reinstall_resumes_without_redownload_or_record_loss(self):
+        rules = {'AGENTS.md': b'Local rules A', 'CLAUDE.md': b'Local rules B\r\n'}
+        for name, content in rules.items():
+            self.assertFalse((self.project/name).exists())
+            (self.project/name).write_bytes(content)
         def stop_after_move(phase):
             if phase == 'uninstall-after-move':
                 raise RuntimeError('removed one owned file')
@@ -86,6 +90,8 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((self.home.root / 'trust/state.json').is_file())
         self.assertEqual('retained body', (self.project / 'report.md').read_text())
 
+        for name, content in rules.items():
+            self.assertEqual((self.project/name).read_bytes(),content)
         binding, operation, _ = self.removal.prepare_reinstall()
         transition = ReleaseUpdate(self.home, self.trust, channel='preview', replacement=True,
                                    reinstall=(self.removal, binding))
@@ -101,6 +107,8 @@ class UninstallTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError, 'uninstall-transition-pending'):
             RuntimeLease(self.home.slots)
         transition.resume(operation=operation, receipt=prepared['receipt'])
+        for name, content in rules.items():
+            self.assertEqual((self.project/name).read_bytes(),content)
         self.assertEqual(count, self.trust.calls)
         self.assertFalse((self.home.root / 'uninstall.json').exists())
         self.assertEqual(1, self.home.slots.selection()[1]['high_sequence'])

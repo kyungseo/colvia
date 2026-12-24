@@ -237,8 +237,12 @@ class DependencyTests(WorkFixture, TestCase):
         self.assertTrue(source_row['dependencies']['more'])
         self.assertIn('일부 관계',human(page))
         self.assertEqual(5,len(self.command('show','a')['items']))
-        with patch.object(dep,'MAX_EDGES',5), self.assertRaisesRegex(RecordError,'dependency-limit'):
-            self.command('preview','b','--add','c')
+        rows = [[f'work-{i}', f'work-{i+1}'] for i in range(1100)]
+        rows = sorted(rows)
+        self.assertEqual(len(dep._edges(rows)), 1100)
+        dep.check_graph(rows)
+        with self.assertRaisesRegex(RecordError, 'dependency-cycle'):
+            dep.check_graph(rows + [['work-1100', 'work-0']])
         for i in range(18):
             flag = '--remove' if i%2 == 0 else '--add'
             self.change('a',flag,'f',op='toggle-'+str(i))

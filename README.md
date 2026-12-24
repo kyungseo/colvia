@@ -7,284 +7,388 @@
     <img src="assets/brand/logo-hero-light.svg" width="320" alt="Colvia — Human-led AI work">
   </picture>
 
-**Colvia is a local workflow tool for working with AI agents.**
+**Pick up where you left off, even in a new chat or with a different agent.**
 
 [한국어](README.ko.md) · English
 
-[Install and connect a project](manual/en/install.md) · [Follow along](manual/en/tutorial.md) · [User guide](manual/en/README.md) · [Colvia at a glance](manual/en/overview.md) · [Supported environments](manual/en/reference.md#environments) · [Release notes and downloads](https://github.com/colvia/downloads/releases)
-
-**[↓ Official installation page](https://colvia.github.io/downloads/#en)**
+[Quick install](#install) · [First task](manual/en/tutorial.md) · [Architecture](#architecture) · [User guide](manual/en/README.md)
 
 </div>
 
-Approve the scope proposed by Codex or Claude Code, then review the result and decide whether to accept it. Colvia keeps approvals and submissions on your device. Open the same project to pick up the work in a new chat or with another agent.
+Start a task in Codex today and pick it up in Claude Code tomorrow. Even if the old chat is gone, you can reopen the connected project on the same device and account to see the plan, the reasons you recorded for changes and the revision you accepted.
 
-When you submit work for review, Colvia checks file changes against the scope you approved. If an out-of-scope change blocks submission, your files stay in place so you can see what changed.
+**You decide what the agent may change and which revision to accept.**
 
-You don’t need to know how to code to get started. Once Colvia is installed, you can ask in your usual chat to connect a folder and start a task. For software projects, you can connect your existing Git repository. The agent reads its README and agent instructions, such as `AGENTS.md` or `CLAUDE.md`.
+Use [pseudonymized copies](#privacy) for sensitive documents and find past decisions and their sources in the [local knowledge portal](#portal).
 
-> [!NOTE]
-> Colvia combines *col*, a pass between mountain peaks, and *via*, Latin for a path. The name reflects how the purpose and decisions behind your work carry into what you do next.
+**You don’t need to memorize commands.** Once you’ve connected a project, ask for what you need in your usual chat.
 
-## Who decides what happens to a task?
-
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/workflow-en-dark.png"><img src="manual/assets/gallery/workflow-en-light.png" width="760" alt="You approve the scope and review the submission. Colvia stops submission if it finds changes outside the approved scope. It keeps the approved scope, the submission and your decision."></picture>
-</p>
-
-A Work is a task you give an agent within a defined scope and review when it’s done. Colvia keeps the plan, approvals, submissions and review decisions together. The first submission is revision 1. Each resubmission gets the next number. To start a Work, tell the agent in your current chat what you want done. Review its plan and decide what it can change. When the result is ready, read the check results and the submission, then decide whether to accept it. Ask the agent for changes if anything needs fixing.
-
-## Install and start your first task
-
-First, sign in to the Codex or Claude Code app or command-line tool (CLI) you use.
-
-1. Sign in with the user account on this computer where you’ll use Colvia. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your platform from the [official installation page](https://colvia.github.io/downloads/#en). Colvia downloads and verifies the release files and sets up the components it needs to run. When setup completes, [check the installed version](manual/en/install.md#check-installed-version).
-2. Start a new task in an empty folder, or connect a folder that already contains your files. You can use Colvia without Git. Open the folder in Codex or Claude Code and ask, “Connect this folder to Colvia.”
-
-   To connect a Git repository, open the repository’s top-level folder. It usually has the repository’s name and contains a hidden `.git` entry. If you haven’t registered the Git executable Colvia will use, the agent will help you register it before showing the connection preview. [Review and approve the registration](manual/en/git.md#git-register), then ask for the connection preview.
-
-   In the connection preview your agent shares in chat, check the folder, the files Colvia will add, and where it will keep the records. Approve the connection if those details look right. If the agent asks whether to use Git when you first connect, you can keep working without Git or start using it. If you start without Git, finish or discard every open Work before you [switch to Git and keep your records](manual/en/git.md#adopt-git).
-3. After connecting the folder, use the same chat to describe what you want and how you’ll know it works. For example, you could say, “Please build a to-do app. I want to add tasks, mark them complete, and still see them when I reopen the app.” The agent proposes a plan for the files it will create or change and the checks it will use to confirm that the work is done. In an existing project, it also reads the README and agent instructions, such as `AGENTS.md` or `CLAUDE.md`. Approve the plan if its scope matches what you want done.
-4. The agent builds the app and runs the planned checks. If a check reveals a problem, the agent can fix it within the scope you approved and rerun the same check. If it needs another file or a change to the check criteria, it stops, proposes the change, and waits for your approval. When it finishes checking, the agent submits the app for review with the check results. Colvia keeps the scope you approved and the submitted version. Review the submitted version and its check results, then decide whether to accept it or ask for changes. [Delegate and review](manual/en/work.md#review)
-
-You can also assign a report, proposal, or meeting brief in a folder that doesn’t use Git. Review the submitted revision or compare it with the current files.
-
-Already installed? Ask your agent to update Colvia, or rerun the same command from the official installation page using the account that installed it.
-
-[Git registration guide](manual/en/git.md#git-register) · [Updates and recovery](manual/en/maintenance.md#update) · [Disconnect a project](manual/en/maintenance.md#disconnect)
-
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/overview-en-dark.png"><img src="manual/assets/gallery/overview-en-light.png" width="900" alt="Install in your account, then preview and approve each folder connection. For a new task, approve the scope, review the submission and accept it or request changes. Use project status to find and open work that needs review or revision."></picture><br>
-<em>Install Colvia once in the account you use, then approve the connection for each folder. In a connected folder, start a new task or open a Work from project status.</em>
-</p>
-
-<a id="what-needs-my-attention-today"></a>
-
-## What needs my attention?
-
-Yesterday you asked your agent to add a source for the market estimate in a business proposal. Today, open a new chat in the same folder and ask “What needs my attention?” Your agent checks the project’s Works and puts the ones awaiting your review first among those it finds. You can ask without ranking the Works or keeping a separate list.
-
-Here’s an example of how the agent might reply.
-
-> One item is ready for your review, one needs a change from me, and one is waiting.
+> **In the Codex app**　“Summarize this week’s customer inquiries on one page. Put refund questions in a separate table because another team handles them.”
 >
-> **For your review · Business proposal, revision 2.** I added a source for the market estimate and submitted revision 2. Please check that the estimate is properly sourced.
->
-> **For me to revise · Price quote.** There’s a request to add the currency next to each amount.
->
-> **Waiting · Cover email.** This draft is waiting for the proposal to be accepted. Once you accept revision 2 of the proposal, I can start the email draft when you ask.
+> **The next day in the Claude Code CLI**　“Show me what I still need to review in yesterday’s report.”
 
-In the same chat, say “Show me revision 2 of the proposal.” Your agent opens the revision you just saw in the list. [Open a Work from project status](manual/en/work.md#project-status) · [See what a task depends on](manual/en/work.md#work-dependencies)
+- **What if the agent needs to edit the source data, too?** The agent explains which files need to change and why, then asks you to approve the wider scope.
+- **What if other files in the same folder change too?** In an ordinary Work, Colvia excludes changes outside the approved scope when it can separate them from the result. If Colvia shows a [list of exclusions](manual/en/work.md#review), you must confirm that those changes should stay out before you can accept the result. Colvia stops submission if it cannot separate the changes or detects signs that a file moved across the approved boundary. Untracked files ignored by Git may be missing from the list.
+- **The report is ready. Do the totals match the original inquiries?** Review the checks the agent reported with the submission. If there’s no record of a comparison, ask “Can you check the counts against the source data?” before accepting the report.
+- **Do you have to explain the separate refund table again in a new chat?** The next agent can look up the plan, revision requests and accepted revision, including any reasons you recorded.
 
-## What you can do with Colvia
+One agent is enough. Open the same project on the same device and user account to use those records across Codex and Claude Code, whether you work in a desktop app or a command-line interface (CLI).
 
-<table>
-<tr>
-<td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/switch-en-dark.png"><img src="manual/assets/gallery/switch-en-light.png" width="100%" alt="Pick up the same records with another agent."></picture><br>
-<strong><a href="manual/en/work.md#follow-up">Resume in a new chat</a></strong><br>
-Pick up the same records with another agent.
-</td>
-<td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/drift-en-dark.png"><img src="manual/assets/gallery/drift-en-light.png" width="100%" alt="Compare the current files with the submission you accepted."></picture><br>
-<strong><a href="manual/en/work.md#review">Compare with the accepted version</a></strong><br>
-Compare the current files with the submission you accepted.
-</td>
-<td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/credential-en-dark.png"><img src="manual/assets/gallery/credential-en-light.png" width="100%" alt="Colvia checks proposed commits for protected file additions or edits and known key patterns."></picture><br>
-<strong><a href="manual/en/git.md#git-credential-check">Check credentials before committing</a></strong><br>
-Colvia checks proposed commits for protected file additions or edits and known key patterns.
-</td>
-</tr>
-<tr>
-<td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/status-en-dark.png"><img src="manual/assets/gallery/status-en-light.png" width="100%" alt="See a proposal for you to review, a price quote for the agent to revise, and an email draft waiting for the proposal."></picture><br>
-<strong><a href="manual/en/work.md#project-status">See what needs attention</a></strong><br>
-See a proposal for you to review, a price quote for the agent to revise, and an email draft waiting for the proposal.
-</td>
-<td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/split-en-dark.png"><img src="manual/assets/gallery/split-en-light.png" width="100%" alt="Review the parts, then accept the combined result separately."></picture><br>
-<strong><a href="manual/en/work.md#child-works">Review a large task as child Works</a></strong><br>
-Review the parts, then accept the combined result separately.
-</td>
-<td width="33%" valign="top" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/notify-en-dark.png"><img src="manual/assets/gallery/notify-en-light.png" width="100%" alt="Enable notifications to open the task awaiting review."></picture><br>
-<a id="open-a-result-from-a-notification"></a><strong><a href="manual/en/maintenance.md#notifications">Open a result from a notification</a></strong><br>
-Enable notifications to open the task awaiting review.
-</td>
-</tr>
-</table>
+[Switch agents](#switch-agents) · [Workflow](#core) · [Sensitive documents and Git checks](#privacy) · [Knowledge portal](#portal) · [Long projects](#continuity) · [Product principles](#principles) · [Roadmap](#roadmap) · [Updates and backups](#manage)
 
-## Assign work and review the result
+[Privacy notice](https://colvia.github.io/downloads/privacy/#en)
 
-Here’s what you can ask when you have a file of customer inquiries.
+<a id="install"></a>
 
-> Summarize the types of customer inquiries and the complaints that come up most often in a report for our meeting. I’ll decide which improvements to prioritize.
+## Quick install and first connection
 
-1. **Approve the scope.** The agent proposes source material, files to create or change, and checks for the result. Colvia records which plan you approved. As soon as you save a plan, Colvia keeps the existing contents of the files in the plan and includes them in backups, even before you approve the plan. List only the files the work needs.
-2. **Review the submission and checks.** The agent submits the report and tells you which checks passed, failed, or could not be run. When the agent submits a result for review, Colvia compares the file changes with the scope you approved. It blocks the submission if it finds a change outside that scope. If Colvia blocks a submission, the changes already made stay in the work folder. Check those changes and resolve the issue before submitting again.
-3. **Accept the result or ask for changes.** Colvia records which submission you accepted. If the approval is still valid and the requested changes fit the approved scope, continue in the same Work.
-4. **Record the next step when it helps.** For example, record a decision to draft sample replies for common inquiries. You can find that decision with the report in a new chat.
+**1. Install Colvia.** Sign in to the computer account you use for Codex or Claude Code. Copy and run the command for your system from the [official installation page](https://colvia.github.io/downloads/#en) or expand it below. On Windows, open Windows PowerShell from the Start menu and run the command as a regular user. You don’t need administrator rights. You can ask your agent to install Colvia. If a desktop app such as Claude asks you to open PowerShell, run the command once in that window. We recommend at least 1 GB of free space for installation and updates.
 
-Before the first submission, you can [approve extra files in the same Work](manual/en/work.md#scope-change) when they serve the same goal. For example, approve editing a table and creating an appendix together, then review one submission. You can also approve extra files after a reviewer requests changes.
+Installation and updates take a few minutes and can take more than five minutes on Windows. Keep the window open even if no new output appears. Respond to any prompts.
 
-You can ask short questions and look up files within the access already granted.
+<details>
+<summary>Mac · Apple silicon · Terminal</summary>
 
-Try “Update the list-work example in the README to use the current command.” If there’s one clear correction you can verify right away, the agent can make it within your project rules and granted access. Use a Work if the change needs separate review, a retained result or a handoff. For a change to an existing result, continue in the same Work within its approved scope. [Small corrections and follow-up edits](manual/en/work.md#without-work)
-
-To change one existing text or CSV file in a supported Git project, you can edit a separate copy and review it before applying it. [Choose a managed single-file Work](manual/en/work.md#managed-single-file).
-
-### Pick up a coding task
-
-> “Show me what changed since the file-upload update I accepted and what I need to review again. Did we test resuming an interrupted upload?”
-
-The agent can compare current files with the accepted submission and show which checks passed, failed, or could not be run. If a check was never recorded, the agent can tell you that.
-
-<a id="pick-up-in-a-new-chat"></a>
-
-## Keeping track as work adds up
-
-Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](manual/en/work.md#progress-note)
-
-If something urgent comes up, pause the current Work and switch to another. When you return, you can resume where you left off. [Switch Work, pause and resume](manual/en/work.md#work-lifecycle)
-
-Open the same project and ask, “What do I need to review in the report I assigned earlier?” When the agent can access the project folder and Colvia records, it can find the approved scope, the last submission, differences from the current files, and any recorded next step.
-
-Hit your Codex usage limit in the middle of an urgent task? Open the same Colvia project folder in Claude Code and say, “Let’s pick up where we left off.” If Claude Code can read the project folder and Colvia records and the existing approval is still valid, it can continue the same Work within the approved scope without a separate handoff document. [Pick up in a new chat or with another agent](manual/en/work.md#resume)
-
-### Why did we ask for that change?
-
-Ask “Why did we remove the market estimate from the proposal?” You can find the version the reviewer read, the change they requested, and the version they later accepted. If they recorded a reason, you can read it too. A request to remove the figure on its own only tells you what they wanted changed. [Review the decision history](manual/en/work.md#decision-history)
-
-### What should I tackle next?
-
-Save things you might do later as candidates. Set priorities for the work you’d like to tackle first. After accepting a result, choose what to work on next. If a task depends on another result, link the two Works so the task waits until that result is accepted.
-
-| What to decide | Example question | Example instruction |
-| --- | --- | --- |
-| Candidate priority | What would I like to tackle first? | Give the colleague trial high priority. |
-| Next step after acceptance | What did we decide to do next? | Draft an invitation. |
-| A result another task needs | What is the email waiting for? | Link the cover email to acceptance of the proposal. |
-
-You decide when to start the work. If the reviewer reopens the accepted proposal for changes, the email goes back to waiting for acceptance. [Work dependencies](manual/en/work.md#work-dependencies) · [Candidate priority](manual/en/work.md#candidate-priority)
-
-## Break larger tasks into smaller pieces
-
-**Choose whether the work needs to run at the same time.** For one Work, your current chat is enough. Within the approved scope, your agent can edit, run checks and revise the result. If you have several Works to do in order, ask the same agent to take them one at a time, using the approved scope for each.
-
-```mermaid
-flowchart LR
-    A{"Run in<br/>parallel?"}
-    A -->|"Current chat"| B["Approve scope<br/>and run one<br/>Work at a time"]
-    B --> C["Review the result<br/>Accept or request edits"]
-    A -->|"Two independent Works"| D["You approve<br/>both scopes<br/>Coordinator<br/>starts workers<br/>in separate folders"]
-    D --> E["Generate CSV"]
-    D --> F["Add download button"]
-    E --> G["Colvia runs<br/>integration checks<br/>You review both<br/>submissions and<br/>check results"]
-    F --> G
-    G -->|"Checks pass<br/>You accept"| H["Colvia applies<br/>both to the<br/>destination folder"]
+```sh
+(
+  installer=$(/usr/bin/mktemp -t colvia-install) || exit 1
+  trap '/bin/rm -f "$installer"' EXIT
+  status=$(/usr/bin/curl -q -fsS --proto '=https' --tlsv1.2 --max-time 120 \
+    --output "$installer" --write-out '%{http_code}' 'https://colvia.github.io/downloads/preview/macos-arm64/install.sh') || exit 1
+  if [ "$status" != 200 ]; then
+    printf '%s\n' "Colvia installer download failed (HTTP $status)." >&2
+    exit 1
+  fi
+  /bin/sh "$installer"
+)
 ```
 
-To run two independent Works at once, ask “Run the CSV generation and download button in parallel.” Ask the agent in your current chat to propose two scopes with no overlapping files. Review and approve both scopes before the coordinator starts a worker in each separate working folder.
+</details>
 
-To follow the grouped example in the diagram, register a working folder for each Work in the same Git repository and prepare a separate destination folder. Start with matching files and Git settings.
+<details>
+<summary>Windows 11 · x64 · PowerShell</summary>
 
-**Choose when to check in.** With human in the loop (HITL), the agent waits for you at the stages you agree to. With human on the loop (HOTL), approve the file scope, checks and stop conditions up front, then let the agent continue within those limits until a stop condition or final review. You can choose either approach for one Work or for parallel Works. In a new chat, ask the agent to check later instructions and reuse the approval for each Work whose goal, files, checks and exclusions still apply. Approve a changed scope before that Work continues. Review the exact submissions and check results before deciding whether to accept and apply them. [Example: resume approved Works](manual/en/work.md#resume-approved-work)
+```powershell
+powershell.exe -NoProfile -Command @'
+  $url = 'https://colvia.github.io/downloads/preview/windows-x64/install.ps1'
+  $installer = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -ErrorAction Stop
+  if ($installer.StatusCode -ne 200) { throw 'Colvia installer download failed.' }
+  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
+  & ([ScriptBlock]::Create($source))
+'@
+```
 
-On macOS, a coordinator in Claude Code CLI or Codex CLI starts workers from the same CLI in separate, restricted folders and collects their submissions. To start workers, you need to be signed in to the CLI. You may also be asked to approve tool use. In the workflow we verified, one coordinator runs **up to two worker sessions at a time**. The coordinator has a separate session and does not count toward the two workers. For three tasks, it starts two and starts the third after collecting one result.
+</details>
 
-On a physical Windows 11 x64 device, you can start two workers with one scope approval. For two Claude workers or one Claude and one Codex worker, review the assignments in Claude Code CLI and approve the one-time Bash request. For two Codex workers, ask Codex for the split and approve both scopes in the Colvia console. Each submission returns to its own Work for review with the file-based integration checks.
+<details>
+<summary>Windows 11 · ARM64 · PowerShell</summary>
 
-Claude Code CLI and Codex CLI run the workers. Colvia records their submissions, runs the integration checks, and applies the accepted results.
+```powershell
+powershell.exe -NoProfile -Command @'
+  $url = 'https://colvia.github.io/downloads/preview/windows-arm64/install.ps1'
+  $installer = Invoke-WebRequest -Uri $url -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -ErrorAction Stop
+  if ($installer.StatusCode -ne 200) { throw 'Colvia installer download failed.' }
+  $source = [System.Text.UTF8Encoding]::new($false, $true).GetString($installer.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
+  & ([ScriptBlock]::Create($source))
+'@
+```
 
-On macOS and Windows 11 x64, you can accept and apply 2–8 submissions together. On Windows 11 ARM64, you accept and apply submissions individually. Each Work contributes one submission to a group. Colvia records the approved plans and submissions and runs integration checks on a separate copy of the combined files. Review each exact submitted version and its changes, the destination, and the check results. When you accept all submissions, Colvia applies them to the original folder and then records the acceptance. A required check that fails or cannot run keeps acceptance on hold. Git commit and push remain separate decisions.
+</details>
 
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/parallel-en-dark.png"><img src="manual/assets/gallery/parallel-en-light.png" width="912" alt="macOS CLI workflow. Describe the goal and approve the proposed split. One coordinator runs up to two worker sessions at a time in separate folders. Review 2–8 submissions and the integration checks, then accept and apply them to the original folder in one decision."></picture>
-</p>
+<details><summary>If Windows shows question marks in the notification message</summary><p>If PowerShell shows <code>Colvia notification registration confirmed.</code>, notification registration succeeded. You don’t need to rerun the installer just because question marks appear in the Korean text that follows.</p></details>
 
-This diagram shows the parallel macOS CLI path and a grouped review. For one Work, use the flow above with the agent in your current chat.
+**2. Connect a folder.** Open an empty folder or an existing project in Codex or Claude Code and ask in chat.
 
-Before first using the 2–8-member format, keep a new verified record backup and preserve working files separately, even if you used two-member groups before. Older versions, including those supporting only two-member groups, cannot open the upgraded project or later backups. [Accept and apply 2–8 submissions together](manual/en/work.md#grouped-acceptance)
+> Connect this folder to Colvia.
 
-You can also accept and apply submissions from isolated folders one at a time, or split a large goal into child Works and review the parent result separately. [Existing individual workflow](manual/en/work.md#child-works)
+We recommend choosing **Connect from chat** during setup. Set it up once to start with the same request in each new local folder without having to tell your agent where Colvia is installed. If your agent can’t find Colvia, see [Set up chat or connect without a skill](manual/en/install.md#chat-setup).
 
-<a id="git-backups-and-moving-folders"></a>
+If setup on Windows didn’t offer to register the Skill, run this once in PowerShell. Review the files before deciding whether to register the Skill.
 
-## Working with Git
+~~~powershell
+& (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
+~~~
 
-### Put an accepted result into Git
+Check the folder and the files Colvia will add, then approve the connection.
 
-Review the changes to commit and the current staging area, then approve the integration separately. Colvia preserves changes staged for other files. To protect your staged changes, Colvia stops if the staged content for a selected file matches neither the current commit nor the accepted result. [Put an accepted result into Git](manual/en/git.md#git-integration)
+Colvia calls each assignment a Work. On Mac, Colvia uses ordinary Work. On Windows, Colvia suggests protected Git Work first for file edits.
 
-### Git keeps a file history. Why does Colvia keep records too?
+[Create your first report](manual/en/tutorial.md) · [Supported environments and accounts](manual/en/reference.md#environments) · [Troubleshoot installation](manual/en/install.md#windows-install-security)
 
-Git records the changes you commit. Colvia records the changes you approved for the agent and which version you accepted or asked it to revise. If you accepted an edit yesterday and changed the file again today, you can compare the current file with the version you accepted, even if you didn’t commit it yesterday.
+<details>
+<summary>Work and pseudonymized copy requirements by operating system</summary>
 
-If you later commit that version, Git keeps the same file content too. Colvia stores your approvals and review decisions outside the project folder, so `git push` doesn’t share them. [Working with Git](manual/en/git.md#git-and-colvia-records)
+Colvia includes its own Python runtime. Use the Codex or Claude Code installation you already have. You don’t need both agents.
+
+| Environment | Project work | To use pseudonymized copies |
+| --- | --- | --- |
+| Apple silicon Mac · local APFS | Ordinary Work with Codex or Claude Code | Use Claude Code 2.1.340 or later. Colvia includes Node.js for checking pseudonymized copies. |
+| Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | Use the official standalone Codex CLI 0.172.0 or later on build 26300 or later. |
+
+We have not verified folders synced by services such as OneDrive or iCloud. Desktop and Documents may also be synced. For your first project, choose a local folder outside these locations.
+
+**On Windows**, Colvia includes Microsoft Execution Containers (MXC) and Node.js for its internal checks. You don’t need to install either separately.
+
+**On Mac**, you don’t need to install Node.js or change your existing version. Colvia uses its bundled Node.js to check pseudonymized copies. macOS provides the sandbox.
+
+Colvia checks the tools and sign-in before starting protected work. [Check readiness for pseudonymized copies](manual/en/pseudonym-copy.md#copy-ready) · [Tools and accounts](manual/en/reference.md#protected-git-environments)
+
+On Windows, find your system type and build under Settings → System → About.
+
+</details>
+
+<a id="core"></a>
+
+## How you, your agent and Colvia work together
+
+When you ask for a report, your agent proposes which sources to read and which file to create. Approve the scope if it looks right. If the report makes it hard to see why customers asked for refunds, say so.
+
+> Update the table so I can see how many requests we received for each refund reason.
+
+Compare the new revision with the previous one. Ask for further changes as needed, then accept the result you want.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-work-en-dark.png">
+  <img src="manual/assets/gallery/guide-work-en.png" width="960" alt="The agent proposes a plan. You approve the scope, review the submission and request changes or accept it.">
+</picture>
+
+| Workflow | When files change | What to review |
+| --- | --- | --- |
+| Ordinary Work | Your agent edits project files directly. They can change before acceptance. | Compare the submission with the current files. Acceptance records your decision. |
+| Protected Git Work on Windows | The agent edits a separate copy. Only accepted changes can be applied to the original project. | Check the submitted revision and the changes to apply. Approve a Git commit separately. |
+
+**What if I save a file again after submission?** Before you accept an ordinary Work, Colvia compares the current file with the revision you reviewed. It blocks acceptance if it detects that a file moved into or out of the approved scope. Colvia cannot trace a file that existed only between checks. If a previously unseen file takes its place, as when an editor saves through a temporary file, Colvia must verify that the contents and recorded executable mode match the reviewed revision and that the Work still meets the approved conditions.
+
+On Windows, if the folder has no Git repository, review whether to initialize one and what the first commit should contain. [Prepare protected Work](manual/en/work.md#protected-git-work) · [Request a revision](manual/en/work.md#revise)
+
+### What do Git and Colvia each record?
+
+Suppose you accept a change from five retries to three. Before anyone commits it, someone edits the file back to five. Open the accepted revision in the [knowledge portal](#portal) to see the three retries you approved. If you recorded the reason with the change request, you can find it there too.
+
+Git keeps committed changes and a pull request can capture the team’s review. You can commit each revision if you like. Even for a single Work, Colvia links the approved scope, submissions, checks and acceptance before you commit. Accepting a result and committing it are separate decisions. If your team commits every revision and records each decision in a pull request, a separate acceptance record may add little. [Commit an accepted result](manual/en/git.md#git-integration)
+
+**Project records survive the end of an AI session or a reset of its context.** Colvia stores each project’s status, approvals, submissions, checks and acceptance decisions in SQLite on your device. It saves a decision and the link to the exact revision you accepted in a single transaction, so you can identify that revision later.
+
+You can work without Git or a separate database server. The records use local disk space and cover what was recorded in Colvia. They don’t restore the entire chat. To prepare for loss or replacement of your device, [back up the Colvia records](manual/en/records.md#backup) as well as the project files. [How and why records are stored](manual/en/architecture.md#why-local-records)
+
+<a id="privacy"></a>
+
+## Sensitive documents and credentials
+
+### Work with a request for proposals without attaching the original to chat
+
+[→ Manual](manual/en/pseudonym-copy.md) · [What gets masked](manual/en/pseudonym-copy.md#mask-coverage) · [Check requirements](manual/en/pseudonym-copy.md#copy-ready)
+
+> Use a pseudonymized copy of this RFP to write the requirements in requirements.md.
+
+Keep the original out of chat. Select the file in Colvia. Colvia masks information it detects, such as email addresses, and shows you a preview.
+
+**Review what the agent will receive.** For example, assign the alias “Organization A” to “Blue Island Store” and Colvia replaces the name in the copy. Mask any remaining names or internal addresses, then approve the copy and the scope of work.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-en-dark.png">
+  <img src="manual/assets/gallery/guide-copy-en.png" width="960" alt="Replace Blue Island Store with Organization A and restore the name locally in the revision you choose.">
+</picture>
+
+Colvia keeps the original and the name mapping out of the working agent’s inputs. The agent writes the document using the approved copy. When you restore a reviewed revision on your device, aliases revert to the original names and masked contact details still appear as 〔가림〕.
+
+**Use the alias in chat, including in follow-up questions and revision requests.** Say “Organization A” instead of “Blue Island Store.” Colvia can’t take back information you type directly into chat.
+
+On Windows, Codex uses dedicated tools in Microsoft Execution Containers (MXC). On Mac, Claude Code uses MCP tools to obtain the copy inside the macOS sandbox (Seatbelt). [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
 
 <a id="check-for-credentials-before-a-git-commit--v020"></a>
 
-### Check for credentials before a Git commit
+### Check for credentials before committing to Git
 
-When you prepare a commit through Colvia, it checks the changes on your device. If it recognizes a hardcoded API key or token, or finds a protected file such as `.env` among the additions or edits, it stops before writing Git objects for those changes. The message points to the location without displaying the value.
+[→ Manual](manual/en/git.md#git-credential-help) · [Files and credentials checked](manual/en/git.md#credential-coverage)
 
-Supported images and fonts can be included when the filename extension matches the file signature. Colvia lists their paths and formats in the preview and skips credential checks inside those files. If you need to commit other binary files, such as PDFs or archives, review their contents yourself and commit them separately with Git.
+> Commit this.
 
-If a key is hardcoded, change the code to read an environment variable. Leave protected files out of the proposed changes. After correcting a file, submit and accept the revision, then prepare the commit again. Once the check passes, review the candidate and approve the commit separately. [What Colvia checks and how to resolve a finding](manual/en/git.md#git-credential-check)
+If you accepted more than one result, tell your agent which one to commit. Colvia checks the files and commit message. It stops the commit if you add or edit `.env` or a file under `secrets/`, or if it detects a key or token written directly into code. It points to the location without displaying the suspected secret.
 
-<a id="your-project-and-its-records"></a>
+If the check cannot finish, Colvia also stops the commit. Fix the problem, review the new preview and approve it. Git commands you run outside Colvia do not trigger this check.
 
-## Where are my records kept?
+<a id="portal"></a>
 
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/system-en-dark.png"><img src="manual/assets/gallery/system-en-light.png" width="760" alt="Your project folder contains current files and an optional Git repository. A Git push sends committed history to the remote. Each project’s approvals, submissions and decisions stay in a SQLite database in your local user data folder."></picture>
-</p>
+## Knowledge portal
 
-| Who | What they do |
-| --- | --- |
-| You | Describe the result you want, grant the access needed, and approve the scope your agent proposes. When the agent submits the result, review it and either accept it or ask for changes. |
-| Codex and Claude Code | Read the project rules and propose which files to create or change and how to check the result. Once you approve the scope, do the work and submit it with the check results. |
-| Colvia | Helps the agent find the project’s Work and keeps plans, approvals, submissions, and decisions on your device. |
+**Months ago, you decided to cut retries from five to three. Did the code you accepted actually make that change?**
 
-Colvia keeps plans, approvals, submissions and decisions in the data folder for your user account on this computer. It puts the launcher, connection information, and guidance in the project folder. To see how the components and record storage fit together, read the [architecture guide](manual/en/architecture.md).
+As you work, Colvia keeps the project’s plans, revision requests, submissions and acceptance records. Include a reason in a request and you can find it later. Even if you’ve forgotten the filename or the conversation, start with a word you remember, like “retries.”
 
-To stop using Colvia in a project, ask your agent, “Show me how Colvia would disconnect this folder.” [Disconnecting the project](manual/en/maintenance.md#disconnect) preserves your files and Work records. If you plan to reconnect and continue the work later, [back up the records](manual/en/records.md#backup) before disconnecting. To remove the installation and keep your records, ask your agent to show a removal preview or follow the [removal and reinstall instructions](manual/en/maintenance.md#uninstall).
+> Open this project’s knowledge portal.
 
-Use the app or CLI’s permissions to control what the agent can read, write, or run. Apps and agents can edit files they have permission to change. At submission, Colvia compares changes in the files covered by the check with the approved scope and stops the submission if it finds a change outside that scope. Before recording ordinary Work acceptance, Colvia compares the current files in that Work’s folder with the submission you reviewed. If the files have changed, review the changes and submit again. Review check results and any Git integration separately.
+```mermaid
+flowchart TD
+    A["Plans and revision requests"] --> P["Knowledge portal on your device"]
+    B["Submissions and acceptance records"] --> P
+    C["Documents and meeting notes you added"] --> P
+    P --> D["Compare the decision with the accepted revision"]
+    D --> E["Select passages and their sources"]
+    E -->|Copy, paste and send in chat| F["Request a follow-up"]
+    F -->|Start a new Work| A
+```
 
-Messages and materials you share with an agent follow the AI service’s data handling settings.
+The plan proposed **five retries**. The decision records why the team chose **three** to reduce customer wait times. Follow a linked Work to read the code you accepted. If the current file says five again, you have a starting point for investigating when it changed. Without a link to an accepted revision, the documents alone leave implementation unconfirmed.
 
-### Backups and moving folders
+**Searching and reading directly in the browser uses no AI tokens.** You can include project documents and folders of meeting notes outside the project. Copy just the passages you need with their sources, review them in chat and ask “Where does the current code differ from this decision?” Asking an agent to open the portal or analyze the evidence can use tokens.
 
-- **Back up and restore records.** Export Work records, approvals, submitted contents, and settings. Backups include the file contents Colvia kept before changes and at submission, so store them as you would your project data. Back up project files separately. When restoring Colvia records, check both the Work and its retained contents. [Back up and restore records](manual/en/records.md#backup)
-- **Move a project folder.** After moving a folder within the same local volume, ask your agent, “I moved this project folder. Help me continue with its existing Colvia records.” Review the old and new paths in the preview. Once Colvia verifies it is the same folder, approve updating the connection. See the guide for verified environments and connection requirements. [Moving a folder and keeping its records](manual/en/records.md#move)
+[→ Manual](manual/en/knowledge-portal.md) · [Try it with two documents](manual/en/portal-tour.md) · [Compare an accepted revision with today’s file](manual/en/knowledge-portal.md#compare-revisions)
 
-## Preview support
+<details>
+<summary>Example of bringing two passages into chat</summary>
 
-Colvia Preview supports **macOS on Apple Silicon and Windows 11 on x64 and ARM64**, with **the Codex and Claude Code CLI and desktop apps**. Depending on the app, CLI and permission mode, you may need to grant separate access to the project and Colvia record folders. See [supported environments](manual/en/reference.md#environments) for installation, update and access requirements.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-portal-en-dark.png">
+  <img src="manual/assets/gallery/guide-portal-en.png" width="960" alt="Compare a proposal for five retries with a decision to allow three, then copy the passages with sources and review before sending.">
+</picture>
 
-Automatic worker launch is available on macOS and physical Windows 11 x64 devices. See the [Work manual for CLI combinations, approvals, and grouped acceptance](manual/en/work.md#grouped-acceptance).
+</details>
 
-Linux is outside the current support range. Start work in your usual Codex or Claude Code chat. Colvia does not start an agent directly for document work. Simultaneous team editing is unsupported.
+<a id="continuity"></a>
+
+## Keep a long project moving
+
+<a id="switch-agents"></a>
+<a id="pick-up-in-a-new-chat"></a>
+
+### Switch chats or agents
+
+> Compare the last report I accepted with the current file. Why did we separate the refund questions?
+
+Review a Claude Code assignment in the Codex app, or request changes in the app and check the new revision in the CLI. Open the connected project. If the agent asks to read your Colvia records, check the folder location before granting access. [If you can’t open the records](manual/en/install.md#access)
+
+Your agent can compare the accepted revision with the current file and look up the reasons you recorded. Anything you discussed only in chat doesn’t carry over automatically. [Resume in a new chat](manual/en/work.md#resume) · [Find a decision](manual/en/work.md#decision-history)
+
+<a id="what-needs-my-attention-today"></a>
+
+### See what needs your attention
+
+> What needs my attention today?
+
+If you’re preparing a report and drafting customer replies, your agent might summarize the project like this.
+
+- **Ready for your review** — The second revision of the report includes counts by refund reason. Please check the table and totals.
+- **Changes requested** — The FAQ still needs the refund deadline.
+- **Waiting** — Work on the customer reply can start once you accept the report.
+
+[Project status](manual/en/work.md#project-status) · [Set dependencies](manual/en/work.md#work-dependencies)
+
+### Split a large assignment into smaller Works
+
+Start with a goal, such as “I want to improve how we handle customer questions. Where should we start?” Work out a plan with your agent and choose what to review first.
+
+> Split the analysis and the customer reply into separate tasks. I want to review the analysis first.
+
+Review each part on its own. You can accept the analysis and ask for changes to just the reply.
+
+For independent tasks that edit different files, try “Compile the inquiry statistics and fix typos in the existing FAQ in parallel.” Support for parallel work and accepting results together depends on your setup.
+
+[Split work into parts](manual/en/work.md#child-works) · [Run and review work together](manual/en/work.md#grouped-acceptance)
+
+<a id="open-a-result-from-a-notification"></a>
+
+### Open a result from a notification
+
+With automatic notifications enabled, Colvia lets you know when a revision is ready or a decision needs your attention. Open the notification to see the corresponding record. Review the result, then request changes or accept it in your project chat. If you miss a notification, ask “Is anything ready for review?”
+
+[Notification settings](manual/en/maintenance.md#notifications) · [Review submissions](manual/en/work.md#review)
+
+### Hand the project to a teammate
+
+> Write up our decisions and what’s left to do so a teammate can take over.
+
+Sharing a folder leaves your personal Colvia records on your device. Keep decisions, their reasons and next steps in a project document your teammate can read. [Prepare a handoff](manual/en/work.md#project-handoff)
+
+<a id="principles"></a>
+
+## How we design Colvia
+
+**Human-led AI Work.** People set the goals and scope. Agents carry out the work. Before you accept a result, you should be able to see what changed, what the agent checked and what remains uncertain.
+
+When you develop software with Colvia, you can keep using Codex or Claude Code to implement features, run tests and write documentation. Colvia records the code your agent submitted alongside the checks it reported. Even after switching agents, you can see which revision you accepted and the reasons you gave for requesting changes.
+
+**You and your team decide how to work.** Keep your project’s instructions and review process. You can use Colvia without adopting a new development method or rewriting documents to fit a template. Colvia checks scope and permissions and verifies that the revision you accept is the one you reviewed.
+
+**Keep using your usual tools.** In ordinary Work the agent edits project files directly. When Colvia can separate other changes, it shows them in an [exclusion list](manual/en/work.md#outside-changes). Review that list and accept just the files you requested. To review edits in a separate copy before applying them to the project, use protected Git Work where supported.
+
+Ask for work in your own words. Your agent proposes a plan and Colvia handles the steps behind it. You decide whether to expand the scope and whether to accept the result. The reason you give for a revision can guide future work. Find that decision in the [knowledge portal](#portal) or share it in a [handoff document](manual/en/work.md#project-handoff).
 
 <a id="what-we-want-to-improve"></a>
+<a id="roadmap"></a>
 
 ## Where Colvia is headed
 
-You decide what to delegate and which results to accept. Just before finalizing a submission, Colvia checks the files directly and records the result you’ll review. We’re exploring ways to carry those decisions across chats and agents.
+Our starting point is one person working on a long project across tools. We want to extend that continuity to agents and teams so they can tell who accepted a given result and why.
 
-- **Less waiting on Windows.** We’re looking at ways to make Work faster to start and submit in large projects while keeping the direct file checks that happen just before a submission is finalized.
-- **Fewer interruptions, with the same say in the outcome.** Debugging often reveals another file that needs a change. For that kind of work, and for small edits that are easy to verify, we’re looking for ways to reduce approval round trips while keeping scope approval and result acceptance in your hands.
-- **Keep the way your project already works.** We want it to be easier to use your usual checks, documentation conventions and review process, and still find the scope you approved and the result you accepted in Colvia.
-- **See the decisions behind one task on a single page.** You can already look up each Work’s decision history and the versions reviewed at the time. We aim to improve the view so you can follow the decisions in order on one screen and distinguish the decision statements recorded at the time from explanations added later.
-- **From individual work to teams and organizations.** We want to start by showing how to work in a shared repository while keeping your approval and acceptance records on your device and committing just the work you want to share. We’re exploring how teams could review the results their members have accepted across projects, and how organizations could track who accepted which version and set approval permissions and retention periods. We’re also looking at ways to view approval and execution records from other tools alongside Colvia’s records.
+- **Personal projects.** We want to speed up starts and submissions in large Windows projects, reduce duplicate approval requests and show decisions in order with later explanations clearly marked.
+- **Agent collaboration.** We plan to use existing project checks and review practices to keep implementation, review, testing and documentation tied to the same revision.
+- **Teams and organizations.** We’re exploring how teams could trace the revisions they signed off on, who had authority and which policies applied, using shared results and checks while personal records stay local.
 
-We’re also exploring support for Linux and additional agents. See the [release notes](https://github.com/colvia/downloads/releases) for features that have shipped.
+[Read the full roadmap](ROADMAP.md) for sensitive documents, project knowledge, Linux, additional agents and integrations. See the [release notes](https://github.com/colvia/downloads/releases) for shipped features.
+
+<a id="architecture"></a>
+
+## Architecture at a glance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-architecture-en-dark.png">
+  <img src="manual/assets/gallery/guide-architecture-en.png" width="960" alt="Colvia connects your chat to the project. Search work history and selected documents together in the portal.">
+</picture>
+
+Work in your usual chat. Colvia stores connection details in the project folder and keeps approvals, submissions and decisions under your local user account, organized by project. Your AI provider processes the messages and tool inputs you send to its service.
+
+[Architecture](manual/en/architecture.md) · [What Colvia stores](manual/en/records.md) · [Documentation index](docs/README.md)
+
+<a id="git-backups-and-moving-folders"></a>
+<a id="your-project-and-its-records"></a>
+<a id="manage"></a>
+
+## Installation, updates, backups and removal
+
+```mermaid
+flowchart TD
+    I["Install"] --> C["Connect a project"]
+    C --> W["Work and review"]
+    W --> U["Approve an update"]
+    U --> W
+    W --> B["Back up records"]
+    B --> R["Restore when needed"]
+    W --> D["Stop using Colvia"]
+    D --> F["Disconnect a folder"]
+    D --> A["Remove the app only"]
+    D --> X["Preview and confirm full removal"]
+    classDef key fill:#1F5F5B,stroke:#1F5F5B,color:#fff
+    class W key
+```
+
+| Goal | What to check |
+| --- | --- |
+| [Update](manual/en/maintenance.md#update) | Read the changes and approve the update. If interrupted, follow the [recovery steps](manual/en/maintenance.md#update-recovery). |
+| [Back up and restore](manual/en/records.md#backup) | Back up Work records and project files separately. [Check which pseudonym files are covered](manual/en/records.md#pseudonym-retention). |
+| [Move a folder](manual/en/records.md#move) or [disconnect](manual/en/maintenance.md#disconnect) | Decide whether to continue at a new location or stop using Colvia in this folder. |
+| [Remove only the app](manual/en/maintenance.md#uninstall) | The default option keeps project connections and Work records for later use. |
+| [Remove everything Colvia manages](manual/en/maintenance.md#remove-all) | Preview the list. Save any records and restored files you need before approving removal. |
+
+### If you use Claude Desktop on Windows
+
+To remove Colvia, first ask “Show me what removing Colvia would delete. Don’t delete anything yet.” Removing just the app keeps your Work records. Complete removal permanently deletes records for every project in this account, including internal backups. Save anything you need outside the Colvia data folder first.
+
+Removal can stop during preparation inside Claude Desktop. Open a separate Windows PowerShell window from the Start menu as a regular user. Follow the official removal instructions, review the list again and remove only what you approved.
+
+Removal can also take more than five minutes. If interrupted, keep the window and its output open. Check whether removal started and read the recovery instructions before taking any action. Don’t repeat the command or delete folders manually. If the list changes, review and approve it again.
+
+[Remove only the app](manual/en/maintenance.md#uninstall) · [Complete removal](manual/en/maintenance.md#remove-all)
+
+[Troubleshooting](manual/en/reference.md#problems) · [Release notes](https://github.com/colvia/downloads/releases)
+
+## Help improve Colvia
+
+Did a step leave you guessing? Tell us [where you got stuck](https://github.com/kyungseo/colvia/issues/new/choose), suggest a translation or try a [first contribution](CONTRIBUTING.md). You can [follow a change from review to acceptance](docs/development/first-contribution.md) without an agent account. [Report security issues privately](SECURITY.md#english).
 
 ## Project history
 
 - `2026-08-10`: Repository created.
-- `2026-11-17`: Source repository made public.
+- `2026-11-17`: Source repository made public and Preview released.
 
 [When something goes wrong](manual/en/reference.md#problems) · [Questions and bug reports](CONTRIBUTING.md#questions-and-bug-reports) · [Report a security issue privately](SECURITY.md#english) · [Contributing](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)

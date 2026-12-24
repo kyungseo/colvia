@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -128,6 +129,40 @@ func TestNoticeReadInputsAndUserErrors(t *testing.T) {
 	}
 }
 
+func TestNoticeOriginalOnlyDistinguishesCurrentLookupFromMissingRecord(t *testing.T) {
+	old := noticeLanguage
+	t.Cleanup(func() { noticeLanguage = old })
+	cases := []struct {
+		lang, original, action, timeout, log, missing string
+	}{
+		{"ko", "알림 당시 기록입니다. 현재 상태는 확인하지 못했습니다.", "프로젝트 채팅에서 현재 결과를 확인하세요.",
+			"작업 기록 조회 시간이 초과됐습니다.", "알림 진단 기록을 저장할 수 없습니다.", "알림에 연결된 기록을 읽을 수 없습니다."},
+		{"en", "This is the record from when the notification was sent. The current status could not be verified.",
+			"Check the current result in the project chat.", "The Work record lookup timed out.",
+			"Colvia could not save its notification log.", "The notification record could not be read."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			noticeLanguage = tc.lang
+			for _, example := range [][2]string{{"notice-timeout", tc.timeout}, {"notice-log-unavailable", tc.log},
+				{"notice-other-lookup-failure", ""}} {
+				err := errors.New(example[0])
+				want := tc.original + " "
+				if example[1] != "" {
+					want += example[1] + " "
+				}
+				want += tc.action
+				if got := noticeOriginalOnlyText(err); got != want {
+					t.Fatalf("partial lookup: got %q, want %q", got, want)
+				}
+			}
+			if err := errors.New("notice-other-lookup-failure"); !strings.HasPrefix(noticeFailureText(err), tc.missing) {
+				t.Fatal("the missing original should report the unreadable record")
+			}
+		})
+	}
+}
+
 func init() {
 	noticeReadTestEntry = func() {
 		if os.Getenv("COLVIA_NOTICE_READ_TEST") != "1" || len(os.Args) < 4 || os.Args[1] != "manage" {
@@ -148,6 +183,13 @@ func init() {
 		os.Exit(0)
 	}
 }
+func TestNoticeActivationRejectsAnExecutableOutsideItsReceiverDirectory(t *testing.T) {
+	handled, err := platformNotice(t.TempDir(), true, []string{"notice-activate"}, []string{"unreachable"})
+	if !handled || err == nil || err.Error() != "notice-receiver-source-required" {
+		t.Fatal(handled, err)
+	}
+}
+
 func TestNoticePrivateAudit(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "owner-only")
 	sa, free, err := noticeSecurity()
@@ -166,7 +208,8 @@ func TestNoticePrivateAudit(t *testing.T) {
 	noticeRoot = root
 	defer func() { noticeRoot = old }()
 	t.Setenv("COLVIA_NOTICE_READ_TEST", "1")
-	text, err := noticeRead(os.Args[0], "notice-identity")
+	// The first identity lookup uses the launcher's verified command prefix.
+	text, err := noticeReadCommand([]string{os.Args[0], "manage", "--management-root", root}, "notice-identity")
 	if err != nil || text != "synthetic identity" {
 		t.Fatal(text, err)
 	}

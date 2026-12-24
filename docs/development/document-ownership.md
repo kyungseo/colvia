@@ -13,7 +13,7 @@ Use this map when developing Colvia itself. It locates existing rules and descri
 
 ## Document language
 
-Choose the language by the page’s reader and purpose. These conventions apply to the Colvia repository. A project connected to Colvia keeps its own writing conventions.
+Contributors may propose an edit in either language. Maintainers coordinate missing translations before integrating changes to paired instructions. Choose the language by the page’s reader and purpose. These conventions apply to the Colvia repository. A project connected to Colvia keeps its own writing conventions.
 
 | Where you are writing | What to write |
 | --- | --- |

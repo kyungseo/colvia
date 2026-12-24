@@ -5,10 +5,12 @@ validated result and expected Work/workspace heads. Abandoned bytes are retained
 until a separate repair proves their imports inactive and unreferenced.
 """
 from __future__ import annotations
+from codecs import getincrementaldecoder
 import hashlib
+import re
 from typing import BinaryIO, Callable, Iterator, Protocol
 
-from .codec import (CHUNK_LIMIT, Edge, ObjectRef, decode_envelope,
+from .codec import (CHUNK_LIMIT, Edge, ObjectRef, canonical_bytes, decode_envelope,
                     encode_envelope, object_ref, require, validate_schema, verify_object)
 
 BODY_LIMIT = 256 * 1024 * 1024
@@ -89,6 +91,62 @@ def validate_body(ref: ObjectRef, load: Callable[[ObjectRef],bytes]) -> None:
     if verify_body is not None and verify_body(ref) is True:
         return
     for _ in body_bytes(ref,load): pass
+
+
+TEXT_PAGE_BYTES = 64 * 1024
+_TEXT_CURSOR = re.compile(r'([0-9a-f]{64}):([1-9][0-9]{0,8})')
+
+
+def reviewed_text_page(ref, load, *, selection, cursor=None):
+    """Return a UTF-8 page only after checking the exact stored body end to end."""
+    error = 'reviewed-text-selection-changed'
+    if ref is None:
+        require(cursor is None,error)
+        return {'exists':False}
+    info = descriptor(ref,load(ref)).payload
+    size = info['size']
+    binding = hashlib.sha256(canonical_bytes([*selection,ref.sha256])).hexdigest()
+    offset = 0
+    if cursor is not None:
+        match = _TEXT_CURSOR.fullmatch(cursor) if type(cursor) is str and len(cursor)<=74 else None
+        require(match is not None and match[1]==binding,error)
+        offset = int(match[2])
+        require(size > TEXT_PAGE_BYTES and offset < size,error)
+    limit = min(size,offset+TEXT_PAGE_BYTES)
+    decoder = getincrementaldecoder('utf-8')()
+    text = True
+    page = bytearray()
+    position = 0
+    for chunk in body_bytes(ref,load):
+        if text:
+            try:
+                decoder.decode(chunk,final=False)
+                text = b'\0' not in chunk
+            except UnicodeError:
+                text = False
+        end = position+len(chunk)
+        if text and position<=limit and end>offset:
+            page.extend(chunk[max(0,offset-position):limit-position+1])
+        position = end
+    if text:
+        try:
+            decoder.decode(b'',final=True)
+        except UnicodeError:
+            text = False
+    result = dict(exists=True,size=size,sha256=info['sha256'],text=None,display='binary')
+    if not text:
+        require(cursor is None,error)
+        return result
+    require(not page or page[0]&0xc0 != 0x80,error)
+    cut = limit-offset
+    while cut < len(page) and page[cut]&0xc0 == 0x80:
+        cut -= 1
+    result.update(text=page[:cut].decode('utf-8'),display='text')
+    if size>TEXT_PAGE_BYTES:
+        end = offset+cut
+        require(offset < end <=size,error)
+        result.update(offset=offset,end=end,next=f'{binding}:{end}' if end<size else None)
+    return result
 
 
 def submission_size(sizes: list[int]) -> int:

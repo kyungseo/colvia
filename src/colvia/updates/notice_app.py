@@ -12,7 +12,9 @@ from ..platforms.effects_port import effects as effect_port
 
 APP='ColviaWork.app'
 PARTS=('Contents/Info.plist','Contents/MacOS/ColviaWork','Contents/Resources/Colvia.icns','Contents/_CodeSignature/CodeResources')
-PREFIX='receiver/'+APP+'/'
+# Release slots carry the bundle bytes without another discoverable .app.
+PREFIX='receiver/ColviaWork-app/'
+LEGACY_PREFIX='receiver/'+APP+'/'
 
 class MacNoticeFiles:
     def __init__(self,home,target,operation,*,port=effect_port):
@@ -21,21 +23,40 @@ class MacNoticeFiles:
     def pending_token(self):
         self.area,raw=pending_area(self.files,self.pending,self.home.root/'operations',self.operation+'-notice-app',self.operation,self.target)
         return raw
-    def candidate(self):
-        slot=self.home.slots.verify(self.target);location=self.home.slots.root/'slots'/slot.slot
-        manifest=decode_canonical(self.files.read(location/'manifest.json',4*1024*1024))
+    def candidate(self, *, lease=None):
+        if lease is None:
+            slot = self.home.slots.verify(self.target)
+        else:
+            require(lease.slots is self.home.slots and lease.selection['selected'] == self.target,
+                    'notice-app-description-changed')
+            lease.check()
+            slot = lease.verified
+        location=self.home.slots.root/'slots'/slot.slot
+        raw = self.files.read(location/'manifest.json',4*1024*1024)
+        if lease is not None:
+            require(hashlib.sha256(raw).hexdigest() == slot.manifest_sha256, 'slot-manifest-mismatch')
+        manifest = decode_canonical(raw)
         rows=[r for r in manifest['inventory'] if r['path'].startswith('receiver/')]
         if not rows:return None
-        require(self.home.os_name=='macos' and {r['path'] for r in rows}=={PREFIX+p for p in PARTS},'notice-package-invalid')
+        packaged_paths = {row['path'] for row in rows}
+        prefix = PREFIX if packaged_paths == {PREFIX + part for part in PARTS} else LEGACY_PREFIX
+        require(self.home.os_name=='macos' and packaged_paths == {prefix + part for part in PARTS},
+                'notice-package-invalid')
         values=[];bodies={}
         for row in rows:
-            path=APP+'/'+row['path'][len(PREFIX):];values.append(dict(row,path=path))
-            bodies[path]=self.files.read(location/row['path'],64*1024*1024)
+            path=APP+'/'+row['path'][len(prefix):];values.append(dict(row,path=path))
+            body = self.files.read(location/row['path'],64*1024*1024)
+            if lease is not None:
+                require(len(body) == row['size'] and hashlib.sha256(body).hexdigest() == row['sha256'],
+                        'notice-app-bytes-changed')
+            bodies[path] = body
+        if lease is not None:
+            lease.check()
         info=plistlib.loads(bodies[APP+'/Contents/Info.plist'])
         require(info.get('CFBundleIdentifier')=='org.colvia.work.notice' and info.get('CFBundleExecutable')=='ColviaWork' and
                 info.get('CFBundlePackageType')=='APPL' and type(info.get('CFBundleVersion')) is str and
                 info['CFBundleVersion'].isascii() and info['CFBundleVersion'].replace('.','').isdigit(),'notice-package-identity')
-        require(next(r for r in rows if r['path']==PREFIX+'Contents/MacOS/ColviaWork')['mode']=='100755','notice-package-not-executable')
+        require(next(r for r in values if r['path']==APP+'/Contents/MacOS/ColviaWork')['mode']=='100755','notice-package-not-executable')
         return sorted(values,key=lambda row:row['path']),bodies
     def record(self,rows):return canonical_bytes(dict(version=1,platform='macos',files=rows))
     def check_files(self,rows):

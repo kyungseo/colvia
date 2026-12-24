@@ -12,8 +12,9 @@ When asked whether optional document execution is available, use the managed
 launcher's `execution readiness`. It opens no project store and launches no
 model. Exit 0 means the inspection completed, not that execution is enabled.
 Both `absent` and `prepared-dispatch-unavailable` have `dispatch_available:false`.
-Keep ordinary Work and review available; do not enable execution from asset or
-feature-token presence. Corruption is an error, not an invitation to alter Python,
+Keep the existing Work and review route available. On Windows follow
+`guide plan` for new Work. Do not enable execution from asset or feature-token
+presence. Corruption is an error, not an invitation to alter Python,
 permissions, runtime files, or retry the execution.
 
 
@@ -23,7 +24,8 @@ permissions, runtime files, or retry the execution.
 This candidate has no qualified runtime combination and refuses before opening
 project records for those actions. Do not supply custom ports, change the runtime
 configuration, use a source command or relax permissions to bypass that refusal.
-Use ordinary Work when the requested result can be prepared in the current chat.
+When the requested result can be prepared from the current chat, use the
+connected Work route described in `guide plan`.
 `execution view` remains readonly; `execution cancel` records a separate request
 without taking the running worker's effect lock. A lost start response is not
 permission to repeat it. Inspect the run. An active execute delivery with no child,

@@ -7,17 +7,19 @@ from pathlib import Path
 import os,shlex,uuid
 from .codec import canonical_bytes,decode_canonical,require,ObjectRef
 from .binding import Locator,ProjectBinding,WorkspaceRegistration,require_connection_root
-from .connection import Connections,PROJECT_KEY,workspace_key,binding_payload
+from .connection import Connections,PROJECT_KEY,workspace_key,binding_payload,workspace_payload
 from .connection_boundary import check_connection_boundary, verified_reservation
 from .project_setup import ProjectSetup,BLOCK,sha,b64,unpack,topology_value
 from .platforms.observation_port import location
-from .platforms.project_launcher import project_launcher,project_block
+from .platforms.project_launcher import project_launcher
+from . import guide_blocks as guides
 from .adapters.git import discover,read_file
 from .records import record,link,application_registry,operation_closure
 from .graph import validate_closure
-from .lifecycle import ConnectFiles
+from .lifecycle import ConnectFiles, owned_block
 from .effects import guard,PENDING
 from .storage.sqlite import _token
+from .ui_language import ui_text
 
 class RestoredSetup(ProjectSetup):
     def _restored_plan(self,project,root,workspace,nonce):
@@ -39,6 +41,16 @@ class RestoredSetup(ProjectSetup):
             locator=Locator(project,store.instance,old.locator.epoch+1,nonce,workspace if top.kind=='plain' else None)
             locator_root=Path(top.common.path) if top.kind=='git' else root
             locator_path='colvia/connection.json' if top.kind=='git' else '.colvia-link.json'
+            from .binding import same_plain_location
+            same_folder = same_plain_location(top.root,old.location) if top.kind=='plain' else False
+            if integration and top.kind == 'git':
+                previous_workspace = link(previous, 'workspace')
+                registered = registry.inspect(previous_workspace,store.load(previous_workspace),required=True)
+                # Restore uses a new instance. Only the original registered workspace
+                # can retain the old ownership, never a sibling sharing the Git directory.
+                require(link(registered,'project') == old_ref,'managed-integration-stale')
+                effective = workspace_payload(registered.payload)
+                same_folder = top.common == old.location and top.root == effective.root
             changes=[];entries=[];unchanged=[]
             def add(role,root_name,path,before,after,owned_bytes,existed,mode):
                 entries.append(dict(role=role,root=root_name,path=path,owned=b64(owned_bytes),existed=existed,mode=mode))
@@ -46,17 +58,21 @@ class RestoredSetup(ProjectSetup):
                 else:unchanged.append(dict(root=root_name,path=path,sha256=sha(before),mode=mode))
             for name in ('AGENTS.md','CLAUDE.md'):
                 path=root/name
-                try:before=read_file(path,1024*1024)
-                except FileNotFoundError:before=None
+                before=guides.read_guide(path)
                 mode='100755' if self.home.os_name!='windows' and before is not None and path.stat().st_mode&0o111 else '100644'
                 previous=owned.get(('project',name))
                 if before is not None and b'<!-- colvia:managed:' in before:
-                    require(previous is not None,'entry-already-managed-or-ambiguous');part=unpack(previous['owned'])
-                    require(before.count(part)==1,'detach-entry-edited-or-ambiguous')
+                    if previous is None or not same_folder:
+                        require(guides.recognized(before),'entry-already-managed-or-ambiguous')
+                        unchanged.append(dict(root='project',path=name,sha256=sha(before),mode=mode))
+                        continue
+                    part=unpack(previous['owned'])
+                    owned_block(before, part)  # Validate the same ownership as detach. Keep the block here.
                     after=before;existed=previous['existed']
                 else:
-                    part=(b'\n' if before and not before.endswith(b'\n') else b'')+project_block(BLOCK,self.home.os_name)
+                    part=guides.suffix(before,BLOCK,self.home.os_name)
                     after=(before or b'')+part;existed=before is not None
+                require(len(after)<=guides.LIMIT,'guide-size-limit')
                 add('entry','project',name,before,after,part,existed,mode)
             launcher_name,launcher_mode,launcher=project_launcher(entry,self.home.root,self.home.os_name)
             # Do not silently reuse another platform's project entry. Historical
@@ -82,7 +98,8 @@ class RestoredSetup(ProjectSetup):
         with self.management():
             plan=self._restored_plan(project,root,str(uuid.uuid4()),os.urandom(32).hex())
             return dict(plan=plan,receipt=sha(canonical_bytes(plan)),files=[c['path'] for c in plan['changes']],
-                question='복원한 기록을 이 프로젝트 폴더에 연결할까요? 과거 결과의 수락 기록은 그대로 보존합니다.')
+                question=ui_text('복원한 기록을 이 프로젝트 폴더에 연결할까요? 과거 결과의 수락 기록은 그대로 보존합니다.',
+                                 'Connect the restored records to this project folder? Prior acceptance records will be preserved.'))
     def start(self,*,operation,plan,receipt,statement):
         _token(operation);require(receipt==sha(canonical_bytes(plan)),'restore-rebind-review-changed')
         require(type(statement) is str and 0<len(statement)<=16384,'connect-statement-required')

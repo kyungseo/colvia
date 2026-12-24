@@ -1,0 +1,329 @@
+"""Owner-side PPTX conversion for an approved Colvia Work."""
+
+import re
+from zipfile import BadZipFile
+
+from ..ui_language import ui_text as _t
+from .._copydesk.answer_names import LABEL
+from .._copydesk.engine.copy_names import Name, PreviewError, key, validate_text
+from .._copydesk.engine.copy_office import (
+    EXTRACTED_TEXT_LIMIT, READING_NOTES, VISIBLE_OMISSIONS, ExtractedTextLimit, extract_bytes,
+)
+from .._copydesk.engine.copy_ooxml import OfficeResourceLimit
+from .._copydesk.engine.copy_xlsx import SpreadsheetLayoutError
+from .._copydesk.engine.copy_docx import TrackedReadingRequired
+from .._copydesk.review_masks import MaskedCopy, selected_phrase
+from .._copydesk.text_render import CsvStructureError, MarkdownStructureError, render
+from ..codec import RecordError, require
+from ..pseudonym_result_names import UnresolvedReferences, references, restore_names
+from ..scoped_git_records import LIMIT
+from ..pseudonym_limits import COPY_LIMIT, NAMES_COUNT, NAME_CHARACTERS, PSEUDONYM_RESULT_LIMIT
+
+ERROR = 'scoped-git-pseudonym-copy-unproven'
+_MAX_TEXT = 8192
+_REVIEW_PAGE_CHOICES = 12
+_REVIEW_PAGE_UNITS = 3600
+_LOCAL_OFFICE_NOTICES = (
+    'hidden_slide','notes','hidden_text','comments','unread_comments','hidden_sheet',
+    'hidden_row','hidden_col','hidden_format','merged_covered','formula',
+)
+_RESTRICTED_TERMS = ('source.pptx', 'names.json', 'grant.json', 'source-locator.json', 'restored.md', 'pseudonym-work')
+
+
+class MissingOriginalNames(RecordError):
+    """The requested name replacements matched no original text."""
+
+
+class ReviewLimit(RecordError):
+    def __init__(self, *, occurrences=None, groups=None, reason='extracted-text', copy_bytes=None, pages=None):
+        super().__init__('scoped-git-pseudonym-copy-limit')
+        self.occurrences, self.groups, self.reason = occurrences, groups, reason
+        self.copy_bytes, self.pages = copy_bytes, pages
+
+
+class PagedReview:
+    """Accept the complete list only after every local review page is confirmed."""
+
+    def __init__(self, make_review):
+        self.make_review = make_review
+        self.pages = ()
+        self.index = 0
+        self.current = None
+        self.status = 'not-shown'
+
+    def _open_page(self):
+        self.current = self.make_review()
+        title = _t('가림 항목 {0}/{1}', 'Mask review {0} of {1}').format(self.index + 1, len(self.pages))
+        page = self.pages[self.index]
+        self.current.open((title + '\n' + page[0], *page[1:]))
+
+    def open(self, passages):
+        require(self.status == 'not-shown' and bool(passages), ERROR)
+        pages, page, units = [], [], 0
+        for passage in passages:
+            length = len(passage.encode('utf-16-le')) // 2 + 2
+            require(length <= _REVIEW_PAGE_UNITS, ERROR)
+            if page and (len(page) == _REVIEW_PAGE_CHOICES or units + length > _REVIEW_PAGE_UNITS):
+                pages.append(tuple(page))
+                page, units = [], 0
+            page.append(passage)
+            units += length
+        pages.append(tuple(page))
+        self.pages, self.status = tuple(pages), 'waiting'
+        self._open_page()
+
+    def decision(self):
+        if self.status != 'waiting':
+            return self.status
+        state = self.current.decision()
+        if state == 'confirmed':
+            self.current.close()
+            self.current = None
+            self.index += 1
+            if self.index == len(self.pages):
+                self.status = 'confirmed'
+            else:
+                self._open_page()
+        elif state in ('dismissed','closed','declined'):
+            self.close()
+        return self.status
+
+    def close(self):
+        if self.current is not None:
+            self.current.close()
+            self.current = None
+        if self.status == 'waiting':
+            self.status = 'closed'
+
+
+class PptxDriver:
+    def __init__(self, source, mapping, checkpoint, review=None, *, source_type='.pptx',
+                 owner_confirm=None, manual_review=False, csv_headings=False):
+        self.source, self.mapping, self.source_type = source, mapping, source_type
+        self.checkpoint, self.review = checkpoint, review
+        self.document = self.candidate = self.masked = None
+        self.hits = ()
+        self.owner_confirm = owner_confirm
+        self.owner_decision = None
+        self.manual_review = manual_review
+        self.csv_headings = csv_headings
+        self.office_notices = ()
+        self.source_sections = ()
+        self.replacements = ()
+        self.replacement_origins = ()
+        self.forbidden = tuple(key(value) for value in (*mapping.values(), *_RESTRICTED_TERMS))
+        self.names_in_copy = {}
+        self._forbidden_pattern = None
+        self._extracted = None
+
+    def _extract_source(self):
+        slide_notes, omissions, notices, structure = None, False, (), None
+        if self.source_type in ('.pptx','.docx','.xlsx'):
+            # Decline transformations requiring interpretation or additional source reads.
+            try:
+                text, counts = extract_bytes(self.source, self.source_type, 'ko', lambda _: 'n')
+            except (OfficeResourceLimit, ExtractedTextLimit):
+                raise
+            except SpreadsheetLayoutError:
+                raise ReviewLimit(reason='spreadsheet-layout') from None
+            except TrackedReadingRequired:
+                raise ReviewLimit(reason='word-tracked') from None
+            except (BadZipFile, PreviewError):
+                raise ReviewLimit(reason='office-unreadable') from None
+            omissions = any(counts[name] for name in VISIBLE_OMISSIONS)
+            slide_notes = counts.slide_notes
+            structure = counts.section_lines
+            categories = dict.fromkeys((*_LOCAL_OFFICE_NOTICES, *sorted(VISIBLE_OMISSIONS), *sorted(READING_NOTES)))
+            notices = tuple((key,counts[key],tuple(counts.locations.get(key,()))) for key in categories if counts[key])
+            kind = 'txt'
+        elif self.source_type == '.pdf':
+            from .pdf_owner_text import PdfResourceLimit, extract
+
+            try:
+                text, slide_notes, structure = extract(self.source,self.checkpoint,with_sections=True)
+            except PdfResourceLimit as limit:
+                raise ReviewLimit(reason=limit.code,pages=limit.pages) from None
+            kind = 'txt'
+        else:
+            require(self.source_type in ('.md','.txt','.csv'), ERROR)
+            text, kind = self.source.decode('utf-8-sig'), self.source_type[1:]
+        if len(text.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
+            raise ReviewLimit()
+        return text, kind, slide_notes, omissions, notices, structure
+
+    def reconfigure(self, mapping):
+        candidate = PptxDriver(self.source,mapping,self.checkpoint,
+                               source_type=self.source_type,manual_review=self.manual_review,
+                               csv_headings=self.csv_headings)
+        candidate._extracted = self._extracted
+        candidate._render()
+        return candidate
+
+    def _render(self):
+        try:
+            if self._extracted is None:
+                self._extracted = self._extract_source()
+            text, kind, slide_notes, omissions, self.office_notices, structure = self._extracted
+            replacements = [Name(value, label) for label, value in self.mapping.items()]
+            selection = ('*','*') if kind == 'csv' else set()
+            spans, display_sections = [], []
+            _, body, _, omitted = render(text, '', replacements, selection, kind=kind, lang='ko',
+                                         slide_notes=slide_notes, question_required=False,replacements=spans,
+                                         name_limit=NAMES_COUNT, spelling_limit=NAME_CHARACTERS,
+                                         source_sections=structure,display_sections=display_sections)
+            require(not (any(omitted) if kind == 'csv' else omitted), ERROR)
+            require(all(body[first:last] == label for first,last,label,_ in spans), ERROR)
+            used = {label:self.mapping[label] for _,_,label,_ in spans}
+            if self.mapping and not used:
+                raise MissingOriginalNames(ERROR)
+            protected = tuple((first,last) for first,last,_,_ in spans)
+            if omissions:
+                note = '〔원본 확인 필요 · 사본에서 제외된 표, 그림 또는 다른 읽지 못한 요소가 있습니다〕'
+                body = body + ('\n' + note + '\n' if kind != 'csv' else '\n"' + note + '"\n')
+            document = MaskedCopy(body,'csv' if kind == 'csv' else 'md','ko',csv_headings=self.csv_headings)
+            if len(body.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
+                raise ReviewLimit()
+            hits = list(document.matches(protected=protected))
+            # A literal spelling that looks like a registered alias cannot
+            # safely survive into a result the owner might later restore.
+            actual = set(protected)
+            literal = {(match.start(),match.end()):match.group() for match in LABEL.finditer(body)
+                       if match.group() in used and match.span() not in actual}
+            detected = {(hit.start,hit.end) for hit in hits}
+            for label in dict.fromkeys(literal.values()):
+                for hit in document.matches(label,protected=protected):
+                    bounds = hit.start,hit.end
+                    if bounds in literal and bounds not in detected:
+                        hits.append(type(hit)(*bounds,'label-collision',hit.location,hit.passage))
+            require(used or hits or self.manual_review, ERROR)
+        except OfficeResourceLimit:
+            raise ReviewLimit(reason='office-package') from None
+        except ExtractedTextLimit:
+            raise ReviewLimit() from None
+        except CsvStructureError:
+            raise ReviewLimit(reason='csv-structure') from None
+        except MarkdownStructureError:
+            raise ReviewLimit(reason='markdown-structure') from None
+        except (ReviewLimit, MissingOriginalNames):
+            raise
+        except (BadZipFile, PreviewError, OSError, ValueError, LookupError, RecursionError):
+            raise RecordError(ERROR) from None
+        self.names_in_copy = used
+        self.source_sections = tuple(display_sections)
+        self.replacements = tuple((first,last,label) for first,last,label,_ in spans)
+        self.replacement_origins = tuple((first,last,original) for first,last,_,original in spans)
+        self.hits, self.document = tuple(sorted(hits,key=lambda hit:hit.start)), document
+        self.forbidden += tuple(dict.fromkeys(key(body[hit.start:hit.end]) for hit in hits
+                                             if body[hit.start:hit.end] not in used))
+
+    def groups(self):
+        groups = {}
+        for hit in self.hits:
+            value = selected_phrase(self.document.source[hit.start:hit.end], self.document.kind)
+            groups.setdefault((hit.kind, value), []).append(hit)
+        return groups
+
+    def find(self, phrase):
+        return tuple(self.document.matches(phrase))
+
+    def mask_ranges(self, selected):
+        allowed = ((hit.start,hit.end) for hit in self.hits)
+        ranges = []
+        for first,last in sorted(set(allowed).union(selected)):
+            if ranges and first < ranges[-1][1]:
+                ranges[-1] = ranges[-1][0],max(last,ranges[-1][1])
+            else:
+                ranges.append((first,last))
+        return ranges
+
+    def preview(self, selected=()):
+        try:
+            copy = self.document.preview(self.mask_ranges(selected))
+        except PreviewError:
+            raise RecordError(ERROR) from None
+        copy_bytes = len(copy.encode('utf-8'))
+        if copy_bytes > COPY_LIMIT:
+            raise ReviewLimit(occurrences=len(self.hits),groups=len(self.groups()),
+                              reason='copy',copy_bytes=copy_bytes)
+        require(self._safe_text(copy,COPY_LIMIT,kind=self.document.kind), ERROR)
+        return copy
+
+    def prepare(self):
+        self.checkpoint()
+        if self.document is None:
+            self._render()
+            if self.owner_confirm is not None and (self.hits or self.manual_review):
+                selected = self.owner_confirm(self)
+                if selected is None:
+                    self.owner_decision = 'closed'
+                    return None
+                offsets, approved_preview = selected
+                self.masked = self.preview(offsets)
+                require(self.masked == approved_preview, ERROR)
+                visible = key(self.masked)
+                hidden = {key(selected_phrase(self.document.source[first:last],self.document.kind))
+                          for first,last in offsets}
+                self.forbidden += tuple(term for term in hidden if term and term not in visible)
+                self.owner_decision = 'confirmed'
+            else:
+                self.masked = self.preview()
+                if self.hits:
+                    self.review.open(tuple(hit.passage for hit in self.hits))
+                    return None
+        if (self.hits or self.manual_review) and self.review_status() != 'confirmed':
+            return None
+        self.checkpoint()
+        self.candidate = self.masked
+        return self.candidate
+
+    def review_status(self):
+        if self.document is None:
+            return 'not-shown'
+        if not self.hits and not self.manual_review:
+            return 'not-needed'
+        if self.owner_confirm is not None:
+            return self.owner_decision or 'waiting'
+        return {'confirmed':'confirmed','dismissed':'closed','closed':'closed','declined':'closed',
+                'pending':'waiting','waiting':'waiting'}.get(self.review.decision(),'unknown')
+
+    def ready(self):
+        return self.candidate is not None and self.review_status() in ('not-needed', 'confirmed')
+
+    def safe_for_agent(self, text):
+        return self._safe_text(text, _MAX_TEXT)
+
+    def safe_for_result(self, text):
+        return self._safe_text(text, PSEUDONYM_RESULT_LIMIT)
+
+    def _safe_text(self, text, limit, *, kind='md'):
+        if type(text) is not str:
+            return False
+        try:
+            if not 0 < len(text.encode('utf-8')) <= limit:
+                return False
+            validate_text(text)
+            normalized = key(text)
+            known = tuple(ref.span for ref in references(text,self.names_in_copy) if ref.resolved)
+            forbidden = self._forbidden_pattern
+            if forbidden is None or forbidden[0] != self.forbidden:
+                pattern = (re.compile('|'.join(map(re.escape,self.forbidden)))
+                           if sum(map(len,self.forbidden)) <= COPY_LIMIT else None)
+                forbidden = self.forbidden,pattern
+                self._forbidden_pattern = forbidden
+            found = (forbidden[1].search(normalized) is not None if forbidden[1] is not None
+                     else any(value in normalized for value in self.forbidden))
+            return (not found
+                    and not any(MaskedCopy(text,kind,'ko',csv_headings=self.csv_headings).matches(protected=known)))
+        except (PreviewError, ValueError):
+            return False
+
+    def restore(self, text):
+        self.checkpoint()
+        require(self.ready() and self.safe_for_result(text), ERROR)
+        try:
+            result, _, _ = restore_names(text,self.names_in_copy,
+                                         input_size=len(text.encode('utf-8')),max_bytes=LIMIT)
+        except UnresolvedReferences:
+            raise RecordError(ERROR) from None
+        require(result is not None,ERROR)
+        return result

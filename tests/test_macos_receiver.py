@@ -47,6 +47,10 @@ int main(void) { @autoreleasepool {
             for args in (("--check-receiver",), ("--authorize",), ("--post", "a"*32)):
                 proc = subprocess.run([str(root/"app"), *args], env=dict(os.environ, HOME=str(root)), capture_output=True, timeout=10)
                 self.assertEqual(proc.returncode, 3, proc.stderr)
+            status = subprocess.run([str(root/"app"), "--check-receiver"],
+                                    env=dict(os.environ, HOME=str(root), COLVIA_RECEIVER_STATUS_ONLY="1"),
+                                    capture_output=True, timeout=10)
+            self.assertEqual((status.returncode, status.stdout), (3, b""))
             self.assertEqual(subprocess.run([str(root/"app"), "--post", "bad"], capture_output=True, timeout=5).returncode, 1)
 
 class ReceiverPackagingTests(unittest.TestCase):

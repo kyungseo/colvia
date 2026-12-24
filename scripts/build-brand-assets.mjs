@@ -42,7 +42,8 @@ for(const [theme,colors] of Object.entries({light:['#1F5F5B','#1E2A28'],dark:['#
  put(name+'.png',await sharp(Buffer.from(data),{density:144}).resize(width*2,height*2).png().toBuffer());
 }
 const [x,y,w,h]=geometry.symbol.bounds,s=72/w,dx=64-s*(x+w/2),dy=64-s*(y+h/2);
-const icon=svg(128,128,`<rect width="128" height="128" rx="28.8" fill="#1F5F5B"/><g transform="translate(${dx} ${dy}) scale(${s})">${symbol('#F6F1E7')}</g>`);
+const iconArtwork=`<rect width="128" height="128" rx="28.8" fill="#1F5F5B"/><g transform="translate(${dx} ${dy}) scale(${s})">${symbol('#F6F1E7')}</g>`;
+const icon=svg(128,128,iconArtwork);
 put('icon.svg',icon);
 const rasters=new Map();
 for(const n of [16,20,24,32,40,48,64,128,256,512,1024]){const png=await sharp(Buffer.from(icon), {density:Math.max(72, Math.ceil(72*n/128))}).resize(n,n).png().toBuffer();rasters.set(n,png);put(`png/icon-${n}.png`,png);}
@@ -51,8 +52,20 @@ for(const color of ['black','white'])for(const n of [16,32]) put(`png/symbol-${c
 const sizes=[16,20,24,32,40,48,64,256],header=Buffer.alloc(6+16*sizes.length);header.writeUInt16LE(1,2);header.writeUInt16LE(sizes.length,4);
 let offset=header.length;for(const [i,n] of sizes.entries()){const at=6+i*16,b=rasters.get(n);header[at]=header[at+1]=n===256?0:n;header.writeUInt16LE(1,at+4);header.writeUInt16LE(32,at+6);header.writeUInt32LE(b.length,at+8);header.writeUInt32LE(offset,at+12);offset+=b.length;}
 put('colvia.ico',Buffer.concat([header,...sizes.map(n=>rasters.get(n))]));
+// Keep the Mac tile near the visible size of neighbouring Dock icons.
+const macIcon=svg(128,128,`<g transform="translate(11.52 11.52) scale(0.82)">${iconArtwork}</g>`);
+const macTypes={icp4:16,icp5:32,icp6:64,ic07:128,ic08:256,ic09:512,ic10:1024,ic11:32,ic12:64,ic13:256,ic14:512};
+const macRasters=new Map();
+for(const n of new Set(Object.values(macTypes))){
+ const density=Math.max(72,Math.ceil(72*n/128));
+ macRasters.set(n,await sharp(Buffer.from(macIcon),{density}).resize(n,n).png().toBuffer());
+}
 // Modern macOS ICNS types contain complete PNGs (including Retina variants).
-const chunks=[];for(const [type,n] of Object.entries({icp4:16,icp5:32,icp6:64,ic07:128,ic08:256,ic09:512,ic10:1024,ic11:32,ic12:64,ic13:256,ic14:512})){const b=rasters.get(n),h=Buffer.alloc(8);h.write(type);h.writeUInt32BE(b.length+8,4);chunks.push(h,b);}
+const chunks=[];
+for(const [type,n] of Object.entries(macTypes)){
+ const b=macRasters.get(n),h=Buffer.alloc(8);
+ h.write(type);h.writeUInt32BE(b.length+8,4);chunks.push(h,b);
+}
 const ih=Buffer.alloc(8);ih.write('icns');ih.writeUInt32BE(8+chunks.reduce((a,b)=>a+b.length,0),4);put('colvia.icns',Buffer.concat([ih,...chunks]));
 const inputs={};for(const n of ['geometry.json','r6-1-open-c.svg','Inter-SemiBold.otf','Inter-Medium.otf','LICENSE.txt'])inputs[n]=hash(fs.readFileSync(path.join(source,n)));
 put('manifest.json',JSON.stringify({schema:1,selection:'R6-1 Open C',name:'Colvia',descriptor:'AI Work Harness',readmeTagline:geometry.readmeTagline.text,palette:{teal:'#1F5F5B',ivory:'#F6F1E7',mint:'#8CC6BC'},renderer:sharp.versions,inputs,files},null,2)+'\n');

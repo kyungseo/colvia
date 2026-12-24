@@ -18,6 +18,21 @@ from hv2ref.product import workspace_init_apply, workspace_init_preview, verify_
 from hv2ref.work import make_manifest, record_ref, snapshot
 
 class LocalDeliveryJourney(unittest.TestCase):
+    def require_silent(self, args, data):
+        if args[:2] in (("handoff","prepare"), ("handoff","start")):
+            request = data if args[1] == "prepare" else data["request"]
+            self.assertIs(request.get("notify"), False, "use the isolated notice tests")
+
+    def test_detached_delivery_requires_explicit_off(self):
+        for action in ("prepare", "start"):
+            for request in ({}, {"notify": None}, {"notify": 0}, {"notify": True}, {"notify": False}):
+                data = request if action == "prepare" else {"request": request}
+                if request.get("notify") is False:
+                    self.require_silent(("handoff", action), data)
+                else:
+                    with self.assertRaises(AssertionError):
+                        self.require_silent(("handoff", action), data)
+
     def exercise(self, source, lab, *, only_closure=False):
         project = lab / "project"
         project.mkdir()
@@ -27,6 +42,9 @@ class LocalDeliveryJourney(unittest.TestCase):
         init = workspace_init_preview(source, project, authority_home_id="home-guide", operation_id="init", created_at=ts)
         workspace_init_apply(source,project,init["request"],confirm_token=init["confirm_token"])
         def cli(*args, data=None, code=0, rendered=False):
+            # A detached worker does not inherit mocks. Reject real notice requests
+            # before either the request or the confirmed plan can reach the launcher.
+            self.require_silent(args, data)
             output=subprocess.run([sys.executable,"-I","-B",str(project/"colvia"),*args],cwd=project,
                                   input=canonical_json_bytes(data) if data is not None else b"",
                                   capture_output=True,timeout=50)
@@ -111,16 +129,17 @@ class LocalDeliveryJourney(unittest.TestCase):
         cli("handoff","prepare",data=changed,code=65)
         cli("handoff","prepare",data=dict(req,expires=1),code=65)
         cli("handoff","start",token,data=dict(pkt["plan"],route="other"),code=65)
-        # Run a real summary and notification. A failed notice never repeats the action.
-        simple=dict(req,action="summary",payload=None,expires=req["expires"]-20,ask=False,notify=True)
+        # Exercise the real detached summary without posting to the host desktop.
+        simple=dict(req,action="summary",payload=None,expires=req["expires"]-20,ask=False,notify=False)
         simple_preview=cli("handoff","prepare",data=simple)
         summary_key=simple_preview["confirm_token"]
         cli("handoff","start",summary_key,data=simple_preview["plan"])
         end=time.monotonic()+50
         while True:
             summary_row=cli("handoff","show",summary_key)
-            if summary_row["status"]=="done" and summary_row["notification"] in ("api_returned","unavailable"):break
+            if summary_row["status"]=="done":break
             self.assertLess(time.monotonic(),end,summary_row)
+        self.assertEqual(summary_row["notification"], "off")
         self.assertIn("Guide",summary_row["result"]["view"])
         self.assertEqual(summary_row["reserved_steps"],1)
         # An expired waiting row represents sleep past the approved deadline.
@@ -181,6 +200,41 @@ class LocalDeliveryJourney(unittest.TestCase):
         self.assertIn("수신함",cli("view",rendered=True))
         self.assertIn("수신함",cli("view","inbox",code=10,rendered=True))
         return {"question":True,"submit_once":True,"reserved_steps":1,"reference_preserved":True,"notification":summary_row["notification"],"expiry_closed":True,"duplicate_queries":2,"recovered_submission":True,"damaged_inbox_isolated":True}
+    def test_notice_attempts_are_isolated_and_not_replayed(self):
+        from argparse import Namespace
+        from contextlib import closing
+        from unittest.mock import patch
+        from hv2ref import continuation
+        from hv2ref.work import _digest
+
+        # Queue a question so _step runs the actual notice path in this process.
+        for enabled, status, expected in ((False, 0, "off"), (True, 0, "api_returned"),
+                                          (True, 1, "unavailable")):
+            with self.subTest(enabled=enabled, status=status), tempfile.TemporaryDirectory() as scratch:
+                project = Path(scratch).resolve() / "project"
+                project.mkdir()
+                req = dict(work_id="work-guide", action="summary", ask=True, notify=enabled)
+                plan = dict(request=req, source=dict(work_id=req["work_id"], label="Guide", scope=["guide.md"]))
+                key = _digest(plan)
+                step = Namespace(action="_step", key=key, epoch=1)
+                with closing(continuation._delivery_db(project, create=True)) as db:
+                    with db:
+                        db.execute("INSERT INTO delivery VALUES (?,?,?,'queued',1,0,?,NULL,'none',?)",
+                                   (key, req["work_id"], canonical_json_bytes(plan).decode(),
+                                    int(time.time()) + 600, 1))
+                    with patch.object(continuation, "_click_receiver", return_value=None), \
+                            patch.object(sys, "platform", "darwin"), patch("subprocess.run") as post:
+                        post.return_value.returncode = status
+                        self.assertEqual(continuation.delivery_command(project, step)["status"], "recorded")
+                        self.assertEqual(continuation.delivery_command(project, step)["status"], "already-handled")
+                        if enabled:
+                            post.assert_called_once()
+                            self.assertEqual(post.call_args.args[0][:2], ["/usr/bin/osascript", "-e"])
+                        else:
+                            post.assert_not_called()
+                    row = db.execute("SELECT notice FROM delivery WHERE id=?", (key,)).fetchone()
+                    self.assertEqual(row[0], expected)
+
     def test_failed_notice_leaves_one_readable_result(self):
         from argparse import Namespace
         from unittest.mock import patch

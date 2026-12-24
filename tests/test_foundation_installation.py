@@ -28,6 +28,39 @@ class InstallationTests(unittest.TestCase):
         archive,target=self.archive();target['path']=self.config['target'];self.trust=DownloadDouble(archive,target)
         self.home=ManagerHome.create(self.base/'home',os_name='macos',architecture='arm64');self.manager=self.home.slots
     def install(self,**kwargs):return FirstInstall(self.home,self.trust,self.config).perform(operation='first',**kwargs)
+    def test_selected_first_install_requires_its_original_completion_receipt(self):
+        from types import SimpleNamespace
+        from colvia.manager_entry import parser, run
+        from colvia.updates.initial_home import require_initial_completion
+        from colvia.updates.installation import existing_manager
+        from colvia.updates.lease import RuntimeLease
+
+        def stop(phase):
+            if phase == 'activated':
+                raise InterruptedError(phase)
+
+        with self.assertRaises(InterruptedError):
+            self.install(checkpoint=stop)
+        selected = self.home.slots.selection()[1]['selected']
+        operation = selected['slot']
+        with self.assertRaisesRegex(RecordError, 'initial-install-recovery-required') as caught:
+            require_initial_completion(self.home, selected)
+        self.assertEqual(operation, caught.exception.operation)
+        entry = SimpleNamespace(home=self.home, lease=RuntimeLease(self.home.slots))
+        # The APFS fixture supplies records and verified slots. Exercise the
+        # Windows dispatch conditions without claiming Windows ACL or PE coverage.
+        with patch.object(self.home, 'os_name', 'windows'), patch(
+                'colvia.updates.installation.ManagerHome', return_value=self.home):
+            for command in ('status', 'update'):
+                with self.assertRaisesRegex(RecordError, 'initial-install-recovery-required'):
+                    run(parser(bound=True).parse_args([command]), entry)
+            with self.assertRaisesRegex(RecordError, 'initial-install-recovery-required'):
+                existing_manager(self.home.root, os_name='windows', architecture='x64')
+        self.assertEqual(1, self.trust.calls)
+        self.assertEqual('installed', FirstInstall(self.home, self.trust, self.config).resume(operation=operation)['state'])
+        require_initial_completion(self.home, selected)
+        self.assertEqual(1, self.trust.calls)
+
     def test_first_install_selects_only_complete_verified_runtime(self):
         result=self.install();self.assertEqual('installed',result['state']);self.assertTrue(result['project_connection_required'])
         self.assertEqual('first',self.manager.selection()[1]['selected']['slot'])

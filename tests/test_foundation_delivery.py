@@ -4,7 +4,6 @@ EffectsDouble checks no process or OS isolation capability; native lock mechanic
 are covered separately. No notification or external runner is invoked here.
 """
 import time,unittest
-from contextlib import nullcontext
 from unittest.mock import patch
 from colvia.codec import RecordError
 from colvia.effects import PENDING
@@ -15,8 +14,7 @@ from test_foundation_work import WorkFixture
 
 class EffectsDouble:
     def __init__(self,root):self.root=root;self.locked=True
-    def _root(self):return nullcontext()
-    def _authority(self):return nullcontext()
+    def verify_roots(self):pass
 
 class DeliveryTests(WorkFixture,unittest.TestCase):
     def ready(self,*,action='submit',delivery='handoff',notice=False):
@@ -35,6 +33,31 @@ class DeliveryTests(WorkFixture,unittest.TestCase):
         with self.assertRaisesRegex(RecordError,'lifecycle-delivery-prepared'):
             lc.proposal(self.service,'report','pause','later')
         self.assertEqual('active',self.service.view('report')['state'])
+
+    def test_submit_rechecks_windows_root_and_creates_notice_without_acceptance(self):
+        from colvia.platforms.windows_effects import WindowsEffects
+        from test_foundation_windows_effects import Files, Move
+
+        self.ready(notice=True)
+        authority = self.root.parent / 'effects-authority'
+        authority.mkdir(mode=0o700)
+        files = Files()
+        effects = WindowsEffects(self.root, authority, files=files, mover=Move(files.api))
+        with effects.exclusion():
+            self.delivery.claim(operation='windows-claim', delivery='handoff', effects=effects)
+            verify = effects.verify_roots
+            with patch.object(effects, 'verify_roots', side_effect=RecordError('effect-root-changed')):
+                with self.assertRaisesRegex(RecordError, 'effect-root-changed'):
+                    self.delivery.submit(operation='refused', delivery='handoff', effects=effects)
+            self.assertEqual('active', self.delivery.status('handoff')['state'])
+            self.assertIsNone(self.store.head(notice_key('handoff')))
+            with patch.object(effects, 'verify_roots', wraps=verify) as checked:
+                result = self.delivery.submit(operation='windows-submit', delivery='handoff', effects=effects)
+            self.assertGreaterEqual(checked.call_count, 2)
+        self.assertEqual('finished', result['state'])
+        self.assertFalse(result['accepted'])
+        self.assertIsNotNone(self.store.head(notice_key('handoff')))
+        self.assertEqual('review', self.service.view('report')['state'])
 
     def test_preparation_and_claim_do_not_submit_or_accept(self):
         self.ready();self.assertEqual('active',self.service.view('report')['state'])

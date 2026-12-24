@@ -24,10 +24,12 @@ from urllib.parse import quote
 from ..codec import (CHUNK_LIMIT, Edge, ObjectRef, RecordError, PublicationRefused, decode_envelope,
                      encode_envelope, require, validate_schema, verify_object)
 from ..maps import build_map, map_get, map_update
+from .sqlite_path import require_macos_sqlite_path
 
 SCHEMA_VERSION = 1
 BATCH_BYTES = 4 * 1024 * 1024
 BATCH_OBJECTS = 64
+PLAN_METADATA_KINDS = ('tree.leaf','tree.branch','observation.files')
 PUBLICATION_METADATA_BYTES = 16 * 1024 * 1024
 PLAN_TREE_BYTES = 128 * 1024 * 1024
 PLAN_TREE_OBJECTS = 200_000
@@ -438,6 +440,7 @@ class GenerationStore:
         require(_retirement_operation is None or readonly, "retired-read-only")
         self._retirement_operation = _retirement_operation
         self._workspace_location = None
+        require_macos_sqlite_path(self.path)
         self.identity = _identity(self.path)
         self.process_lock = _process_lock(self.identity)
         uri = self.path.as_uri() + ('?mode=ro' if readonly else '?mode=rw')
@@ -472,12 +475,17 @@ class GenerationStore:
         require(path.is_absolute() and path.parent.is_dir(), 'store-parent-required')
         for parent in (path.parent, *path.parents):
             require(not parent.is_symlink(), 'symlink-store-path')
+        require_macos_sqlite_path(path)
         from .files import platform_files
         platform_files().create(path,b'')
         # Failure leaves a diagnostic candidate file; never reuse or remove it implicitly.
-        db = sqlite3.connect(path, isolation_level=None)
+        db = None
+        stage = 'open'
         try:
+            db = sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,isolation_level=None)
+            stage = 'configure'
             _settings(db)
+            stage = 'transaction'
             db.execute('BEGIN IMMEDIATE')
             for statement in _SCHEMA: db.execute(statement)
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -494,8 +502,11 @@ class GenerationStore:
                        (ref.sha256,ref.kind,ref.version,ref.byte_length,raw))
             db.execute('INSERT INTO current_root VALUES(1,?)',(ref.sha256,))
             db.execute('COMMIT')
+        except sqlite3.Error as exc:
+            raise _sql_error(exc,path,stage=stage) from None
         finally:
-            db.close()
+            if db is not None:
+                db.close()
         return cls(path,project=project,instance=instance,generation=generation,active_check=active_check,
                    reader_capabilities=reader_capabilities,writer_capabilities=writer_capabilities)
 
@@ -607,9 +618,11 @@ class GenerationStore:
         return None
 
     @contextmanager
-    def reuse_operation_reads(self):
+    def reuse_operation_reads(self, *, _portal=False):
         """Share published metadata only within one explicit synchronous operation."""
-        if self.readonly or self._operation_read_cache() is not None:
+        if _portal:
+            require(self.readonly, 'record-snapshot-readonly-required')
+        if (self.readonly and not _portal) or self._operation_read_cache() is not None:
             yield
             return
         memo = _VerifiedObjects()
@@ -923,7 +936,7 @@ class GenerationStore:
             with self._transaction(write=True):
                 count, size = self.db.execute(
                     "SELECT count(*),coalesce(sum(size),0) FROM objects "
-                    "WHERE published=0 AND kind IN ('tree.leaf','tree.branch')").fetchone()
+                    "WHERE published=0 AND kind IN (?,?,?)", PLAN_METADATA_KINDS).fetchone()
                 slots = min((1_000_000 - count) // PLAN_TREE_OBJECTS,
                             (512 * 1024 * 1024 - size) // PLAN_TREE_BYTES)
                 require(slots >= 1, 'plan-staging-capacity')
@@ -971,7 +984,7 @@ class GenerationStore:
                     self.db.execute('INSERT OR IGNORE INTO claims VALUES(?,?)',(operation,ref.sha256))
 
         for ref, raw in objects:
-            require(ref.version == 1 and ref.kind in ('tree.leaf','tree.branch') and len(raw) <= BATCH_BYTES,
+            require(ref.version == 1 and ref.kind in PLAN_METADATA_KINDS and len(raw) <= BATCH_BYTES,
                     'invalid-plan-tree-batch')
             if batch and (len(batch) == BATCH_OBJECTS or size + len(raw) > BATCH_BYTES):
                 flush()
@@ -1008,7 +1021,7 @@ class GenerationStore:
         if _plan_owner is not None:
             require(import_id == operation and _plan_owner.startswith('plan1.'), 'invalid-plan-import')
         def claim_for(ref):
-            tree = _plan_owner is not None and ref.version == 1 and ref.kind in ('tree.branch','tree.leaf')
+            tree = _plan_owner is not None and ref.version == 1 and ref.kind in PLAN_METADATA_KINDS
             return import_id if ref.kind == 'body.chunk' or tree else None
 
         def load(ref):
@@ -1178,7 +1191,7 @@ class GenerationStore:
         may restore pages when first reading; no application SQL mutation occurs.
         """
         for value in (project,instance,generation,operation): _token(value)
-        path=Path(path); identity=_identity(path)
+        path=Path(path); require_macos_sqlite_path(path); identity=_identity(path)
         journal=Path(str(path)+'-journal')
         try:
             _identity(journal)

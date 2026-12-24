@@ -1,4 +1,4 @@
-"""Read the Windows user data location without changing settings or permissions."""
+"""Read Windows known folder locations without changing settings or permissions."""
 import ctypes as C
 import sys
 from ..codec import require
@@ -33,3 +33,8 @@ def local_appdata():
 def user_profile():
     key=GUID(0x5e6c858f,0x0e22,0x4760,(C.c_ubyte*8)(0x9a,0xfe,0xea,0x33,0x17,0xb6,0x71,0x73))
     return _known_folder(key,0,'windows-user-profile-unavailable')
+
+
+def program_files():
+    key=GUID(0x905e63b6,0xc1bf,0x494e,(C.c_ubyte*8)(0xb2,0x9c,0x65,0xb7,0x32,0xd3,0xd2,0x1a))
+    return _known_folder(key,0,'windows-program-files-unavailable')

@@ -1,5 +1,11 @@
 # README diagrams
 
+## Workflow, copies, portal and architecture
+
+Run `python3 scripts/build-guide-plates.py` from the repository root to generate the editable `guide-*.svg` files. Render each SVG at its intrinsic size with Pretendard available and a device scale factor of 2. Export as a PNG of the same name. Check both languages in light and dark themes for text overlap and clipping. The README selects the theme. The installed manuals use the light copy and portal PNGs only.
+
+## Earlier gallery
+
 These figures refine the editable originals at `../readme-*.ko.svg`. Keep their roles, labels and connections when updating them. The generated Korean files are `SCENE-light.svg` / `SCENE-dark.svg`; English files add `-en` before the theme. READMEs use `picture` to select the theme and embed the 2× PNG exports. The editable SVGs remain alongside them.
 
 Run `python3 scripts/build-readme-gallery.py` from the repository root. The optional `--output` chooses another output directory. The Node compatibility entry accepts the same output-directory positional argument. The builder uses the approved outlined Colvia symbol and wordmark, keeps original node positions, centers labels, and makes arrow size independent of line width.

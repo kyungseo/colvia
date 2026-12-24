@@ -83,12 +83,6 @@ class ReworkIntegrityTests(WorkFixture,unittest.TestCase):
         self.assertTrue(index.overlaps('DIRECTORY'));self.assertTrue(index.overlaps('Directory/item-19999.md/child'))
         self.assertFalse(index.overlaps('directory/item-20000.md'));self.assertFalse(index.overlaps('other'))
 
-    def test_candidate_tree_scan_is_bounded_before_validation(self):
-        self.scenario();before=self.store.root().ref
-        with patch('colvia.rework.MAX_CANDIDATES',0):
-            with self.assertRaisesRegex(RecordError,'attribution-discovery-limit'):self.submit(operation='candidate-cap')
-        self.assertEqual(before,self.store.root().ref)
-
     def test_new_work_head_race_refuses_without_publishing_result(self):
         self.scenario();before=self.service._head('report')[0];original=self.service._publish
         def publish(*args,**kwargs):
@@ -181,6 +175,31 @@ class GitReworkTests(git_fixture.GitWorkFixture,unittest.TestCase):
         (self.root/'other.md').write_text('peer');self.submit_named('other','peer-submit')
         self.service.revise(operation='revise',work='report',receipt=first['receipt'],statement='한 줄 수정')
         (self.root/'report.md').write_text('second');return self.submit_named('report','second')
+    def test_carried_attribution_survives_only_verified_git_change(self):
+        from colvia.git_registration import _RegisteredGit
+        from colvia.git_source import GitSource
+        import shutil
+        path=self.home/'fixture-git'
+        shutil.copyfile(self.git.executable,path)
+        path.chmod(0o700)
+        def installed():
+            tool=_RegisteredGit(path,source=GitSource('apple-xcode'),receipts={},
+                                expected_stamp=None,expected_sha256=None)
+            self.service.workspace.git=tool
+        installed()
+        second=self.setup_attributed()
+        self.service.revise(operation='again',work='report',receipt=second['receipt'],statement='One change')
+        (self.root/'report.md').write_text('third')
+        with path.open('ab') as stream:
+            stream.write(b'\\0')
+        installed()
+        with patch('colvia.git_registration.registered_origin',return_value='3'*64):
+            with self.assertRaisesRegex(RecordError,'source-unverified'):
+                self.submit_named('report','refusal')
+        third=self.submit_named('report','third')
+        self.service.accept(operation='accept',work='report',receipt=third['receipt'],statement='OK')
+        self.assertEqual((self.root/'other.md').read_text(),'peer')
+
     def test_git_attributed_rework_and_scope_only_candidate(self):
         from colvia.git_integration import GitIntegration
         second=self.setup_attributed();self.service.accept(operation='accept',work='report',receipt=second['receipt'],statement='수락')

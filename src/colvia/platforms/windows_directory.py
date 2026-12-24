@@ -5,6 +5,7 @@ import stat
 import struct
 
 from ..codec import require
+from ..storage.windows import require_local_content
 from .posix import NativeStamp
 
 
@@ -42,6 +43,7 @@ def listing_stamps(data, directory, volume):
         if name not in (".", ".."):
             if "/" in name or chr(92) in name or chr(0) in name or size < 0 or not any(file_id):
                 raise DirectoryObservationUnavailable()
+            require_local_content(attrs)
             if bool(attrs & _REPARSE) != bool(tag):
                 raise DirectoryObservationUnavailable()
             if attrs & _REPARSE:

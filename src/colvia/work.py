@@ -6,10 +6,13 @@ shown record and local authority instance; they are not human authentication.
 """
 from __future__ import annotations
 import hashlib
+from dataclasses import replace
 import sys
 from uuid import uuid4
 from contextlib import contextmanager, nullcontext
 
+from . import outside_review as outside, outside_observation as movement, work_impact
+from .ui_language import ui_text
 from .bodies import descriptor,submission_size
 from .codec import RecordError,decode_envelope,canonical_bytes,require
 from .connection import PROJECT_KEY,workspace_key
@@ -27,12 +30,28 @@ from .tree import read_tree, submission_tree_delta
 _CARRY_CONTEXT=object()
 
 
+WORKSPACE_UNAVAILABLE = 'workspace-access-unavailable'
+
+
+def ordinary_scope(scope):
+    from .tree import logical_path
+    scope=list(scope)
+    require(0<len(scope)<=100000 and all(type(p) is str for p in scope) and len(set(scope))==len(scope),'invalid-scope')
+    require(all(logical_path(p)==p for p in scope),'invalid-scope-path')
+    scope.sort()
+    for path in scope:
+        folded=path.casefold()
+        require(not any(p in ('.git','.colvia') for p in folded.split('/')) and folded!='.colvia-link.json','managed-path-not-editable')
+    return scope
+
+
 def work_key(work):_token(work);return 'work:'+work
 
 
 class WorkService:
     def __init__(self,store,workspace):
         self.store=store;self.workspace=workspace
+        self.interruption_observation = None
         self.registry=application_registry();self.closure=operation_closure(self.registry)
 
     def _object(self,ref,load=None):
@@ -57,10 +76,45 @@ class WorkService:
             {'plan':('decision',plan_ref),'approval':('decision',approval),'result':('decision',result),
              'decision':('decision',decision),'previous':('provenance',previous),'context':('decision',context)})
 
+    def _plan_environment(self,payload,observed):
+        # A new baseline needs its own proofs. Only carry the requested plan.
+        payload={k:payload[k] for k in ('work','workspace','title','goal','scope','checks','excludes')}
+        scope=payload['scope']
+        if observed.topology.kind == 'git':
+            from .git_registration import registered_origin
+            from .scoped_git_attributes import attribute_sources
+            # A direct plan must not rely on Git silently ignoring a rule directory.
+            attribute_sources(observed.topology,scope)
+            payload = dict(payload, git_basis=work_impact.git_basis(self.workspace,scope,new_plan=True,ordinary=True),
+                           git_origin=registered_origin(self.workspace.git))
+        payload['managed_guides'] = work_impact.managed_guides(self.workspace.root)
+        return payload
+
+    @staticmethod
+    def _plan_record(payload,baseline,before):
+        version=4 if 'managed_guides' in payload else 3 if 'settings_evidence' in payload else 2 if 'git_basis' in payload else 1
+        return record('work.plan',payload,{'baseline':('integrity',baseline),
+                      'before':('integrity',before)},version=version)
+
     def _baseline(self,plan,load=None):
         load=load or self.store.load
         obj=self._object(link(plan,'baseline'),load)
-        return obj,read_tree(link(obj,'tree'),load)
+        entries = read_tree(link(obj,'tree'),load)
+        require('target_ids' not in obj.payload, 'invalid-observation')
+        if obj.payload.get('changing'):
+            from .outside_observation import ReadBoundary
+            rule = ReadBoundary(plan.payload['scope'])
+            require(plan.ref.version == 4 and all(rule.independent(p) for p in obj.payload['changing']),
+                    'outside-scope-change')
+        if plan.ref.version == 4:
+            require((obj.payload['kind']=='git') == ('git_basis' in plan.payload), 'invalid-typed-payload')
+        if plan.ref.version == 3:
+            evidence = plan.payload['settings_evidence']
+            actual = {e['path']:e.get('sha256') for e in entries if e['path'] in evidence
+                      and e['kind']=='regular' and e['mode']=='100644'}
+            require(actual == {k:v[0] for k,v in evidence.items()} and
+                    (obj.payload['kind']=='git') == ('git_basis' in plan.payload), 'invalid-typed-payload')
+        return obj,entries
 
     def _body_map(self,scope,entries,map_ref,load):
         expected={e['path']:e for e in entries if e['path'] in scope}
@@ -95,6 +149,8 @@ class WorkService:
         resultref=link(head,'result')
         if resultref is not None:
             result=self._object(resultref,load);common(result)
+            if result.ref.version == 3:
+                require(link(head,'context') is None, 'excluded-changes-not-allowed')
             result_plan = self._object(link(result,'plan'),load)
             # A published revision may still refer to a different plan.
             verified = (baseline, entries) if type(load) is ValidationView and result_plan.ref == planref else None
@@ -141,25 +197,91 @@ class WorkService:
                                anchors=(observation_identity(baseline),observation_identity(observed))),
                 'observation-context-changed')
         after=read_tree(link(observed,'tree'),load)
+        complete = movement.complete(baseline)
+        require(complete == movement.complete(observed) and 'source_ids' not in observed.payload
+                and (complete or 'files' not in observed.payload['links']), 'invalid-observation')
+        if complete:
+            submitted = movement.stored_pages(observed,load)
+            movement.compare_inventories(movement.stored_pages(baseline,load),
+                submitted,scope,before=original,after=after,
+                earlier=baseline.payload.get('changing',()),later=observed.payload.get('changing',()))
+        elif 'files' in baseline.payload['links']:
+            targets = observed.payload.get('target_ids', {})
+            require(targets.keys() == scope.intersection(e['path'] for e in after), 'invalid-observation')
+            movement.reject_moves(movement.stored_pages(baseline,load),targets)
+        else:
+            require(('source_ids' in baseline.payload) == ('target_ids' in observed.payload),
+                    'invalid-observation')
+        if baseline.payload.get('changing') or observed.payload.get('changing'):
+            require(result.ref.version==3 and result.payload['outside_count'] and plan.ref.version==4,
+                    'excluded-changes-not-allowed')
         if observed_entries is not None:
             # Bind the complete reconstructed result (including mode) to the live
             # observation, independently of the code that selected changed nodes.
             require(after == sorted(observed_entries, key=lambda entry: entry['path']),
                     'submission-observation-mismatch')
-        changed=verify_scope(entries,after,scope)
+        if result.ref.version == 3:
+            require(outside.supports_separation(plan, approval.ref) and (not result.payload['outside_count'] or
+                    baseline.payload['kind'] == 'plain' or 'git_basis' in plan.payload),
+                    'excluded-changes-not-allowed')
+            if result.payload['outside_count']:
+                changed, items = outside.partition(entries, after, scope, impact=plan.ref.version==4,
+                                earlier=baseline.payload.get('source_ids', baseline.payload.get('changing',())),later=observed.payload.get('changing',()),
+                                targets=observed.payload.get('target_ids'),complete=complete,
+                                root=baseline.payload['root']['path'])
+                require(len(items) == result.payload['outside_count'], 'excluded-changes-mismatch')
+                require(all(baseline.payload[k] == observed.payload[k]
+                            for k in ('root','common','gitdir','containers')), 'excluded-context-changed')
+                if baseline.payload['nested'] != observed.payload['nested']:
+                    # A new independent repository can coexist with another
+                    # local edit, but it cannot absorb an existing or approved file.
+                    require(plan.ref.version==4 and complete and 'git_basis' in plan.payload,
+                            'excluded-context-changed')
+                    from .rework import PathIndex
+                    paths = PathIndex(work_impact.key(p) for p in scope)
+                    for group in (entries,after):
+                        for entry in group:
+                            paths.add(work_impact.key(entry['path']))
+                    require(not any(paths.overlaps(work_impact.key(folder))
+                                    for folder in baseline.payload['nested']+observed.payload['nested']),
+                            'excluded-context-changed')
+            else:
+                changed = verify_scope(entries,after,scope)
+        else:
+            changed=verify_scope(entries,after,scope)
         require(list(changed)==result.payload['changed'],'submission-change-mismatch')
         require({c['name'] for c in result.payload['checks']}==set(plan.payload['checks']) and
                 len(result.payload['checks'])==len(plan.payload['checks']),'check-report-mismatch')
         old_policy=decode_policy(link(baseline,'policy'),load);new_policy=decode_policy(link(observed,'policy'),load)
         old_policy=relocated_policy(old_policy,baseline.payload['common'],observed.payload['common'])
+        if result.ref.version == 2 and old_policy.tool!=new_policy.tool:
+            from .rework import _result_policy
+            require(old_policy==decode_policy(link(baseline,'policy'),load),'attribution-policy-changed')
+            old_policy = _result_policy(plan,baseline,new_policy,load)
+        if result.ref.version == 3:
+            require(result.payload['outside_count'] or
+                    (baseline.payload['kind'] == 'git' and new_policy.tool != old_policy.tool),
+                    'missing-excluded-changes')
+            if new_policy.tool != old_policy.tool:
+                require(baseline.payload['kind'] == 'git' and old_policy.tool.startswith('git version ') and
+                        new_policy.tool.startswith('git version '), 'observation-context-changed')
+                # The immutable snapshots retain both executable identities.
+                # Live provider requalification is required before publication.
+                old_policy = replace(old_policy, tool=new_policy.tool)
+            if plan.ref.version != 4:
+                require(old_policy == new_policy,'excluded-context-changed')
         policy_transition(old_policy,new_policy,verified_structural=frozenset(observed.payload['containers']+observed.payload['nested']),
-            protected=frozenset(e['path'] for e in entries)|scope,approved_policy_paths=scope)
+            protected=frozenset(e['path'] for e in entries)|scope,approved_policy_paths=work_impact.policy_paths(plan,old_policy,new_policy))
         sizes+=self._body_map(scope,after,link(result,'after'),load)
         previous=link(result,'previous')
         if previous is not None:
             older=self._object(previous,load);common(older)
             require(older.ref.version!=2 or result.ref.version==2,'attribution-protection-removed')
             check_previous_submission(result, older, approval)
+            if complete:
+                previous_observation = self._object(link(older,'observation'),load)
+                require(movement.complete(previous_observation),'invalid-observation')
+                movement.compare_inventories(movement.stored_pages(previous_observation,load),submitted,scope)
         else:require(result.payload['revision']==1 and approval.ref.version != 3,'submission-sequence-mismatch')
         if result.ref.version==2:require(all(c["status"]=="passed" for c in result.payload["checks"]),"attribution-checks-required")
         submission_size(before_sizes+sizes)
@@ -202,14 +324,7 @@ class WorkService:
     def plan(self,*,operation,work,title,goal,scope,checks,excludes=(),replace_receipt=None,
              allow_fast_plan_recheck=False):
         _token(operation);_token(work)
-        from .tree import logical_path
-        scope=list(scope)
-        require(0<len(scope)<=100000 and all(type(p) is str for p in scope) and len(set(scope))==len(scope),'invalid-scope')
-        require(all(logical_path(p)==p for p in scope),'invalid-scope-path')
-        scope.sort()
-        for path in scope:
-            folded=path.casefold()
-            require(not any(p in ('.git','.colvia') for p in folded.split('/')) and folded!='.colvia-link.json','managed-path-not-editable')
+        scope = ordinary_scope(scope)
         from . import plan_preparation as prep
         from .tree import build_tree
         payload = prep.plan_payload(work, self.workspace.workspace, title, goal, scope, checks, excludes)
@@ -218,6 +333,8 @@ class WorkService:
         if replay is not None:
             return replay
         observation_options = self._plan_observation_options()
+        if hasattr(self.workspace,'plan_budget'):
+            observation_options['independent_scope']=frozenset(scope)
         remember_inventory = allow_fast_plan_recheck and self._windows_plan_inventory()
         inventory_options = {'remember_inventory': True} if remember_inventory else {}
         with self.store.check_interrupted_plan(operation,request) as previous_owner:
@@ -225,15 +342,23 @@ class WorkService:
             if prior is not None:
                 _,previous=self._head(work)
                 require(previous.payload['phase']=='planned' and replace_receipt==self._receipt('approve',work,prior),'work-already-exists')
-            workspace_ref,observed=self._observe_full(protected=frozenset(scope),**observation_options,**inventory_options)
+            workspace_ref,observed=self._initial_read(self._observe_full,protected=frozenset(scope),**observation_options,**inventory_options)
             verify_scope(observed.snapshot.entries,observed.snapshot.entries,frozenset(scope))
+            payload=self._plan_environment(payload,observed)
             tree = build_tree(observed.snapshot.entries)
             baseline = prep.baseline_id(self.store, observed, workspace_ref, tree, prior)
+            pages = movement.inventory(observed.snapshot)
+            movement.compare_inventories(pages,pages,frozenset(scope))
+            baseline = prep.digest([baseline, 'complete', [hashlib.sha256(p).hexdigest() for p in pages]])
+            if 'managed_guides' in payload:
+                baseline = prep.digest([baseline,payload['managed_guides']])
+            if 'git_basis' in payload:
+                baseline = prep.digest([baseline,payload['git_basis'],payload['git_origin']])
         with self.store.plan_attempt(operation, request, baseline, previous_owner) as owner:
             before,objects,_=self.workspace.capture(scope,observed,operation)
-            observation,extra=encode_observation(observed,workspace_ref,self.store,operation,tree=tree)
+            observation,extra=encode_observation(observed,workspace_ref,self.store,operation,tree=tree,complete=True,pages=pages)
             objects.extend(extra)
-            planref,raw=record('work.plan',payload,{'baseline':('integrity',observation),'before':('integrity',before)})
+            planref,raw=self._plan_record(payload,observation,before)
             objects.append((planref,raw));head=self._head_record(planref,payload,'planned',previous=prior)
             direct = prep.publication_objects(self.store,operation,owner,objects,head)
             recheck_options = observation_options
@@ -244,13 +369,14 @@ class WorkService:
                     recheck_options = {**observation_options,'plan_inventory':hint}
             self._publish(operation,work,prior,head,direct,import_id=operation,plan_owner=owner,
                           pinned={workspace_key(self.workspace.workspace):workspace_ref},
-                          recheck=lambda:self._recheck_observation(observed,frozenset(scope),**recheck_options))
+                          recheck=lambda:(self._recheck_observation(observed,frozenset(scope),pages=pages,**recheck_options),
+                                          outside.check_basis(self.workspace, payload)))
         if remember_inventory:
             from .platforms.windows_plan_inventory import remember
             remember(self.store,planref,observation,observed)
         with self.store._read_snapshot() as view:
             if view.head(work_key(work)) == head[0]:
-                return self._plan_review_result(head[0],self._object(planref,view.load))
+                return self._plan_review_result(head[0],self._object(planref,view.load),sorted(observed.structural.nested))
         return prep.replay(self,operation,payload,replace_receipt)
 
     @fresh_view_reads
@@ -258,9 +384,12 @@ class WorkService:
         ref,head=self._head(work);require(head.payload['phase']=='planned','plan-not-awaiting-approval')
         return self._plan_review_result(ref,self._object(link(head,'plan')))
 
-    def _plan_review_result(self,ref,plan):
+    def _plan_review_result(self,ref,plan,folders=None):
         work=plan.payload['work']
+        if folders is None:
+            folders = self._object(link(plan,'baseline')).payload['nested']
         return dict(work=work,title=plan.payload['title'],goal=plan.payload['goal'],scope=plan.payload['scope'],
+                    **({'excluded_repositories':folders} if folders else {}),
                     checks=plan.payload['checks'],excludes=plan.payload['excludes'],state='planned',
                     receipt=self._receipt('approve',work,ref),
                     question=('기록에만 동의했다면 여기서 멈춥니다. '
@@ -281,6 +410,12 @@ class WorkService:
 
     def _plan_observation_options(self):
         return {'plan_budget': True} if hasattr(self.workspace, 'plan_budget') else {}
+
+    def _independent_read(self,plan,head):
+        if (plan.ref.version == 4 and outside.supports_separation(plan, link(head,'approval'))
+                and link(head,'context') is None and hasattr(self.workspace,'plan_budget')):
+            return {'independent_scope':frozenset(plan.payload['scope'])}
+        return {}
 
     def _windows_plan_inventory(self):
         if sys.platform != 'win32':
@@ -308,22 +443,71 @@ class WorkService:
         previous=decode_policy(link(baseline,'policy'),self.store.load,
                                observed=current.policy if descriptor_only else None)
         previous=relocated_policy(previous,baseline.payload['common'],now['common'])
+        if previous.tool != current.policy.tool and current.topology.kind == 'git':
+            self._verify_prior_git(plan, previous.tool)
+            previous = replace(previous,tool=current.policy.tool)
         policy_transition(previous,current.policy,verified_structural=current.structural.containers|current.structural.nested,
             protected=frozenset(e['path'] for e in entries)|frozenset(plan.payload['scope'])|frozenset(extra),
-            approved_policy_paths=frozenset(plan.payload['scope']))
+            approved_policy_paths=work_impact.policy_paths(plan,previous,current.policy))
         require([[p,list(v)] for p,v in current.opaque]==baseline.payload['opaque'],'opaque-context-changed')
         return baseline,entries,current
+
+    @staticmethod
+    def _initial_read(read, *args, **kwargs):
+        """Retry a transient read once, never staging, publication or its recheck."""
+        from .observe import ExternalAddition
+        expected = None
+        for attempt in range(2):
+            try:
+                result = read(*args, **kwargs)
+                if expected is not None:
+                    require(result[2].topology == expected, 'workspace-observation-changed')
+                return result
+            except ExternalAddition as exc:
+                # Only the independent ordinary submit read may restart.
+                # Never consume a previous snapshot or re-run publication.
+                if attempt or not kwargs.get('verify_touches'):
+                    raise
+                expected = exc.topology
+                kwargs.pop('plan_inventory', None)
+            except (RecordError, OSError) as exc:
+                # Retry only a definite transient sharing/range lock on this
+                # read-only path. Access denied alone never proves a lock.
+                if isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+                    if getattr(exc, 'winerror', None) not in (32, 33) or attempt:
+                        raise
+                if isinstance(exc, RecordError) and exc.code not in (
+                        'directory-observation-changed','file-observation-changed',
+                        'observation-inventory-changed'):
+                    raise
+                if attempt:
+                    if isinstance(exc, FileNotFoundError):
+                        raise RecordError('observation-file-missing') from exc
+                    raise RecordError('observation-unstable') from exc
+                from time import sleep
+                sleep(0.05)
 
     def _observe_full(self, **observation_options):
         require('plan_inventory' not in observation_options, 'full-observation-required')
         return self.workspace.observe(**observation_options)
 
-    def _recheck_observation(self,observed,scope=frozenset(),*,require_full=False,**observation_options):
+    def _recheck_observation(self,observed,scope=frozenset(),*,require_full=False,original=None,earlier=(),provisional=False,pages=(),previous_pages=None,stable=(),**observation_options):
         observe=self._observe_full if require_full else self.workspace.observe
         _,now=observe(protected=frozenset(e['path'] for e in observed.snapshot.entries)|scope,
             previous_containers=observed.structural.containers,previous_policy=observed.policy,**observation_options)
-        require(now.snapshot.entries==observed.snapshot.entries and now.topology==observed.topology and
-                now.opaque==observed.opaque,'workspace-observation-changed')
+        require(now.topology==observed.topology and now.opaque==observed.opaque,'workspace-observation-changed')
+        latest = movement.check_snapshot(pages, now.snapshot, scope)
+        if previous_pages is not None:
+            movement.compare_inventories(previous_pages,latest,scope)
+        if 'independent_scope' in observation_options:
+            from .outside_observation import recheck
+            require(now.structural == observed.structural, 'structural-observation-changed')
+            recheck(observed.snapshot,now.snapshot,scope,original,earlier,stable=stable,
+                    provisional=provisional or observation_options.get('plan_inventory') is not None,
+                    complete=isinstance(pages,movement.Inventory))
+        else:
+            require(now.snapshot.entries==observed.snapshot.entries and not observed.snapshot.changing,
+                    'workspace-observation-changed')
 
     @reuse_operation_reads
     def start(self,*,operation,work,expected_approval_head=None,use_plan_inventory=False):
@@ -332,15 +516,36 @@ class WorkService:
             require(ref == expected_approval_head, 'stale-plan-receipt')
         planref=link(head,'plan');plan=self._object(planref)
         options=self._plan_observation_options()
+        options.update(self._independent_read(plan,head))
         inputs = self._baseline(plan)
         if (use_plan_inventory and self._windows_plan_inventory() and
                 link(head,'approval').version==1 and link(head,'result') is None):
             options.update(self._inventory_options(plan,inputs))
         _,entries,current=self._observe_from_plan(plan,reuse_middle=True,descriptor_only=True,inputs=inputs,**options)
-        require(tuple(entries)==current.snapshot.entries,'plan-baseline-changed')
+        outside.check_basis(self.workspace,plan.payload)
+        pages = movement.stored_pages(inputs[0],self.store.load)
+        movement.check_snapshot(pages, current.snapshot, frozenset(plan.payload['scope']))
+        pinned_root = None
+        if tuple(entries) != current.snapshot.entries or inputs[0].payload.get('changing') or current.snapshot.changing:
+            from dataclasses import asdict
+            baseline = inputs[0]
+            require(link(head,'approval').version == 1 and link(head,'context') is None
+                    and link(head,'result') is None and baseline.payload['root'] == asdict(current.topology.root)
+                    and (baseline.payload['kind']=='plain' or 'git_basis' in plan.payload),
+                    'plan-baseline-changed')
+            try:
+                _, items = outside.live_partition(self, plan, baseline, entries, current, starting=True)
+            except RecordError as exc:
+                if exc.code != 'outside-scope-change' or getattr(exc, 'details', {}).get('boundary_issue') == 'structure':
+                    raise
+                raise RecordError('plan-baseline-changed') from exc
+            pinned_root = outside.independent(self, plan, items, starting=True)
+            require(pinned_root is not None, 'plan-baseline-changed')
         newhead=self._head_record(planref,plan.payload,'active',approval=link(head,'approval'),previous=ref)
-        self._publish(operation,work,ref,newhead,descriptor_only=True,
-                      recheck=lambda:self._recheck_observation(current,frozenset(plan.payload['scope']),**options))
+        self._publish(operation,work,ref,newhead,descriptor_only=True,pinned_root=pinned_root,
+                      recheck=lambda:(self._recheck_observation(current,frozenset(plan.payload['scope']),
+                                                                 original=entries,pages=pages,earlier=inputs[0].payload.get('source_ids', inputs[0].payload.get('changing',())),**options),
+                                      outside.check_basis(self.workspace, plan.payload)))
         return dict(work=work,state='active')
 
     @contextmanager
@@ -352,42 +557,102 @@ class WorkService:
         from .rework import attribution,select
         prior=self._object(link(head,'result')) if link(head,'result') else None
         carried=attribution(prior,self.store.load)
-        plain_approval = ordinary and not carried and link(head, 'approval').version == 1
-        options = self._plan_observation_options() if plain_approval else {}
+        plain_approval = ordinary and not carried and outside.supports_separation(plan, link(head, 'approval'))
+        # Additional grants retain their original observation budget.
+        initial_grant = plain_approval and link(head,'approval').version == 1
+        options = self._plan_observation_options() if initial_grant else {}
+        if (plain_approval and ('git_basis' in plan.payload or plan.ref.version == 4)
+                and link(head,'context') is None
+                and expected_active_head is None and expected_scope is None):
+            options['verify_touches'] = True
+            options.update(self._independent_read(plan,head))
         first_options = options
         inputs = None
-        if (plain_approval and prior is None and expected_active_head is None and expected_scope is None
+        if (initial_grant and prior is None and expected_active_head is None and expected_scope is None
                 and self._windows_plan_inventory()):
             inputs = self._baseline(plan)
             first_options = {**options, **self._inventory_options(plan,inputs)}
-        baseline,_,current=self._observe_from_plan(plan,carried,reuse_middle=True,inputs=inputs,**first_options)
+        initial = self._initial_read if plain_approval else lambda read,*args,**kw:read(*args,**kw)
+        baseline, baseline_entries, current = initial(self._observe_from_plan,
+            plan,carried,reuse_middle=True,inputs=inputs,**first_options)
+        if ordinary:
+            self.interruption_observation = (ref,baseline_entries,current.snapshot.entries,scope)
+        pages = movement.stored_pages(baseline,self.store.load)
+        targets = movement.check_snapshot(pages,current.snapshot,scope)
+        previous_pages = self._revision_inventory(prior)
+        if previous_pages is not None:
+            movement.compare_inventories(previous_pages,targets,scope)
         if expected_scope is not None:
             observed=tuple(e for e in current.snapshot.entries if e['path'] in scope)
             require(observed==tuple(expected_scope),'worker-result-observation-changed')
-        entries,adopted,pinned,pinned_root=select(self,head,plan,current)
+        independent = (plain_approval and expected_active_head is None and expected_scope is None
+                       and outside.can_separate(plan,head,baseline,current))
+        separated = [] if independent else None
+        outside.check_basis(self.workspace, plan.payload)
+        stable = set()
+        entries,adopted,pinned,pinned_root=select(self,head,plan,current,independent_review=separated,stable=stable)
+        if adopted:
+            options.pop('independent_scope',None)
         if options and adopted:
             # A revision can acquire its first peer attribution during selection.
             # Prove the same input under the ordinary limit before importing, and
             # use that limit again inside the publication transaction.
+            strict_options = {'remember_inventory': True} if options.get('verify_touches') else {}
             options = {}
-            _, _, strict = self._observe_from_plan(plan, carried, reuse_middle=True)
-            require(strict == current, 'workspace-observation-changed')
+            _, _, strict = self._observe_from_plan(plan, carried, reuse_middle=True, **strict_options)
+            # The first scan may have charged extra reads for touched files.
+            # The second must fit its own budget and match every item of evidence.
+            require(strict == replace(current, snapshot=replace(current.snapshot,
+                    bytes_read=strict.snapshot.bytes_read)), 'workspace-observation-changed')
             current = strict
-        changed=verify_scope(entries,current.snapshot.entries,scope)
+        extra_fields = {}
+        if plain_approval and not adopted and baseline.payload['kind'] == 'git':
+            old = decode_policy(link(baseline, 'policy'), self.store.load)
+            if old.tool != current.policy.tool:
+                extra_fields['outside_count'] = 0
+        if separated:
+            from .rework import SubmissionBlocked
+            try:
+                changed, items = outside.live_partition(self, plan, baseline, entries, current)
+            except RecordError as exc:
+                if exc.code != 'outside-scope-change' or isinstance(exc, SubmissionBlocked):
+                    raise
+                raise SubmissionBlocked(exc.code, separated, ui_text(
+                    '승인한 경로나 보호 대상의 변경을 안전하게 구분할 수 없습니다.',
+                    'Colvia cannot safely separate changes to approved or protected paths.')) from exc
+            extra_fields['outside_count'] = len(items)
+        else:
+            changed=verify_scope(entries,current.snapshot.entries,scope)
         submission_input(summary,checks)
         require({c['name'] for c in checks}==set(plan.payload['checks']) and
                 len(checks)==len(plan.payload['checks']),'check-report-mismatch')
         if adopted:require(bool(checks) and all(c['status']=='passed' for c in checks),'attribution-checks-required')
         with self.store.import_attempt(operation,'ordinary-result'):
-            after,objects,total=self.workspace.capture(scope,current,operation)
+            capture_options = {'verify_touches': True} if independent and not adopted else {}
+            after,objects,total=self.workspace.capture(scope,current,operation,**capture_options)
             workspace_ref,_,_=self.workspace.verify()
             delta_tree = None
             if plain_approval and not adopted:
+                # Encode the entire observed difference. Only scope is captured
+                # as result bodies. _validate_head reconstructs and compares the
+                # full snapshot, including exclusions and mode, before commit.
                 paths = set(changed)
+                if separated:
+                    from .observation import changed_paths
+                    paths.update(changed_paths(baseline_entries, current.snapshot.entries))
                 replacements = {e['path']: e for e in current.snapshot.entries if e['path'] in paths}
                 delta_tree = submission_tree_delta(link(baseline, 'tree'), self.store.load,
                                                    replacements.values(), paths - replacements.keys())
-            observed,extra=encode_observation(current,workspace_ref,self.store,operation,tree=delta_tree);objects.extend(extra)
+            evidence = {}
+            complete = movement.complete(baseline)
+            if not complete and targets:
+                evidence['target_ids'] = targets
+            elif 'source_ids' in baseline.payload:
+                from .outside_observation import file_ids
+                evidence['target_ids'] = file_ids(current.snapshot, scope)
+            observed,extra=encode_observation(current,workspace_ref,self.store,operation,tree=delta_tree,evidence=evidence,
+                complete=complete,pages=targets if complete else ())
+            objects.extend(extra)
             previous=link(head,'result');revision=1 if previous is None else self._object(previous).payload['revision']+1
             links={'plan':('decision',planref),'approval':('decision',link(head,'approval')),
                    'observation':('integrity',observed),'after':('integrity',after),'previous':('provenance',previous)}
@@ -395,18 +660,24 @@ class WorkService:
                 from .maps import build_map
                 proof=build_map(adopted.items());objects.extend(proof.objects);links['attribution']=('decision',proof.root)
             result,raw=record('work.submission',dict(work=work,workspace=self.workspace.workspace,revision=revision,summary=summary,
-                checks=checks,changed=list(changed)),links,version=2 if adopted else 1)
+                checks=checks,changed=list(changed),**extra_fields),links,version=2 if adopted else 3 if extra_fields else 1)
             objects.append((result,raw));newhead=self._head_record(planref,plan.payload,'review',approval=link(head,'approval'),result=result,previous=ref)
             yield dict(expected=ref,head=newhead,objects=objects,current=current,scope=scope,pinned=pinned,pinned_root=pinned_root,
-                       observation_options=options,delta_tree_used=delta_tree is not None)
+                       plan=plan,stable=stable,observation_options=options,delta_tree_used=delta_tree is not None,
+                       provisional='plan_inventory' in first_options,
+                       original=baseline_entries,pages=pages,previous_pages=previous_pages,earlier=baseline.payload.get('source_ids', baseline.payload.get('changing',())))
 
     @reuse_operation_reads
     def submit(self,*,operation,work,summary,checks,expected_active_head=None,expected_scope=None):
         with self._prepare_submission(operation=operation,work=work,summary=summary,checks=checks,
                 expected_active_head=expected_active_head,expected_scope=expected_scope,ordinary=True) as prepared:
             self._publish(operation,work,prepared['expected'],prepared['head'],prepared['objects'],import_id=operation,
-                recheck=lambda:self._recheck_observation(prepared['current'],prepared['scope'],require_full=True,
+                recheck=lambda:(self._recheck_observation(prepared['current'],prepared['scope'],require_full=True,
+                                                         original=prepared['original'],earlier=prepared['earlier'],pages=prepared['pages'],
+                                                         previous_pages=prepared['previous_pages'],stable=prepared['stable'],
+                                                         provisional=prepared['provisional'],
                                                          **prepared['observation_options']),
+                                self._check_review_basis(prepared['plan'])),
                 pinned=prepared['pinned'],pinned_root=prepared['pinned_root'],
                 observed_entries=prepared['current'].snapshot.entries if prepared['delta_tree_used'] else None)
         return self.review(work)
@@ -419,28 +690,98 @@ class WorkService:
         entries=[entry_at(tree,path,self.store.load) for path in sorted(scope)]
         return scope,tuple(e for e in entries if e is not None)
 
-    def _result_agrees(self,plan,result):
+    def _revision_inventory(self, result):
+        if result is None:
+            return None
+        observed = self._object(link(result,'observation'))
+        if movement.complete(observed):
+            return movement.stored_pages(observed,self.store.load)
+        return None
+
+    def _result_agrees(self,plan,result,*,head=None):
         scope,expected=self._result_expected(plan,result)
-        return self.workspace.selected(scope)==expected
+        baseline = self._object(link(plan,'baseline'))
+        pages = movement.stored_pages(baseline,self.store.load)
+        reviewed = self._revision_inventory(result)
+        selected = {} if reviewed is not None else None
+        if pages or reviewed is not None:
+            with self.workspace.selected_reader(verify_path=True,move_pages=pages,selected_ids=selected) as read:
+                current = read(scope,self.workspace.budget.read_bytes)
+        else:
+            current = self.workspace.selected(scope)
+        if head is not None:
+            self.interruption_observation = (head,expected,current,scope)
+        if current != expected:
+            return False
+        if reviewed is not None:
+            movement.reject_moves(reviewed,selected,scope=scope)
+            # A same-byte save may be an atomic editor save, or a move
+            # followed by replacement. Re-observe only for changed identities.
+            if movement.scoped_tokens(reviewed,scope) != selected:
+                options = self._plan_observation_options()
+                if plan.ref.version == 4:
+                    options.update(independent_scope=scope,verify_touches=True)
+                _, _, fresh = self._observe_from_plan(plan,**options)
+                latest = movement.check_snapshot(reviewed,fresh.snapshot,scope)
+                movement.compare_inventories(pages,latest,scope)
+                return (movement.scoped_tokens(latest,scope)==selected and
+                        tuple(e for e in fresh.snapshot.entries if e['path'] in scope)==expected)
+        return True
+
+    def _compare_review(self,value,scope,expected):
+        current = self.workspace.selected(scope)
+        value['current_matches'] = current==expected
+        if not value['current_matches'] and value['state']=='review':
+            from .rework import bounded, changes
+
+            value['review_changes'] = bounded(changes(expected,current,scope))
 
     @fresh_view_reads
     def review(self,work):
         ref,head=self._head(work,same_workspace=False);require(head.payload['phase']=='review','result-not-awaiting-review')
         plan=self._object(link(head,'plan'));result=self._object(link(head,'result'))
         value=dict(work=work,title=head.payload['title'],state='review',summary=result.payload['summary'],
-            files=result.payload['changed'],checks=result.payload['checks'],
-            receipt=self._receipt('accept',work,ref),question='이대로 마무리할까요, 아니면 고칠 부분이 있을까요?')
-        try:value['current_matches']=self._result_agrees(plan,result)
+            files=result.payload['changed'],revision=result.payload['revision'],checks=result.payload['checks'],
+            receipt=self._receipt('accept',work,ref),question=ui_text('이대로 마무리할까요, 아니면 고칠 부분이 있을까요?', 'Accept this revision or request changes?'))
+        folders = self._object(link(result,'observation')).payload['nested']
+        if folders:
+            value['excluded_repositories'] = folders
+        try:self._compare_review(value,*self._result_expected(plan,result))
         except (OSError,RecordError) as exc:
             value['current_matches']=None
-            value['current_unavailable']=exc.code if isinstance(exc,RecordError) else 'workspace-access-unavailable'
+            value['current_unavailable']=exc.code if isinstance(exc,RecordError) else WORKSPACE_UNAVAILABLE
         if result.ref.version==2:
             from .rework import attribution_summary
             value['attribution']=attribution_summary(self,result)
+        if result.payload.get('outside_count'):
+            value['excluded_changes'] = outside.summary(self, plan, result)
+            value['question'] = ui_text('출처가 확인되지 않은 변경을 제외하고 승인 범위의 결과만 수락할까요?',
+                                        'Accept only the approved files and leave out the changes of unknown origin?')
         return value
 
+    def _verify_prior_git(self, plan, tool):
+        from .git_registration import matches_registered_policy
+        origin = plan.payload.get('git_origin')
+        require(matches_registered_policy(self.workspace.git, tool, origin=origin),
+                'ordinary-git-history-unverified' if origin is None else 'managed-git-source-unverified')
+
+    def _check_review_basis(self, plan, result=None):
+        outside.check_basis(self.workspace, plan.payload)
+        baseline = self._object(link(plan, 'baseline'))
+        if baseline.payload['kind'] != 'git':
+            return
+        # Read policy descriptors only. Recheck even if the plan predates
+        # stable provider identities. Never reconstruct an absent receipt.
+        records = [baseline]
+        if result is not None:
+            records.append(self._object(link(result, 'observation')))
+        tools = {self._object(link(obj, 'policy')).payload['tool'] for obj in records}
+        for tool in tools:
+            if tool != self.workspace.git.identity:
+                self._verify_prior_git(plan, tool)
+
     @reuse_operation_reads
-    def accept(self,*,operation,work,receipt,statement):
+    def accept(self,*,operation,work,receipt,statement,confirm_excluded=False,confirm_instructions=False):
         ref,head=self._head(work);text(statement)
         if head.payload['phase']=='completed':
             decision=link(head,'decision');cursor=head;steps=0
@@ -454,11 +795,21 @@ class WorkService:
         require(head.payload['phase']=='review','result-not-awaiting-review')
         require(receipt==self._receipt('accept',work,ref),'stale-result-receipt')
         planref=link(head,'plan');plan=self._object(planref);resultref=link(head,'result');result=self._object(resultref)
-        require(self._result_agrees(plan,result),'reviewed-files-changed')
+        require(not result.payload.get('outside_count') or confirm_excluded is True, 'confirm-excluded-changes')
+        if plan.ref.version == 4 and result.payload.get('outside_count'):
+            items = outside.summary(self,plan,result)['items']
+            if any(item.get('attention') == 'instructions' for item in items):
+                require(confirm_instructions is True,'confirm-excluded-instructions')
+        self._check_review_basis(plan, result)
+        outside.review_settings(self, plan, result)
+        require(self._result_agrees(plan,result,head=ref),'reviewed-files-changed')
         decision,raw=record('work.decision',dict(work=work,workspace=self.workspace.workspace,action='accept',statement=statement),
                             {'result':('decision',resultref),'authorization':('decision',None)})
         newhead=self._head_record(planref,plan.payload,'completed',approval=link(head,'approval'),result=resultref,decision=decision,previous=ref)
-        self._publish(operation,work,ref,newhead,[(decision,raw)],recheck=lambda:require(self._result_agrees(plan,result),'reviewed-files-changed'))
+        self._publish(operation,work,ref,newhead,[(decision,raw)],recheck=lambda:(
+            require(self._result_agrees(plan,result,head=ref),'reviewed-files-changed'),
+            outside.review_settings(self, plan, result),
+            self._check_review_basis(plan, result)))
         return self.view(work)
 
     @reuse_operation_reads
@@ -524,11 +875,11 @@ class WorkService:
             obj=self._object(result);value.update(summary=obj.payload['summary'],files=obj.payload['changed'],revision=obj.payload['revision'])
             def unavailable(exc):
                 value['current_matches']=None
-                value['current_unavailable']=exc.code if isinstance(exc,RecordError) else 'workspace-access-unavailable'
+                value['current_unavailable']=exc.code if isinstance(exc,RecordError) else WORKSPACE_UNAVAILABLE
 
             def compare_result(scope,expected):
                 try:
-                    value['current_matches']=live.workspace.selected(scope)==expected
+                    live._compare_review(value,scope,expected)
                 except (OSError,RecordError) as exc:
                     unavailable(exc)
 
@@ -544,6 +895,8 @@ class WorkService:
         if result is not None and obj.ref.version==2:
             from .rework import attribution_summary
             value['attribution']=attribution_summary(self,obj)
+        if result is not None and obj.payload.get('outside_count'):
+            value['excluded_changes'] = outside.summary(self, self._object(link(obj,'plan')), obj)
         from . import progress
         if progress.eligible(head) and head.payload['workspace'] == self.workspace.workspace:
             progress_key = 'progress:'+work
@@ -583,12 +936,8 @@ class WorkService:
         return self.view(work)
 
 
-    def result_content(self,work,path,*,revision=None,text_limit=65536):
-        """Explicit historical body lookup; never infer old bytes from current files."""
-        from .bodies import body_bytes
-        from .maps import map_get
-        require(type(text_limit) is int and 0<=text_limit<=1024*1024,'invalid-text-limit')
-        ref,head=self._head(work,same_workspace=False);plan=self._object(link(head,'plan'))
+    def _result_selection(self,work,revision):
+        _,head=self._head(work,same_workspace=False)
         current=link(head,'result');require(current is not None,'work-result-required')
         result=self._object(current)
         if revision is not None:
@@ -600,25 +949,69 @@ class WorkService:
                 check_previous_submission(result, older, self._object(link(result, 'approval')))
                 steps+=1;require(steps<=10000,'history-page-limit');result=older
         plan=self._object(link(result,'plan'))
+        return plan,result
+
+    def _result_body(self, body, *, text_limit, include_before=False, stream=None):
+        from .bodies import body_bytes
+        if body is None:return dict(exists=False)
+        payload=descriptor(body,self.store.load(body)).payload
+        if not include_before and payload['size']>text_limit:
+            if stream is not None:
+                return stream(body,self.store.load)
+            return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=None,display='too-large')
+        data=bytearray();large=False
+        for chunk in body_bytes(body,self.store.load):
+            if len(data)+len(chunk)<=text_limit and not large:data.extend(chunk)
+            else:large=True;data.clear()
+        text_value=None
+        if not large:
+            try:
+                decoded=bytes(data).decode('utf-8')
+                if '\x00' not in decoded:text_value=decoded
+            except UnicodeDecodeError:pass
+        return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=text_value,
+                    display='text' if text_value is not None else ('too-large' if large else 'binary'))
+
+    def result_body_reader(self,work,revision,submission):
+        """Read the exact ordinary submission selected by the acceptance reader."""
+        from .maps import map_get
+        from .scope_addition import history
+
+        plan,result = self._result_selection(work,revision)
+        require(result.ref.sha256==submission,'accepted-result-changed')
+        history(result,self.store.load)
+        scope = frozenset(plan.payload['scope'])
+        after = link(result,'after')
+
+        def read(path, *, read_large=None):
+            require(path in scope,'path-not-in-work-scope')
+            return self._result_body(map_get(after,path,self.store.load),text_limit=1024**2,stream=read_large)
+        return read
+
+    def result_content(self,work,path,*,revision=None,text_limit=65536,include_before=True,
+                       paged=False,cursor=None,acceptance=None,read_large=None):
+        """Explicit historical body lookup; never infer old bytes from current files."""
+        from .bodies import reviewed_text_page
+        from .maps import map_get
+        require(cursor is None or paged,'reviewed-text-selection-changed')
+        require(type(text_limit) is int and 0<=text_limit<=1024*1024,'invalid-text-limit')
+        plan,result = self._result_selection(work,revision)
         require(path in plan.payload['scope'],'path-not-in-work-scope')
-        def value(mapping):
-            body=map_get(mapping,path,self.store.load)
-            if body is None:return dict(exists=False)
-            payload=descriptor(body,self.store.load(body)).payload;data=bytearray();large=False
-            for chunk in body_bytes(body,self.store.load):
-                if len(data)+len(chunk)<=text_limit and not large:data.extend(chunk)
-                else:large=True;data.clear()
-            text_value=None
-            if not large:
-                try:
-                    decoded=bytes(data).decode('utf-8')
-                    if '\x00' not in decoded:text_value=decoded
-                except UnicodeDecodeError:pass
-            return dict(exists=True,size=payload['size'],sha256=payload['sha256'],text=text_value,
-                        display='text' if text_value is not None else ('too-large' if large else 'binary'))
+
+        def value(mapping, stream=None):
+            return self._result_body(map_get(mapping,path,self.store.load),text_limit=text_limit,
+                                     include_before=include_before,stream=stream)
+        after_map=link(result,'after')
+        if paged:
+            selection=[self.store.project,self.store.instance,'ordinary',work,
+                       result.payload['revision'],result.ref.sha256,acceptance,path]
+            after=reviewed_text_page(map_get(after_map,path,self.store.load),self.store.load,
+                                     selection=selection,cursor=cursor)
+        else:
+            after=value(after_map,read_large)
         from .scope_addition import history
         created_later = any(path in amendment.payload['create'] for amendment,_ in history(result, self.store.load))
         return dict(work=work,title=plan.payload['title'],path=path,revision=result.payload['revision'],
                     submission=result.ref.sha256,
                     before_basis='absent-at-additional-approval' if created_later else 'original-plan',
-                    before=value(link(plan,'before')),after=value(link(result,'after')))
+                    before=value(link(plan,'before')) if include_before and cursor is None else None,after=after)

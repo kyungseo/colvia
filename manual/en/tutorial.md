@@ -14,20 +14,26 @@ Install Colvia, connect a folder, and try writing a customer inquiry report or b
 | Codex or Claude Code | Reads your project material and rules, proposes a plan, edits files, runs checks, and submits the result through Colvia. |
 | The project folder and Colvia | The folder holds your documents and code. The Colvia launcher helps the connected agent find its Work records. Colvia keeps approvals, submitted contents, and acceptance records in your device’s user data directory. |
 
-Colvia records each task you scope and review as a **Work**. Granting file or command access in the app or CLI, approving the scope of a Work, and accepting the submission you reviewed are separate decisions.
+Colvia calls each assignment a Work. Granting access to a file or permission to run a command in your app or CLI does not approve the plan. Review the scope before you approve it, then decide whether to accept the result after you read the submission.
 
 ## Install and connect
 
 1. On macOS with Apple Silicon or Windows 11 on x64 or ARM64, open Codex or Claude Code and confirm you’re signed in. See the [platform and agent access requirements](reference.md#environments) for your setup.
-2. On Windows, open regular PowerShell from the Start menu as a standard user. Copy and run the command for your operating system from the [official installation page](https://colvia.github.io/downloads/#en). Check the installed version when setup completes. [Installation and connection guide](install.md)
+2. On Mac, open Terminal. On Windows, open PowerShell from the Start menu without administrator privileges. Follow the [installation guide](install.md#install) to run the official command for your system. Check the installed version when setup finishes.
 3. Create a local practice folder and open it in Codex or Claude Code. You can also connect an existing project. To connect a Git repository, open its top-level folder. It contains a hidden `.git` entry and usually has the repository’s name. Ask:
 
    > Connect this folder to Colvia.
 
-4. If the folder is a Git repository and you have not registered the Git executable Colvia will use, your agent will ask you to register it first. [Review and approve the registration](git.md#git-register), then ask for the connection preview again.
+   If no preview appears, see [Set up chat or connect without a skill](install.md#chat-setup).
 
-   In the preview your agent shows in the chat, check the folder, the files Colvia will add, and where it will store the records. Approve the connection if those details are right. If the app or CLI blocks access, [check the permissions it needs](install.md#access). For this exercise, choose “Use a regular folder” unless you want Git.
+4. On supported Windows setups, Colvia suggests a Git connection and protected Work for file edits. If you want a new repository, check the folder and initial branch before approving initialization. If asked to [register Git](git.md#git-register), check which executable Colvia will use.
+
+   In the connection preview, check which files will be added and where records will go. If a first commit is needed, review the files, exclude secrets and large temporary files, and approve the commit separately. To defer Git, say “Just connect the folder.” You can start protected Git Work once Git is ready. [Check access](install.md#access)
+
+   **Check where edits will happen.** In ordinary Work, your agent edits project files directly, even before acceptance. Stopping submission or deferring acceptance does not undo those edits. In protected Git Work on Windows, Colvia runs the agent in a separate copy. After accepting a revision, check that the changes reached your project. [If preparation stops](work.md#protected-tool-preparation)
 5. In the current chat, tell the agent what you want to do in a sentence or two. If you’ve already shared a goal, the agent can use it and your project rules to propose a plan. In an empty folder, you could start with “I’d like to make a team to-do app.”
+
+On a new installation, Colvia sets up automatic notifications at the first connection. Allow notifications on your device to hear when a revision is ready. You can keep working if you decline. Updates preserve your setting. To turn them off, say “Turn off Colvia notifications.”
 
 Stepping away before the first submission? Ask the agent to save your progress. In a new chat in the same folder, say “Pick up where we left off” to see the latest note and which files have changed since. [Using progress notes](work.md#progress-note)
 
@@ -55,6 +61,12 @@ Q11,Usage,Where can I find the receipt in my order history?
 Q12,Other,What are your customer service hours?
 ~~~
 
+**For protected Git Work on Windows**, save both files first, then check whether they’re ready.
+
+> Have both inquiries.csv and report.md been committed to Git? Can we start protected Work?
+
+If either file has not been committed, review its contents and the list of files to include before approving the commit. If you’re using an existing repository, check the [Git guide](git.md).
+
 ### Approve the scope and review the result
 
 1. In the connected folder, ask:
@@ -72,17 +84,28 @@ Q12,Other,What are your customer service hours?
 
 4. Read the result and request a change within the approved scope.
 
-   > Add that when a delay continues, we should tell the customer when to expect the next update. Change only report.md and wait for me to review the difference before submitting again.
+   > Suggest giving customers a time for the next update if a delivery is still late. Change only the report.
 
-   Ask, “Show me just the sentences that differ from the last submission.” Ask the agent to submit again after you’ve reviewed the changes. If the new submission looks right, say “I accept this submission.” Check that Colvia recorded the accepted submission and that the original CSV is still there.
+   Ask “Show me just the sentences that changed in the new submission.” If Colvia tells you the revision cannot be resubmitted, keep the earlier submission and ask for a new plan.
 
-If Colvia blocks a submission, ask which file caused it and why. Existing edits stay in the work folder. Review and resolve the changes before submitting again. Ask for a [scope preview](work.md#scope-change) before touching additional files. If a file has already changed, inspect the edit and decide whether to keep it separately or restore it yourself before requesting a new preview. [Guidance for reviewing and revising work](work.md#review)
+5. If the revision is ready, say “I accept this revision.” Check that `report.md` matches it and `inquiries.csv` is unchanged. To practice resuming a review the next day, leave the submission open and skip to the next section before accepting.
 
-### The next day, pick up from a change request
+If submission stops, ask “Did my files change? Is there a revision to review?” Ordinary Work leaves edits in your folder. Protected Git Work applies changes only after acceptance. [Check the submission status](work.md#review)
 
-If you’ve already accepted the report, keep that decision and skip this exercise. While you are reviewing a submitted report, ask your agent, “Add one actual inquiry as an example for each complaint.” Open a new chat in the same project and ask, “What did I ask the agent to change in the report?” You can find the report you read and the change you requested.
+<a id="the-next-day-pick-up-from-a-change-request"></a>
+<a id="review-in-another-chat"></a>
 
-Once the agent submits revision 2 of the report, read the examples and decide whether to accept it. In a new chat, you can also [start with the work awaiting review](work.md#project-status).
+### Check a revision and its reason in a new chat
+
+Try this before accepting the report. If you’ve already accepted it, [compare the accepted revision with the current file](work.md#resume).
+
+> Give refunds their own table because a different team handles them. Include that reason in the change request.
+
+After the agent submits the revision, open the same folder in a new chat on the same device and user account. In Claude Desktop, use a local session in the Code tab. A cloud task or another worktree may not have the connection. Check the command and records folder if the new tool requests access.
+
+> What did I ask you to change in the weekly inquiry report, and why? Show me the revision that’s ready for review.
+
+Check that the five refund inquiries have their own table and that the remaining seven bring the total to twelve. Does the change request say that another team handles refunds? If the reason is missing, tell the agent what it was. Accept the revision once you’re satisfied.
 
 ## Team to-do web app
 
@@ -106,20 +129,32 @@ Here’s how the conversation might go just before you approve the first version
 
 If the files and checks in the plan match the first version you want, approve them together by saying, “Go ahead with that scope.”
 
-Suppose the agent restarts the server and the task it just added disappears. If the problem is in the storage code covered by the plan you approved, the agent can fix it and rerun the same restart check. In the same chat, you don’t have to say “keep going” each time the agent makes an in-scope fix and checks it. If Codex or Claude Code asks for permission to run a command, respond to that prompt separately.
+Suppose the task disappears after a server restart. If the storage code is in the approved scope, the agent can fix it and repeat the check without waiting for you to say “keep going.” Respond separately if Codex or Claude Code asks for permission to run a command.
 
-If the fix needs a configuration file outside the plan, the agent explains why the file needs to change and how it will check the change. It proposes adding the file and waits for your approval before editing it. The agent keeps the agreed criteria even when a check fails. If the criteria themselves need to change, it proposes a new plan for you to approve.
+If the fix also requires a configuration file outside the plan, first ask why and how the agent will verify the change. Review and approve the additional scope for ordinary Work, or request a new plan for protected Git Work. Keep the original criteria even if a check fails.
 
 ### Run the app and review the result
 
-1. Run the app using the commands in its project README. Open the same address in two browser tabs. In the first tab, add “Draft refund guidance” and “Update shipping delay policy.”
-2. Refresh the second tab and check that both items appear. Assign one item to someone and mark it complete. Refresh the first tab and check that it shows the same assignee and completion status. Restart the server and check that both items, the assignee, and the completion status are still there.
-3. When the agent submits the app, it records one result for each planned check: passed, failed, or couldn’t run. If a check failed along the way and the agent made a fix, ask it to describe the fix in the submission summary.
-4. Open a new chat in the same project and ask, “Show me the last submission for the to-do app, its check results, and what I need to decide.” You can save a new idea, such as hiding completed tasks, as a [follow-up candidate](work.md#follow-up). Review the submitted version and its check results. If it works as requested, say “I accept this first version.” If something still needs work, ask for changes.
+Start with the submitted files and the results of each planned check. If any checks failed or could not run, ask what happened and what the agent fixed. When you can run the app depends on how the agent worked.
+
+| Workflow | Before running the app |
+| --- | --- |
+| Ordinary Work | The agent has already written the app to the project folder. You can try it before accepting. |
+| Protected Git Work on Windows | The new app files are still in the separate copy. Review the submission and checks first. Request changes if needed. When you’re satisfied, say “I accept this first version.” Confirm that the files have been applied to the project. |
+
+Once the app files are in your project, try these steps.
+
+1. Run the app using the commands in its README. Open the same address in two browser tabs. In the first tab, add “Draft refund guidance” and “Update shipping delay policy.”
+2. Refresh the second tab. Check that both items appear. Assign one item to someone and mark it complete. Refresh the first tab and check that it shows the same assignee and completion status.
+3. Restart the server. Check that both items, the assignee and the completion status are still there.
+
+**If the submission is still open**, accept it when it works as expected or request changes. **If you’ve already accepted**, request a new Work for any changes. Save ideas such as hiding completed tasks as [follow-up candidates](work.md#follow-up).
+
+Open a new chat in the same project and ask “Show me the accepted revision of the to-do app, its check results and what’s left to do.”
 
 ## What to try next
 
-- **Try a notification for the report.** After preparing the report above and before submitting it for review, ask, “The draft is ready. Submit it for review and notify me on this device.” One submission covers the request when the agent handles the submission and notification. If prompted, grant notification permission yourself. Open the result from the notification and read the submission before accepting it or asking for changes. If delivery is uncertain, check the existing notification record first. If you miss the notification or it doesn’t open the result, ask in the same project, “Is anything waiting for my review?” [Set up notifications and check delivery](maintenance.md#notifications)
+- **Check the report notification.** With automatic notifications enabled, you don’t need to ask. In request-only mode, say “Notify me when the report is ready” before submission. If a notification is missing, ask “Is anything waiting for my review?” before submitting again. [Settings and delivery](maintenance.md#notifications)
 - **Pick up with another agent.** If you use both Codex and Claude Code, open the same project with the other agent and find the Work. That agent needs access to the project folder and the Colvia records.
 - **Put an accepted result into Git.** If your project uses Git, review the changes to commit and the current staging area, then approve the integration separately. [Git integration guide](git.md#git-integration)
 - **Back up the records.** Back up your project files and Colvia records separately. [Back up and restore records](records.md#backup)

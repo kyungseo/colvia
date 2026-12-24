@@ -1,26 +1,57 @@
 # Colvia user guide
 
-[한국어](../ko/README.md) · English · [About Colvia](../../README.md)
+[한국어](../ko/README.md) · English
 
-This guide covers Colvia Preview. It explains how to approve a work scope in Codex or Claude Code, review and accept a result, and pick up in a new chat.
+[About Colvia](../../README.md) · [Switch chats or agents](work.md#resume) · [What gets masked](pseudonym-copy.md#mask-coverage) · [Git checks](git.md#credential-coverage)
+
+<a id="the-shortest-path"></a>
 
 ## If you are new
 
-- To start using Colvia, [install it for your operating-system account and connect a project folder](install.md).
-- To understand who decides what and where records are kept, read [Colvia at a glance](overview.md).
-- To learn with an example, [follow the tutorial](tutorial.md) to write a customer inquiry report or build a team to-do web app and try approving, reviewing and accepting.
+[Install and connect a folder](install.md) → [Draft an inquiry report](tutorial.md) → [Review the result](work.md#review)
 
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/gallery/overview-en-dark.png"><img src="../assets/gallery/overview-en-light.png" width="900" alt="Install in your account, then preview and approve each folder connection. For a new task, approve the scope, review the submission and accept it or request changes. Use project status to pick up existing work."></picture><br>
-<em>Install Colvia once in the account you use, then approve the connection for each folder. In a connected folder, start a new task or pick up where you left off.</em>
-</p>
+[Set up chat or connect without a skill](install.md#chat-setup)
 
-[Accept and apply 2–8 submissions together on macOS or Windows x64](work.md#grouped-acceptance)
+Once connected, describe the task in your usual chat. You don’t need to memorize commands.
+
+> Summarize this week’s customer inquiries on one page.
+
+The agent proposes which files to create and how to check the report. Approve the scope if it matches your request. Read the report, then request changes or accept the revision you want. Colvia calls each assignment a Work.
+
+For file edits on Windows, Colvia suggests protected Git Work first. You may be asked to initialize Git, approve a first commit or sign in separately for protected Work. [Ordinary and protected Work](work.md#protected-git-work)
+
+| Goal | Start here |
+| --- | --- |
+| Draft requirements from a sensitive document | [Review a pseudonymized copy and restore names](pseudonym-copy.md) |
+| Find out why a decision changed | [Search the knowledge portal and take evidence back to chat](knowledge-portal.md) |
+| Record an accepted change in Git | [Check and commit](git.md#git-integration) |
 
 ## Returning to a project
 
-- If you left a note before the first submission, [compare it with the files as they are now](work.md#progress-note).
-- Ask “What needs my attention?” to [see what needs review and what needs revision](work.md#project-status). You can also find [the version behind a decision](work.md#decision-history) or [the result another task is waiting for](work.md#work-dependencies).
+> Let’s pick up where we left off. Show me the last accepted revision and what’s next.
+
+Start a new chat in the same folder. Find pending reviews in [project status](work.md#project-status) and look up [decisions and reasons](work.md#decision-history). For a teammate, [leave a handoff in the project](work.md#project-handoff).
+
+If these features are new to you, check [how to open the portal](knowledge-portal.md#open-portal) and [requirements for pseudonymized copies](pseudonym-copy.md#copy-ready).
+
+## If something goes wrong
+
+[Access](install.md#access) · [Blocked submission](work.md#review) · [Interrupted copy](pseudonym-copy.md#copy-help) · [Setup or update recovery](maintenance.md#update-recovery) · [Backup and restore](records.md#backup)
+
+<details>
+<summary>What to check if editing a pseudonymized copy stops</summary>
+
+![Windows shows the delivered copy, unchanged original project and missing review.](../assets/gallery/work-recovery-windows.png)
+
+In this Korean example, the copy was delivered. The original project is unchanged and there is no new review. Check locally whether a restored file was saved. This Work ended. Resolve the reported cause before starting a new Work. Use the lookup command for your own Work.
+
+</details>
+
+## Learn more
+
+[Overview](overview.md) · [Environments and commands](reference.md) · [Architecture](architecture.md) · [Accept several results together](work.md#grouped-acceptance) · [Notifications](maintenance.md#notifications)
+
+[Update](maintenance.md#update) · [Disconnect](maintenance.md#disconnect) · [Keep records when uninstalling](maintenance.md#uninstall) · [Remove everything](maintenance.md#remove-all)
 
 ## Using Colvia
 
@@ -32,13 +63,6 @@ This guide covers Colvia Preview. It explains how to approve a work scope in Cod
 | [Updates, notifications, disconnecting, and removal](maintenance.md) | Updating and recovering an interrupted update, notifications, disconnecting a project, removing and reinstalling while keeping records |
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/gallery/scope-en-dark.png"><img src="../assets/gallery/scope-en-light.png" width="420" alt="Approve the scope, then review the result and accept it or request changes."></picture></p>
-
-## Learn more
-
-| Guide | What it covers |
-| --- | --- |
-| [Architecture](architecture.md) | Components and layers, the call path, record storage, and the Git, installation and notification boundaries |
-| [Supported environments and reference](reference.md) | Supported environments, files and folders, command summary, glossary, and what to do when something goes wrong |
 
 ## Find by situation
 

@@ -1,26 +1,57 @@
 # Colvia 사용 설명서
 
-한국어 · [English](../en/README.md) · [제품 소개](../../README.ko.md)
+한국어 · [English](../en/README.md)
 
-Colvia Preview 사용 안내입니다. Codex나 Claude Code에서 작업 범위를 승인하고, 결과를 검토해 수락하고, 새 대화에서 이어가는 방법을 안내합니다.
+[제품 소개](../../README.ko.md) · [대화와 에이전트 바꾸기](work.md#resume) · [가명 사본의 가림 대상](pseudonym-copy.md#mask-coverage) · [Git 검사 대상](git.md#credential-coverage)
 
-[macOS 또는 Windows x64에서 제출본 2~8건을 함께 수락·반영하기](work.md#grouped-acceptance)
+<a id="가장-짧은-경로"></a>
 
 ## 처음이라면
 
-- 바로 시작하려면 [설치와 프로젝트 연결](install.md)을 따라 사용할 운영체제 계정에 설치하고 프로젝트 폴더를 연결하세요.
-- 누가 무엇을 결정하고 기록이 어디에 남는지 궁금하면 [Colvia 한눈에 보기](overview.md)를 보세요.
-- 예제로 익히려면 [따라 하기](tutorial.md)에서 고객 문의 보고서나 팀용 할 일 웹앱을 만들며 승인·검토·수락을 해 보세요.
+[설치하고 폴더 연결하기](install.md) → [고객 문의 보고서 만들기](tutorial.md) → [제출본 검토하기](work.md#review)
 
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/gallery/overview-dark.png"><img src="../assets/gallery/overview-light.png" width="900" alt="사용할 계정에 설치한 뒤 폴더마다 연결 내용을 확인하고 승인합니다. 새 일은 작업안을 보고 범위를 승인합니다. 제출본을 검토해 수락하거나 수정을 요청합니다. 하던 일은 프로젝트 현황에서 이어갑니다."></picture><br>
-<em>Colvia는 사용할 계정에 한 번 설치하고, 작업할 폴더마다 연결을 승인합니다. 연결한 뒤에는 새 일을 맡기거나 같은 폴더에서 하던 일을 이어가세요.</em>
-</p>
+[채팅 연결 설정과 다른 연결 방법](install.md#chat-setup)
+
+연결한 뒤에는 명령을 외울 필요 없이 평소 쓰는 채팅에서 원하는 일을 말씀하세요.
+
+> 이번 주 문의를 한 페이지로 정리해 줘.
+
+에이전트가 어떤 파일을 만들고 보고서를 어떻게 확인할지 제안합니다. 계획이 맞으면 작업 범위를 승인하세요. 완성된 보고서를 읽고 수정을 요청하거나 원하는 판을 수락하세요. Colvia에서는 이렇게 맡긴 작업 한 건을 Work라고 부릅니다.
+
+Windows에서 파일 편집을 요청하면 Colvia가 Git 보호 Work를 먼저 제안합니다. 필요에 따라 Git 저장소 초기화와 첫 커밋을 각각 승인하거나 보호 Work에 별도로 로그인하라는 안내가 나옵니다. [일반 Work와 보호 Work의 차이](work.md#protected-git-work)
+
+| 하고 싶은 일 | 바로 가기 |
+| --- | --- |
+| 민감한 문서에서 요구사항 추리기 | [가명 사본을 확인하고 이름 되돌리기](pseudonym-copy.md) |
+| 왜 그 결정을 내렸는지 찾기 | [지식 포털에서 검색하고 근거를 채팅에 가져가기](knowledge-portal.md) |
+| 수락한 변경을 Git에 기록하기 | [검사를 거쳐 커밋하기](git.md#git-integration) |
 
 ## 다시 프로젝트를 열었다면
 
-- 첫 제출 전에 남긴 메모가 있다면 [마지막 메모와 지금 파일을 비교](work.md#progress-note)하세요.
-- “오늘 내가 챙길 일이 뭐야?”라고 물으면 [검토할 일과 수정 요청](work.md#project-status)을 구분해 볼 수 있습니다. [어떤 판을 보고 결정했는지](work.md#decision-history), [다른 작업이 무엇을 기다리는지](work.md#work-dependencies)도 확인할 수 있습니다.
+> 하던 일 이어가자. 마지막으로 수락한 판이랑 남은 일 보여 줘.
+
+같은 폴더에서 새 대화를 여세요. [작업 현황](work.md#project-status)에서 검토할 일을 찾고 [결정과 이유](work.md#decision-history)를 확인하세요. 팀원과 공유할 때는 [프로젝트 파일에 인계 내용 남기기](work.md#project-handoff)를 참고하세요.
+
+처음 사용한다면 [지식 포털을 여는 방법](knowledge-portal.md#open-portal)과 [가명 사본을 사용할 수 있는 환경](pseudonym-copy.md#copy-ready)을 확인하세요.
+
+## 문제가 생겼다면
+
+[접근 권한](install.md#access) · [제출 중단](work.md#review) · [가명 사본 중단](pseudonym-copy.md#copy-help) · [설치·업데이트 복구](maintenance.md#update-recovery) · [백업과 복원](records.md#backup)
+
+<details>
+<summary>가명 사본 편집이 멈췄을 때 확인할 화면</summary>
+
+![Windows에서 가명 사본 전달은 완료됐고, 원래 프로젝트에는 반영되지 않았으며 새 검토판은 없습니다.](../assets/gallery/work-recovery-windows.png)
+
+이 예제에서는 사본이 이미 전달됐습니다. 원래 프로젝트에는 반영되지 않았고 새 검토판도 없습니다. 원복본 저장 여부는 기기에서 확인해야 합니다. 이 Work는 종료됐으므로 원인을 해결한 뒤 새 Work로 시작하세요. 화면의 예시 ID 대신 내 Work의 조회 명령을 사용하세요.
+
+</details>
+
+## 더 알아보기
+
+[한눈에 보기](overview.md) · [지원 환경과 명령](reference.md) · [아키텍처](architecture.md) · [여러 결과 함께 수락하기](work.md#grouped-acceptance) · [알림](maintenance.md#notifications)
+
+[업데이트](maintenance.md#update) · [연결 해제](maintenance.md#disconnect) · [기록을 남기고 제거](maintenance.md#uninstall) · [완전 제거](maintenance.md#remove-all)
 
 ## 사용하기
 
@@ -32,13 +63,6 @@ Colvia Preview 사용 안내입니다. Codex나 Claude Code에서 작업 범위�
 | [업데이트, 알림, 연결 해제와 제거](maintenance.md) | 업데이트와 중단 복구, 알림 설정, 프로젝트 연결 해제, 기록을 보존하는 제거와 재설치 |
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/gallery/scope-dark.png"><img src="../assets/gallery/scope-light.png" width="420" alt="사람이 범위를 승인하고 에이전트가 준비한 결과를 읽어 수락하거나 수정을 요청합니다."></picture></p>
-
-## 더 알아보기
-
-| 안내 | 다루는 내용 |
-| --- | --- |
-| [아키텍처](architecture.md) | 구성요소와 계층, 호출 경로, 기록 저장 구조, Git·설치·알림의 경계 |
-| [지원 환경과 참고 자료](reference.md) | 지원 환경, 파일과 폴더 위치, 명령 요약, 용어, 문제가 생겼을 때 |
 
 ## 상황별로 찾기
 

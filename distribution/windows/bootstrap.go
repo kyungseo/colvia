@@ -288,6 +288,44 @@ func storeRoot(m manifest) (string, error) {
 	}
 	return root, plain(filepath.Dir(root), true)
 }
+
+var bootstrapLanguage = "en"
+
+func bootstrapText(ko, en string) string {
+	if bootstrapLanguage == "ko" {
+		return ko
+	}
+	return en
+}
+
+func bootstrapLoadLanguage(root string) {
+	bootstrapLanguage = "en"
+	var count, size uint32
+	preferred := syscall.NewLazyDLL("kernel32.dll").NewProc("GetUserPreferredUILanguages")
+	first, _, _ := preferred.Call(8, uintptr(unsafe.Pointer(&count)), 0, uintptr(unsafe.Pointer(&size)))
+	if first != 0 && size > 1 && size <= 16384 {
+		buffer := make([]uint16, size)
+		ok, _, _ := preferred.Call(8, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(&size)))
+		if ok != 0 && count > 0 {
+			name := strings.ToLower(syscall.UTF16ToString(buffer))
+			tag, _, _ := strings.Cut(strings.ReplaceAll(name, "_", "-"), "-")
+			if tag == "ko" {
+				bootstrapLanguage = "ko"
+			}
+		}
+	}
+	if root != "" {
+		if raw, err := read(filepath.Join(root, "ui-language.json"), 256); err == nil {
+			switch string(raw) {
+			case "{\n  \"language\": \"ko\",\n  \"version\": 1\n}\n":
+				bootstrapLanguage = "ko"
+			case "{\n  \"language\": \"en\",\n  \"version\": 1\n}\n":
+				bootstrapLanguage = "en"
+			}
+		}
+	}
+}
+
 func run(args []string) error {
 	var m manifest
 	if e := json.Unmarshal(catalog, &m); e != nil {
@@ -301,6 +339,7 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
+	bootstrapLoadLanguage(root)
 	runtimeID := "python-" + pythonSHA[:24]
 	slotID := "tool-" + hash(catalog)[:24]
 	runtimePath, slot := filepath.Join(root, runtimeID), filepath.Join(root, slotID)
@@ -338,7 +377,7 @@ func run(args []string) error {
 		if e = makeDir(filepath.Join(root, "requests")); e != nil {
 			return e
 		}
-		fmt.Println("전용 Python과 Colvia를 준비했습니다. 프로젝트 폴더에서 colvia-manage install로 연결할 범위를 확인하세요.")
+		fmt.Println(bootstrapText("전용 Python과 Colvia를 준비했습니다. 프로젝트 폴더에서 colvia-manage install로 연결할 범위를 확인하세요.", "Colvia and its dedicated Python are ready. In the project folder, use colvia-manage install to review the connection."))
 		return nil
 	}
 	if e = verify(runtimePath, m.Runtime); e != nil {
@@ -364,6 +403,7 @@ func run(args []string) error {
 	return cmd.Run()
 }
 func main() {
+	bootstrapLoadLanguage("")
 	err := run(os.Args[1:])
 	if err == nil {
 		return
@@ -372,6 +412,6 @@ func main() {
 	if errors.As(err, &status) {
 		os.Exit(status.ExitCode())
 	}
-	fmt.Fprintln(os.Stderr, "진행을 중단했습니다. 기존 파일과 요청을 보존하고 원인을 확인하세요.", err)
+	fmt.Fprintln(os.Stderr, bootstrapText("진행을 중단했습니다. 기존 파일과 요청을 보존하고 원인을 확인하세요.", "Setup stopped. Keep the existing files and request, then check the error."), err)
 	os.Exit(65)
 }

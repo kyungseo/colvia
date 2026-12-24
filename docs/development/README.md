@@ -1,8 +1,21 @@
 # Development Index
 
+Proposing a change from your fork? Start with [Contributing](../../CONTRIBUTING.md) or [기여 안내](../../CONTRIBUTING.ko.md). The [maintainer workflow](WORKFLOW.md) covers assigned development and upstream integration.
+
 Use the [document language guide](document-ownership.md#document-language) when adding a plan, follow-up or result. This index uses English throughout. Linked decisions and review records may open in their original Korean. For the subdirectories, start with the [record foundation guide](record-foundation/README.md) or the [verification controls guide](verification/README.md).
 
-- [Post-release maintenance guidance](CHORE-20261204-001-post-release-maintenance.md) — Proposed operating calendar, runtime and release checklists, and incident response.
+- [First contribution and source map](first-contribution.md) · [Contributor onboarding and follow-up decisions](CHORE-20261212-001-contributor-onboarding.md)
+
+- [Product principles](product-principles.md) — Decide when to use an agent’s own features, connect them to project records or build a capability in Colvia.
+
+- [Interface guidelines](interface-guidelines.md) — Design and verify notifications, Work details, pseudonymous copy review and local knowledge search.
+
+- [0.7 design and verification](preview-070-design-and-verification.md) — Current Work, protection, knowledge, installation and maintenance boundaries.
+- [Build and verify Preview packages](preview-build-and-release.md) — Inputs, assembly, comparison and publication handoff.
+- [Regression selection and cross-feature scenarios](regression-testing.md) · [Release maintenance work](CHORE-20261214-002-release-maintenance.md) · [Complete removal and portable backups](PATCH-20261214-003-removal-and-export.md)
+- [Post-release maintenance](CHORE-20261204-001-post-release-maintenance.md) — Reviewed procedure and current tool-replacement policy.
+
+- [Local project knowledge portal](FEAT-20261207-001-local-knowledge-portal.md) — Connected-project browser and command-line lookup, with separate local search and chat sharing.
 
 - [Consistent Git marker classification](PATCH-20261125-006-git-marker-case-observation.md) — The selected F7 correction for the Windows and macOS workspace observers.
 
@@ -321,6 +334,23 @@ For the designated FEAT-20261018-003 candidate only, [Windows Verification Amend
 
 ## New Source Candidates
 
+- [Community participation and public development example](CHORE-20261212-001-contributor-onboarding.md#after-release) — Revisit after the first public 0.7 check, before external contributions and as repeat reviewers become available. See the [dated scope](CHORE-20261212-001-contributor-onboarding.md#scope-and-baseline).
+
+- [Resuming interrupted Work](product-evidence-and-followups.md#follow-up-candidate-automatic-resumption-of-interrupted-work-loop-runner) — Check whether the host can resume safely before considering a separate runner.
+- [Bilingual README first screen](readme-first-screen-followup.md#registration) — Check the first example and installation links before announcing a release.
+- [Two-submission acceptance latency](CHORE-20261125-004-windows-workspace-observation-design.md#two-submission-acceptance-latency) — Earlier paired measurements and a proposal for isolating the cost of acceptance.
+- File moves between directory scans during full observation — Check whether moving a file from a pending directory to one already scanned can hide it, or moving it the other way can count it twice. Test both directions before changing traversal order. Duplicate detection alone cannot reveal omissions. This is an open test question.
+
+- [Support diagnostics and assisted issue reporting](support-diagnostics-followup.md#owner-planning-authorization--2026-12-09) — After the 0.7.0 public install check, prioritize a safe failure report. Reuse it for read-only doctor guidance and optional issue reporting. Revisit local self-tests if support cases show a need.
+
+- **Open a restored result from chat** (`pseudonym-result-open`) — P2, after the 0.7.0 release and verification of its public installation path.
+  Let the user ask Colvia to open the current Work's saved result in a local window. Resolve the stored result ID locally and return only the open status to the agent.
+  Validate successful opening, refusal without a user request or with the wrong Work or result ID, and the unavailable-window case using synthetic data. Keep restored text, file paths, previews and viewer URLs out of agent responses and records, and preserve direct-read restrictions for the source, mapping and restored result.
+
+- [Advanced local review for pseudonymous copies](pseudonym-review-followup.md#owner-planning-authorization--2026-12-11) — After 0.7.0, review related documents together, reuse name mappings, and inspect extraction and retention locally.
+
+- [Official CLI API-key authentication for protected Work](official-cli-api-key-protected-work-followup.md#owner-planning-authorization--2026-12-03) — Not started. After 0.7.0, verify a user-supplied API key in the official CLI, with clear metered billing and the existing protected Work safeguards.
+
 - [Find which Work a team decision applies to](work-decision-source-followup.md) — Revisit a decision-source reference if people or agents repeatedly cannot match an accessible decision to the approved Work using the current guide.
 
 - [Windows relative-open observation](CHORE-20261125-005-windows-directory-pinning-safety.md#relative-open-after-publication) — Deferred until after publication and until continuous path-identity and everyday-operation evidence is available.
@@ -379,6 +409,15 @@ For the designated FEAT-20261018-003 candidate only, [Windows Verification Amend
 - [Delegation activation labels and local-link oracle](delegation-activation-label-and-link-oracle-plan.md#owner-planning-authorization--2026-10-18) — prepare installed delegation-1 instructions that remain accurate after separately authorized activation, and correct fenced-code false positives without weakening local-link checks. Owner requested a combined follow-up plan on 2026-10-18. Closed after [Owner result acceptance](PATCH-20261018-002-delegation-label-and-link-oracle.md#owner-result-acceptance-and-source-contract-activation--2026-10-18) and the separately authorized [exact source activation](../decisions/DR-0005-delegated-ordinary-work-acceptance.md#delegation-1-activation) on 2026-10-18. Git, release and adopter application remain on hold.
 
 The original preparation recorded no candidates; the dated entry above is a later authorized addition. Under the Owner planning authorization in [Candidate And Navigation Changes](WORKFLOW.md#candidate-and-navigation-changes), subject to the relocation boundary above, add new source-originated unselected ideas here with title, purpose, known deferral/reconsideration condition and a link to that dated, revision-identified authorization. A new self-contained public-safe request, including a new anonymized adopter issue, uses this route regardless of origin; importing an existing external legacy candidate remains an amendment. Record additions/edits and their resulting revision/bounded diff in the authorizing record. Later edits or dropped notices follow the same kind of dated Owner planning record and preserve the earlier snapshot meaning. This is the designated ordinary idea-recording surface, separate from the accepted legacy intake above. Adding an idea here is allowed under that planning authorization even though purpose/conditions are not navigation; it does not require a DR-0003 amendment per idea. It creates neither an accepted technical contract nor execution authority. Do not use this section to copy, alter or evade accepted legacy criteria, import another external legacy candidate or change this procedure; those changes still need the named amendment. On selection the approved task owns its plan, criteria and progress; this section retains the dated idea and a task link, not a second progress ledger. Keep selection/R0 material in the Draft or planning/review note required by [Preliminary Review Location](WORKFLOW.md#preliminary-review-location).
+
+## November 2026 ordinary Work evidence
+
+These records cover earlier ordinary Work tests. Their timings, pending checks and acceptance decisions apply to the versions and operations named in each record. For protected Work, see [0.7 design and verification](preview-070-design-and-verification.md).
+
+- [Windows first plan observation cost](PATCH-20261127-001-first-plan-observation.md) — Time both physical observations and reduce repeated path-string work.
+
+- [Large first ordinary Work plan](FEAT-20261126-100-large-first-plan.md) — Initial observation, bounded staging and recovery.
+- [Reuse normalized scope comparisons](PATCH-20261126-001-scope-comparison-normalization.md) — Bound ordinary scope comparison to two validation passes for built-in sequences.
 
 ## Task Records
 

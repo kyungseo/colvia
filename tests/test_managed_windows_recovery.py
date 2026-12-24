@@ -100,3 +100,81 @@ class PermissionIntentTests(unittest.TestCase):
         with self.assertRaisesRegex(RecordError, 'managed-permission-outcome-unknown'):
             effects.resume_permissions(manifest, recovery, expected, False)
         self.assertEqual(effects.apply_descriptor.call_count, 1)
+
+
+class ManagedMissingParentTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import nullcontext
+        from io import BytesIO
+        from pathlib import Path
+        from unittest.mock import Mock
+
+        self.target = Path('project') / 'folder' / 'approved.txt'
+        self.source = Path('stage') / 'reviewed'
+        self.pre = {'size': 4}
+        self.manifest = {'application': 'synthetic', 'stage': [1, 'stage', 2], 'ancestors': {},
+                         'items': [{'path': 'folder/approved.txt', 'pre': self.pre, 'post': {'size': 5},
+                                    'pre_native': [1, 'before', 2], 'post_native': [1, 'after', 3],
+                                    'evacuated_name': 'backup'}]}
+        self.recovery = {'backup': [1, 'backup', 2]}
+        self.expected = {'security': 'synthetic', 'attributes': 0x20}
+        self.effects = ManagedWindowsEffects.__new__(ManagedWindowsEffects)
+        self.effects.destination = Mock(side_effect=lambda *_: nullcontext(None))
+        self.effects.stage = Mock(return_value=(self.source.parent, [1, 'stage', 2]))
+        self.effects.copy_path = Mock(return_value=self.source)
+        self.effects.files = Mock()
+        self.effects.files.create_stream.side_effect = lambda _: nullcontext(BytesIO())
+        self.effects.files.read.side_effect = lambda path: b'1' if path.name.endswith('-attempt') else b'private'
+        self.effects.files.exists.return_value = False
+        self.effects.files.sync_directory = Mock()
+        self.effects.api = Mock()
+        self.effects.api.opened.side_effect = lambda path, **kw: nullcontext(self.path(path))
+
+        def inspect(path, _):
+            self.path(path)
+            return (self.pre, [1, 'backup', 2]) if path.name == 'backup' else (None, None)
+        self.effects.inspect = Mock(side_effect=inspect)
+
+    @staticmethod
+    def path(value):
+        # Native Windows file access requires a pathname.
+        if value is None:
+            raise TypeError('destination omitted its parent')
+        return value
+
+    def test_each_native_effect_refuses_when_its_parent_disappears(self):
+        port = self.effects
+        args = self.manifest, self.recovery, self.expected
+        actions = (
+            lambda: port.recovery_inputs(self.manifest, [b'body'], self.expected),
+            lambda: port.permission_snapshot(*args, False),
+            lambda: port.resume_permissions(*args, False),
+            lambda: port.classify(*args),
+        )
+        for name, action in zip(('backup', 'permission-snapshot', 'permission-resume', 'classify'), actions):
+            with self.subTest(name=name):
+                with self.assertRaises(RecordError) as failure:
+                    action()
+                self.assertEqual(failure.exception.code, 'effect-ancestor-missing')
+        with self.assertRaises(RecordError) as failure:
+            with port.pin_final(*args, restoring=False):
+                self.fail('an unverified destination must never reach publication')
+        self.assertEqual(failure.exception.code, 'effect-ancestor-missing')
+        port.api.opened.assert_not_called()
+        port.files.sync_directory.assert_not_called()
+
+    def test_preview_reports_missing_parent_without_inspecting_a_file(self):
+        result = self.effects.describe_recovery_target(self.manifest, self.recovery, self.expected)
+        self.assertEqual(result, dict(state='unverifiable', current=None, native=None, protection=None,
+                                      reason='effect-ancestor-missing'))
+        self.effects.inspect.assert_not_called()
+
+    def test_a_missing_file_with_an_existing_parent_remains_a_missing_file(self):
+        from contextlib import nullcontext
+
+        port = self.effects
+        port.destination.side_effect = lambda *_: nullcontext(self.target)
+        self.assertEqual(port.classify(self.manifest, self.recovery, self.expected), 'missing')
+        self.assertEqual(port.describe_recovery_target(self.manifest, self.recovery, self.expected),
+                         dict(state='missing', current=None, native=None, protection=None))
+        port.api.opened.assert_not_called()

@@ -49,14 +49,26 @@ class DarwinProcesses:
                 if pid in known:require(known[pid]['birth']==rows[pid]['birth'],'execution-pid-reuse')
                 known[pid]=rows[pid]
         return rows
-    def launch(self,argv,*,cwd,env):
+    def launch(self,argv,*,cwd,env,register=None):
         # argv/environment/resource identity must already be qualified by Host.
         if not (type(argv) in (list,tuple) and bool(argv) and all(type(v) is str and '\x00' not in v for v in argv)):
             raise OSError('execution-launch-argv')
         process=subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,start_new_session=True,close_fds=True,bufsize=0)
         self._pipes[id(process)]=(process,(process.stdin,process.stdout,process.stderr))
+        if register is not None:
+            register(process)
         return process
+    def owns(self,process):
+        owned=self._pipes.get(id(process))
+        return owned is not None and owned[0] is process
+    def discard_owned(self,process):
+        """Reap our registered Popen and release its original pipes, without certifying closure."""
+        require(self.owns(process),'execution-owned-pipes-required')
+        try:
+            self.abort_owned(process,seconds=2)
+        finally:
+            self.close_io(process)
     def admit_io(self,process):
         owned=self._pipes.get(id(process))
         require(owned is not None and owned[0] is process and all(type(s) is io.FileIO for s in owned[1]) and

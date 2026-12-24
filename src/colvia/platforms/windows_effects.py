@@ -19,10 +19,13 @@ NATIVE_ALIASES=frozenset(('colvia.exe','colvia-manage.exe'))
 
 
 class WindowsEffects:
-    def __init__(self,root,authority,*,files=None,observer=None,mover=None,native_entries=False,grouped=False):
+    exact_names=False
+
+    def __init__(self,root,authority,*,files=None,observer=None,mover=None,native_entries=False,grouped=False,connection_entry=False):
         self.root=Path(root);self.authority=Path(authority);self.locked=False
         self.native_entries=native_entries
         self.grouped=grouped
+        self.connection_entry=connection_entry
         self.files=files or WindowsFiles(api=RenameAPI());self.api=self.files.api
         self.observer=observer or Observer(files=self.files);self.mover=mover or ExactMove(api=self.api,files=self.files)
         self.files.private_directory(self.authority)
@@ -31,8 +34,13 @@ class WindowsEffects:
         require(not self.root.is_relative_to(self.authority) and not self.authority.is_relative_to(self.root),'effect-staging-overlaps-workspace')
     def identity(self,path):
         with self.api.ancestors(path),self.api.opened(path) as h:
-            info=self.api.state(h,path);require(info['directory'],'effect-directory-required')
+            info=self._effect_state(h,path);require(info['directory'],'effect-directory-required')
             return list(info['identity'])
+    def _effect_state(self, handle, path):
+        if self.exact_names:
+            self.api.check_final_path(handle,path,exact=True)
+        return self.api.state(handle,path)
+
     def verify_roots(self):
         require(self.identity(self.root)==self.root_identity and self.identity(self.authority)==self.authority_identity,'effect-root-changed')
         self.files.private_directory(self.authority)
@@ -50,6 +58,8 @@ class WindowsEffects:
     def inspect(self,path,logical):
         try:
             with self.observer.opened(path,read=True) as (h,info):
+                if self.exact_names:
+                    self.api.check_final_path(h,path,exact=True)
                 require(not info['directory'] and not info.get('symlink') and info['links']==1,'unsafe-effect-file')
                 size=0;digest=hashlib.sha256()
                 with self.files._stream_handle(h) as stream:
@@ -64,7 +74,17 @@ class WindowsEffects:
     def _name(self,directory,part):
         matches=[n for n in self.observer.names(directory,1_000_001) if logical_path(n).casefold()==part.casefold()]
         require(len(matches)<=1,'path-collision')
-        if matches:require(logical_path(matches[0])==part,'path-collision');return matches[0]
+        if matches:
+            require(logical_path(matches[0])==part and (not self.exact_names or matches[0]==part),'path-collision')
+            return matches[0]
+        if self.exact_names:
+            try:
+                with self.api.opened(directory/part) as handle:
+                    self.api.check_final_path(handle,directory/part,exact=True)
+            except FileNotFoundError:
+                pass
+            else:
+                raise RecordError('worker-path-alias')
         return part
     def _ancestors(self,changes):
         result={}
@@ -83,7 +103,7 @@ class WindowsEffects:
         require(logical_path(path)==path,'invalid-worker-path');self.verify_roots();current=self.root
         with ExitStack() as stack:
             stack.enter_context(self.api.ancestors(current))
-            h=stack.enter_context(self.api.opened(current));require(list(self.api.state(h,current)['identity'])==self.root_identity,'effect-root-changed')
+            h=stack.enter_context(self.api.opened(current));require(list(self._effect_state(h,current)['identity'])==self.root_identity,'effect-root-changed')
             for n,part in enumerate(path.split('/')[:-1],1):
                 logical='/'.join(path.split('/')[:n]);require(logical in ancestors,'unplanned-effect-ancestor')
                 current=current/self._name(current,part);expected=ancestors[logical]
@@ -94,7 +114,7 @@ class WindowsEffects:
                     self.api.ok(self.api.CreateDirectoryW(str(current),None));self.files.sync_directory(current.parent)
                     identity=self.identity(current)
                 require(not check_identity or expected is None or identity==expected,'effect-ancestor-changed')
-                h=stack.enter_context(self.api.opened(current));require(list(self.api.state(h,current)['identity'])==identity,'effect-ancestor-changed')
+                h=stack.enter_context(self.api.opened(current));require(list(self._effect_state(h,current)['identity'])==identity,'effect-ancestor-changed')
             yield current/self._name(current,path.split('/')[-1])
     def stage(self,application,*,create=False,expected=None):
         _token(application);self.verify_roots();parent=self.authority/'effects';stage=parent/application
@@ -131,10 +151,11 @@ class WindowsEffects:
         self.files.sync_directory(stage)
         return dict(application=application,root=self.root_identity,authority=self.authority_identity,stage=native,ancestors=ancestors,items=items)
     def inherited_creation(self,item):
-        # NTFS can carry the original name's creation time across a rename.
-        # Only grouped replacements or the designated managed aliases may
-        # use the exact retained original's timestamp. Evacuation stays exact.
-        if (self.grouped or self.native_entries and item['path'] in NATIVE_ALIASES) and item['pre_native'] is not None:
+        # NTFS can reuse the old leaf name's creation time on publication.
+        # The stage and retained-original identities remain exact.
+        allow=(self.grouped or self.native_entries and item['path'] in NATIVE_ALIASES
+               or self.connection_entry and item['path'] in ('AGENTS.md', 'CLAUDE.md'))
+        if allow and item['pre_native'] is not None:
             return item['pre_native'][2]
         return None
     def published_identity(self,item,native):
@@ -167,7 +188,12 @@ class WindowsEffects:
         saved,native=self.inspect(stage/item['evacuated_name'],item['path'])
         return saved==item['pre'] and native==item['pre_native']
 
-    def state(self,manifest,index):return self.inspect_state(manifest,index)['state']
+    def state(self, manifest, index):
+        observed = self.inspect_state(manifest, index)
+        # A grouped move or acceptance needs the retained preimage as well as the live postimage.
+        if self.grouped:
+            require(not observed['retained_original_modified'], 'effect-evacuated-file-changed')
+        return observed['state']
     def _move(self,source,target,entry,identity,before_effect,event,*,inherited_creation=None):
         # The guard reopens target and stage files for read-only observation.
         # Run it under the effect lock before ExactMove takes its non-shareable

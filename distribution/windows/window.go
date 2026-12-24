@@ -171,13 +171,13 @@ func noticeWindow(self string) error {
 	callback.vt = &ctable[0]
 	hr, _, _ = ole.NewProc("CoInitializeEx").Call(0, 0)
 	if int32(hr) < 0 {
-		return errors.New("Windows 알림 수신을 시작할 수 없습니다.")
+		return errors.New(bootstrapText("Windows 알림 수신을 시작할 수 없습니다.", "Could not start the Windows notification receiver."))
 	}
 	defer ole.NewProc("CoUninitialize").Call()
 	var cookie uint32
 	hr, _, _ = ole.NewProc("CoRegisterClassObject").Call(ptr(&cls), ptr(&factory), 4, 1, ptr(&cookie))
 	if int32(hr) < 0 {
-		return errors.New("Windows 알림 수신기를 등록할 수 없습니다.")
+		return errors.New(bootstrapText("Windows 알림 수신기를 등록할 수 없습니다.", "Could not register the Windows notification receiver."))
 	}
 	defer ole.NewProc("CoRevokeClassObject").Call(uintptr(cookie))
 	class, module, err := registerNoticeWindow()

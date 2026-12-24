@@ -36,3 +36,9 @@ The plan and outcome received separate static reviews. The outcome review led to
 In the Codex-only console trial, the person confirmed START and APPLY. Both exact revision-one submissions passed the required file check and reached the destination together. In the Claude-host trials, cancelling the Bash request left both plans untouched and launched zero workers. With one-time approval, the mixed pair returned one submission per assigned provider and the all-Claude pair returned two from distinct Claude sessions. For the latter, both retained revisions matched the expected CSV bytes, and the peer files and destination retained their original bytes. These start trials stopped with two submissions in review. Earlier candidate trials covered integration and application with synthetic decisions for these two routes.
 
 A long private journal path can leave two approved plans and two reservations before any worker starts. The recorded failure occurred at the first journal replacement after group approval. A fresh pair using the same candidate and a shorter journal path completed. The agent guide describes the path budget before asking for approval. An automatic product preflight and qualification of the signed installed entry remain separate.
+
+## 2026-12-16 parallel output follow-up
+
+The Windows Codex and Claude workers share a per-frame check on x64 and ARM64. Completed output no longer consumes a lifetime byte budget. Codex reduces each event to progress, completion evidence and diagnostic counts. Claude uses a bounded queue and drains diagnostic output. Login, approved paths, edit evidence, cancellation and process closure remain independent checks.
+
+Use `ParallelStreamTests` in `test_group_worker_dispatch` and the [long-session checks](regression-testing.md#long-sessions). Synthetic pipes cover the former 1 MiB boundary and multiple frames totaling 17 MiB. Native paired-worker runs and final package verification are separate release evidence.

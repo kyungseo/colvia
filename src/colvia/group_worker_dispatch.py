@@ -4,11 +4,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from .codec import RecordError, canonical_bytes, decode_canonical, decode_envelope, require
-from .group_records import WINDOWS_GROUP_VERSION, digest, key as group_key, windows_path
+from .group_records import (WINDOWS_GROUP_ARCHITECTURES, WINDOWS_ARM64_GROUP_VERSION,
+                            digest, key as group_key, plan_for, require_plan_host, windows_path)
 from .maps import map_get
 from .records import link, text
 from .work import work_key
 from .storage.files import platform_files
+from .platforms.windows_claude_worker import ClaudeWorkerFailure, LOGIN_REQUIRED, verify_claude_diagnostics
 from .platforms.windows_group_workers import CodexExecFailure, verify_codex_diagnostics
 
 
@@ -28,8 +30,9 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
     route(coordinator, assignments)
     require(set(paths)==set(assignments.values()),'group-worker-executable-set-invalid')
     current=grouped._selected(name)
-    require(current.ref.kind=='group.plan' and current.ref.version==WINDOWS_GROUP_VERSION,
+    require(current.ref.kind=='group.plan' and current.ref.version in WINDOWS_GROUP_ARCHITECTURES,
             'group-workers-require-windows-plan')
+    require_plan_host(current)
     view=grouped.view(name)
     require(view['head']==current.ref.sha256,'group-view-changed')
     require({member['work'] for member in view['members']}==set(assignments),'group-worker-members-changed')
@@ -47,8 +50,6 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
         grouped._source(item['workspace']).workspace.verify()
         for name_in_scope in item['scope']:
             windows_path(name_in_scope)
-            require(all(part and all(c.isascii() and (c.isalnum() or c in '._-') for c in part)
-                    for part in name_in_scope.split('/')),'group-worker-scope-unqualified')
             approved=root/name_in_scope
             require(approved==approved.resolve(strict=True) and approved.is_file()
                     and not approved.is_symlink() and approved.stat().st_nlink==1,'group-worker-scope-unqualified')
@@ -60,6 +61,8 @@ def dispatch_plan(grouped, name, coordinator, assignments, paths, journal_root):
                          for p in [*roots,grouped.authority]),'group-worker-journal-overlap')
     plan=dict(group=name,destination=view['destination'],target=str(target),coordinator=coordinator,journal=str(journal),
               group_head=view['head'],group_receipt=view['receipt'],members=members,executables=paths)
+    if current.ref.version == WINDOWS_ARM64_GROUP_VERSION:
+        plan['platform'] = current.payload['platform']
     return plan | {'dispatch_receipt':digest(plan)}
 
 
@@ -85,6 +88,16 @@ class Dispatch:
 
     def _head(self):
         return self.grouped._selected(self.name).ref.sha256
+
+    def _require_dispatch_host(self, saved=None):
+        selected = self.grouped._selected(self.name)
+        planned = plan_for(selected.ref, self.grouped.store.load)
+        require_plan_host(planned)
+        if saved is None:
+            return
+        expected = planned.payload['platform'] if planned.ref.version == WINDOWS_ARM64_GROUP_VERSION else None
+        require(saved.get('platform') == expected, 'group-plan-host-mismatch')
+        require(saved.get('group_head') == planned.ref.sha256, 'group-worker-dispatch-stale')
 
     def _lock(self):
         self.files.private_directory(self.area)
@@ -133,6 +146,7 @@ class Dispatch:
         require(plan['group']==self.name and plan['journal']==str(self.journal)
                 and receipt==plan['dispatch_receipt'],'group-worker-dispatch-stale')
         text(statement)
+        self._require_dispatch_host(plan)
         try:
             self.files.create_directory(self.area)
         except FileExistsError:
@@ -174,7 +188,7 @@ class Dispatch:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 finished = False
                 try:
-                    futures = {pool.submit(native, item, work[item['work']]['session'], self.area): item
+                    futures = {pool.submit(self._run_member, native, item, work[item['work']]['session']): item
                                for item in plan['members']}
                     pending = set(futures)
                     while pending:
@@ -190,9 +204,23 @@ class Dispatch:
                         cancelled.set()
             return self._collect(raw,state)
 
+    def _run_member(self, native, item, session):
+        from .platforms.provider_wait import record_provider_activity
+
+        with record_provider_activity(self.files,self.area,session):
+            return native(item,session,self.area)
+
+    def _snapshot_progress(self, lane):
+        from .platforms.provider_wait import read_provider_activity
+
+        activity = read_provider_activity(self.files,self.area,lane['session'])
+        if activity is not None:
+            lane['last_activity'] = activity
+
     def _worker_result(self, future, item, work):
         key = item['work']
         lane = work[key]
+        self._snapshot_progress(lane)
         try:
             evidence = future.result()
         except Exception as exc:
@@ -200,13 +228,17 @@ class Dispatch:
                         error_type=type(exc).__name__)
             if item['provider'] == 'codex' and isinstance(exc, CodexExecFailure):
                 lane['codex_diagnostics'] = exc.diagnostics
+            if item['provider'] == 'claude' and isinstance(exc, ClaudeWorkerFailure):
+                lane['claude_diagnostics'] = exc.diagnostics
             return
+        verified_exit = False
         try:
             require(type(evidence) is dict and evidence.get('provider') == item['provider']
                     and evidence.get('job_closed') is True and evidence.get('exit') == 0
                     and type(evidence.get('identity')) is str and bool(evidence['identity'])
                     and all(x.get('evidence', {}).get('identity') != evidence['identity'] for x in work.values()),
                     'group-worker-result-identity-unverified')
+            verified_exit = True
             worker = self._member(item)
             current, _ = worker._head(key)
             require(current.as_dict() == lane['head'], 'group-worker-active-head-changed')
@@ -222,13 +254,19 @@ class Dispatch:
                         and changed <= set(writes) <= prior.keys(), 'group-worker-write-proof-mismatch')
             lane.update(phase='ready', observed=list(observed), evidence=evidence)
         except (OSError, ValueError) as exc:
-            lane.update(phase='stopped', reason=getattr(exc, 'code', 'group-worker-process-unavailable'))
+            code = getattr(exc, 'code', 'group-worker-process-unavailable')
+            lane.update(phase='stopped', reason=code)
+            if item['provider']=='claude':
+                lane['claude_diagnostics'] = (ClaudeWorkerFailure(code,'job-exit','edit-proof','closed') if verified_exit
+                                             else ClaudeWorkerFailure(code,None,'job-exit','unknown')).diagnostics
 
     def resume(self):
+        self._require_dispatch_host()
         with self._lock():
             raw=self.files.read(self.path,256*1024)
             state=decode_canonical(raw)
             plan = state['plan']
+            self._require_dispatch_host(plan)
             require(plan['group'] == self.name and plan['journal'] == str(self.journal),
                     'group-worker-dispatch-stale')
             for item in plan['members']:
@@ -237,6 +275,10 @@ class Dispatch:
                     require(item['provider'] == 'codex' and lane['phase'] == 'stopped',
                             'group-worker-codex-diagnostics-invalid')
                     verify_codex_diagnostics(lane['codex_diagnostics'])
+                if 'claude_diagnostics' in lane:
+                    require(item['provider']=='claude' and lane['phase']=='stopped',
+                            'group-worker-claude-diagnostics-invalid')
+                    verify_claude_diagnostics(lane['claude_diagnostics'])
             if state['group_approval'] is None:
                 state['group_approval'] = self._recorded_approval(plan)
                 if state['group_approval'] is None:
@@ -246,6 +288,7 @@ class Dispatch:
             changed = canonical_bytes(state) != raw
             for lane in state['work'].values():
                 if lane['phase'] in ('reserved','active'):
+                    self._snapshot_progress(lane)
                     lane.update(phase='stopped',reason='group-worker-incomplete')
                     changed = True
             if changed:
@@ -310,5 +353,15 @@ class Dispatch:
 
     def _result(self, state):
         phases={k:v['phase'] for k,v in state['work'].items()}
-        return dict(group=self.name,workers=state['work'],submitted=sum(p=='submitted' for p in phases.values()),
+        summaries = {}
+        for key,lane in state['work'].items():
+            review = lane['phase']=='submitted'
+            confirmed_auth_stop = (lane.get('reason')==LOGIN_REQUIRED and
+                                   lane.get('claude_diagnostics',{}).get('execution') in ('not-started','closed'))
+            next_action = 'open-review' if review else ('check-claude-login' if confirmed_auth_stop else 'inspect-work')
+            summaries[key] = dict(original_applied=False,new_review=review,next_action=next_action)
+            if lane.get('last_activity') is not None:
+                summaries[key]['last_activity'] = lane['last_activity']
+        return dict(group=self.name,workers=state['work'],worker_outcomes=summaries,
+                    submitted=sum(p=='submitted' for p in phases.values()),
                     ready_for_group_candidate=all(p=='submitted' for p in phases.values()))

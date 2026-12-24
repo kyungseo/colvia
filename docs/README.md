@@ -7,6 +7,10 @@
 | [User guide](../manual/en/README.md) | [사용 설명서](../manual/ko/README.md) |
 | [Install and connect a project](../manual/en/install.md) | [설치와 프로젝트 연결](../manual/ko/install.md) |
 | [Follow the tutorial](../manual/en/tutorial.md) | [따라 하기](../manual/ko/tutorial.md) |
+| [Review and accept work](../manual/en/work.md) | [작업 검토와 수락](../manual/ko/work.md) |
+| [Pseudonymized copies](../manual/en/pseudonym-copy.md) | [가명 사본](../manual/ko/pseudonym-copy.md) |
+| [Knowledge portal](../manual/en/knowledge-portal.md) | [지식 포털](../manual/ko/knowledge-portal.md) |
+| [Architecture](../manual/en/architecture.md) | [전체 구조](../manual/ko/architecture.md) |
 | [Support and troubleshooting](../manual/en/reference.md) | [지원 환경과 문제 해결](../manual/ko/reference.md) |
 | [Official installation page](https://colvia.github.io/downloads/#en) | [공식 설치 페이지](https://colvia.github.io/downloads/#ko) |
 | [Release notes and downloads](https://github.com/colvia/downloads/releases) | [배포 기록과 다운로드](https://github.com/colvia/downloads/releases) |
@@ -15,7 +19,8 @@
 ## Developing Colvia · Colvia 개발
 
 - [Contributing](../CONTRIBUTING.md) · [기여 안내](../CONTRIBUTING.ko.md)
-- [Development workflow · 개발 절차](development/WORKFLOW.md) · [Development index · 개발 문서 목록](development/README.md)
+- [Product principles · 제품 원칙과 기능 선택 기준](development/product-principles.md)
+- [Maintainer workflow · 유지보수자 절차](development/WORKFLOW.md) · [Development index · 개발 문서 목록](development/README.md)
 - [Document language · 문서별 언어 기준](development/document-ownership.md#document-language)
 - [Preview source and verification · Preview 구현과 검증 기록](development/FEAT-20261106-002-record-foundation.md) · [Validation guidance · 검사 선택 기준](MAINTAINING.md#evidence-reuse-and-selection)
 - [Agent instructions · 에이전트 지침](../AGENTS.md) · [Claude Code instructions · Claude Code 지침](../CLAUDE.md)

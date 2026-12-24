@@ -256,37 +256,42 @@ class CompositionService:
         # New binding/head requires approval even if identical plan bytes deduplicate.
         scope=frozenset(old_plan.payload['scope']);registration,observed=self.work.workspace.observe(protected=scope)
         verify_scope(observed.snapshot.entries,observed.snapshot.entries,scope)
-        self.store.begin_import(operation,'composition-rebind')
-        before,objects,_=self.work.workspace.capture(scope,observed,operation)
-        baseline,extra=encode_observation(observed,registration,self.store,operation);objects.extend(extra)
-        payload={key:value for key,value in old_plan.payload.items() if key!='links'}
-        plan=record('work.plan',payload,{'baseline':('integrity',baseline),'before':('integrity',before)})
-        objects.append(plan);captures=[]
-        for child in selected:
-            head=heads[child]
-            if head.payload['phase']=='completed':
-                self.work._validate_head(head.ref,self.store.load)
-                cap=record('composition.capture',dict(child=child),{'plan':('decision',link(head,'plan')),
-                    'result':('decision',link(head,'result')),'decision':('decision',link(head,'decision')),'observed':('provenance',head.ref)})
-                objects.append(cap);captures.append(cap[0])
-        declaration=many_record('composition.declaration',
-            {**{key:value for key,value in old_declaration.payload.items() if key!='links'},'children':selected},
-            {'plan':('decision',[plan[0]]),'children':('decision',[link(heads[c],'plan') for c in selected]),'previous':('provenance',[old_declaration.ref])})
-        binding=many_record('composition.binding',dict(parent=parent,action='rebind',statement=statement),
-            {'declaration':('decision',[declaration[0]]),'captures':('decision',captures),'previous':('provenance',[old_binding.ref])})
-        newhead=self.work._head_record(plan[0],payload,'planned',previous=pref,context=binding[0]);objects.extend([declaration,binding,newhead])
-        expected={work_key(parent):pref,declaration_key(parent):old_declaration.ref,membership_key(parent):None}
-        changes={work_key(parent):newhead[0],declaration_key(parent):declaration[0]}
-        for child,head in heads.items():
-            member=None
-            if child in selected:
-                membership=record('composition.membership',dict(parent=parent,child=child),
-                    {'declaration':('decision',declaration[0]),'plan':('decision',link(head,'plan'))})
-                objects.append(membership);member=membership[0]
-            childhead=self._head_with_context(head,member);objects.append(childhead)
-            expected.update({work_key(child):head.ref,membership_key(child):link(head,'context'),declaration_key(child):None})
-            changes.update({work_key(child):childhead[0],membership_key(child):member})
-        self._publish(operation,expected,changes,objects,import_id=operation,
-            recheck=lambda:(require(receipt==self.rebind_preview(parent,children)['receipt'],'stale-composition-rebind-receipt'),
-                            self.work._recheck_observation(observed,scope)))
+        from .outside_review import check_basis
+        from . import outside_observation as movement
+        pages = movement.source_pages(observed.snapshot, scope)
+        movement.check_snapshot(pages, observed.snapshot, scope)
+        payload=self.work._plan_environment(old_plan.payload,observed)
+        with self.store.import_attempt(operation,'composition-rebind'):
+            before,objects,_=self.work.workspace.capture(scope,observed,operation)
+            baseline,extra=encode_observation(observed,registration,self.store,operation,pages=pages);objects.extend(extra)
+            plan=self.work._plan_record(payload,baseline,before)
+            objects.append(plan);captures=[]
+            for child in selected:
+                head=heads[child]
+                if head.payload['phase']=='completed':
+                    self.work._validate_head(head.ref,self.store.load)
+                    cap=record('composition.capture',dict(child=child),{'plan':('decision',link(head,'plan')),
+                        'result':('decision',link(head,'result')),'decision':('decision',link(head,'decision')),'observed':('provenance',head.ref)})
+                    objects.append(cap);captures.append(cap[0])
+            declaration=many_record('composition.declaration',
+                {**{key:value for key,value in old_declaration.payload.items() if key!='links'},'children':selected},
+                {'plan':('decision',[plan[0]]),'children':('decision',[link(heads[c],'plan') for c in selected]),'previous':('provenance',[old_declaration.ref])})
+            binding=many_record('composition.binding',dict(parent=parent,action='rebind',statement=statement),
+                {'declaration':('decision',[declaration[0]]),'captures':('decision',captures),'previous':('provenance',[old_binding.ref])})
+            newhead=self.work._head_record(plan[0],payload,'planned',previous=pref,context=binding[0]);objects.extend([declaration,binding,newhead])
+            expected={work_key(parent):pref,declaration_key(parent):old_declaration.ref,membership_key(parent):None}
+            changes={work_key(parent):newhead[0],declaration_key(parent):declaration[0]}
+            for child,head in heads.items():
+                member=None
+                if child in selected:
+                    membership=record('composition.membership',dict(parent=parent,child=child),
+                        {'declaration':('decision',declaration[0]),'plan':('decision',link(head,'plan'))})
+                    objects.append(membership);member=membership[0]
+                childhead=self._head_with_context(head,member);objects.append(childhead)
+                expected.update({work_key(child):head.ref,membership_key(child):link(head,'context'),declaration_key(child):None})
+                changes.update({work_key(child):childhead[0],membership_key(child):member})
+            self._publish(operation,expected,changes,objects,import_id=operation,
+                recheck=lambda:(require(receipt==self.rebind_preview(parent,children)['receipt'],'stale-composition-rebind-receipt'),
+                                self.work._recheck_observation(observed,scope,require_full=True,pages=pages),
+                                check_basis(self.work.workspace,payload)))
         return self.work.plan_review(parent)

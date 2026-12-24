@@ -37,7 +37,7 @@ def windows_security(api, handle, *, retained_original, raw=False):
         api.LocalFree(sd)
 
 
-def metadata(path, port, *, retained_original=False):
+def metadata(path, port, *, retained_original=False, creation_mode=False):
     if sys.platform == 'win32':
         import ctypes as C
         from ctypes import wintypes as W
@@ -49,8 +49,13 @@ def metadata(path, port, *, retained_original=False):
         attrs = windows_stream_attributes(path)
         return {'security':security,'attributes':attrs}
     st=path.lstat()
-    require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not st.st_flags and
-            st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o644,'managed-file-metadata')
+    mode=stat.S_IMODE(st.st_mode)
+    if creation_mode:
+        require(mode & ~0o666==0,'managed-file-metadata')
+    else:
+        require(mode==0o644,'managed-file-metadata')
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not st.st_flags and st.st_uid==os.getuid(),
+            'managed-file-metadata')
     def output(*argv):
         r=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,timeout=10,env={'LC_ALL':'C'})
         require(r.returncode==0,'managed-file-metadata')
@@ -59,7 +64,7 @@ def metadata(path, port, *, retained_original=False):
     attrs=output('/usr/bin/xattr',str(path)).splitlines()
     require(set(attrs)<={b'com.apple.provenance'},'managed-xattr-unsupported')
     value=output('/usr/bin/xattr','-px','com.apple.provenance',str(path)).strip().decode('ascii') if attrs else None
-    return {'uid':st.st_uid,'gid':st.st_gid,'mode':stat.S_IMODE(st.st_mode),'provenance':value}
+    return {'uid':st.st_uid,'gid':st.st_gid,'mode':mode,'provenance':value}
 
 
 def windows_stream_attributes(path):
@@ -105,7 +110,7 @@ def eligible_workspace(workspace):
     return root, git, top
 
 
-def git_context(workspace, target, dependency):
+def git_context(workspace, target, dependency, *, prior=None):
     root, git, top = eligible_workspace(workspace)
     names=sorted((target,dependency))
     result=git._run(root,('ls-files','--stage','-v','--debug','--',*names),limit=8192).stdout.decode('ascii')
@@ -116,14 +121,36 @@ def git_context(workspace, target, dependency):
     policy=git.policy(top,())
     git_files={p:digest(read_file(root/'.git'/p,128*1024*1024)) for p in ('index','HEAD','config','colvia/connection.json')}
     head=git._run(root,('rev-parse','--verify','HEAD'),limit=256).stdout.strip().decode('ascii')
-    return digest(canonical_bytes({'files':git_files,'head':head,'policy':policy.digest}))
+    def stamp(observed):
+        return digest(canonical_bytes({'files':git_files,'head':head,'policy':observed.digest}))
+
+    if prior is None:
+        return stamp(policy)
+    from dataclasses import replace
+    from .git_registration import same_git, prior_registered_tool
+
+    if 'git_tool' in prior:
+        recorded = prior['git_tool']
+        require(type(recorded) is dict and set(recorded)=={'tool','git_origin'}
+                and same_git(git,recorded),'managed-input-changed')
+        return stamp(replace(policy,tool=recorded['tool']))
+    # A legacy record stores only the combined digest. Try the previous
+    # verified registration, without changing any other hashed input.
+    current = stamp(policy)
+    old = prior_registered_tool(git)
+    if current!=prior['policy'] and old and same_git(git,{'tool':old}):
+        return stamp(replace(policy,tool=old))
+    return current
 
 
-def read_input(port,name, *, retained_original=False):
-    entry,native=port.inspect_target(name,{})
-    require(entry is not None and entry['mode']=='100644' and entry['size']<=4*1024*1024,'managed-regular-input-required')
+def read_input(port,name, *, retained_original=False, ancestors=None,
+               size_error='managed-regular-input-required'):
+    ancestors = {} if ancestors is None else ancestors
+    entry,native=port.inspect_target(name,ancestors)
+    require(entry is not None and entry['mode']=='100644','managed-regular-input-required')
+    require(entry['size']<=4*1024*1024,size_error)
     meta=metadata(port.root/name,port,retained_original=retained_original)
     raw=read_file(port.root/name,4*1024*1024)
-    require(digest(raw)==entry['sha256'] and port.inspect_target(name,{})==(entry,native),'managed-input-changed')
+    require(digest(raw)==entry['sha256'] and port.inspect_target(name,ancestors)==(entry,native),'managed-input-changed')
     return {'entry':entry,'native':native,'metadata':meta},raw
 

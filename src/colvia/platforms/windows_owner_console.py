@@ -1,9 +1,6 @@
 """Foreground, standard-account console for explicit product decisions on native x64."""
 import ctypes as C
 from ctypes import wintypes as W
-from contextlib import contextmanager
-from hashlib import file_digest
-from pathlib import Path
 import sys
 
 from ..codec import require
@@ -89,20 +86,4 @@ class OwnerConsole:
             return input()
         except (EOFError, KeyboardInterrupt):
             return ''
-
-
-@contextmanager
-def pinned_codex(files):
-    from .windows_group_workers import PINNED
-    from .windows_paths import local_appdata
-    version, expected = PINNED['codex']
-    path = Path(local_appdata()) / 'Programs' / 'OpenAI' / 'Codex' / version / 'bin' / 'codex.exe'
-    api = files.api
-    with api.ancestors(path), api.opened(path, access=0x80000080, share=1) as handle:
-        before = api.state(handle, path)
-        require(not before['directory'] and before['links'] == 1, 'group-worker-executable-unqualified')
-        with files._stream_handle(handle) as stream:
-            require(file_digest(stream, 'sha256').hexdigest() == expected, 'group-worker-executable-unqualified')
-        require(api.state(handle, path) == before, 'group-worker-executable-unqualified')
-        yield {'codex': dict(path=str(path), version=version, sha256=expected)}
 

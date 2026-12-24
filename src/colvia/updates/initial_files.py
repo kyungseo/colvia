@@ -4,6 +4,7 @@ from pathlib import PurePosixPath
 from ..codec import canonical_bytes,decode_canonical,require
 from ..platforms.owned_install_files import present,capture,move,LIMIT
 from .notice_app import MacNoticeFiles
+from .initial_home import home_pin
 
 class InitialFiles:
     def __init__(self,home,operation,target,raw):
@@ -24,17 +25,30 @@ class InitialFiles:
         return directories,content
     def read(self):
         p=decode_canonical(self.f.read(self.path,4*1024*1024));dirs,content=self.expected()
+        home = self.f.directory_identity(self.home.root)
         require(type(p) is dict and set(p)=={'version','operation','target','home','stage','stage_identity','nodes'} and
                 p['version']==1 and p['operation']==self.operation and p['target']==self.target and
-                p['home']==self.f.directory_identity(self.home.root),'initial-publication-invalid')
+                p['home'] in (home,home_pin(self.f,self.home.root,home)),'initial-publication-invalid')
         require(type(p['stage']) is str and p['stage'].startswith('publication-') and len(p['stage'])==44 and
                 all(c in '0123456789abcdef' for c in p['stage'][12:]),'initial-publication-invalid')
-        stage=self.area/p['stage'];require(self.f.directory_identity(stage)==p['stage_identity'],'initial-stage-changed')
+        stage=self.area/p['stage']
+        live = self.f.directory_identity(stage)
+        persistent = p['home'] != home
+        expected = home_pin(self.f, stage, live) if persistent else live
+        require(p['stage_identity'] == expected and live[0] == home[0] and
+                expected[0] == p['home'][0], 'initial-stage-changed')
+        saved_volume = p['home'][0]
+        p['home'] = home
+        # Move and publication always compare live device/inode pairs.
+        p['stage_identity'] = live
         names=sorted(dirs|set(content),key=lambda v:(len(PurePosixPath(v).parts),v))
         require(type(p['nodes']) is list and len(p['nodes'])==len(names),'initial-publication-invalid')
         for i,(node,name) in enumerate(zip(p['nodes'],names)):
             require(set(node)=={'path','stage','snapshot'} and node['path']==name and node['stage']==str(i),'initial-publication-invalid')
             v=node['snapshot'];require(type(v) is dict and type(v.get('identity')) is list and len(v['identity'])==3,'initial-publication-invalid')
+            if persistent:
+                require(v['identity'][0] == saved_volume, 'initial-publication-invalid')
+                v['identity'][0] = home[0]
             if name in dirs:require(set(v)=={'kind','identity','mode','permissions'} and v['kind']=='directory' and v['permissions']==(0 if self.home.os_name=='windows' else 0o700),'initial-publication-invalid')
             else:
                 raw,executable=content[name];mode='100755' if executable and self.home.os_name!='windows' else '100644'
@@ -53,8 +67,18 @@ class InitialFiles:
             else:
                 raw,executable=content[name];self.f.create(path,raw,executable=executable)
             nodes.append(dict(path=name,stage=str(i),snapshot=capture(self.f,path)))
-        value=dict(version=1,operation=self.operation,target=self.target,home=self.f.directory_identity(self.home.root),
-                   stage=stage.name,stage_identity=self.f.directory_identity(stage),nodes=nodes)
+        live = self.f.directory_identity(self.home.root)
+        home = home_pin(self.f,self.home.root,live)
+        stage_live = self.f.directory_identity(stage)
+        pin = home_pin(self.f,stage,stage_live)
+        if home != live:
+            require(stage_live[0] == live[0] and pin[0] == home[0], 'initial-stage-changed')
+            for node in nodes:
+                ident = node['snapshot']['identity']
+                require(ident[0] == live[0], 'initial-stage-changed')
+                ident[0] = home[0]
+        value=dict(version=1,operation=self.operation,target=self.target,home=home,
+                   stage=stage.name,stage_identity=pin,nodes=nodes)
         self.f.create(self.path,canonical_bytes(value));return self.read()
     def states(self,plan):
         states=[];h=self.home;f=self.f;expected=set()

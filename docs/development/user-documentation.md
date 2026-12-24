@@ -20,8 +20,22 @@ Use these pairs when writing new material or editing an existing passage. Choose
 | “Changes were requested” | “The reviewer asked the agent to show the currency next to each amount.” | Name the requester, recipient and requested change when they are known. The reader may be someone other than the original reviewer. |
 | “The email draft is scheduled” | “The reviewer accepted revision 2, so the prerequisite for drafting the email is met. Starting the draft is a separate decision.” | Identify the exact result and what its acceptance changes. Starting the draft remains a separate decision. |
 | “A proposal is available” | “One proposal is waiting for your review. Ask to see revision 2.” | Give the count, the version and a next action the reader can take in the same chat. Label an illustrated chat reply as an example. |
+| “Nothing sent yet.” / “아직 보내지 않았어요.” | “Colvia shares only the final copy you approve with the AI. It does not send the original.” / “Colvia는 원본을 AI에 전달하지 않으며, 사용자가 승인한 최종 사본만 전달합니다.” | In a copy preview, name the sender, the recipient and the approval that controls sharing. “The original stays on this device” describes storage and leaves transmission unclear. Keep a separate step for the actual approval. |
+| “Continue in chat” / “채팅 이어가기” | “Copy with sources” / “출처와 함께 복사” → “Copied. Paste into your chat, add a question and send it.” / “출처와 함께 복사했어요. 채팅에 붙여넣고 질문을 적어 보내세요.” | Use this example when the portal copies selected excerpts and their sources to the clipboard. Reserve the success message for a confirmed copy. The reader chooses the conversation and sends the message. |
 
 In Korean, “금액 옆에 통화 단위를 표시해 달라고 요청했습니다” leaves the requester and recipient implicit. When the record supports the roles, use “검토자가 에이전트에게 금액 옆에 통화 단위를 표시해 달라고 요청했습니다.” Use “내가” or “you” for a past decision only when the context establishes who made it. Apply the same distinction in captions, diagram arrows and alt text.
+
+#### Give the reader one short request
+
+Start with the result the reader wants. Explain separately what the user will see, what stays local and when a decision is needed. Use a real label from the installed interface for each action. A placeholder illustrates an input. Keep its label and any required format visible after typing.
+
+| Short Korean example | What to explain beside it |
+| --- | --- |
+| “이 프로젝트 지식 포털 열어줘.” | Show where to check which folders are included, open a matching passage and return to the results. Distinguish searching locally from sending content to an agent. |
+| “제안요청서를 가명 처리해서 요구사항을 정리해 줘.” | Show how to choose the original locally, review the proposed changes and stop before sharing. Only promise source references if the workflow requires and verifies them. |
+| “받은 앱 파일을 Finder에서 두 번 클릭하세요.” | Place the application name next to the action it performs. Use the corresponding Windows action in a Windows guide. |
+
+See [interface guidelines](interface-guidelines.md) for the checks to make before capturing a screen.
 
 #### Current capability and a planned presentation improvement
 

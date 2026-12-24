@@ -10,12 +10,15 @@ class PlanningTests(WorkFixture,unittest.TestCase):
         planning=Planning(self.store)
         planning.save_candidate(operation='candidate',candidate='next',title='다음 보고서',reason='추가 자료를 비교한다')
         self.assertEqual('review',self.service.view('report')['state'])
+        self.assertEqual(self.store.head(candidate_key('next')).version,1)
         self.assertIsNone(planning.candidate('next')['linked_work'])
         self.assertFalse(planning.followup('report')['recorded'])
         planning.choose_followup(operation='choose',work='report',choice='candidate',target='next',statement='다음 후보로 남겨줘')
         self.assertEqual('review',self.service.view('report')['state'])
         self.assertEqual('candidate',planning.followup('report')['choice'])
+        selected=self.store.head('work:report')
         self.service.accept(operation='accept',work='report',receipt=review['receipt'],statement='수락')
+        self.assertNotIn('source_state',planning.followup('report',display=True,source_head=selected))
         self.assertEqual('open',planning.candidate('next')['state'])
 
     def test_candidate_completion_is_derived_only_from_existing_exact_work_link(self):

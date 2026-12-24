@@ -1,0 +1,10 @@
+"""Resource budgets shared by the owner UI, provider, and protected Work."""
+
+SOURCE_LIMIT = 32 * 1024**2
+COPY_LIMIT = 512 * 1024
+PSEUDONYM_RESULT_LIMIT = 512 * 1024
+NAMES_COUNT = 256
+NAMES_LIMIT = 256 * 1024
+NAME_CHARACTERS = 256
+NAME_LABEL_CHARACTERS = 128
+MAX_PDF_PAGES = 512

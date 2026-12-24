@@ -10,6 +10,7 @@ from typing import Callable
 from ..codec import ObjectRef, RecordError, canonical_bytes, decode_canonical, require
 from .sqlite import GenerationStore, _token
 from .files import platform_files
+from .sqlite_path import require_macos_sqlite_path
 
 
 class Authority:
@@ -37,9 +38,11 @@ class Authority:
         root=Path(root); files=files or platform_files()
         require(root.is_absolute(),'absolute-authority-path-required')
         for parent in root.parents: require(not parent.is_symlink(),'symlink-authority-path')
+        location=root/'stores'/generation
+        require_macos_sqlite_path(location/'state.sqlite3')
         files.create_directory(root)
         files.create_directory(root/'stores'); files.create_directory(root/'lifecycle')
-        location=root/'stores'/generation; files.create_directory(location)
+        files.create_directory(location)
         store=GenerationStore.create(location/'state.sqlite3',project=project,instance=instance,
                                       generation=generation,active_check=lambda:None,reader_capabilities=reader_capabilities,writer_capabilities=writer_capabilities)
         store.close()
@@ -66,7 +69,9 @@ class Authority:
         try:needs_rebind=instance!=current['instance'] or active.needs_rebind()
         finally:active.close()
         require(self.pointer_value()==current,'active-generation-changed')
-        path=self.root/'stores'/generation; self.files.create_directory(path)
+        path=self.root/'stores'/generation
+        require_macos_sqlite_path(path/'state.sqlite3')
+        self.files.create_directory(path)
         store=GenerationStore.create(path/'state.sqlite3',project=self.project,instance=instance,needs_rebind=needs_rebind,
             generation=generation,active_check=lambda:require(self.pointer_value()==current,'active-generation-changed'),**self.capabilities)
         self.files.sync_directory(path); self.files.sync_directory(path.parent)

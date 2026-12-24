@@ -6,7 +6,7 @@ spawn result or unclosed process group leaves the caller's effect pending.
 """
 from pathlib import Path
 from dataclasses import dataclass
-import os,stat,subprocess,time,uuid,math
+import os,stat,subprocess,sys,time,uuid,math
 from contextlib import contextmanager
 from ..codec import canonical_bytes,require
 from ..storage.files import PosixFiles
@@ -32,11 +32,15 @@ def opened(path,write=False):
 class GitChild:
     def __init__(self,root):
         self.root=Path(root);self.files=PosixFiles();self.files.private_directory(self.root)
-    def run(self,args,*,cwd,env,input_bytes=b'',input_path=None,seconds=30,limit=16*1024*1024,event=lambda *_:None):
+    def run(self,args,*,cwd,env,input_bytes=b'',input_path=None,seconds=30,limit=16*1024*1024,event=lambda *_:None,git_progress=False):
         require(type(seconds) in (int,float) and 0<seconds<=30 and 0<limit<=128*1024*1024,'git-child-budget')
+        require(type(git_progress) is bool and (not git_progress or sys.platform=='darwin'),'git-child-budget')
         area=self.root/uuid.uuid4().hex;self.files.create_directory(area)
         def note(name,value):self.files.create(area/name,canonical_bytes(value))
-        note('intent.json',dict(args=args,cwd=str(cwd),seconds_limit_ns=math.ceil(seconds*1000000000),limit=limit));event('spawn-intent',str(area))
+        intent=dict(args=args,cwd=str(cwd),seconds_limit_ns=math.ceil(seconds*1000000000),limit=limit)
+        if git_progress:
+            intent['time_limit_applies_to']='inactivity'
+        note('intent.json',intent);event('spawn-intent',str(area))
         if input_path is None:
             self.files.create(area/'stdin',input_bytes);input_path=area/'stdin'
         require(Path(input_path).is_absolute() and '..' not in Path(input_path).parts and
@@ -50,11 +54,18 @@ class GitChild:
             birth=process_birth(process.pid)
             note('started.json',dict(pid=process.pid,birth=birth));event('started',str(area))
             deadline=time.monotonic()+seconds
+            progress=None
+            if git_progress:
+                from .darwin_git_progress import LocalGitProgress
+                progress=LocalGitProgress(seconds)
             while process.poll() is None:
-                if time.monotonic()>=deadline or any((area/n).stat().st_size>limit for n in ('stdout','stderr')):
+                sizes=tuple((area/name).stat().st_size for name in ('stdout','stderr'))
+                budget=(deadline-time.monotonic() if progress is None else
+                        progress.remaining(process.pid,sum(sizes)))
+                if budget<=0 or max(sizes)>limit:
                     note('pending.json',dict(pid=process.pid,birth=birth,reason='deadline-or-output-limit'))
                     require(False,'git-child-outcome-unknown')
-                time.sleep(min(.02,max(0,deadline-time.monotonic())))
+                time.sleep(min(.02,budget))
             code=process.wait();self.files.flush_file(stdout.fileno());self.files.flush_file(stderr.fileno())
         closed=group_absent(process.pid)
         note('exited.json',dict(pid=process.pid,birth=birth,code=code,group_absent=closed));event('exited',str(area))

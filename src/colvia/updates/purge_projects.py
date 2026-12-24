@@ -7,7 +7,40 @@ from ..connection import Connections, PROJECT_KEY
 from ..connection_boundary import _integration_workspace
 from ..effects import PENDING
 from ..maps import scan_map
+from ..project_status import read_scoped_work
 from ..records import link
+from ..scoped_git_records import PREFIX
+
+
+def removal_work(store):
+    """Read the same published Work state used by status and recovery."""
+    from ..group_view import snapshot
+
+    counts, pending, ordinary_active = {}, [], []
+    heads = store.root().heads
+    for key, ref in scan_map(heads, store.load):
+        if key.startswith(PREFIX):
+            phase = next(iter(read_scoped_work(key, ref, store.load)))
+            if phase in ('revision', 'start', 'session', 'submission', 'effect'):
+                work = key.removeprefix(PREFIX)
+                pending.append(dict(work=work, state=phase, view_command='scoped-git view ' + work))
+        elif key.startswith('group:'):
+            group = snapshot(ref, heads, store.load, None, details=False)
+            phase = group['state']
+            if phase not in ('planned', 'completed'):
+                work = group['work']
+                command = f"group --destination {group['destination']} view {work}"
+                pending.append(dict(work=work, state=phase, view_command=command))
+            continue
+        elif key.startswith('work:'):
+            require(ref.kind == 'work.head', 'wrong-work-head')
+            phase = decode_envelope(ref, store.load(ref)).payload['phase']
+            if phase in ('active','paused'):
+                ordinary_active.append(key.removeprefix('work:'))
+        else:
+            continue
+        counts[phase] = counts.get(phase, 0) + 1
+    return counts, pending, ordinary_active
 
 
 def project_list(home, setup, exclude_unavailable=False):
@@ -19,13 +52,11 @@ def project_list(home, setup, exclude_unavailable=False):
                     'purge-project-operation-pending')
             binding = store.head(PROJECT_KEY)
             integration, workspace = _integration_workspace(store)
-            phases = {}
-            for key, ref in scan_map(store.root().heads, store.load):
-                if key.startswith('work:'):
-                    phase = decode_envelope(ref, store.load(ref)).payload['phase']
-                    phases[phase] = phases.get(phase, 0) + 1
+            phases, pending_work, _ = removal_work(store)
             row = dict(project=project, instance=store.instance, records=store.root().ref.as_dict(),
                        work_states=phases)
+            if pending_work:
+                row['pending_work'] = pending_work
             if binding is None:
                 row.update(state='detached')
             elif store.needs_rebind() or workspace is None or integration != binding:

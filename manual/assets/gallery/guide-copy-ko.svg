@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 398" width="960" height="398" role="img" aria-labelledby="guide-copy-ko-title guide-copy-ko-desc">
+<title id="guide-copy-ko-title">가명 사본의 이동 경로</title><desc id="guide-copy-ko-desc">승인한 사본으로 작업하고 선택한 결과만 기기에서 원래 이름으로 저장합니다.</desc>
+<defs><marker id="guide-copy-ko-tip" markerUnits="userSpaceOnUse" viewBox="0 0 8 8" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#1F5F5B"/></marker></defs>
+<rect width="960" height="398" fill="#FAFBF9"/>
+<g font-family="Pretendard, -apple-system, 'Segoe UI', sans-serif">
+<rect x="26" y="26" width="438" height="346" rx="20" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(50 48)">
+<path d="M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="86" y="68" font-size="22" fill="#1F5F5B" font-weight="700" text-anchor="start">내 기기 · Colvia</text>
+<rect x="50" y="91" width="390" height="91" rx="16" fill="#FFFFFF" stroke="#C6D8D3"/>
+<text x="70" y="122" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="start">사용자가 가명 지정</text>
+<text x="70" y="158" font-size="20" fill="#1E2A28" font-weight="400" text-anchor="start">푸른섬상점   →   기관 A</text>
+<rect x="50" y="244" width="390" height="94" rx="16" fill="#FFFFFF" stroke="#C6D8D3"/>
+<text x="70" y="276" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="start">선택한 문서의 이름 복원</text>
+<text x="70" y="312" font-size="20" fill="#1E2A28" font-weight="400" text-anchor="start">기관 A   →   푸른섬상점</text>
+<text x="244" y="221" font-size="18" fill="#1F5F5B" font-weight="700" text-anchor="middle">이름 대응표는 기기에 보관</text>
+<rect x="642" y="26" width="292" height="346" rx="20" fill="#FFFFFF" stroke="#C6D8D3"/>
+<g transform="translate(665 48)">
+<path d="M12 2l9 4v5q0 7-9 11-9-4-9-11V6z M8 12l3 3 5-6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="700" y="68" font-size="21" fill="#1F5F5B" font-weight="700" text-anchor="start">별도 작업 에이전트</text>
+<rect x="664" y="91" width="248" height="91" rx="16" fill="#1F5F5B" stroke="#1F5F5B"/>
+<text x="788" y="126" font-size="21" fill="#FFFFFF" font-weight="700" text-anchor="middle">승인 사본</text>
+<text x="788" y="157" font-size="18" fill="#FFFFFF" font-weight="400" text-anchor="middle">기관 A · 재시도 3회</text>
+<path d="M788 190L788 232" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-ko-tip)"/>
+<rect x="664" y="244" width="248" height="94" rx="16" fill="#FFF0D9" stroke="#FFF0D9"/>
+<text x="788" y="279" font-size="20" fill="#805217" font-weight="700" text-anchor="middle">가명으로 쓴 검토판</text>
+<text x="788" y="311" font-size="18" fill="#1E2A28" font-weight="400" text-anchor="middle">requirements.md</text>
+<text x="553" y="202" font-size="16" fill="#475E59" font-weight="400" text-anchor="middle">Windows · MXC</text>
+<text x="553" y="225" font-size="15" fill="#475E59" font-weight="400" text-anchor="middle">Mac · Seatbelt + MCP</text>
+<path d="M470 137L630 137" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-ko-tip)"/>
+<path d="M636 293L476 293" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-ko-tip)"/>
+<text x="553" y="118" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="middle">승인 후 시작</text>
+<text x="553" y="273" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="middle">검토판 선택</text></g></svg>

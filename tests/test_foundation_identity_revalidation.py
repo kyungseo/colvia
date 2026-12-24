@@ -25,9 +25,15 @@ import test_foundation_project_setup as setup_tests
 from test_foundation_work import WorkFixture
 
 
-def old_location(fd, info):
-    # A different device number models the observed failure. The inode is real.
-    return '1', str(info.st_ino)
+descriptor_location = posix.descriptor_location
+
+
+def old_location(path, fd):
+    # Only the legacy connection descriptor used the old device number.
+    # Effect journals must still query the real volume on their own handles.
+    from dataclasses import replace
+    location, live = descriptor_location(path, fd)
+    return replace(location, volume='1', file_id=live[1]), live
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Darwin native location tests')
@@ -42,7 +48,7 @@ class IdentityTests(SetupFixture, unittest.TestCase):
     def legacy(self, name):
         root = self.base/name
         root.mkdir()
-        with patch('colvia.platforms.darwin_location.persistent_identity', old_location):
+        with patch('colvia.platforms.posix.descriptor_location', old_location):
             return root, self.connect(root, 'connect-'+name)
 
     def test_exact_batch_restores_connection_and_old_work_after_interruption(self):
@@ -60,7 +66,7 @@ class IdentityTests(SetupFixture, unittest.TestCase):
                                writer_capabilities=old_caps).store()) as old, closing(authority.store()) as self.store:
             ws = LocalWorkspace(self.store, root, locator.workspace, locator_reader=lambda: locator)
             self.service = WorkService(self.store, ws)
-            with patch('colvia.platforms.darwin_location.persistent_identity', old_location):
+            with patch('colvia.platforms.posix.descriptor_location', old_location):
                 self.start_work('history', ('history.md',))
                 (root/'history.md').write_text('Historical result\n')
                 self.submit('history')
@@ -247,7 +253,7 @@ class GitIdentityTests(SetupFixture, GitFixture, unittest.TestCase):
     def test_revalidated_git_preserves_linked_registration_and_accepts_new_members(self):
         sibling=self.home/'sibling'
         self.command('worktree','add','-qb','sibling',str(sibling))
-        with patch('colvia.platforms.darwin_location.persistent_identity',old_location):
+        with patch('colvia.platforms.posix.descriptor_location',old_location):
             project=self.connect(self.root,'legacy-git')
             with closing(self.manager.authority(project).store()) as store:
                 con=Connections(store);loc=read_locator(self.root,self.git)
@@ -286,7 +292,7 @@ class GitIdentityTests(SetupFixture, GitFixture, unittest.TestCase):
     def test_removed_git_member_is_preserved_as_history_without_blocking_primary(self):
         sibling=self.home/'removed-member'
         self.command('worktree','add','-qb','removed',str(sibling))
-        with patch('colvia.platforms.darwin_location.persistent_identity',old_location):
+        with patch('colvia.platforms.posix.descriptor_location',old_location):
             project=self.connect(self.root,'legacy-git-removed')
             with closing(self.manager.authority(project).store()) as store:
                 con=Connections(store);loc=read_locator(self.root,self.git)

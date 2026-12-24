@@ -118,7 +118,9 @@ class MoveSetup(ProjectSetup):
                 baseline = decode_envelope(link(plan, 'baseline'), store.load(link(plan, 'baseline')))
                 old = decode_policy(link(baseline, 'policy'), store.load)
                 old = relocated_policy(old, baseline.payload['common'], asdict(top.common))
-                require(old.config == policy.config and old.tool == policy.tool and
+                from .git_registration import same_git
+                prior_tool = dict(tool=old.tool, git_origin=plan.payload.get('git_origin'))
+                require(old.config == policy.config and policy.tool==self.git.identity and same_git(self.git,prior_tool) and
                         tuple(s for s in old.sources if s.origin.startswith('global:')) ==
                         tuple(s for s in policy.sources if s.origin.startswith('global:')),
                         'connection-move-policy-changed')

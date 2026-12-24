@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
@@ -12,6 +13,19 @@ import (
 )
 
 var noticeRoot string
+var noticeLanguage = "en"
+
+func noticeCaption() string {
+	return noticeLabel("Colvia · 맡긴 작업", "Colvia · Work")
+}
+
+func noticeLabel(ko, en string) string {
+	if noticeLanguage == "ko" {
+		return ko
+	}
+	return en
+}
+
 var appID string
 var cls syscall.GUID
 var callbackID = syscall.GUID{Data1: 0x53e31837, Data2: 0x6600, Data3: 0x4a81, Data4: [8]byte{0x93, 0x95, 0x75, 0xcf, 0xfe, 0x74, 0x6f, 0x94}}
@@ -81,8 +95,7 @@ func utf(s string) *uint16 {
 	return p
 }
 
-// Use a top-level window class with standard close and paint handling.
-// A STATIC control paints its caption again inside the client area.
+// Use a native resizable top-level window with standard Windows controls.
 func registerNoticeWindow() (*uint16, uintptr, error) {
 	module, _, err := syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
 	if module == 0 {
@@ -98,7 +111,7 @@ func registerNoticeWindow() (*uint16, uintptr, error) {
 		smallIcon                          uintptr
 	}
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
-	wc := windowClass{procedure: user.NewProc("DefWindowProcW").Addr(), instance: module, cursor: cursor, background: 6, name: name}
+	wc := windowClass{procedure: syscall.NewCallback(noticeWindowProc), instance: module, cursor: cursor, background: 6, name: name}
 	// Resource 101 is bundled with this executable. Icon failure must not block review.
 	loadIcon := func(metricX, metricY uintptr) uintptr {
 		w, _, _ := user.NewProc("GetSystemMetrics").Call(metricX)
@@ -116,23 +129,29 @@ func registerNoticeWindow() (*uint16, uintptr, error) {
 	return name, module, nil
 }
 
-func noticeWindow(self string, root string) error {
+func noticeWindow(self, root string, identityCommand []string) error {
 	noticeRoot = root
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	syscall.NewLazyDLL("kernel32.dll").NewProc("FreeConsole").Call()
-	ids, err := noticeRead(self, "notice-identity")
+	raw, err := noticeReadCommand(identityCommand, "notice-identity", "--ui-context")
 	if err != nil {
 		return err
 	}
-	fields := strings.Fields(ids)
-	if len(fields) != 2 {
-		return errors.New("등록한 알림 앱 정보를 확인해 주세요.")
+	var identity struct {
+		App      string `json:"app"`
+		CLSID    string `json:"cls"`
+		Language string `json:"language"`
 	}
-	appID = fields[0]
-	hr, _, _ := ole.NewProc("CLSIDFromString").Call(ptr(utf(fields[1])), ptr(&cls))
+	if err := json.Unmarshal([]byte(raw), &identity); err != nil || identity.App == "" || identity.CLSID == "" ||
+		(identity.Language != "ko" && identity.Language != "en") {
+		return errors.New(noticeLabel("등록한 알림 앱 정보를 확인해 주세요.", "Check the registered notification app."))
+	}
+	noticeLanguage = identity.Language
+	appID = identity.App
+	hr, _, _ := ole.NewProc("CLSIDFromString").Call(ptr(utf(identity.CLSID)), ptr(&cls))
 	if int32(hr) < 0 {
-		return errors.New("알림 앱 식별값을 확인해 주세요.")
+		return errors.New(noticeLabel("알림 앱 식별값을 확인해 주세요.", "Check the notification app identity."))
 	}
 	add := syscall.NewCallback(func(self uintptr) uintptr { return 2 })
 	release := syscall.NewCallback(func(self uintptr) uintptr { return 1 })
@@ -142,40 +161,82 @@ func noticeWindow(self string, root string) error {
 	callback.vt = &ctable[0]
 	hr, _, _ = ole.NewProc("CoInitializeEx").Call(0, 0)
 	if int32(hr) < 0 {
-		return errors.New("Windows 알림 수신을 시작할 수 없습니다.")
+		return errors.New(noticeLabel("Windows 알림 수신을 시작할 수 없습니다.", "Could not start the Windows notification receiver."))
 	}
 	defer ole.NewProc("CoUninitialize").Call()
 	var cookie uint32
 	hr, _, _ = ole.NewProc("CoRegisterClassObject").Call(ptr(&cls), ptr(&factory), 4, 1, ptr(&cookie))
 	if int32(hr) < 0 {
-		return errors.New("Windows 알림 수신기를 등록할 수 없습니다.")
+		return errors.New(noticeLabel("Windows 알림 수신기를 등록할 수 없습니다.", "Could not register the Windows notification receiver."))
 	}
 	defer ole.NewProc("CoRevokeClassObject").Call(uintptr(cookie))
+	setDPI := user.NewProc("SetProcessDpiAwarenessContext")
+	if setDPI.Find() == nil {
+		setDPI.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+	}
 	class, module, err := registerNoticeWindow()
 	if err != nil {
 		return err
 	}
 	defer user.NewProc("UnregisterClassW").Call(ptr(class), module)
-	var window, editor uintptr
-	var msg [64]byte
+	var window uintptr
+	var msg noticeMessageSlot
+	activeNoticeView = nil
+	defer func() { activeNoticeView = nil }()
 	type rendered struct {
-		sequence uint64
-		text     string
-		final    bool
+		key    string
+		view   noticePresentation
+		target *noticeChatTarget
 	}
 	results := make(chan rendered, 4)
-	var sequence uint64
-	busy := false
-	pending := ""
+	var queue noticeReadQueue
+	returns := make(chan returnResult, 4)
 	deadline := time.Now().Add(time.Minute)
 	for window != 0 || time.Now().Before(deadline) {
 		for {
-			ok, _, _ := user.NewProc("PeekMessageW").Call(ptr(&msg[0]), 0, 0, 0, 1)
+			ok, _, _ := user.NewProc("PeekMessageW").Call(ptr(&msg), 0, 0, 0, 1)
 			if ok == 0 {
 				break
 			}
-			user.NewProc("TranslateMessage").Call(ptr(&msg[0]))
-			user.NewProc("DispatchMessageW").Call(ptr(&msg[0]))
+			if window != 0 {
+				child, _, _ := user.NewProc("IsChild").Call(window, msg.hwnd)
+				if child != 0 || msg.hwnd == window {
+					view := activeNoticeView
+					if msg.message == 0x20a { // WM_MOUSEWHEEL, including focus in a read-only EDIT.
+						view.scrollWheel(msg.wParam)
+						continue
+					}
+					if msg.message == 0x100 {
+						switch msg.wParam {
+						case 27: // Escape
+							user.NewProc("DestroyWindow").Call(window)
+							continue
+						case 33, 34: // Page Up, Page Down
+							view.navigate(msg.wParam - 31)
+							continue
+						case 35, 36: // End, Home in the viewport; editable controls retain selection keys.
+							if msg.hwnd == view.viewport {
+								view.navigate(42 - msg.wParam)
+								continue
+							}
+						case 38, 40: // Up, Down
+							if msg.hwnd == view.viewport {
+								view.navigate((msg.wParam - 38) / 2)
+								continue
+							}
+						}
+					}
+				}
+				handled, _, _ := user.NewProc("IsDialogMessageW").Call(window, ptr(&msg))
+				if handled != 0 {
+					if activeNoticeView != nil && msg.message == 0x100 && msg.wParam == 9 {
+						activeNoticeView.revealFocus()
+					}
+					continue
+				}
+			}
+			user.NewProc("TranslateMessage").Call(ptr(&msg))
+			user.NewProc("DispatchMessageW").Call(ptr(&msg))
 		}
 		if window != 0 {
 			ok, _, _ := user.NewProc("IsWindow").Call(window)
@@ -186,60 +247,100 @@ func noticeWindow(self string, root string) error {
 		// Only the newest notification may replace the text in this window.
 		select {
 		case id := <-inbox:
-			sequence++
-			pending = id
-			if window == 0 {
-				window, _, _ = user.NewProc("CreateWindowExW").Call(0, ptr(class), ptr(utf("Colvia · 맡긴 작업")), 0x10ca0000, 100, 100, 640, 380, 0, 0, module, 0)
-				if window == 0 {
-					return errors.New("상세 창을 열 수 없습니다.")
-				}
-				editor, _, _ = user.NewProc("CreateWindowExW").Call(0x200, ptr(utf("EDIT")), ptr(utf("")), 0x50210844, 8, 8, 606, 312, window, 0, module, 0)
-				if editor == 0 {
-					return errors.New("상세 내용을 표시할 수 없습니다.")
-				}
-				font, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
-				if font != 0 {
-					user.NewProc("SendMessageW").Call(editor, 0x30, font, 1)
-				}
+			for queued := len(inbox); queued > 0; queued-- {
+				id = <-inbox
 			}
-			user.NewProc("SetWindowTextW").Call(editor, ptr(utf("작업 기록을 확인하고 있습니다.")))
+			opening := window == 0
+			showChecking := queue.selectKey(id, opening)
+			if opening {
+				dpi := uintptr(96)
+				dpiProc := user.NewProc("GetDpiForSystem")
+				if dpiProc.Find() == nil {
+					if value, _, _ := dpiProc.Call(); value != 0 {
+						dpi = value
+					}
+				}
+				view := &noticeView{self: self, returns: returns, module: module, dpi: uint32(dpi), name: class}
+				foreground, _, _ := user.NewProc("GetForegroundWindow").Call()
+				width, height := view.px(690), view.px(300)
+				left, top := uintptr(0x80000000), uintptr(0) // CW_USEDEFAULT when the work area is unavailable.
+				if work, available := noticeMonitorWork(foreground); available {
+					areaWidth, areaHeight := int(work.right-work.left), int(work.bottom-work.top)
+					width = min(width, areaWidth)
+					height = min(height, areaHeight)
+					left = uintptr(int(work.left) + (areaWidth-width)/2)
+					top = uintptr(int(work.top) + (areaHeight-height)/2)
+				}
+				window, _, _ = user.NewProc("CreateWindowExW").Call(0x10000, ptr(class), ptr(utf(noticeCaption())),
+					0x00cf0000, left, top, uintptr(width), uintptr(height), 0, 0, module, 0)
+				if window == 0 {
+					return errors.New(noticeLabel("상세 창을 열 수 없습니다.", "Could not open the detail window."))
+				}
+				view.window = window
+				windowDPI := user.NewProc("GetDpiForWindow")
+				if windowDPI.Find() == nil {
+					if actual, _, _ := windowDPI.Call(window); actual != 0 {
+						view.dpi = uint32(actual)
+					}
+				}
+				activeNoticeView = view
+				if !view.controls() {
+					user.NewProc("DestroyWindow").Call(window)
+					return errors.New(noticeLabel("상세 내용을 표시할 수 없습니다.", "Could not display the details."))
+				}
+				view.layout()
+			}
+			if showChecking {
+				activeNoticeView.show(noticeMessage(noticeLabel("맡긴 작업", "Work"), noticeLabel("기록 확인 중", "Checking the record"), noticeLabel("이 알림과 연결된 작업 기록을 확인하고 있습니다.", "Checking the Work linked to this notification.")))
+			}
 			user.NewProc("ShowWindow").Call(window, 5)
 			user.NewProc("SetForegroundWindow").Call(window)
-		case data := <-results:
-			if data.final {
-				busy = false
+			if opening {
+				user.NewProc("SetFocus").Call(activeNoticeView.title.handle)
+				user.NewProc("SendMessageW").Call(activeNoticeView.title.handle, 0xB1, 0, 0) // EM_SETSEL
 			}
-			if data.sequence == sequence {
-				user.NewProc("SetWindowTextW").Call(editor, ptr(utf(data.text)))
+		case result := <-returns:
+			if activeNoticeView != nil {
+				activeNoticeView.finishReturn(result)
+			} else {
+				result.launch.close()
+			}
+		case data := <-results:
+			// Let queued clicks select the view before settling the one active result.
+			// Keeping the read active here also coalesces a queued click for the same event.
+			if len(inbox) != 0 {
+				results <- data
+			} else if queue.finish(data.key) && activeNoticeView != nil {
+				activeNoticeView.show(data.view)
+				activeNoticeView.bindReturn(data.key, data.target)
 			}
 		default:
 			time.Sleep(25 * time.Millisecond)
 		}
-		if !busy && pending != "" {
-			id := pending
-			pending = ""
-			busy = true
-			go func(n uint64, key string) {
+		if id := queue.start(); id != "" {
+			go func(key string) {
 				event, digest, ok := strings.Cut(key, ":")
 				if !ok {
-					results <- rendered{n, "이전 알림입니다. 프로젝트에서 해당 작업의 결과를 확인해 주세요.", true}
+					view := noticeMessage(noticeLabel("이전 알림", "Earlier notification"), noticeLabel("프로젝트 확인 필요", "Check the project"), noticeLabel("프로젝트에서 해당 작업의 결과를 다시 확인해 주세요.", "Open this Work in the project to review its result."))
+					results <- rendered{key, view, nil}
 					return
 				}
-				args := []string{"notice-original", "--event", event, "--route-sha256", digest}
-				text, err := noticeRead(self, args...)
-				if err != nil || text == "" {
-					results <- rendered{n, noticeFailureText(err), true}
+				read := func(args ...string) (string, error) { return noticeRead(self, args...) }
+				current, target, currentErr, originalErr := readNoticeViews(read, event, digest)
+				if originalErr != nil {
+					view := noticeMessage(noticeLabel("알림을 열 수 없습니다", "Could not open the notification"), "", noticeFailureText(originalErr))
+					results <- rendered{key, view, nil}
 					return
 				}
-				format := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "\x00", "�"), "\n", "\r\n") }
-				results <- rendered{n, format(text + "\n\n현재 작업 상태를 확인하고 있습니다."), false}
-				args[0] = "notice-detail"
-				text, err = noticeRead(self, args...)
-				if err != nil || text == "" {
-					text = noticeFailureText(err)
+				if target != nil && !qualifiedReturn(runtime.GOARCH, target) {
+					current.NextAction = strings.TrimSpace(current.NextAction + "\n\n" + returnHelp(noticeLanguage, target.Client, returnUnavailable))
 				}
-				results <- rendered{n, format(text), true}
-			}(sequence, id)
+				if currentErr != nil {
+					current.Tone = "attention"
+					current.NextAction = noticeOriginalOnlyText(currentErr)
+				}
+				results <- rendered{key, current, target}
+			}(id)
 		}
 	}
 	return nil

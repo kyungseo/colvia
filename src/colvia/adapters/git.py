@@ -7,8 +7,9 @@ starts an OS developer-tools installer to discover it.
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-import hashlib,os,stat,sys
+import hashlib,os,re,stat,sys
 
+from ..platforms.owned_install_files import present
 from ..binding import Membership,Topology
 from ..codec import RecordError,require
 from ..tree import logical_path
@@ -29,7 +30,7 @@ def read_file(path:Path,limit:int,*,missing=None):
         if missing is not None:return missing
         raise
     try:
-        try:fd=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=parent)
+        try:fd=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
         except FileNotFoundError:
             if missing is not None:return missing
             raise
@@ -89,12 +90,37 @@ def inspect_executable(executable):
     return path, before, hashlib.sha256(raw).hexdigest()
 
 
+class AttributeSyntaxWarning(RecordError):
+    """Git returned an effective policy, skipping only malformed rules."""
+
+
+def _only_attribute_syntax(data):
+    # Match the entire C-locale diagnostic stream, never individual substrings.
+    # In particular, an accompanying I/O warning invalidates the observation.
+    if not data or not data.endswith(b'\n'):
+        return False
+    lines = iter(data.splitlines())
+    for line in lines:
+        if line == b'warning: Negative patterns are ignored in git attributes':
+            if next(lines,None) != rb"Use '\!' for literal leading exclamation.":
+                return False
+        elif not re.fullmatch(
+                rb'(?:[^ \t\r\n]* is not a valid attribute name|\[attr\][^\r\n]+ not allowed): [^\r\n]+:[0-9]+',
+                line):
+            return False
+    return True
+
+
+class HeadUnavailable(RecordError):
+    """Only errors reading HEAD are candidates for the first-commit hint."""
+
+
 class Git:
     def __init__(self,executable:Path,*,environment=None,expected_sha256=None,expected_stamp=None):
         self.executable, self.stamp, self.sha256 = inspect_executable(executable)
         require(expected_sha256 is None or self.sha256 == expected_sha256, 'managed-git-changed')
         require(expected_stamp is None or self.stamp == expected_stamp, 'git-registration-review-changed')
-        self.env={k:v for k,v in (os.environ if environment is None else environment).items() if not k.startswith('GIT_')}
+        self.env={k:v for k,v in (os.environ if environment is None else environment).items() if not k.upper().startswith('GIT_')}
         self.env.update(GIT_OPTIONAL_LOCKS='0',GIT_NO_LAZY_FETCH='1',GIT_TERMINAL_PROMPT='0',GIT_PAGER='cat',LC_ALL='C')
         # A fixture may explicitly remove only user/system configuration, never
         # inject a foreign worktree/index/alternate object store through GIT_*.
@@ -123,18 +149,51 @@ class Git:
             yield
             require(file_stamp(self.executable) == self.stamp, 'git-executable-changed')
 
-    def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024):
+    def _run(self,root,args,*,allowed=(0,),input_bytes=b'',limit=64*1024*1024,isolate_attributes=False,
+             ordinary_attributes=False):
+        environment = dict(self.env,GIT_ATTR_NOSYSTEM='1') if isolate_attributes else self.env
+        options = {}
+        if sys.platform == 'darwin':
+            from ..platforms.darwin_git_progress import observes_objects
+            if observes_objects(args):
+                options = {'seconds':30, 'git_progress':True}
         with self.guard_executable():
             result=run([str(self.executable),'--no-optional-locks','-c','core.fsmonitor=false',
-                        '-c','core.untrackedCache=false','-C',str(root),*args],cwd=root,env=self.env,
-                       input_bytes=input_bytes,output_limit=limit)
+                        '-c','core.untrackedCache=false','-C',str(root),*args],cwd=root,env=environment,
+                       input_bytes=input_bytes,output_limit=limit,**options)
         require(result.code in allowed,'git-observation-unavailable')
+        # Git can return a partial policy with exit 0 (or 1 for check-ignore).
+        # Skip only our global options, never search user path arguments.
+        i = 0
+        while i < len(args) and args[i] in ('-c','--literal-pathspecs'):
+            i += 2 if args[i] == '-c' else 1
+        if i < len(args) and args[i] in ('check-attr','check-ignore') and result.stderr:
+            if args[i] != 'check-attr' or result.code != 0 or not _only_attribute_syntax(result.stderr):
+                raise RecordError('git-attributes-unavailable')
+            if not ordinary_attributes:
+                raise AttributeSyntaxWarning('git-attributes-unavailable')
         return result
 
     def topology(self,target:Path):
         return self._topology(target, with_exclude=False)[0]
 
     def _topology(self,target:Path,*,with_exclude):
+        # Git publishes a worktree's registration and commondir in separate
+        # steps. A partial read is never evidence. Re-run the full read-only
+        # proof once, including every backlink and the final list comparison.
+        try:
+            return self._topology_once(target,with_exclude=with_exclude)
+        except RecordError as exc:
+            if exc.code not in ('git-topology-changed','foreign-worktree-common-dir'):
+                raise
+        # A single add can publish a pending HEAD, commondir and backlink in
+        # different scheduler slices. Yield before the one full retry. Never
+        # use incomplete evidence or extend a writer's approval on a timer.
+        from time import sleep
+        sleep(0.5)
+        return self._topology_once(target,with_exclude=with_exclude)
+
+    def _topology_once(self,target:Path,*,with_exclude):
         target=Path(target);location(target)
         args=('rev-parse','--path-format=absolute','--show-toplevel','--absolute-git-dir',
               '--git-common-dir','--show-superproject-working-tree')
@@ -166,11 +225,28 @@ class Git:
             if not group:continue
             fields=group.split(b'\0');first=fields[0]
             require(first.startswith(b'worktree '),'invalid-worktree-list')
+            # A lock reason is user text, not evidence of registration. Require
+            # the member's ref and every structural check below, including the
+            # second raw listing. An unborn branch can legitimately have a zero id.
+            heads = [item[5:] for item in fields[1:] if item.startswith(b'HEAD ')]
+            refs = [item for item in fields[1:] if item.startswith(b'branch ') or item == b'detached']
+            require(len(heads) == len(refs) == 1 and len(heads[0]) in (40,64)
+                    and all(c in b'0123456789abcdef' for c in heads[0])
+                    and (refs[0] == b'detached' and heads[0].strip(b'0')
+                         or refs[0].startswith(b'branch refs/heads/') and refs[0] != b'branch refs/heads/'),
+                    'git-topology-changed')
             require(not any(f==b'bare' or f.startswith(b'prunable') for f in fields[1:]),'stale-or-bare-worktree')
             require(all(f.startswith((b'HEAD ',b'branch ',b'locked ')) or f in (b'detached',b'locked') for f in fields[1:]),
                     'unknown-worktree-field')
-            member_root=_absolute(root,first[len(b'worktree '):]);memberloc=location(member_root)
-            marker=member_root/'.git';info=marker.lstat()
+            member_root=_absolute(root,first[len(b'worktree '):])
+            marker=member_root/'.git'
+            try:
+                memberloc=location(member_root)
+                info=marker.lstat()
+            except FileNotFoundError:
+                if any(f == b'locked' or f.startswith(b'locked ') for f in fields[1:]):
+                    raise RecordError('locked-worktree-missing') from None
+                raise
             require(not stat.S_ISLNK(info.st_mode),'unsafe-git-marker')
             if stat.S_ISDIR(info.st_mode):member_git=marker
             else:
@@ -189,6 +265,55 @@ class Git:
             require(len(members)<=10000,'worktree-count-limit')
         require(raw==self._run(root,('worktree','list','--porcelain','-z'),limit=8*1024*1024).stdout,'git-topology-changed')
         return Topology('git',rootloc,commonloc,gitloc,tuple(members)),exclude
+
+    def require_unborn(self, root, *, expected=None):
+        """A failed HEAD read alone cannot establish an empty branch."""
+        error = 'git-observation-unavailable'
+        def branch():
+            result = self._run(root, ('symbolic-ref','--no-recurse','-q','HEAD'), limit=32768)
+            require(not result.stderr and result.stdout.endswith(b'\n'), error)
+            ref = _text(result.stdout[:-1])
+            require(ref.startswith('refs/heads/') and ref != 'refs/heads/', error)
+            require(expected is None or ref == expected, error)
+            return ref
+
+        ref = branch()
+        self._run(root, ('check-ref-format',ref), limit=32768)
+        result = self._run(root, ('show-ref','--exists',ref), allowed=(2,129), limit=32768)
+        require(not result.stdout, error)
+        if result.code == 129:
+            # Older Git uses loose/packed refs. A warning can mean a broken ref.
+            common = Path(self.topology(root).common.path)
+            require(not present(common/ref), error)
+            listed = self._run(root, ('for-each-ref','--format=%(refname)',ref), limit=32768)
+            require(not listed.stdout and not listed.stderr, error)
+        require(branch() == ref, error)
+
+    def review_ref(self, root):
+        """Bind this worktree's ref, commit and staged entries, including unborn HEAD."""
+        raw = self._run(root, ('worktree','list','--porcelain','-z'), limit=8*1024*1024).stdout
+        local = location(root)
+        matches = []
+        for group in raw.split(b'\0\0'):
+            if not group:
+                continue
+            first, *fields = group.split(b'\0')
+            require(first.startswith(b'worktree '), 'invalid-worktree-list')
+            if location(_absolute(root, first[9:])) == local:
+                heads = [f for f in fields if f.startswith(b'HEAD ')]
+                refs = [f for f in fields if f.startswith(b'branch ') or f == b'detached']
+                require(len(heads) == len(refs) == 1, 'invalid-worktree-list')
+                matches.append(heads[0] + b'\0' + refs[0])
+        require(len(matches) == 1, 'invalid-worktree-list')
+        head, ref = matches[0].split(b'\0',1)
+        if head in (b'HEAD '+b'0'*40,b'HEAD '+b'0'*64):
+            self.require_unborn(root, expected=_text(ref.removeprefix(b'branch ')))
+        return matches[0]
+
+    def review_basis(self, root):
+        ref = self.review_ref(root)
+        staged = self._run(root, ('ls-files','--stage','--full-name','-z')).stdout
+        return hashlib.sha256(ref + b'\0' + staged).hexdigest()
 
     def index(self,root:Path):
         raw=self._run(root,('ls-files','--stage','--full-name','-z')).stdout
@@ -239,10 +364,12 @@ class Git:
         info=self._run(root,('rev-parse','--path-format=absolute','--git-path','info/exclude'),limit=32768)
         return _absolute(root,info.stdout.rstrip(b'\n'))
 
-    def policy(self,topology,inventory,*,info_path=None):
+    def policy(self,topology,inventory,*,info_path=None,checkout_eol=False):
         from ..observation import Policy,PolicySource
         root=Path(topology.root.path)
         pattern=r'^(core\.(ignorecase|precomposeunicode|filemode|symlinks|excludesfile|sparsecheckout|sparsecheckoutcone)|extensions\.(worktreeconfig|partialclone))$'
+        if checkout_eol:
+            pattern = pattern[:-2] + r'|core\.(autocrlf|eol|safecrlf|attributesfile))$'
         result=self._run(root,('config','--null','--show-origin','--get-regexp',pattern),allowed=(0,1),limit=1024*1024)
         fields=result.stdout.split(b'\0');require(fields[-1]==b'','invalid-git-config')
         fields=fields[:-1];require(len(fields)%2==0,'invalid-git-config')
@@ -282,6 +409,9 @@ class Git:
             require(len(tree) in (40,64) and all(c in '0123456789abcdef' for c in tree), 'invalid-git-tree')
             files = self._run(root, ('ls-tree','-rz','--name-only',tree)).stdout
             paths.update(logical_path(_text(raw)) for raw in files.split(b'\0') if raw)
+        else:
+            require(not head.stdout and not head.stderr, 'git-observation-unavailable')
+            self.require_unborn(root)
         return paths
 
     def ignored(self,root:Path,native_paths):
@@ -299,16 +429,36 @@ class Git:
         flush();return frozenset(result)
 
 
-def discover(target:Path,git:Git|None,*,with_exclude=False):
-    """Plain folders need no Git executable. Ambiguous markers never become plain."""
+PENDING_OPERATIONS = ('MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','REBASE_HEAD',
+                      'BISECT_LOG','rebase-apply','rebase-merge','sequencer')
+
+
+def _matches_kind(path, test):
+    try:
+        return test(path.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def needs_git(target: Path) -> bool:
+    """Route by the same markers as discovery. This is never a topology proof."""
     target=Path(target);location(target)
     for parent in (target,*target.parents):
         marker=parent/'.git'
-        if os.path.lexists(marker):
-            require(git is not None,'git-prerequisite-required')
-            if with_exclude:return git._topology(target,with_exclude=True)
-            return git.topology(target)
-        if (parent/'HEAD').is_file() and (parent/'objects').is_dir() and (parent/'refs').is_dir():
+        if present(marker):
+            return True
+        if (_matches_kind(parent/'HEAD',stat.S_ISREG) and _matches_kind(parent/'objects',stat.S_ISDIR)
+                and _matches_kind(parent/'refs',stat.S_ISDIR)):
             raise RecordError('bare-or-ambiguous-git-root')
+    return False
+
+
+def discover(target:Path,git:Git|None,*,with_exclude=False):
+    """Plain folders need no Git executable. Ambiguous markers never become plain."""
+    target=Path(target)
+    if needs_git(target):
+        require(git is not None,'git-prerequisite-required')
+        if with_exclude:return git._topology(target,with_exclude=True)
+        return git.topology(target)
     topology=Topology('plain',location(target))
     return (topology,None) if with_exclude else topology

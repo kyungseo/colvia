@@ -4,10 +4,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
-func platformNotice(root string, manager bool, args []string) (bool, error) {
+func platformNotice(root string, manager bool, args, verified []string) (bool, error) {
 	if !manager || len(args) == 0 || args[0] != "notice-activate" {
 		return false, nil
 	}
@@ -18,7 +20,13 @@ func platformNotice(root string, manager bool, args []string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	return true, noticeWindow(self, root)
+	if !strings.EqualFold(filepath.Dir(self), filepath.Join(root, "notification-tools")) {
+		return true, errors.New("notice-receiver-source-required")
+	}
+	// The caller already verified this installation. The Python identity command
+	// independently rechecks the selected slot and this installed receiver.
+	identityCommand := append(append([]string(nil), verified...), "--receiver-source", self)
+	return true, noticeWindow(self, root, identityCommand)
 }
 
 func configureNoticeChild(child *exec.Cmd, command []string) {

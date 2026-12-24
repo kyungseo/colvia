@@ -5,29 +5,76 @@ choose Git from PATH. The native entry inventory is prepared by the installer.
 """
 from pathlib import Path
 from dataclasses import asdict
-from contextlib import contextmanager,nullcontext
+from contextlib import closing,contextmanager,nullcontext
 import base64,hashlib,os,shlex,uuid,sys
+from .ui_language import ui_text
 from .codec import canonical_bytes,decode_canonical,require
 from .binding import persistent,Locator,ProjectBinding,WorkspaceRegistration,require_connection_root,same_plain_location
 from .connection import Connections,PROJECT_KEY,workspace_key,workspace_payload
 from .connection_boundary import check_connection_boundary, verified_reservation
+from .platforms.owned_install_files import present
 from .adapters.git import discover,read_file
 from .platforms.observation_port import location
-from .platforms.project_launcher import project_launcher,project_block
+from .platforms.project_launcher import project_launcher
+from . import guide_blocks as guides
 from .lifecycle import ConnectFiles,Detach,owned_block
-from .records import record,application_registry,operation_closure
+from .records import link,record,application_registry,operation_closure
 from .graph import validate_closure
-from .effects import guard
+from .effects import PENDING, guard
 from .storage.authority import Authority
 from .storage.sqlite import _token
 
-BLOCK=b'<!-- colvia:managed:start -->\nThis project uses Colvia to retain agreed scope, submitted results and human decisions.\nRead `./colvia guide` once. For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`. Use command help only for the next needed action.\nProject rules still apply. An approved task includes preparation of its reviewable result; final result acceptance remains separate.\nDo not quote internal identifiers or instruction paths in normal replies.\n<!-- colvia:managed:end -->\n'
+LEGACY_BLOCK=b'<!-- colvia:managed:start -->\nThis project uses Colvia to retain agreed scope, submitted results and human decisions.\nRead `./colvia guide` once. For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`. Use command help only for the next needed action.\nProject rules still apply. An approved task includes preparation of its reviewable result; final result acceptance remains separate.\nDo not quote internal identifiers or instruction paths in normal replies.\n<!-- colvia:managed:end -->\n'
+
+PORTAL_BLOCK = LEGACY_BLOCK.replace(
+    b'Read `./colvia guide` once.',
+    b'In an ordinary local chat, if the user explicitly asks to open this project\'s '
+    b'knowledge search portal and `open_project_knowledge_portal` is registered, '
+    b'call it with no arguments as the first action. Follow the project rules and host approvals. '
+    b'For another project, ask to switch chats. After the portal opens, read the general CLI guide.\n'
+    b'For other tasks or if the tool is unavailable, read `./colvia guide` once.',
+)
+
+PREVIOUS_BLOCK = PORTAL_BLOCK.replace(
+    b'For a project overview use `./colvia --json project status`; for the Work list use `./colvia ordinary list`.',
+    b'For an overview or to resume in a new chat, use `./colvia --json project status`. '
+    b'Pick the recorded Work kind and state. For accepted results use `./colvia --json project status --accepted`.',
+)
+
+
+SIGNED_BLOCK = PREVIOUS_BLOCK.replace(
+    b'start -->\n',
+    b'start -->\n\nOnly follow this section after verifying a local Colvia connection for this folder. '
+    b'Never run a copied launcher. On Windows use .\\colvia.cmd in place of ./colvia.\n',
+).replace(b'\n<!-- colvia:managed:end', b'\n\n<!-- colvia:managed:end')
+
+
+BLOCK = SIGNED_BLOCK.replace(
+    b'In an ordinary local chat,',
+    b'For a Work status summary on Mac Codex with separately registered get_project_work_status, '
+    b'use only that tool once without arguments. Respect host approvals. Report partial or unknown results and stop.\n'
+    b'In an ordinary local chat,',
+)
+
 
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def topology_value(top):
     value=asdict(top);value['members']=list(value['members']);return value
 def b64(raw):return None if raw is None else base64.b64encode(raw).decode('ascii')
 def unpack(raw):return None if raw is None else base64.b64decode(raw,validate=True)
+
+def plain_resume(home, operation):
+    """Route only. Resume validates the journal, receipt and topology under lock."""
+    from .platforms.owned_install_files import present
+    _token(operation)
+    area = home.root / 'operations' / operation
+    if present(area/'first-git.json') or not present(area/'connect.json'):
+        return False
+    record = decode_canonical(home.files.read(area/'connect.json', 8*1024*1024))
+    plan = record.get('plan') if isinstance(record, dict) else None
+    topology = plan.get('topology') if isinstance(plan, dict) else None
+    return isinstance(topology, dict) and topology.get('kind') == 'plain'
+
 
 class ProjectSetup:
     def __init__(self,home,git=None,*,runtime_lease=None):self.home=home;self.git=git;self.runtime_lease=runtime_lease
@@ -51,7 +98,9 @@ class ProjectSetup:
                 if reason:
                     preview['git_choice_unavailable_reason'] = reason
                     return preview
-                preview['question'] = '일반 폴더로 연결할까요? Git을 쓰려면 새 Git 저장소를 만드는 미리보기를 먼저 확인하세요.'
+                preview['question'] = ui_text(
+                    '일반 폴더로 연결할까요? Git을 쓰려면 새 Git 저장소를 만드는 미리보기를 먼저 확인하세요.',
+                    'Connect this as an ordinary folder? To use Git, first review creating a new Git repository.')
             return preview
     def require_identity_capability(self,top):
         if self.runtime_lease is not None and persistent(top.root):
@@ -67,38 +116,51 @@ class ProjectSetup:
         entry=self.home.root/'bin'/('colvia.exe' if self.home.os_name=='windows' else 'colvia');raw=self.home.files.read(entry,64*1024*1024)
         require(sha(raw)==registry['sha256'] and (self.home.os_name=='windows' or entry.stat().st_mode&0o111),'managed-entry-changed')
         return entry,registry
-    def _plan(self,root,project,instance,workspace,nonce,*,reservation=None):
+    def _plan(self,root,project,instance,workspace,nonce,*,reservation=None,own=None):
         root=Path(root);top=discover(root,self.git);require_connection_root(location(root),top)
         self.require_identity_capability(top)
         from .first_git import check_reservation
         check_reservation(self.home, top.root, reservation)
-        check_connection_boundary(self.home, self.git, top, overlap_code='connect-project-overlap', historical=True)
+        check_connection_boundary(self.home, self.git, top, overlap_code='connect-project-overlap', historical=True, own=own)
         entry,inventory=self._entry();launcher_name,launcher_mode,launcher=project_launcher(entry,self.home.root,self.home.os_name);locator=Locator(project,instance,1,nonce,workspace if top.kind=='plain' else None)
         locator_root=Path(top.common.path) if top.kind=='git' else root
         locator_path='colvia/connection.json' if top.kind=='git' else '.colvia-link.json'
-        target=locator_root/locator_path;require(not os.path.lexists(target),'project-already-connected-or-repair-required')
-        require(not any(os.path.lexists(root/name) for name in ('colvia','colvia.cmd','colvia.exe','colvia.ps1')),'project-launcher-already-present')
+        target=locator_root/locator_path;require(not present(target),'project-already-connected-or-repair-required')
+        require(not any(present(root/name) for name in ('colvia','colvia.cmd','colvia.exe','colvia.ps1')),'project-launcher-already-present')
         require(self.home.os_name!='windows' or root!=Path(root.anchor),'windows-volume-root-project-unavailable')
         changes=[]
+        shared={}
+        long_guide=False
         for name in ('AGENTS.md','CLAUDE.md'):
             path=root/name
-            try:before=read_file(path,1024*1024)
-            except FileNotFoundError:before=None
-            require(before is None or b'<!-- colvia:managed:' not in before,'entry-already-managed-or-ambiguous')
-            suffix=(b'\n' if before and not before.endswith(b'\n') else b'')+project_block(BLOCK,self.home.os_name)
-            after=(before or b'')+suffix
+            before=guides.read_guide(path)
+            if before and guides.MARK in before:
+                require(guides.recognized(before),'entry-already-managed-or-ambiguous')
+                shared[name]=sha(before)
+                if name=="AGENTS.md" and len(before)>=32768:long_guide=True
+                continue
+            block = SIGNED_BLOCK if self.home.os_name == 'windows' else BLOCK
+            after=(before or b'')+guides.suffix(before,block,self.home.os_name)
+            require(len(after)<=guides.LIMIT,'guide-size-limit')
+            if name=='AGENTS.md' and len(after)>=32768:long_guide=True
             mode='100755' if self.home.os_name!='windows' and before is not None and path.stat().st_mode&0o111 else '100644'
             changes.append(dict(role='entry',root='project',path=name,before=b64(before),after=b64(after),mode=mode))
         changes.append(dict(role='entry',root='project',path=launcher_name,before=None,after=b64(launcher),mode=launcher_mode))
         changes.append(dict(role='locator',root='locator',path=locator_path,before=None,after=b64(canonical_bytes(locator.payload())),mode='100644'))
-        return dict(version=1,project=project,instance=instance,workspace=workspace,nonce=nonce,topology=topology_value(top),root=str(root),
-                    locator_root=str(locator_root),locator=locator.payload(),entry=inventory,changes=changes)
+        tool = {}
+        if top.kind == 'git' and self.runtime_lease is not None:
+            from .first_git import tool_identity
+            from .git_registration import registered_origin
+            tool['observed_git'] = dict(tool_identity(self), origin=registered_origin(self.git))
+        return dict(version=1,project=project,instance=instance,workspace=workspace,nonce=nonce,topology=topology_value(top),root=str(root),**tool,
+                    locator_root=str(locator_root),locator=locator.payload(),entry=inventory,changes=changes,**({'shared':shared} if shared else {}),
+                    **({'long_guide':True} if long_guide else {}))
     def _preview(self,root):
         value=self._plan(root,str(uuid.uuid4()),str(uuid.uuid4()),str(uuid.uuid4()),os.urandom(32).hex())
         # Normalize tuple-valued topology members to the canonical JSON shape.
         value=decode_canonical(canonical_bytes(value))
         return dict(plan=value,receipt=sha(canonical_bytes(value)),files=[c['path'] for c in value['changes']],
-                    question='이 폴더에 Colvia를 적용할까요? 기존 파일과 규칙을 보존하고 작업 기록은 별도 보관합니다.')
+                    question=ui_text('이 폴더에 Colvia를 적용할까요? 기존 파일과 규칙을 보존하고 작업 기록은 별도 보관합니다.', 'Connect this folder to Colvia? Its files and rules will be preserved. Work records will be stored separately.'))
     def _changes(self,plan):
         return [{**c,'before':unpack(c['before']),'after':unpack(c['after'])} for c in plan['changes']]
     def _port(self,authority,plan):
@@ -117,19 +179,105 @@ class ProjectSetup:
             actual=self._plan(plan['root'],plan['project'],plan['instance'],plan['workspace'],plan['nonce'])
             require(canonical_bytes(actual)==canonical_bytes(plan),'connect-review-changed')
             area=self.home.root/'operations'/operation;self.home.files.create_directory(area)
-            self.home.files.create(area/'connect.json',canonical_bytes(dict(version=1,operation=operation,plan=plan,receipt=receipt,statement=statement)))
-            authority=Authority.create(self.home.root/'authorities'/plan['project'],project=plan['project'],instance=plan['instance'],generation='initial',files=self.home.files)
-            self._prepare_connection(authority, plan, operation, statement)
+            # The private directory is bound to this operation before any
+            # binding is written. Publish the binding before integration so
+            # that even a paused connection excludes overlapping projects.
+            stage = area/'connecting'
+            candidate = Authority.create(stage, project=plan['project'], instance=plan['instance'],
+                                         generation='initial', files=self.home.files)
+            journal = dict(version=2, operation=operation, plan=plan, receipt=receipt,
+                           statement=statement, stage=self.home.files.directory_identity(stage))
+            raw = canonical_bytes(journal)
+            self.home.files.create(area/'connect.json', raw)
+            self._reserve_connection(area, journal, raw, candidate=candidate)
         return dict(operation=operation,state='pending',project=plan['project'])
-    def _prepare_connection(self,authority,plan,operation,statement):
+
+    def _check_resume_git(self, plan):
+        if plan['topology']['kind'] != 'git':
+            return
+        image = getattr(self.git, 'registered_image', self.git)
+        if 'observed_git' in plan:
+            from .first_git import tool_identity
+            from .git_registration import matches_registered_policy, registered_origin
+            from .managed_entry import read_git_registration
+            original = plan['observed_git']
+            current = tool_identity(self)
+            if dict(current, origin=registered_origin(image)) != original:
+                # A reserved operation may follow a newly registered image
+                # of the same origin. Fresh approvals always match exactly.
+                require(original.get('origin') and current == read_git_registration(self.home)[1] and
+                        matches_registered_policy(image, original['version']+' sha256:'+original['sha256'],
+                                                  origin=original['origin']), 'managed-git-changed')
+        else:
+            # A pending journal from the previous manager has no tool field.
+            # Keep its exact-registration rule. Never upgrade the old receipt.
+            require(not getattr(image, 'changed_since_registration', False), 'managed-git-changed')
+
+    def _reserve_connection(self, area, journal, raw, *, candidate=None):
+        from .platforms.owned_install_files import capture, move
+        files = self.home.files
+        plan, operation = journal['plan'], journal['operation']
+        stage = area/'connecting'
+        target = self.home.root/'authorities'/plan['project']
+        retry = candidate is None
+        staged = present(stage)
+        require(staged != present(target), 'connect-authority-changed')
+        source = stage if staged else target
+        require(canonical_bytes(files.directory_identity(source)) == canonical_bytes(journal['stage']), 'connect-authority-changed')
+        prior = None
+        if retry:
+            candidate = Authority(source, project=plan['project'], files=files)
+            pointer = candidate.pointer_value()
+            require(pointer['instance'] == plan['instance'] and pointer['generation'] == 'initial',
+                    'connect-authority-changed')
+            with closing(candidate.store(readonly=True)) as store:
+                prior = store.operation_result(operation+'-binding')
+                require(staged or prior is not None, 'connect-reservation-changed')
+                own = None
+                if prior is not None:
+                    top = discover(Path(plan['root']), self.git)
+                    verified = verified_reservation(store, plan, top, prior)
+                    if not staged:
+                        own = verified
+            actual = self._plan(plan['root'], plan['project'], plan['instance'], plan['workspace'],
+                                plan['nonce'], own=own)
+            self._check_resume_git(plan)
+            if 'observed_git' in plan:
+                actual['observed_git'] = plan['observed_git']
+            else:
+                actual.pop('observed_git', None)
+            require(canonical_bytes(actual) == canonical_bytes(plan), 'connect-review-changed')
+        if staged:
+            expected = capture(files, stage)
+            if prior is None:
+                with closing(candidate.store()) as store:
+                    self._bind_connection(store, plan, operation)
+            require(files.directory_identity(stage) == journal['stage'], 'connect-authority-changed')
+            move(files, stage, target, expected, verified_tree=True)
+        require(files.directory_identity(target) == journal['stage'], 'connect-authority-changed')
+        authority = self.home.authority(plan['project'])
+        self._prepare_connection(authority, plan, operation, journal['statement'], bound=True, retry=retry)
+        # Seal as the existing immutable journal before the first external
+        # effect. A missing previously published store cannot be rebuilt.
+        ready = dict(journal, version=1)
+        del ready['stage']
+        sealed = canonical_bytes(ready)
+        files.replace(area/'connect.json', sealed, raw, limit=8*1024*1024)
+        return ready, sealed
+
+    def _bind_connection(self, store, plan, operation):
+        top=discover(Path(plan['root']),self.git)
+        require(canonical_bytes(topology_value(top)) == canonical_bytes(plan['topology']), 'connect-topology-changed')
+        locator=Locator.parse(canonical_bytes(plan['locator']),kind=top.kind)
+        binding=ProjectBinding(locator,top.kind,top.common if top.kind=='git' else top.root)
+        Connections(store).connect(operation=operation+'-binding',binding=binding,observed=top,
+            workspace=WorkspaceRegistration(plan['workspace'],top.root,top.gitdir),verify_topology=lambda:discover(Path(plan['root']),self.git))
+
+    def _prepare_connection(self,authority,plan,operation,statement,*,bound=False,retry=False):
         store=authority.store()
         try:
-            top=discover(Path(plan['root']),self.git)
-            require(canonical_bytes(topology_value(top)) == canonical_bytes(plan['topology']), 'connect-topology-changed')
-            locator=Locator.parse(canonical_bytes(plan['locator']),kind=top.kind)
-            binding=ProjectBinding(locator,top.kind,top.common if top.kind=='git' else top.root)
-            Connections(store).connect(operation=operation+'-binding',binding=binding,observed=top,
-                workspace=WorkspaceRegistration(plan['workspace'],top.root,top.gitdir),verify_topology=lambda:discover(Path(plan['root']),self.git))
+            if not bound:
+                self._bind_connection(store, plan, operation)
             binding_ref=store.head(PROJECT_KEY);entries=[]
             for c in self._changes(plan):
                 owned=c['after'] if c['before'] is None else c['after'][len(c['before']):]
@@ -139,10 +287,23 @@ class ProjectSetup:
             def check(view):
                 guard(view);require(view.head(PROJECT_KEY)==binding_ref,'connect-binding-changed')
                 validate_closure([config[0]],view,registry,operation_closure(registry))
-            store.commit_heads(operation=operation+'-integration',expected={'project:integration':None},
-                changes={'project:integration':config[0]},objects=[config],validate=check)
+            if retry and store.operation_result(operation+'-integration') is not None:
+                require(store.head('project:integration') == config[0], 'connect-review-changed')
+            else:
+                store.commit_heads(operation=operation+'-integration',expected={'project:integration':None},
+                    changes={'project:integration':config[0]},objects=[config],validate=check)
             service=ConnectFiles(store,self._port(authority,plan));changes=self._changes(plan);preview=service.preview(changes)
-            service.begin(operation=operation,changes=changes,receipt=preview['receipt'],statement=statement)
+            previous = store.head(service.key(operation)) if retry else None
+            if previous is not None:
+                state = service._load(previous)
+                saved = service._load(link(state, 'plan'))
+                require(state.payload['phase'] == 'ready' and state.payload['next'] == 0 and
+                        state.payload['operation'] == saved.payload['operation'] == operation and
+                        saved.payload['statement'] == statement and link(saved, 'binding') == binding_ref and
+                        saved.payload['preview_sha256'] == sha(canonical_bytes(service.port.preview(changes))) and
+                        store.head(PENDING) == previous, 'connect-review-changed')
+            else:
+                service.begin(operation=operation,changes=changes,receipt=preview['receipt'],statement=statement)
         finally:store.close()
 
     def _resume_context(self,operation,*,readonly=False):
@@ -150,7 +311,21 @@ class ProjectSetup:
         _token(operation)
         area=self.home.root/'operations'/operation;raw=self.home.files.read(area/'connect.json',8*1024*1024)
         value=decode_canonical(raw)
-        require(value['operation']==operation and value['receipt']==sha(canonical_bytes(value['plan'])),'connect-journal-changed');plan=value['plan']
+        require(type(value) is dict and type(value.get('version')) is int and value['version'] in (1, 2)
+                and value.get('operation') == operation and type(value.get('plan')) is dict and
+                value.get('receipt') == sha(canonical_bytes(value['plan'])), 'connect-journal-changed')
+        plan=value['plan']
+        self._check_resume_git(plan)
+        if value['version'] == 2:
+            require(set(value) == {'version','operation','plan','receipt','statement','stage'} and
+                    type(value['statement']) is str and 0 < len(value['statement']) <= 16384 and
+                    type(value['stage']) is list and
+                    type(plan.get('project')) is str and str(uuid.UUID(plan['project'])) == plan['project'],
+                    'connect-journal-changed')
+            require(not readonly and not present(area/'first-git.json'), 'connect-preparation-incomplete')
+            value, raw = self._reserve_connection(area, value, raw)
+        else:
+            require('stage' not in value, 'connect-journal-changed')
         authority=self.home.authority(plan['project']);require(authority.pointer_value()['instance']==plan['instance'],'connect-authority-changed')
         store=authority.store(readonly=readonly)
         try:
@@ -164,6 +339,7 @@ class ProjectSetup:
             _,entry=self._entry();require(entry==plan['entry'],'managed-entry-changed')
             state = service._load(state_ref)
             if state.payload['phase'] != 'completed':
+                guides.verify_shared(plan)
                 own = verified_reservation(store, plan, top, published)
                 check_connection_boundary(self.home, self.git, top, overlap_code='connect-resume-project-overlap', own=own)
             return authority,store,service,value,raw
@@ -178,7 +354,7 @@ class ProjectSetup:
         _token(operation)
         with self.management():
             area = self.home.root/'operations'/operation
-            if os.path.lexists(area/'first-git.json'):
+            if present(area/'first-git.json'):
                 from .first_git import resume
                 return resume(self, area, operation, event)
             return self._resume_locked(operation,event=event)
