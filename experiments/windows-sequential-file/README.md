@@ -1,0 +1,7 @@
+# Sequential Windows regular-file comparison
+
+This standalone experiment compares one synthetic file traversal using the packaged Python observer, direct ctypes calls, and a Rust DLL. The caller supplies admitted paths and owns the body reader and SHA-256 in all three cases. The production package does not load this module.
+
+Build the host protocol tests with `rustc --edition 2021 --test probe.rs -o probe-tests`. Build the Windows GNU object with `rustc --edition 2021 --target x86_64-pc-windows-gnu --crate-type lib --emit obj -C panic=abort -C opt-level=3 probe.rs -o probe.obj`. Link the object and `exports.def` as a DLL using a Windows GNU-compatible linker and kernel32. The host mocks exercise successful call order, a busy leaf, and a changing identity. Native Windows results require a separate run.
+
+Place `probe-inputs.json` beside `compare.py` with the intended standard account, release, and SHA-256 digests under `standard_account`, `release`, `python_sha256`, `package_sha256`, and `dll_sha256`. Use an already verified interpreter with `-I -B -X utf8`, then pass `--package`, `--dll`, `--root`, and a new `--output` JSONL file. The runner requires a fresh synthetic directory named `cv064-seq-fixture` immediately under LOCALAPPDATA. Missing-file and exclusive-reader checks precede the timed passes. Each pass processes the same paths and checks their identity and content summary. Startup, hash verification and DLL loading have separate timing fields. Compare three repetitions per method. No figure from this microbenchmark measures a complete Work.
