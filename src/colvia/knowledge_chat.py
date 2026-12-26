@@ -53,13 +53,15 @@ TOOL = {
         "open this project's portal in the default browser as the first action. "
         "This direct request skips the general Colvia CLI guide. Honor host approvals. "
         "For another project, ask the user to switch to its connected chat. "
-        "Keep this chat open while browsing. Leave arguments empty to search. For source selection use view scope "
-        "and optional simple folder names; the browser asks the user to confirm."
+        "Keep this chat open while browsing. Leave arguments empty to search. "
+        "To manage sources, set view to scope. Only include folders with view=scope. "
+        "The user confirms changes in the browser."
     ),
     "inputSchema": {"type":"object","properties":{
         "view":{"type":"string","enum":["scope"]},
-        "folders":{"type":"array","maxItems":12,"items":{"type":"string","maxLength":48}},
-    },"additionalProperties":False},
+        "folders":{"type":"array","maxItems":12,"items":{"type":"string","minLength":1,"maxLength":48},
+                   "description":"Optional folder names only. Requires view=scope. Do not include paths."},
+    },"dependentRequired":{"folders":["view"]},"additionalProperties":False},
     # Opening local UI is a side effect. Leave host approval behavior in force.
     "annotations": {"destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
 }
@@ -506,16 +508,22 @@ def call(portal, params):
     arguments = params.get("arguments",{}) if isinstance(params,dict) else None
     if (not isinstance(params,dict) or set(params)-{"name","arguments","_meta"}
             or params.get("name") != TOOL_NAME or not isinstance(arguments,dict)
-            or set(arguments)-{"view","folders"} or (arguments and arguments.get("view")!="scope")):
+            or set(arguments)-{"view","folders"} or (arguments and arguments.get("view")!="scope")
+            or ("folders" in arguments and not isinstance(arguments["folders"], list))):
         return {
             "isError": True,
-            "content": [{"type": "text", "text": ui_text("이 도구는 프로젝트나 기타 인자를 받지 않습니다.", "This tool uses the connected project and does not accept arbitrary arguments.")}],
+            "content": [{"type": "text", "text": ui_text(
+                "연결된 프로젝트의 포털을 열려면 인자를 비워 두세요. 폴더를 지정할 때는 view=scope와 함께 folders에 폴더 이름 목록을 넣으세요.",
+                "Use no arguments to open the connected project’s portal. To suggest folders, set view=scope and pass a list of folder names in folders.")}],
         }
     try:
         result = portal.open(hints=arguments.get("folders",[])) if arguments else portal.open()
     except (RecordError, OSError) as exc:
         code = exc.code if isinstance(exc, RecordError) else "knowledge-chat-unavailable"
         messages = {
+            "knowledge-scope-invalid-hints": ui_text(
+                "view=scope에서 folders에 경로 없이 폴더 이름만 최대 12개까지 넣으세요. 이름은 각각 48자 이내로 입력하거나 브라우저에서 직접 선택하세요.",
+                "With view=scope, pass up to 12 folder names in folders, each up to 48 characters. Omit paths or select the folders in the browser."),
             "knowledge-chat-connection-unavailable": ui_text("이 채팅의 프로젝트 연결을 확인할 수 없습니다.", "Could not verify the project connected to this chat."),
             "knowledge-default-browser-unavailable": ui_text("기본 브라우저에 포털을 열 수 없습니다.", "The portal could not be opened in the default browser."),
         }

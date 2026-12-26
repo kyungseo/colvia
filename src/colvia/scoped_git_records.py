@@ -5,7 +5,7 @@ import ntpath
 import re
 import unicodedata
 
-from .codec import Edge, encode_envelope, require
+from .codec import Edge, RecordError, encode_envelope, require
 from .graph import Schema
 from .records import fields, link, one, text
 from .storage.sqlite import _token
@@ -41,6 +41,10 @@ WINDOWS_EXPANDED_AUDITED_PROFILES = {
     'x64': WINDOWS_EXPANDED_AUDITED_PROFILE,
     'arm64': WINDOWS_ARM64_EXPANDED_AUDITED_PROFILE,
 }
+WINDOWS_CLAUDE_COPY_PROFILES = {
+    'x64': 'windows-x64-claude-copy-sdk-v1',
+    'arm64': 'windows-arm64-claude-copy-sdk-v1',
+}
 _RESERVED = {'CON', 'PRN', 'AUX', 'NUL', *(f'{p}{i}' for p in ('COM','LPT') for i in range(10))}
 
 
@@ -68,16 +72,53 @@ WINDOWS_CLAUDE_FLAT_PLAN = 7
 WINDOWS_CLAUDE_EXPANDED_PLAN = 8
 PSEUDONYM_NEW_TARGET_PLAN = 9
 PSEUDONYM_PLANS = (6,PSEUDONYM_NEW_TARGET_PLAN)
+# Persisted plans must remain readable after a provider is withdrawn.
 PSEUDONYM_ADMISSIONS = frozenset({
     ('windows','x64','codex'),
     ('windows','arm64','codex'),
+    ('windows','x64','claude-code'),
+    ('windows','arm64','claude-code'),
     ('macos','arm64','claude-code'),
+    ('macos','arm64','codex'),
 })
 PSEUDONYM_HOSTS = frozenset(row[:2] for row in PSEUDONYM_ADMISSIONS)
 
 
+def held_mac_codex_copy(admission):
+    from .release_protected_tools import MAC_CODEX_COPY_KEY, mac_codex_copy_registered
+
+    return (type(admission) is dict and
+            tuple(admission.get(k) for k in ('os','architecture','agent')) == MAC_CODEX_COPY_KEY[:3]
+            and not mac_codex_copy_registered())
+
+
 def installed_claude_tool(value):
     return type(value) is dict and value.get('policy') == WINDOWS_CLAUDE_INSTALLED
+
+
+def windows_claude_copy(plan):
+    admission = plan.get('admission')
+    return ('pseudonym_grant' in plan and type(admission) is dict and
+            (admission.get('os'), admission.get('agent')) == ('windows', 'claude-code'))
+
+
+def validate_copy_plan(plan):
+    """Keep the installed-only SDK plan distinct from every ordinary profile."""
+    admission = plan.get('admission')
+    if not windows_claude_copy(plan):
+        require(type(admission) is not dict or admission.get('profile') not in WINDOWS_CLAUDE_COPY_PROFILES.values(),
+                'scoped-git-release-approval-changed')
+        return
+    installed_admission(admission)
+    require(admission['profile'] == WINDOWS_CLAUDE_COPY_PROFILES[admission['architecture']] and
+            plan.get('agent_selection') == 'installed' and 'fixed_agent' not in plan and
+            plan['check_environment'] != NODE_INPUT_ENV, 'scoped-git-release-approval-changed')
+    agent = plan['tools']['agent']
+    validate_installed_claude_tool(agent)
+    approved = plan.get('approved_claude_version')
+    require(type(approved) is str and re.fullmatch(r'[0-9]{1,6}(?:[.][0-9]{1,6}){2}', approved) and
+            tuple(map(int, approved.split('.'))) >= tuple(map(int, agent['minimum_version'].split('.'))),
+            'scoped-git-agent-launch-unproven')
 
 
 def validate_installed_claude_tool(value):
@@ -203,9 +244,16 @@ def linked_files(obj, field, names):
     return {name:obj.edges[index].ref for name,index in zip(sorted(names),obj.payload['links'][field],strict=True)}
 
 
+class PseudonymTargetRefused(RecordError):
+    """Distinguish the output name from check inputs without changing refusal codes."""
+
+
 def pseudonym_target(names):
     names = list(names)
-    require(len(names) == 1 and filename(names[0]).endswith('.md'), 'scoped-git-pseudonym-copy-unproven')
+    try:
+        require(len(names) == 1 and filename(names[0]).endswith('.md'), 'scoped-git-pseudonym-copy-unproven')
+    except RecordError as error:
+        raise PseudonymTargetRefused(error.code) from error
     return names
 
 
@@ -306,6 +354,7 @@ def check_plan(p):
         require(environment=='sealed-inputs/no-network/scratch-only/v1','scoped-git-invalid-check')
     tools=p['tools']
     require(type(tools) is dict and set(tools)=={'mxc','agent','checker'}, 'scoped-git-tool-unavailable')
+    validate_copy_plan(p)
     for name,value in tools.items():
         if name == 'agent' and installed_claude_tool(value):
             admission = p.get('admission', {})
@@ -381,7 +430,7 @@ def new_pseudonym_plan(p):
     for path in p['inputs']:
         filename(path)
     digest(p['pseudonym_grant'])
-    expanded_plan(p,extended=True,untracked=True)
+    expanded_plan(p,extended=True,untracked=True,live_claude=windows_claude_copy(p))
 
 
 def expanded_plan(p, *, extended=False, live_claude=False, untracked=False):
@@ -448,6 +497,48 @@ def preimage(value):
 _LEGACY_SHELL_PROOF_COUNT = 128
 
 
+def validate_copy_session(session):
+    from .scoped_copy_retention import EDITING_COPY_PIN
+
+    error = 'scoped-git-agent-launch-unproven'
+    names = {'session','protected','closed','child','profile','policy_sha256','probe_sha256',
+             'agent_version','mxc_sha256','claude_launch','pseudonym'}
+    require(type(session) is dict and set(session) in (names, names | {EDITING_COPY_PIN}) and
+            session['profile'] in WINDOWS_CLAUDE_COPY_PROFILES.values() and
+            session['closed'] is True and session['protected'] is True and session['child'] == 'closed', error)
+    text(session['session'], 128)
+    for name in ('policy_sha256', 'probe_sha256', 'mxc_sha256'):
+        digest(session[name])
+    if EDITING_COPY_PIN in session:
+        digest(session[EDITING_COPY_PIN])
+    validate_claude_launch(session['claude_launch'])
+    require(session['agent_version'] == session['claude_launch']['version'], error)
+    pseudonym_receipt(session['pseudonym'])
+
+
+def mac_codex_policy_binding(status, launch, probe, closure):
+    """Bind the display verdict to this launch, its probes and its verified closure."""
+    from hashlib import sha256
+    from .codec import canonical_bytes
+
+    require(type(status) is str and status in CODEX_PROVIDER_POLICY_STATES,
+            'scoped-git-invalid-provider-policy-status')
+    for value in (launch,probe,closure):
+        digest(value)
+    return sha256(canonical_bytes(['mac-codex-copy-policy-v1',status,launch,probe,closure])).hexdigest()
+
+
+def require_mac_codex_policy(session):
+    from .release_protected_tools import MAC_CODEX_PROFILE
+
+    if session.get('profile') != MAC_CODEX_PROFILE:
+        require('mac_codex_policy_sha256' not in session,'scoped-git-invalid-provider-policy-status')
+        return
+    expected = mac_codex_policy_binding(session.get('provider_policy_status'),session.get('launch_sha256'),
+                                        session.get('probe_sha256'),session.get('closure_sha256'))
+    require(session.get('mac_codex_policy_sha256') == expected,'scoped-git-invalid-provider-policy-status')
+
+
 def session_proof_version(session):
     profile = session.get('profile')
     if profile in (WINDOWS_AUDITED_PROFILE,*WINDOWS_EXPANDED_AUDITED_PROFILES.values()):
@@ -479,7 +570,10 @@ def schemas():
             if 'fixed_agent' in payload:
                 require(payload['fixed_agent'] is True and
                         not installed_claude_tool(payload['tools']['agent']),'scoped-git-release-tools-changed')
-            fields(payload, set(names) | (payload.keys() & optional))
+            allowed = set(names) | (payload.keys() & optional)
+            if kind == 'plan' and version in PSEUDONYM_PLANS and windows_claude_copy(payload):
+                allowed.add('approved_claude_version')
+            fields(payload, allowed)
             for name in edges:
                 if name != many:
                     one(payload,name)
@@ -508,6 +602,11 @@ def schemas():
                 'scoped-git-session-closure-unproven')
 
         digest(p['session'].get('probe_sha256'))
+        require_mac_codex_policy(p['session'])
+        if p['session'].get('profile') in WINDOWS_CLAUDE_COPY_PROFILES.values():
+            require(version == 1, 'scoped-git-agent-launch-unproven')
+            validate_copy_session(p['session'])
+            return
         if p['session'].get('profile') in (WINDOWS_AUDITED_PROFILE, *WINDOWS_EXPANDED_AUDITED_PROFILES.values()):
             require(p['session'].get('child')=='closed' and 'shell_calls' in p['session'],
                     'scoped-git-shell-proof-unavailable')
@@ -717,6 +816,34 @@ def require_execution_agent(plan, start, session):
     # The reservation format decides which proof is mandatory. A missing
     # field in a new record must never select the legacy policy.
     error = 'scoped-git-agent-launch-unproven'
+    copy = windows_claude_copy(plan.payload)
+    require((session.get('profile') in WINDOWS_CLAUDE_COPY_PROFILES.values()) is copy, error)
+    if copy:
+        validate_copy_plan(plan.payload)
+        validate_copy_session(session)
+        require(plan.ref.version in PSEUDONYM_PLANS and start.ref.version in (3,4) and
+                session['profile'] == plan.payload['admission']['profile'] and
+                session['pseudonym']['grant_sha256'] == plan.payload['pseudonym_grant'], error)
+    from .release_protected_tools import MAC_CODEX_PROFILE
+    admission = plan.payload.get('admission') or {}
+    mac_codex = (admission.get('os'),admission.get('agent'))==('macos','codex')
+    require((session.get('profile')==MAC_CODEX_PROFILE) is mac_codex,error)
+    require_mac_codex_policy(session)
+    if mac_codex:
+        from .platforms.codex_protected_features import validate_audit
+        from .pseudonym_builtin_check import require_builtin_check
+
+        require(plan.ref.version in PSEUDONYM_PLANS and start.ref.version in (1,2)
+                and admission.get('architecture')=='arm64' and admission.get('profile')==MAC_CODEX_PROFILE
+                and session.get('protected') is True and session.get('closed') is True
+                and session.get('child')=='closed',error)
+        require_builtin_check(plan.payload)
+        validate_audit(session.get('codex_feature_audit'))
+        pseudonym_receipt(session.get('pseudonym'))
+        require(session['pseudonym']['grant_sha256']==plan.payload['pseudonym_grant'],error)
+        for name in ('policy_sha256','launch_sha256','probe_sha256','closure_sha256',
+                     'approved_goal_sha256','bound_launch_sha256'):
+            digest(session.get(name))
     mac = {'mac_agent','mac_agent_binding_sha256'}
     markers = mac | {'codex_execution'}
     if start.ref.version in (1,2):
@@ -760,6 +887,9 @@ def read_work_chain(ref, work, inspect):
         ref = link(current, 'approval' if kind == 'revision' else 'previous')
     plan = chain.get('plan')
     require(plan is not None and plan.payload['work'] == work, 'scoped-git-invalid-chain')
+    if 'start' in chain and windows_claude_copy(plan.payload):
+        require(chain['start'].ref.version == (4 if 'revision' in chain else 3),
+                'scoped-git-agent-launch-unproven')
     if 'start' in chain and chain['start'].ref.version in (1,2):
         require('agent_selection' not in plan.payload,'scoped-git-agent-launch-unproven')
         if 'revision' in chain:

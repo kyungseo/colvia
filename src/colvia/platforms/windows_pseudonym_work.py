@@ -32,6 +32,7 @@ COPY_PART_MAXIMUM = (max(COPY_LIMIT, PSEUDONYM_RESULT_LIMIT) + _COPY_PART_MIN_FI
 READ_RESULT = 'read_result'
 _COPY_PAYLOAD_LIMIT = 12288
 _COPY_FRAME_HEADROOM = 320
+_ENGLISH_SLIDE = re.compile(r'^Slide [1-9][0-9]*$')
 _LOCATION = re.compile(r'^(?:슬라이드 [1-9][0-9]*|## 원본 [1-9][0-9]*쪽)$')
 
 
@@ -166,12 +167,13 @@ def _wire_safe(response):
             and len(json.dumps(inner, ensure_ascii=False).encode('utf-8')) + _COPY_FRAME_HEADROOM <= 16384)
 
 
-def _copy_parts(candidate, reply, *, limit=COPY_LIMIT):
+def _copy_parts(candidate, reply, *, limit=COPY_LIMIT, english_slides=False):
     require(0 < len(candidate.encode('utf-8')) <= limit, ERROR)
     # Prefer original locations, falling back to packed UTF-8 for a dense copy.
+    location = _ENGLISH_SLIDE if english_slides else _LOCATION
     slides = []
     for line in candidate.splitlines(keepends=True):
-        if _LOCATION.fullmatch(line.rstrip('\r\n')) or not slides:
+        if location.fullmatch(line.rstrip('\r\n')) or not slides:
             slides.append([])
         slides[-1].append(line)
     parts = _pack_copy(slides)
@@ -249,9 +251,15 @@ class PseudonymWork:
                 pass
 
     def check_text(self, text):
+        require(self.result_is_safe(text), ERROR)
+
+    def result_is_safe(self, text):
+        # Only an explicit False can be handled as a correctable draft.
         require(type(text) is str and bool(text), ERROR)
         require(len(text.encode('utf-8')) <= PSEUDONYM_RESULT_LIMIT, RESULT_SIZE_ERROR)
-        require(self.driver.safe_for_result(text) is True, ERROR)
+        safe = self.driver.safe_for_result(text)
+        require(type(safe) is bool, ERROR)
+        return safe
 
     def copy_response(self, thread, turn, part=1):
         if self.delivered is None:
@@ -280,7 +288,9 @@ class PseudonymWork:
             self.parts = (candidate,)
             response = inline
         else:
-            self.parts = _copy_parts(candidate,response)
+            english_slides = (getattr(self.driver,'source_type',None) == '.pptx'
+                              and getattr(self.driver,'language',None) == 'en')
+            self.parts = _copy_parts(candidate,response,english_slides=english_slides)
             count = len(self.parts)
             for part, section in enumerate(self.parts, 1):
                 require(self.driver.safe_for_agent(section) is True, ERROR)

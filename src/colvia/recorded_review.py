@@ -3,8 +3,10 @@ from hashlib import sha256
 
 from .codec import canonical_bytes, decode_canonical, require
 from .records import link
-from .scoped_git_records import (NODE_INPUT_ENV, WINDOWS_CLAUDE_EXPANDED_PLAN,
-                                 WINDOWS_CLAUDE_FLAT_PLAN, digest, installed_claude_tool)
+from .scoped_git_records import (NODE_INPUT_ENV, PSEUDONYM_PLANS, WINDOWS_CLAUDE_COPY_PROFILES,
+                                 WINDOWS_CLAUDE_EXPANDED_PLAN, WINDOWS_CLAUDE_FLAT_PLAN, check_plan,
+                                 digest, installed_claude_tool, pseudonym_target, require_execution_agent,
+                                 windows_claude_copy)
 
 _ERROR = 'scoped-git-recorded-review-unproven'
 
@@ -53,8 +55,10 @@ def _release(entry, manifest):
     return verified.release
 
 
-def _policy(release, key):
-    require(release == '0.7.0', _ERROR)
+def _policy(release, key, *, pseudonym=False):
+    # Existing combinations share the same sealed evidence format and pins.
+    # A future release must explicitly qualify its own recorded reader.
+    require(release in ('0.7.0', '0.7.1'), _ERROR)
     if key == _MAC:
         return 'colvia-mac-claude-pptx', dict(_MAC_070)
     system, arch, agent = key
@@ -62,6 +66,9 @@ def _policy(release, key):
     if agent == 'codex':
         return 'colvia-scoped-windows', dict(_WINDOWS_070[arch], minimum=(0, 172, 0))
     require(agent == 'claude-code', _ERROR)
+    if pseudonym:
+        require(release == '0.7.1', _ERROR)
+        return WINDOWS_CLAUDE_COPY_PROFILES[arch], dict(_WINDOWS_070[arch])
     return f'windows-{arch}-direct-mxc-1.1.0-node-fixed-env-v3-expanded', dict(_WINDOWS_070[arch])
 
 
@@ -88,6 +95,12 @@ def require_submit_release(entry, plan):
     approved = plan['admission']
     expected = approved['runtime_manifest_sha256']
     entry.lease.check()
+    if windows_claude_copy(plan):
+        # This SDK verifier and checker have no qualified cross-release transition.
+        key = approved['os'], approved['architecture'], approved['agent']
+        profile, _ = _policy(entry.lease.verified.release, key, pseudonym=True)
+        require(expected == entry.pointer['manifest_sha256'] == entry.lease.verified.manifest_sha256 and
+                approved['profile'] == profile, error)
     if entry.pointer['manifest_sha256']==expected:
         return None
     slots = entry.home.slots
@@ -170,15 +183,27 @@ def _windows_claude(entry, service, chain, *, key, profile, pins):
     _windows_claude_closed(entry, service, chain, key=key, profile=profile, pins=pins)
     plan, submission = chain['plan'], chain['submission']
     require(submission.ref.version == (3 if 'changes' in plan.payload else 2), _ERROR)
-    # The audited runner has already verified the process and hooks at
-    # submission. Reconstruct the *submitted* inputs, including unchanged
+    _check_windows_submission(service, plan, submission)
+
+
+def _check_windows_submission(service, plan, submission):
+    # Reconstruct the submitted inputs, including unchanged
     # files and rename destinations, never reading the retired edit folder.
     edited = service.projection_bytes(plan)
     for name, action in plan.payload.get('changes', {}).items():
         if action == 'delete':
             edited.pop(name, None)
     edited.update({name: service.raw(ref) for name, ref in service.reviewed_refs(plan, submission).items()})
-    inputs = dict(service.input_bytes(plan), **edited)
+    inputs = service.input_bytes(plan)
+    if windows_claude_copy(plan.payload):
+        from .pseudonym_builtin_check import is_builtin_check, require_builtin_check
+
+        require(set(edited) == set(plan.payload['preimages']) and not inputs.keys() & edited.keys(), _ERROR)
+        if is_builtin_check(plan.payload):
+            require_builtin_check(plan.payload, dict(inputs, **edited))
+        else:
+            require(inputs.keys() == plan.payload['inputs'].keys(), _ERROR)
+    inputs = dict(inputs, **edited)
     output = service.raw(link(submission, 'output'))
     streams = decode_canonical(output)
     check = submission.payload['check']
@@ -192,9 +217,63 @@ def _windows_claude(entry, service, chain, *, key, profile, pins):
             })).hexdigest(), _ERROR)
 
 
-def _verify_round(entry, service, chain, key, verifier):
-    from .scoped_git_records import require_execution_agent
+def _copy_session(service, chain, preview):
+    # The SDK verifier binds the immutable goal and reservation, never the live CLI.
+    from .platforms.windows_claude_copy import verify_recorded_session
+    proof = {name: chain[name] for name in ('plan', 'approval', 'start', 'session')}
+    plan, start, sealed = proof['plan'], proof['start'], proof['session']
+    if 'revision' in chain:
+        proof['revision'] = chain['revision']
+    session = sealed.payload['session']
+    require_execution_agent(plan, start, session)
+    require(start.ref.version == (4 if 'revision' in proof else 3) and sealed.ref.version == 1 and
+            ('revision' in proof or session['pseudonym']['copy_sha256'] == preview), _ERROR)
+    service.require_claude_launch(plan, session)
+    require(verify_recorded_session(proof) is True, _ERROR)
+    return tuple(map(int, session['agent_version'].split(' ', 1)[0].split('.')))
 
+
+def _windows_copy_closed(entry, service, chain, *, key, profile, pins):
+    from .platforms.windows_architecture import native_windows_architecture
+    from .platforms.windows_pseudonym_work import inspect_grant
+
+    plan = chain['plan']
+    p = plan.payload
+    require(key == ('windows', native_windows_architecture(), 'claude-code') and
+            plan.ref.version in PSEUDONYM_PLANS and windows_claude_copy(p) and
+            profile == WINDOWS_CLAUDE_COPY_PROFILES[key[1]] and
+            p['tools']['agent'] == _CLAUDE_070 and
+            all(p['tools'][name]['sha256'] == pins[name] for name in ('checker', 'mxc')), _ERROR)
+    check_plan(p)
+    target, = pseudonym_target(p['preimages'])
+    _, grant = inspect_grant(service, p['pseudonym_grant'], p['work'], target)
+    require(grant.get('manual_review') is True, _ERROR)
+    digest(grant.get('preview_sha256'))
+    version = _copy_session(service, chain, grant['preview_sha256'])
+    if 'revision' in chain:
+        # The owner can confirm new masks on a revision. Bind the previous
+        # execution separately and reject any downgrade or swapped result.
+        earlier, revision = service.revision_predecessor(chain['revision'], chain['approval'])
+        sealed = service.obj(link(earlier, 'previous'))
+        prior = dict(plan=plan, approval=chain['approval'], session=sealed,
+                     start=service.obj(link(sealed, 'previous')))
+        if revision is not None:
+            prior['revision'] = revision
+        require(version >= _copy_session(service, prior, grant['preview_sha256']), _ERROR)
+        service.reviewed_refs(plan, earlier)
+
+
+def _windows_copy(entry, service, chain, *, key, profile, pins):
+    _windows_copy_closed(entry, service, chain, key=key, profile=profile, pins=pins)
+    plan, submission = chain['plan'], chain['submission']
+    require(submission.ref.version == 4 and
+            submission.payload.get('pseudonym') == chain['session'].payload['session']['pseudonym'] and
+            submission.payload['paths'] == list(plan.payload['preimages']) and
+            set(submission.payload['check']) == {'exit', 'meaning', 'input', 'output'}, _ERROR)
+    _check_windows_submission(service, plan, submission)
+
+
+def _verify_round(entry, service, chain, key, verifier):
     entry.lease.check()
     plan, approval, start, sealed = (chain[name] for name in ('plan','approval','start','session'))
     decision = chain.get('revision',approval)
@@ -203,7 +282,8 @@ def _verify_round(entry, service, chain, key, verifier):
             link(approval,'previous') == plan.ref, _ERROR)
     admitted = plan.payload['admission']
     require((admitted['os'],admitted['architecture'],admitted['agent']) == key, _ERROR)
-    profile, pins = _policy(_release(entry,admitted['runtime_manifest_sha256']),key)
+    profile, pins = _policy(_release(entry,admitted['runtime_manifest_sha256']),key,
+                            pseudonym='pseudonym_grant' in plan.payload)
     closed = sealed.payload['session']
     require(admitted['profile'] == closed.get('profile') == profile and
             closed.get('closed') is True and closed.get('child') == 'closed' and
@@ -220,6 +300,8 @@ def verify_closed(entry, service, key, chain):
         from .platforms.windows_architecture import native_windows_architecture
         from .platforms.windows_codex_recorded_review import verify_closed_session
         require(native_windows_architecture()==key[1],_ERROR)
+    elif windows_claude_copy(chain['plan'].payload):
+        verify_closed_session = _windows_copy_closed
     else:
         verify_closed_session = _windows_claude_closed
     _verify_round(entry,service,chain,key,verify_closed_session)
@@ -238,6 +320,8 @@ def bind_recorded_review(entry, service, chain, key, pseudonym):
         from .platforms.windows_codex_recorded_review import verify_recorded_review
 
         require(native_windows_architecture() == key[1], 'scoped-git-release-unqualified')
+    elif key[0] == 'windows' and key[2] == 'claude-code' and pseudonym:
+        verify_recorded_review = _windows_copy
     elif key[0] == 'windows' and key[2] == 'claude-code' and not pseudonym and 'claude_headless' in session:
         plan = chain['plan']
         if plan.ref.version in (4, 5) and plan.payload['tools']['agent']['sha256'] != _FIXED_070.get(key[1]):

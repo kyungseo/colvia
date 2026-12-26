@@ -422,6 +422,155 @@ class RemountTests(unittest.TestCase):
         self.assertEqual(marker, f.removal.marker.read_bytes())
         self.assertFalse(f.removal.prepare_reinstall()[2])
 
+    def test_cleanup_resumes_the_same_receipt_after_updates_and_repeated_remounts(self):
+        from test_foundation_release_cleanup import ReleaseCleanupTests
+        from colvia.updates.release_cleanup import ReleaseCleanup
+        t = self.fixture(ReleaseCleanupTests)
+        apply = ReleaseCleanup.apply
+
+        def stop(phase):
+            def interrupt(at):
+                if at == phase:
+                    raise InterruptedError(at)
+            return interrupt
+
+        def interrupted(cleanup, receipt):
+            return apply(cleanup, receipt, checkpoint=stop('claimed'))
+
+        with patch.object(ReleaseCleanup, 'apply', interrupted):
+            pending = t.manager(t.download(4), 'update', '--operation', 'fourth')['cleanup']
+        self.assertEqual('release-cleanup-resume-required', pending['state'])
+        receipt = pending['receipt']
+        operations = t.home.root/'operations'
+        plan = operations/('release-cleanup-'+receipt)/'plan.json'
+        original = plan.read_bytes()
+        for sequence, name in ((5, 'fifth'), (6, 'sixth')):
+            with remount(sequence*100):
+                result = t.manager(t.download(sequence), 'update', '--operation', name)
+                self.assertEqual('updated', result['state'])
+                self.assertEqual({'state': 'release-cleanup-resume-required', 'receipt': receipt},
+                                 result['cleanup'])
+                with self.assertRaisesRegex(RecordError, 'release-cleanup-resume-required'):
+                    t.fixture.removal.preview('remove-test')
+        for delta, phase in ((700, 'retired'), (800, 'removed')):
+            with remount(delta), self.assertRaisesRegex(InterruptedError, phase):
+                t.cleanup.apply(receipt, checkpoint=stop(phase))
+            self.assertEqual(original, plan.read_bytes())
+        with remount(900):
+            result = t.cleanup.apply(receipt)
+            self.assertEqual('release-cleanup-complete', result['state'])
+            self.assertEqual(['first', 'second'], result['slots'])
+            self.assertEqual('uninstall-preview', t.fixture.removal.preview('remove-test')['state'])
+            review = t.cleanup.preview()
+            self.assertEqual(['fifth', 'sixth'], review['archives'])
+        with remount(1000):
+            self.assertEqual(result, t.cleanup.apply(receipt))
+            self.assertEqual(review, t.cleanup.preview())
+            t.cleanup.apply(review['receipt'])
+            self.assertEqual('nothing-to-clean', t.cleanup.preview()['state'])
+            self.assertEqual({'fifth', 'sixth'}, {p.name for p in (t.home.slots.root/'slots').iterdir()})
+            self.assertFalse(list(operations.glob('*/release.zip')))
+            self.assertEqual('uninstall-preview', t.fixture.removal.preview('remove-test')['state'])
+        with another_volume(), self.assertRaisesRegex(RecordError, 'release-cleanup-home-changed'):
+            t.cleanup.preview()
+        self.assertEqual(original, plan.read_bytes())
+
+    def test_cleanup_cannot_stamp_a_foreign_payload_with_the_home_uuid(self):
+        from test_foundation_release_cleanup import ReleaseCleanupTests
+        from colvia.updates import release_cleanup
+        t = self.fixture(ReleaseCleanupTests)
+        fingerprint = release_cleanup._fingerprint
+        archive = t.home.root/'operations/first/release.zip'
+        member = t.home.slots.root/'slots/first/bin/python'
+
+        def foreign(files, path):
+            node = fingerprint(files, path)
+            if path == target:
+                node['identity'][0] += 1
+            return node
+        for target in (archive, member):
+            with self.subTest(target=target.name), patch.object(release_cleanup, '_fingerprint', foreign):
+                with self.assertRaisesRegex(RecordError, 'release-cleanup-unverified'):
+                    t.cleanup.preview()
+        self.assertFalse(list((t.home.root/'operations').glob('release-cleanup-*')))
+
+    def test_cleanup_refuses_wrong_volume_changed_home_and_mixed_nodes(self):
+        from test_foundation_release_cleanup import ReleaseCleanupTests
+        from colvia.codec import decode_canonical
+        from colvia.updates.release_cleanup import digest
+        t = self.fixture(ReleaseCleanupTests)
+        receipt = t.cleanup.preview()['receipt']
+
+        def stop(at):
+            if at == 'planned':
+                raise InterruptedError(at)
+        with self.assertRaises(InterruptedError):
+            t.cleanup.apply(receipt, checkpoint=stop)
+        area = t.home.root/'operations'/('release-cleanup-'+receipt)
+        original = (area/'plan.json').read_bytes()
+        with another_volume(), self.assertRaisesRegex(RecordError, 'release-cleanup-home-changed'):
+            t.cleanup.apply(receipt)
+        for label in ('home', 'archive', 'member'):
+            with self.subTest(label=label), remount():
+                plan = decode_canonical(original)
+                if label == 'home':
+                    plan['home'][1] += '0'
+                elif label == 'archive':
+                    plan['targets'][0]['archive']['identity'][0] = t.home.root.stat().st_dev
+                else:
+                    plan['targets'][0]['slot']['nodes']['bin/python']['identity'][0] = 'other'
+                raw = canonical_bytes(plan)
+                changed = digest(raw)
+                forged = area.rename(area.with_name('release-cleanup-'+changed))
+                (forged/'plan.json').write_bytes(raw)
+                with self.assertRaisesRegex(RecordError, 'release-cleanup-(home-changed|unverified)'):
+                    t.cleanup.apply(changed)
+                self.assertEqual({'plan.json'}, {p.name for p in forged.iterdir()})
+                forged.rename(area)
+                (area/'plan.json').write_bytes(original)
+        self.assertTrue((t.home.root/'operations/first/release.zip').is_file())
+        self.assertTrue((t.home.slots.root/'slots/first/bin/python').is_file())
+
+    def test_cleanup_refuses_replaced_payload_even_with_identical_bytes(self):
+        from test_foundation_release_cleanup import ReleaseCleanupTests
+        t = self.fixture(ReleaseCleanupTests)
+        receipt = t.cleanup.preview()['receipt']
+
+        def stop(at):
+            if at == 'retired':
+                raise InterruptedError(at)
+        with self.assertRaises(InterruptedError):
+            t.cleanup.apply(receipt, checkpoint=stop)
+        area = t.home.root/'operations'/('release-cleanup-'+receipt)
+        archive = next(p for p in area.glob('payload-*') if p.is_file())
+        member = next(p for p in area.glob('payload-*') if p.is_dir())/'bin/python'
+        for path in (archive, member):
+            old = path.rename(t.home.root/'saved-item')
+            path.write_bytes(old.read_bytes())
+            path.chmod(old.stat().st_mode & 0o777)
+            with remount(), self.assertRaisesRegex(RecordError, 'release-cleanup-unverified'):
+                t.cleanup.apply(receipt)
+            self.assertEqual(old.read_bytes(), path.read_bytes())
+            self.assertTrue(archive.exists() and member.exists())
+            old.replace(path)
+        with remount(200):
+            self.assertEqual('release-cleanup-complete', t.cleanup.apply(receipt)['state'])
+
+    def test_legacy_pending_cleanup_cannot_adopt_a_new_device_number(self):
+        from test_foundation_release_cleanup import ReleaseCleanupTests
+        t = self.fixture(ReleaseCleanupTests)
+
+        def stop(at):
+            if at == 'claimed':
+                raise InterruptedError(at)
+        with patch('colvia.updates.release_cleanup.directory_pin', lambda files, path, live, error: live):
+            receipt = t.cleanup.preview()['receipt']
+            with self.assertRaises(InterruptedError):
+                t.cleanup.apply(receipt, checkpoint=stop)
+        with remount(), self.assertRaisesRegex(RecordError, 'release-cleanup-home-changed'):
+            t.cleanup.apply(receipt)
+        self.assertEqual('release-cleanup-complete', t.cleanup.apply(receipt)['state'])
+
     def test_retired_cleanup_history_across_updates(self):
         from test_foundation_winget_lifecycle import ReinstallBoundTests, ReleaseUpdate
         from test_foundation_release_update import DownloadDouble

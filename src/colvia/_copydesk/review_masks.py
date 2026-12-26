@@ -2,6 +2,7 @@
 """Location-specific masks in the serialized, reviewed copy (not in the source file)."""
 from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import chain, pairwise
 import re
 
 from .engine.copy_names import PreviewError
@@ -154,10 +155,12 @@ def fields(source, kind, ko, *, csv_headings=False, seeds=None):
                 titles, headers = row_labels(values[2:], headers)
                 yield from table_fields(cells, values, ['', ''] + titles, where, ko, addresses)
                 continue
-            if csv_headings and not coordinates and row == 1:
-                headers = values
             if csv_headings and not coordinates:
                 columns = person_columns(values, columns, seeds)
+                if row == 1:
+                    # A recognized role/value pair cannot also title column one.
+                    paired = seeds is not None and not columns and len(values) == 2 and PERSON_FIELD.fullmatch(values[0])
+                    headers = [] if paired else values
             titles = headers if csv_headings and not coordinates and row > 1 else []
             yield from table_fields(cells, values, titles, where, ko, addresses)
         return
@@ -251,7 +254,13 @@ class MaskedCopy:
         if phrase is not None and (not phrase.strip() or len(phrase.splitlines()) != 1 or '\n' in phrase or '\r' in phrase):
             raise PreviewError('한 줄 안에서 찾을 문구를 입력하세요.', 'Enter a phrase on one line.')
         if phrase is None and suggestions is None:
-            suggestions = collect_suggestions([self])
+            # Only the layout pass treats exact replacements as existing masks.
+            # Collect actual offsets and excerpts from the unchanged copy below.
+            layout = self
+            if protected:
+                layout = MaskedCopy(self.preview(protected), self.kind, 'ko' if self.ko else 'en',
+                                    csv_headings=self.csv_headings)
+            suggestions = collect_suggestions([layout])
         ends = tuple(end for _,end in protected)
         for base, raw, escape, where, detail, title in fields(self.source,self.kind,self.ko,csv_headings=self.csv_headings):
             # Keep offsets into the exact approved bytes' decoded text even
@@ -281,3 +290,317 @@ class MaskedCopy:
         if self.kind != 'question' and len(body.encode()) > 4 * 1024**2:
             raise PreviewError('가린 사본이 4 MiB를 넘습니다.', 'The masked copy exceeds 4 MiB.')
         return body
+
+
+_PIPE = re.compile(r'\\.|(\|)')
+
+
+def _value_cells(text, pos):
+    """Preserve empty columns but skip optional border pipes and their padding."""
+    start = len(text) - len(text.lstrip(' \t'))
+    if text.startswith('|', start):
+        start += 1
+    for match in _PIPE.finditer(text, start):
+        if match[1]:
+            yield pos + start, text[start:match.start()], MD_ESCAPE
+            start = match.end()
+    if text[start:].strip():
+        yield pos + start, text[start:], MD_ESCAPE
+
+
+# Keep table boundaries intact while allowing quoted values, continued
+# assignments and key blocks to span physical lines within one field.
+def _copy_blocks(source, kind, is_label):
+    if kind == 'csv':
+        rows = csv_records(source)
+        first, second = next(rows, []), next(rows, [])
+        # A CSV begins with headings unless the first rows form a list of
+        # label/value pairs. Inspect the next row's key, never the password's
+        # shape: ordinary words and digits can occur in either column.
+        if first:
+            heading = False
+            if len(first) == 2 and second:
+                key = decoded(second[0][1], second[0][2])
+                heading = not (is_label(key) or _known_title(key))
+            yield 1, first, heading
+        if second:
+            yield 2, second, False
+        for row, cells in enumerate(rows, 3):
+            yield row, cells, False
+        return
+    if kind == 'compact':
+        # This separate pass never replaces ordinary text scanning. Split
+        # bare pipes only in a run that begins with an actual secret label.
+        pos = width = 0
+        for row, line in enumerate(source.splitlines(keepends=True), 1):
+            text = line.rstrip('\r\n')
+            if '|' in text and not (text.lstrip().startswith('|') or ' | ' in text):
+                cells = list(_value_cells(text, pos))
+                if len(cells) > 1 and (len(cells) == width or any(is_label(decoded(*c[1:])) for c in cells)):
+                    width = len(cells)
+                    if not re.fullmatch(r'[| \t:\-]+', text):
+                        yield row, cells, _SEPARATOR.match(source, pos+len(line)) is not None
+                    pos += len(line)
+                    continue
+            if width:
+                yield row, (), False
+                width = 0
+            pos += len(line)
+        return
+    base = pos = 0
+    first = 1
+    for row, line in enumerate(source.splitlines(keepends=True), 1):
+        if line.lstrip(' \t').startswith('|') or ' | ' in line:
+            if base < pos:
+                yield first, [(base, source[base:pos], MD_ESCAPE)], False
+            text = line.rstrip('\r\n')
+            if not re.fullmatch(r'[| \t:\-]+', text):
+                cells = list(_value_cells(text, pos))
+                heading = _SEPARATOR.match(source, pos+len(line)) is not None
+                yield row, cells, heading
+            base, first = pos + len(line), row + 1
+        pos += len(line)
+    if base < pos:
+        yield first, [(base, source[base:], MD_ESCAPE)], False
+
+
+_LINE_END = re.compile(r'\r\n?|\n')
+_SEPARATOR = re.compile(r'[ \t|:]*-[ \t|:\-]*(?=\r|\n|$)')
+_NUMBERED_ROW = re.compile(r'(?:[a-zA-Z]+[-_])?[0-9]+')
+_CONTEXT_HEADER = re.compile(r'(?:stage(?:[ \t]+[0-9]+)?|대상 시스템)', re.I | re.ASCII)
+_NAME_HEADERS = {'이름', '구분', 'name', 'category'}
+_ITEM_HEADERS = {'항목', '항목명', '필드', '키', 'item', 'field', 'key', 'label'}
+_DETAIL_HEADERS = {'요구사항', '요구 사항', '내용', '설명', '정책', '값', 'requirement',
+                   'requirements', 'description', 'policy', 'value'}
+_POLICY_HEADERS = _DETAIL_HEADERS - {'값', 'value'}
+_VALUE_HEADERS = TABLE_HEADINGS | {
+    'name', 'user', 'username', 'login', 'id', 'service', 'description', 'info', 'value',
+    '이름', '사용자', '아이디', '계정명', '서비스', '구분', '설명', '값', '요금제',
+}
+
+
+def _known_title(text):
+    return field_label(text) or text.strip().casefold() in _VALUE_HEADERS
+
+
+def _delimited_tables(source):
+    """Also check CSV pasted into plain text or a Markdown result."""
+    # Keep the ordinary scan intact: a comma can belong to a literal or a
+    # quoted assignment. Only a separate field label starts a table scan.
+    first = pos = 0
+    for row, line in enumerate(source.splitlines(keepends=True), 1):
+        if ',' in line and not (line.lstrip().startswith('|') or ' | ' in line):
+            if not first:
+                first, base = row, pos
+        elif first:
+            yield first, base, source[base:pos]
+            first = 0
+        pos += len(line)
+    if first:
+        yield first, base, source[base:]
+
+
+def _labeled_runs(table, is_label, *, nested=False):
+    """Keep good CSV rows on either side of malformed prose in pasted text."""
+    start = end = pos = 0
+    labeled = False
+    while pos < len(table):
+        field = CSV_FIELD.match(table, pos)
+        if field is None:
+            if labeled and end > start:
+                yield start, table[start:end]
+            # A bad field invalidates just its record. A valid quoted field
+            # above may already include embedded commas or line breaks.
+            newline = _LINE_END.search(table, pos)
+            if newline is None:
+                return
+            start = end = pos = newline.end()
+            labeled = False
+            continue
+        if not nested and field[1].startswith('"'):
+            # Quotes on opposite sides of a pasted table can form one
+            # valid field. Also check its complete inner rows, once.
+            lines = field[1].splitlines(keepends=True)
+            if len(lines) > 2:
+                inner = pos + len(lines[0])
+                text = table[inner:field.end(1) - len(lines[-1])]
+                for offset, section in _labeled_runs(text, is_label, nested=True):
+                    yield inner + offset, section
+        labeled = labeled or is_label(field[1].strip('"'))
+        pos = field.end()
+        if field[2] != ',':
+            end = pos
+    if labeled:
+        yield start, table[start:]
+
+
+# Format alone cannot establish identity, card ownership or a calling
+# code. These shapes only offer local selection, never an automatic mask.
+_NUMBER_CANDIDATE = re.compile(
+    r'(?<![A-Za-z0-9_+/$₩€£-])(?<![0-9][.,])(?:'
+    r'[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[- ]?[1-8][0-9]{6}|'
+    r'[0-9]{4}([- ])[0-9]{4}\1[0-9]{4}\1[0-9]{4}|'
+    r'[0-9]{4}([- ])[0-9]{6}\2[0-9]{5}|[0-9]{15,16}|'
+    r'\+[1-9](?:[ .-]?(?:[0-9]|\([0-9]{1,4}\))){5,14}'
+    r')(?![A-Za-z0-9_/-]|[.,][0-9]|[ \t]*(?:원|달러|KRW\b|USD\b|[$₩€£]))')
+
+
+def _number_suggestions(text):
+    for match in _NUMBER_CANDIDATE.finditer(text):
+        if match[0].startswith('+') and not 8 <= sum(c.isdigit() for c in match[0]) <= 15:
+            continue
+        yield *match.span(), True
+
+
+def value_matches(source, kind, is_label, scan):
+    """Map decoded value ranges to exact raw copy coordinates."""
+    yield from _cell_matches(source, kind, is_label, scan, suggest_numbers=True)
+    if kind != 'csv' and '|' in source:
+        yield from _cell_matches(source, 'compact', is_label, scan)
+    if kind != 'csv' and ',' in source:
+        for row, base, table in _delimited_tables(source):
+            breaks = [m.start() for m in _LINE_END.finditer(table)]
+            for offset, section in _labeled_runs(table, is_label):
+                for hit in _cell_matches(section, 'csv', is_label, scan):
+                    number = row + bisect_left(breaks, offset + hit.start)
+                    yield Match(base + offset + hit.start, base + offset + hit.end,
+                                hit.kind, f'사본 {number}줄', hit.passage)
+
+
+def _cell_matches(source, kind, is_label, scan, *, suggest_numbers=False):
+    provisional = False
+    columns = ()
+    numbered = False
+    labels = ()
+    token_columns = ()
+    usage_heading = False
+    policy_columns = ()
+    blocks = chain(_copy_blocks(source, kind, is_label), [(0, (), False)])
+    for (row, cells, heading), (_, following, _) in pairwise(blocks):
+        values = [decoded(raw, escape) for _, raw, escape in cells]
+        keys = tuple(is_label(value) for value in values)
+        marked = columns if len(columns) == len(values) else ()
+        if not marked or heading:
+            # A model's token count is not an account's access token.
+            token_columns = tuple(i for i, key in enumerate(keys)
+                                  if key and values[i].strip().casefold() in ('토큰', 'token'))
+            if token_columns:
+                titles = {v.strip().casefold() for v in values}
+                usage_heading = not titles.isdisjoint({'사용량', '단가', 'usage', 'price'})
+                if not titles.isdisjoint({'계정', '아이디', '사용자', 'account', 'user', 'username', 'login', 'id'}):
+                    token_columns = ()
+        provisional = provisional and bool(marked)
+        previous_numbered, numbered = numbered and bool(marked), False
+        if len(labels) != len(keys) or heading:
+            labels = ()
+        if heading or not marked:
+            # Only explanatory columns may contain free-form prose. Keep
+            # explicit values and account columns on the strict path.
+            policy_columns = tuple(i for i, value in enumerate(values)
+                                   if value.strip().casefold() in _POLICY_HEADERS)
+        same = len(following) == len(cells)
+        # A Markdown heading can be explicit even when none of its
+        # columns contains secrets. Also recognise a named field/value
+        # pair in plain text and CSV without changing unlabeled columns.
+        if len(values) > 2 and not marked and not any(keys):
+            titles = [value.strip().casefold() for value in values]
+            heading = heading or any(a in _ITEM_HEADERS and b in _DETAIL_HEADERS
+                                     for a, b in zip(titles, titles[1:]))
+            labels = tuple(a in _NAME_HEADERS and b in _DETAIL_HEADERS
+                           for a, b in pairwise([*titles, '']))
+        # A repeated field below a Markdown separator confirms two pairs.
+        # Otherwise a stage heading is a suggestion while its column of
+        # actual passwords stays protected, even for short or numeric cells.
+        pair = keys == (True, False) and not _known_title(values[1])
+        context = pair and same and not marked and _CONTEXT_HEADER.fullmatch(values[1].strip())
+        if pair and same and is_label(decoded(*following[0][1:])):
+            heading = context = False
+        pairs = [i for i, k in enumerate(keys) if k]
+        if context or (pair and kind == 'csv' and heading):
+            # An unfamiliar CSV heading could itself be the first value.
+            vertical = True if context else 'uncertain'
+            columns, marked = (vertical, False), (False, 'uncertain')
+            provisional = True
+        elif (pairs and (not marked or provisional) and not keys[-1]
+              and (len(pairs) >= 2 or labels and labels[pairs[0]])
+              and all(not keys[i+1] and not _known_title(values[i+1]) for i in pairs)):
+            # Repeated pairs and explicit name/value positions can start at
+            # any column. Also retain downward checks for a nested heading.
+            repeated = same and all(is_label(decoded(*following[i][1:])) for i in pairs)
+            policy = len(pairs) == 1 and any(review for _, _, review in scan(values[pairs[0]+1], cell='description'))
+            provisional = same and not repeated and not policy
+            columns = keys if provisional else ()
+            strength = 'uncertain' if provisional else True
+            marked = (False, *(strength if k else False for k in keys[:-1]))
+        elif heading:
+            provisional = False
+            columns, marked = keys, ()
+        elif marked and not any(marked):
+            # The label belongs to this row, so inspect its right-hand
+            # value. It cannot turn the next row's label into a secret.
+            marked = (False, *keys[:-1])
+        elif ((provisional or (not marked and len(values) > 2))
+              and keys[0] and not any(keys[1:]) and not _known_title(values[1])):
+            # A lone label in an unheaded row might still head a sensitive
+            # column. Check down as before and also inspect the adjacent cell.
+            columns = marked or keys
+            repeated = len(following) == len(cells) and is_label(decoded(*following[0][1:]))
+            marked = (False, True if repeated or provisional else 'uncertain', *keys[2:])
+            provisional = True
+        elif ((not marked or previous_numbered) and len(values) >= 3 and keys[1]
+              and _NUMBERED_ROW.fullmatch(values[0].strip()) and not _known_title(values[2])):
+            # Until a second numbered label confirms a list, the first
+            # row can also head a password column. Check both directions.
+            marked = (False, *keys[:-1])
+            numbered = not previous_numbered
+            columns = keys if numbered else (False,) * len(values)
+        elif previous_numbered and _NUMBERED_ROW.fullmatch(values[0].strip()):
+            # A non-secret row between numbered fields does not end the
+            # list. Still guard possible secrets below the first label.
+            numbered = True
+            if _known_title(values[1]) and same and is_label(decoded(*following[1][1:])):
+                marked = (False, 'uncertain', *keys[2:])
+        elif not marked:
+            if len(values) == 2 and keys[0] and not keys[1] and not _known_title(values[1]):
+                # A two-cell label/value row has no effect on following rows.
+                marked = (False, True)
+                columns = ()
+            else:
+                columns = keys if any(keys) else ()
+        for col, ((base, raw, escape), text) in enumerate(zip(cells, values)):
+            if kind == 'compact' and not (marked and marked[col]):
+                continue
+            skips = breaks = None
+            strength = marked[col] if marked else False
+            if strength is True:
+                # A labeled policy row is distinct from an account column.
+                # Only a token usage table can use input/output or scaled counts.
+                if col and keys[col-1] and not (columns and columns[col]):
+                    token = values[col-1].strip().casefold() in ('토큰', 'token')
+                    if col in policy_columns:
+                        strength = 'token-policy' if token else 'policy'
+                    else:
+                        strength = 'usage' if token else 'description'
+                elif col in token_columns and (usage_heading or values[0].strip().endswith('사용량')):
+                    strength = 'usage'
+            spans = scan(text, cell=strength)
+            # Fallback table scans revisit these offsets. Offer each number
+            # only once, outside cells already checked as a whole value.
+            if suggest_numbers and not strength:
+                spans = chain(spans, _number_suggestions(text))
+            for start, end, uncertain in spans:
+                if skips is None:
+                    skips = [m.start()-i for i,m in enumerate(escape.finditer(raw))] if escape else []
+                left = base + start + bisect_left(skips, start)
+                right = base + end + bisect_left(skips, end)
+                if kind == 'csv':
+                    where = f'사본 {row}행 {col+1}열'
+                else:
+                    if breaks is None:
+                        breaks = [m.start() for m in re.finditer(r'\r\n?|\n', text)]
+                    where = f'사본 {row + bisect_left(breaks, start)}줄'
+                # Excerpts are for the local reviewer only and must remain
+                # bounded even when the matched block fills the whole copy.
+                visible = text[start:end] if end-start <= 96 else text[start:start+95]+'…'
+                excerpt = text[max(0,start-32):start]+'⟦'+visible+'⟧'+text[end:end+32]
+                yield Match(left, right, 'possible-secret' if uncertain else 'secret', where, excerpt)

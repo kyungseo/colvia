@@ -148,7 +148,7 @@ class UpdateSpaceTests(unittest.TestCase):
         short = space.SpaceError('package-space-unavailable',self.base,'slot-expand',required=100,available=99)
         for lang, quota, advice, status in [('ko','한도','공간을 확보','전환하지 않았습니다'),
                                              ('en','quota','Free up space','did not activate')]:
-            with patch('colvia.ui_language.ui_language',return_value=lang):
+            with patch('colvia.ui_language.ui_preference',return_value=lang):
                 for error, reason in [(caught.exception,quota),(short,advice)]:
                     msg = space_message(error,failure(error.code))
                     self.assertIn(reason,msg)

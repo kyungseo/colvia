@@ -62,15 +62,15 @@ def location(sections,starts,offset):
 
 def display_cards(cards, sections):
     """Hide the generated PPTX line when its slide already has a card title."""
-    slide_headers = {title(kind, number): f"슬라이드 {number}\n"
+    slide_headers = {title(kind, number): (f"슬라이드 {number}\n", f"Slide {number}\n")
                      for _, kind, number in sections if kind == 'slide'}
-    return tuple((label, body.removeprefix(slide_headers[label]) if label in slide_headers else body)
+    return tuple((label, body.split('\n', 1)[1] if body.startswith(slide_headers.get(label, ())) else body)
                  for label, body in cards)
 
 
-def card_pages(preview,sections,masked,*,budget):
+def card_pages(preview,sections,masked,*,budget,marker='〔가림〕'):
     # Masking only replaces the existing ranges with the same marker as the delivered copy.
-    replacements=tuple((first,last,len('〔가림〕')) for first,last in masked)
+    replacements=tuple((first,last,len(marker)) for first,last in masked)
     mapped=[]
     shift=0
     edit_number=0

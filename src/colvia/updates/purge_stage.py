@@ -309,7 +309,7 @@ function Write-ColviaPreparationWarning {
     $total = [uint64]0
     $free = [uint64]0
     [void]$native::GetDiskFreeSpaceExW($parent, [ref]$available, [ref]$total, [ref]$free)
-    [Console]::Error.WriteLine(('설치 준비 파일을 보존했습니다. 여유 {0}바이트. 같은 설치 명령으로 확인하고 계속 남으면 경로를 지원에 알려 주세요. / Kept preparation files. Available {0} bytes. Retry the same installer and give support this path if it remains: {1}' -f $available, $stage))
+    Write-ColviaSetupMessage -ToError ('설치 준비 파일을 보존했습니다. 여유 {0}바이트. 같은 설치 명령으로 확인하고 계속 남으면 경로를 지원에 알려 주세요. / Kept preparation files. Available {0} bytes. Retry the same installer and give support this path if it remains: {1}' -f $available, $stage)
 }
 
 function Clear-ColviaPreparation([bool]$Completed) {

@@ -998,7 +998,12 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                 self.assertEqual(shown['provider_policy_status'], 'unconfirmed')
                 self.assertEqual(shown['reviewed'], {'value.ts': after.decode()})
                 self.assertIn('Codex 최종 판정 미확인', human(shown))
+                self.assertIn('안전 정책 승인은 확인되지 않았습니다', human(shown))
                 self.assertIn('수락 여부를 결정', human(shown))
+                with patch('colvia.ui_language.language_status', return_value={'language':'en'}):
+                    self.assertIn('could not confirm safety approval', human(shown))
+                    self.assertNotIn('could not confirm safety approval',
+                                     human(dict(shown, provider_policy_status='confirmed')))
             with self.assertRaisesRegex(RecordError, 'scoped-git-receipt-changed'):
                 service.apply('arm-wrong', self.work_name, 'wrong', 'Accept exact review')
             self.assertEqual(self.target.read_bytes(), before)

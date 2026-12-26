@@ -9,6 +9,7 @@ from ..adapters.bounded_rpc import JsonLines
 from ..codec import RecordError, require
 from .codex_protected_features import METHOD as FEATURE_LIST, feature_page, unavailable
 from .codex_managed_policy import METHOD as REQUIREMENTS_READ
+from .codex_moderation import has_moderation_restriction
 from .windows_codex_notice import informational_notice, observe_information_fields
 from .windows_architecture import native_windows_architecture
 from .windows_codex_job_monitor import STARTUP_JOB_CHECKS, StartupMemberExitError
@@ -25,6 +26,7 @@ _PIPE_SEND_SECONDS = 15
 _APPROVED_OPERATION_MAX_SECONDS = 60
 _OPERATION_TIMEOUT = 'scoped-git-codex-approved-operation-timeout'
 _CONNECTION_CLOSED = 'scoped-git-codex-connection-closed'
+MODERATION_RESTRICTED = 'scoped-git-codex-moderation-restricted'
 
 
 def _routing_ready_notice(frame):
@@ -46,7 +48,8 @@ _HOST_FAILURE_CHECKS = frozenset(('host.accept', 'host.peer', 'host.response',
                                  'host.stderr', 'host.pending-peers'))
 
 _SAFE_REFUSAL_CODES = frozenset((
-    _ERROR, _CLOSURE, _OPERATION_TIMEOUT, _CONNECTION_CLOSED, 'scoped-git-codex-work-unproven',
+    _ERROR, _CLOSURE, _OPERATION_TIMEOUT, _CONNECTION_CLOSED, MODERATION_RESTRICTED,
+    'scoped-git-codex-work-unproven',
     'scoped-git-codex-owned-check-unproven', 'scoped-git-codex-file-callback-unproven',
     'scoped-git-codex-file-edit-unproven', 'scoped-git-codex-job-coverage-unproven',
     'scoped-git-codex-native-inputs-unproven', 'scoped-git-codex-managed-start-unproven',
@@ -88,6 +91,12 @@ def record_work_refusal(progress, stage, error):
 def watch_work(channel, stage):
     if getattr(channel, 'work_progress', None) is not None:
         channel.work_check = stage
+
+
+def check_moderation_fields(channel, *records, error, unclassified_notice=False):
+    if has_moderation_restriction(*records, error=error, unclassified_notice=unclassified_notice):
+        watch_work(channel, 'turn-moderation-restricted')
+        raise RecordError(MODERATION_RESTRICTED)
 
 
 def record_channel_refusal(channel, error):
@@ -267,6 +276,9 @@ class StartupChannel:
 
     def _notification(self,frame):
         method = frame.get('method')
+        params = frame.get('params')
+        if type(params) is dict:
+            check_moderation_fields(self, frame, params, params.get('status'), params.get('thread'), error=_ERROR)
         if informational_notice(self,frame,thread=self.thread_id,turn=getattr(self,'notice_turn_id',None),
                                 error=_ERROR):
             return

@@ -4,6 +4,7 @@ import json
 import re
 from subprocess import TimeoutExpired
 from .codec import RecordError, canonical_bytes
+from .codex_copy_diagnostics import FAILURES as CODEX_COPY_FAILURES, MODERATION_FAILURES, codex_diagnostics
 from .effects import guard
 from .work_interruption import command
 
@@ -89,7 +90,7 @@ _NATIVE_FAILURE_STEPS = frozenset({
     'darwin-launch', 'darwin-attach', 'darwin-pre-release-observe', 'darwin-pre-release',
     'darwin-active', 'darwin-active-observe', 'darwin-cleanup',
 })
-_NATIVE_FAILURE_CODES = frozenset({
+_NATIVE_FAILURE_CODES = CODEX_COPY_FAILURES | frozenset({
     'execution-group-identity-unavailable', 'execution-owned-pipes-required',
     'execution-parent-not-reaped', 'execution-pid-reuse',
     'execution-process-closure-unconfirmed', 'execution-runtime-identity-unavailable',
@@ -198,9 +199,11 @@ class Interruption:
         self.cleanup = None
         self.frame_failure = None
         self.claude_diagnostics = {}
+        self.codex_diagnostics = {}
         self.copy_edited = False
 
     def capture(self, error):
+        self.codex_diagnostics.update(codex_diagnostics(getattr(error,'_colvia_codex_diagnostics',None)))
         self.claude_diagnostics.update(claude_diagnostics(getattr(error,'_colvia_claude_diagnostics',None)))
         frame = claude_frame_failure(getattr(error,'_colvia_claude_frame_failure',None))
         if frame is not None:
@@ -221,6 +224,7 @@ class Interruption:
                       first_failure=diagnostic(self.first) or wire_error or diagnostic(code),
                       copy_edited=self.copy_edited or copy_edited)
         result.update(self.claude_diagnostics)
+        result.update(self.codex_diagnostics)
         if wire_step is not None or self.step is not None:
             result['first_failure_step'] = wire_step or self.step
         if self.cleanup in _NATIVE_FAILURE_CODES:
@@ -271,6 +275,8 @@ def _application(service, work, head, chain):
 
 def observation(service, head, chain, work, *, fallback=None):
     state = head.ref.kind.removeprefix('scoped-git.')
+    from .scoped_git_records import held_mac_codex_copy
+
     plan = chain['plan'].payload
     pseudonym = None
     if 'pseudonym_grant' in plan:
@@ -297,6 +303,7 @@ def observation(service, head, chain, work, *, fallback=None):
             return None
     result = {key:details[key] for key in ('action','stage','first_failure')}
     result.update(claude_diagnostics(details))
+    result.update(codex_diagnostics(details))
     step = diagnostic(details.get('first_failure_step'))
     if step:
         result['first_failure_step'] = step
@@ -322,8 +329,12 @@ def observation(service, head, chain, work, *, fallback=None):
                                         command=_command(work,'view','--revision',str(previous)))
     if state in ('effect','released'):
         result.update(next_action='inspect-application',action_command=_command(work,'recovery-preview'))
+    elif (pseudonym is not None and state in ('approval','revision','session','abandoned')
+          and held_mac_codex_copy(plan.get('admission'))):
+        result['next_action'] = 'check-work-status'
     elif state == 'abandoned':
-        result['next_action'] = 'start-new-work'
+        if result['first_failure'] not in MODERATION_FAILURES:
+            result['next_action'] = 'start-new-work'
     elif state == 'submission':
         result['next_action'] = 'open-review'
     elif (state in ('approval','revision') and details['action']=='start' and

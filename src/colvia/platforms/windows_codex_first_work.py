@@ -14,11 +14,12 @@ from types import MappingProxyType
 from ..codec import RecordError, canonical_list_digest, require
 from ..execution import schema
 from .codex_managed_policy import confirm_completed_turn_requirements, confirm_requirements
+from .codex_moderation import is_final_show_decision, is_show_display
 from .windows_codex_notice import (display_item, informational_notice, notice_audit, observation_fields,
                                    observe_information_fields, policy_notice_fields, remember_item)
 from .windows_codex_scoped_startup import PROFILE, _policy, inspect_startup, local
-from .windows_codex_startup_channel import (StartupChannel, _CLOSURE, mark_work,
-                                            record_channel_refusal, watch_work)
+from .windows_codex_startup_channel import (StartupChannel, _CLOSURE, check_moderation_fields,
+                                            mark_work, record_channel_refusal, watch_work)
 from .windows_codex_job_monitor import JobMonitor
 from .windows_job import (Child, JobMemberIdentity, JobSnapshot, ObservationHandles,
                           PrimaryTokenObservation, StartupProcessEvents)
@@ -244,25 +245,30 @@ def _file_state(read_projection, targets):
     return {str(target): sha256(read_projection(target)).hexdigest() for target in targets}
 
 
-_POLICY_DISPLAY = {'version': 1, 'mode': 'show', 'trustedContacts': 'skip'}
 _POLICY_NOTICE = 'turn/moderationMetadata'
 _INLINE_MODERATION_INFORMATION = {'presentation': 'inline'}
 
 
-def _information_display(display):
-    return type(display) is dict and type(display.get('version')) is int and display == _POLICY_DISPLAY
+def _check_turn_signals(channel, turn):
+    check_moderation_fields(channel, turn, error=_ERROR)
+    items = turn.get('items')
+    if type(items) is list:
+        for item in items:
+            check_moderation_fields(channel, item, error=_ERROR)
 
 
 def _final_policy_target(channel, frame, params):
     watch_work(channel, 'turn-moderation-envelope')
+    # Only a bound, non-decision notice can carry an untyped presentation
+    # hint through the unconfirmed review path. Never infer permission from it.
+    metadata = params.get('metadata')
+    unclassified = (type(metadata) is dict and 'final_answer_moderation' not in metadata
+                    and metadata != _INLINE_MODERATION_INFORMATION)
+    check_moderation_fields(channel, frame, params, error=_ERROR, unclassified_notice=unclassified)
     stamp = frame.get('emittedAtMs')
     require(set(frame) == {'method','params','emittedAtMs'} and type(stamp) is int and 0 <= stamp < 2**63
             and set(params) == {'threadId','turnId','metadata'}, _ERROR)
-    metadata = params['metadata']
     require(type(metadata) is dict, _ERROR)
-    if metadata.keys() & {'safety_block', 'safety_recourse'}:
-        watch_work(channel, 'turn-moderation-restricted')
-        require(False, _ERROR)
     if 'final_answer_moderation' not in metadata:
         return None
     watch_work(channel, 'turn-moderation-decision-shape')
@@ -270,10 +276,9 @@ def _final_policy_target(channel, frame, params):
     decision = metadata['final_answer_moderation']
     require(type(decision) is dict and set(decision) == {'item_id','moderated','display'}
             and type(decision['moderated']) is bool, _ERROR)
-    watch_work(channel, 'turn-moderation-restricted')
     require(decision['moderated'] is False, _ERROR)
     watch_work(channel, 'turn-moderation-display')
-    require(_information_display(decision['display']), _ERROR)
+    require(is_show_display(decision['display']), _ERROR)
     watch_work(channel, 'turn-moderation-answer-binding')
     return _turn_id(decision['item_id'])
 
@@ -292,8 +297,7 @@ def _check_final_item(item, target):
             and type(item.get('text')) is str and bool(item['text'].strip()), _ERROR)
     decision = item['moderation']
     if decision is not None:
-        require(ident == target and type(decision) is dict and set(decision) == {'moderated','display'}
-                and decision['moderated'] is False and _information_display(decision['display']), _ERROR)
+        require(ident == target and is_final_show_decision(decision), _ERROR)
 
 
 class _InterimItems:
@@ -332,7 +336,7 @@ class _InterimItems:
     def confirm(self, messages, final_item):
         require(all(value is not None for value in self.messages.values())
                 and final_item.get('id') not in self.messages and messages
-                and messages[-1] == final_item, _ERROR)
+                and schema.digest(messages[-1]) == schema.digest(final_item), _ERROR)
         # Some summaries omit interim messages. Never drop an unobserved,
         # changed, repeated or re-ordered answer from the completion proof.
         observed = iter(self.messages)
@@ -376,6 +380,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
     policy_required = owned_check or arm64_file_worker
     thread_failed = False
     moderation_target = last_notice = final_item = permission = None
+    unclassified_moderation = False
     interim = _InterimItems()
     progress = TurnProgress(channel)
     while True:
@@ -388,6 +393,9 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
         if method == 'item/tool/call':
             watch_work(channel, 'tool-request')
             require(edit_calls is not None and acknowledged and started and not completed and opened == closed,_ERROR)
+            params = frame.get('params')
+            if type(params) is dict and params.get('threadId') == thread and params.get('turnId') == turn_id:
+                check_moderation_fields(channel, frame, params, error=_ERROR)
             edit_calls.request(frame,turn_id)
             continue
         if method is None:
@@ -397,6 +405,8 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             turn = frame['result'].get('turn')
             require(type(turn) is dict and turn.get('status') == 'inProgress', _ERROR)
             turn_id = _correlate(turn_id, turn.get('id'))
+            check_moderation_fields(channel, frame, frame['result'], error=_ERROR)
+            _check_turn_signals(channel, turn)
             channel.notice_turn_id = turn_id
             acknowledged = True
             if arm64_file_worker or expanded or launch.pseudonym:
@@ -407,6 +417,11 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
             watch_work(channel, 'notification-envelope')
             require('id' not in frame and type(frame.get('params')) is dict, _ERROR)
             params = frame['params']
+            # Check protocol controls before dispatching auxiliary events, including
+            # deltas. The dedicated notice is checked after thread and turn binding.
+            if method != _POLICY_NOTICE:
+                check_moderation_fields(channel, frame, params, params.get('item'),
+                                        params.get('status'), params.get('thread'), error=_ERROR)
             if informational_notice(channel,frame,thread=thread,turn=turn_id,error=_ERROR):
                 continue
             if method in ('thread/started', 'remoteControl/status/changed'):
@@ -421,6 +436,7 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                     turn = params.get('turn')
                     require(type(turn) is dict, _ERROR)
                     turn_id = _correlate(turn_id, turn.get('id'))
+                    _check_turn_signals(channel, turn)
                     if method == 'turn/started':
                         require(not started and not completed and turn.get('status') == 'inProgress', _ERROR)
                         started = True
@@ -444,6 +460,9 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                     target = _final_policy_target(channel, frame, params)
                     inline_information = params['metadata'] == _INLINE_MODERATION_INFORMATION
                     kind = _moderation_notice_kind(inline_information, target)
+                    if kind == 'opaque-keyless':
+                        unclassified_moderation = True
+                        mark_work(channel, unclassified_moderation_notice=True)
                     if last_notice is not None:
                         pair = {'previous': last_notice, 'current': kind}
                         if last_notice == kind == 'explicit-permit':
@@ -466,9 +485,9 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                     watch_work(channel, 'turn-error-retry' if params['willRetry'] else 'turn-error')
                     require(False, _ERROR)
                 elif method == 'thread/status/changed':
+                    status = params.get('status')
                     if policy_required:
                         watch_work(channel, 'turn-thread-status')
-                        status = params.get('status')
                         require(type(status) is dict and status.get('type') in
                                 ('notLoaded','idle','active','systemError'), _ERROR)
                         # Preserve a subsequent, more specific turn/error. A clean
@@ -587,7 +606,9 @@ def _turn_result(channel, request_id, thread, observe_tool_item, *, launch, read
                 file_postimages.update(edit_calls.postimages())
             claims = edit_calls.claims() if owned_check else tuple(opened.values())
             if policy_required:
-                channel.work_turn_permission = permission
+                # A later matching permit cannot explain a prior unknown notice.
+                # Downgrade only the review status after all turn and edit checks.
+                channel.work_turn_permission = 'unconfirmed' if unclassified_moderation else permission
             return turn_id, claims, file_effects, file_postimages
 
 

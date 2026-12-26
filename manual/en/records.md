@@ -38,6 +38,8 @@ Colvia normally [keeps the two latest automatic pre-update backups](maintenance.
 | Discard a Work | The Work ends and its records and owner-area files are retained. Version 0.7 has no dedicated mapping list or individual deletion control. |
 | Remove and reinstall Colvia | Removing and reinstalling under the same account preserves Work records and pseudonym-copy files. [Complete removal](maintenance.md#remove-all) is a separate operation and stops before deletion if the files to remove cannot be verified. |
 
+When you use Claude Code for pseudonymous Work on Windows, Colvia may record the original file path in a private folder to block access to the file. The path can remain there after the run finishes or stops early. Keep this folder private.
+
 Open restored files on your device. In agent chat, use only the Work or review ID needed to find the record.
 
 When you confirm a restore, Colvia keeps a local protection record before publishing the saved file. This lets it recognize copies with the same content after a move or copy. Keep edited copies that contain private information on your device, and register only a separately prepared shareable copy in the knowledge portal.
@@ -73,6 +75,8 @@ On a new computer, check [chat setup](install.md#chat-setup) before requesting a
 3. When restoring, check the Works and their retained contents.
 4. Check that you have the intended folder and review the proposed changes, then connect the restored records to it.
 
+
+If an ordinary Work revision came from a different workspace, you can read its history and contents here. Only the original workspace can accept it or request changes, even if the files match. If that workspace is gone, use the retained content as a reference for a new Work.
 
 If the backup includes an unfinished external operation, such as applying files or updating Git, you can’t run it again immediately after restoring. First check which changes the earlier operation completed.
 

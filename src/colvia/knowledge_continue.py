@@ -44,27 +44,14 @@ def selection_ids(ids):
     return tuple(selections)
 
 
-class _MatchedLine:
-    """Keep the first reader match only on the selected line."""
-    def __init__(self, line):
-        self.line = line
-        self.excerpt = None
-
-    def setdefault(self, line, excerpt):
-        if self.line==line and self.excerpt is None:
-            self.excerpt = excerpt
-
-
 def excerpt_at(raw, pin, line, query, surroundings):
     if line is not None:
-        # Use the same match projection as the reader on fresh, authorized text.
-        mark = _MatchedLine(line)
-        Search(query).passages(raw,matching_lines=mark,line_iter=text_lines(raw))
-        match = mark.excerpt
-        require(bool(match),"knowledge-continue-source-unavailable")
+        # Re-rank the selected reader line against the authorized text. Its
+        # best hit can fall outside the top results for the whole document.
+        hits,_ = Search(query).passages(raw,selected_line=line,line_iter=text_lines(raw))
+        require(bool(hits),"knowledge-continue-source-unavailable")
         nearby = nearby_lines(raw,(line,))
-        start = nearby[line].find(match)
-        end = start+len(match)
+        start,end = hits[0].start,hits[0].end
     elif pin is not None:
         line,start,end = (pin[k] for k in ("line","start","end"))
         nearby = nearby_lines(raw,(line,))

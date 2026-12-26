@@ -343,6 +343,45 @@ class KnowledgeChatTests(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection((address.hostname, address.port), timeout=1)
 
+    def test_folder_hints_require_scope_and_never_open_or_echo_invalid_arguments(self):
+        from unittest.mock import Mock
+        from colvia.knowledge_chat import TOOL
+
+        schema = TOOL['inputSchema']
+        self.assertEqual({'folders':['view']}, schema['dependentRequired'])
+        self.assertIn('view=scope', schema['properties']['folders']['description'])
+        portal = Mock()
+        for language, detail in (('ko','폴더 이름'), ('en','folder names')):
+            with patch('colvia.ui_language.ui_language', return_value=language):
+                for args in ({'folders':['private-fixture']}, {'folders':[]},
+                             {'view':'search','folders':['private-fixture']},
+                             {'view':'scope','folders':None}, {'view':'scope','folders':'docs'}):
+                    result = call(portal,{'name':TOOL_NAME,'arguments':args})
+                    self.assertTrue(result['isError'])
+                    message = result['content'][0]['text']
+                    self.assertIn('view=scope',message)
+                    self.assertIn(detail,message)
+                    self.assertNotIn('private-fixture',message)
+        portal.open.assert_not_called()
+        for language, detail in (('ko', '브라우저'), ('en', 'browser')):
+            with patch('colvia.ui_language.ui_language', return_value=language):
+                invalid = call(self.chat, {'name':TOOL_NAME,
+                                          'arguments':{'view':'scope','folders':['docs/private-fixture']}})
+                self.assertTrue(invalid['isError'])
+                message = invalid['content'][0]['text']
+                self.assertIn(detail,message)
+                self.assertIn('view=scope',message)
+                self.assertNotIn('private-fixture',message)
+                self.assertFalse(self.urls)
+        portal.open.return_value = {'status':'browser-launch-requested','message':'opened'}
+        for args, options in (({},{}), ({'view':'scope'},{'hints':[]}),
+                              ({'view':'scope','folders':[]},{'hints':[]}),
+                              ({'view':'scope','folders':['docs']},{'hints':['docs']})):
+            portal.open.reset_mock()
+            result = call(portal,{'name':TOOL_NAME,'arguments':args})
+            self.assertFalse(result.get('isError'))
+            portal.open.assert_called_once_with(**options)
+
     def test_config_prints_one_scoped_registration_and_no_cwd(self):
         import tomllib
         launcher = self.fixture.home.root / "bin" / "colvia"

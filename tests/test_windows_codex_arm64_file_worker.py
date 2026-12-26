@@ -305,6 +305,28 @@ class ExpandedOrdinaryFileWorker(unittest.TestCase):
                     self.calls.request(request(EDIT_TOOL,'stale-edit',stale),TURN)
                 self.assertEqual(dispatched,['file-2','file-1'])
 
+    def test_read_request_cannot_replace_zero_offset_with_false(self):
+        args = {'file_id':'file-1', 'offset_bytes':0}
+        self.channel.work_progress = {}
+        self.calls.notification('item/started', notification(READ,'first',args))
+        with self.assertRaises(RecordError):
+            self.calls.request(request(READ,'first',dict(args,offset_bytes=False)),TURN)
+        self.assertEqual(self.channel.work_check,'approved-read-request')
+        self.assertEqual(self.wire,[])
+
+    def test_read_completion_cannot_replace_zero_offset_with_false(self):
+        args = {'file_id':'file-1', 'offset_bytes':0}
+        self.channel.work_progress = {}
+        self.calls.notification('item/started', notification(READ,'first',args))
+        self.calls.request(request(READ,'first',args),TURN)
+        reply = self.wire[0]['result']['contentItems']
+        self.assertEqual(reply[-1]['text'].encode(),self.initial[self.targets[0]][:2047])
+        with self.assertRaises(RecordError):
+            self.calls.notification('item/completed', notification(
+                READ,'first',dict(args,offset_bytes=False),done=True,result=reply))
+        self.assertEqual(self.channel.work_check,'approved-read-completion')
+        self.assertEqual(len(self.wire),1)
+
     def test_page_continuation_can_overlap_first_completion_but_cannot_change_version(self):
         args = {'file_id':'file-1','offset_bytes':0}
         self.calls.notification('item/started', notification(READ,'first',args))

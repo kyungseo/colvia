@@ -38,7 +38,7 @@ class MacClaudeInstallMessages(unittest.TestCase):
 
 
 class ManagedPreviewTests(TextAutoCases):
-    def managed(self, *args, session_entry=None, json_output=True, expect_error=False):
+    def managed(self, *args, session_entry=None, json_output=True, expect_error=False, release='0.7.1'):
         def workspace(root, *, readonly, allow_registration=True, revalidate_git=False, observe_git=False):
             self.workspace_calls.append((readonly,allow_registration))
             self.assertEqual(root,self.root)
@@ -46,8 +46,8 @@ class ManagedPreviewTests(TextAutoCases):
             return self.authority, store, LocalWorkspace(store,self.root,self.workspace,git=self.git,
                 locator_reader=lambda: self.locator)
         if session_entry is None:
-            session_entry = SimpleNamespace(lease=SimpleNamespace(hold=nullcontext,check=lambda:None),
-                                            pointer={'manifest_sha256':'a'*64},workspace=workspace)
+            lease = SimpleNamespace(hold=nullcontext, check=lambda:None, verified=SimpleNamespace(release=release))
+            session_entry = SimpleNamespace(lease=lease, pointer={'manifest_sha256':'a'*64},workspace=workspace)
         output = StringIO()
         with redirect_stdout(output):
             code = main([*(['--json'] if json_output else []),'--root',str(self.root),*args],
@@ -85,6 +85,171 @@ class ManagedPreviewTests(TextAutoCases):
         stack.enter_context(patch.multiple(managed_scoped_git,current_platform=lambda:key[:2],
                               QUALIFIED={key:(WINDOWS_EXPANDED_AUDITED_PROFILES['arm64'],pins)}))
         return stack
+
+    def test_cross_platform_ordinary_default(self):
+        before = self.scope_head()
+        with (patch('colvia.work_start_preview.managed_plan_tools') as tools,
+              patch('colvia.work_start_preview.qualified_profile') as profiles,
+              patch.object(LocalWorkspace,'observe',side_effect=AssertionError('full plan observation'))):
+            for system, arch in (('windows','x64'), ('windows','arm64'), ('macos','arm64')):
+                for kind, lang in (([], 'ko'), (['--kind','ordinary'], 'en')):
+                    with (self.subTest(platform=system, arch=arch, kind=kind),
+                          patch('colvia.managed_scoped_git.current_platform',return_value=(system,arch)),
+                          patch('colvia.ui_language.ui_language',return_value=lang)):
+                        value = self.managed('work','preview',self.work_name,*kind,
+                                             '--target','value.ts','--add','reports/new.md')
+                        self.assertEqual((value['state'],value['recommended'],value['ordinary_command']),
+                                         ('ordinary-proposed','ordinary','ordinary plan'))
+                        self.assertEqual(value['proposal']['scope'],['value.ts','reports/new.md'])
+                        self.assertFalse(value['writes_records'])
+                        self.assertNotIn('requested_network',value)
+                        self.assertNotIn('login_command',value)
+                        visible = human(value)
+                        self.assertIn('수락 전' if lang=='ko' else 'before acceptance',visible)
+                        self.assertIn('변경이 남습니다' if lang=='ko' else 'Edits remain',visible)
+                        self.assertIn('1만' if lang=='ko' else '10,000',visible)
+                        self.assertNotIn('scoped-git plan',visible)
+                        self.assertIn('추가 · "reports/new.md"' if lang=='ko' else 'Add · "reports/new.md"', visible)
+                        self.assertIn('수정 · "value.ts"' if lang=='ko' else 'Modify · "value.ts"', visible)
+            tools.assert_not_called()
+            profiles.assert_not_called()
+        self.assertEqual(self.scope_head(),before)
+        self.assertFalse((self.root/'reports').exists())
+        self.assertEqual((self.runner.starts,self.runner.checks),(0,0))
+
+    def test_ordinary_rename_and_removal_are_visible_before_planning(self):
+        with patch('colvia.ui_language.ui_language',return_value='en'):
+            result = self.managed('work','preview',self.work_name,'--rename','value.ts','draft.ts',
+                                  '--delete','check.ts')
+            self.assertEqual(result['proposal']['changes'],{'check.ts':'delete'})
+            self.assertEqual(result['proposal']['renames'],{'value.ts':'draft.ts'})
+            self.assertEqual(set(result['proposal']['scope']),{'value.ts','draft.ts','check.ts'})
+            self.assertIn('Delete · "check.ts"',human(result))
+            self.assertIn('Rename · "value.ts" → "draft.ts"',human(result))
+            self.original_and_index()
+
+    def test_size_warning_reuses_checked_index(self):
+        before = self.scope_head()
+        for count in (10_000,10_001):
+            for lang, suggestion in (('ko','Git 보호 Work'),('en','protected Git Work')):
+                with (self.subTest(count=count,lang=lang),patch.object(type(self.git),'index',return_value=range(count)) as index,
+                      patch('colvia.managed_scoped_git.current_platform',return_value=('windows','x64')),
+                      patch('colvia.ui_language.ui_language',return_value=lang)):
+                    result = self.managed('work','preview',self.work_name,'--target','value.ts')
+                    self.assertEqual(result['tracked_paths'],count)
+                    self.assertEqual(index.call_count,1)
+                    visible = human(result)
+                    for term in ('Windows x64','146.6','51.49','2.555','26.184','57.179','9.235',suggestion,
+                                 '한 번 측정' if lang=='ko' else 'one Windows',
+                                 '사람이나 모델' if lang=='ko' else 'people or the model'):
+                        self.assertEqual(term in visible,count > 10_000,term)
+                    self.assertNotIn('시제품',visible)
+                    self.assertNotIn('prototype',visible)
+        self.assertEqual(self.scope_head(),before)
+
+    def test_explicit_protection_does_not_offer_ordinary(self):
+        before = self.scope_head()
+        request = ('work','preview',self.work_name,'--kind','protected')
+        with self.qualified(), patch('colvia.work_start_preview._verify_ordinary') as alternate:
+            shown = self.managed(*request,*self.selection)
+            self.assertEqual(shown['state'],'protected-proposed')
+            self.assert_no_switch(shown)
+            for extras in (['--network','external'],['--pseudonym-grant','a'*64,'--network','external']):
+                refused = self.managed(*request,*self.selection,*extras)
+                self.assertEqual(refused['state'],'protected-unavailable')
+                self.assert_no_switch(refused)
+            with patch('colvia.work_start_preview.present',return_value=True):
+                refused = self.managed(*request,*self.selection)
+                self.assertEqual(refused['reason']['code'],'scoped-git-worktree-required')
+                self.assert_no_switch(refused)
+            with patch('colvia.managed_scoped_git.current_platform',return_value=('macos','arm64')):
+                refused = self.managed(*request,'--agent-kind','codex','--target','value.ts')
+                self.assertEqual(refused['state'],'protected-unavailable')
+                self.assert_no_switch(refused)
+            alternate.assert_not_called()
+        self.assertEqual(self.scope_head(),before)
+
+    def test_mac_codex_copy_is_refused_before_intake_without_an_ordinary_alternative(self):
+        before = self.scope_head()
+        with (patch('colvia.managed_scoped_git.current_platform',return_value=('macos','arm64')),
+              patch('colvia.pseudonym_intake.commitment_for') as intake,
+              patch('colvia.work_start_preview.managed_plan_tools') as tools,
+              patch('colvia.work_start_preview._verify_ordinary') as ordinary):
+            for lang in ('ko','en'):
+                for flag in (['--pseudonym'],['--pseudonym-grant','a'*64]):
+                    with patch('colvia.ui_language.ui_language',return_value=lang):
+                        result=self.managed('work','preview',self.work_name,'--agent-kind','codex',
+                                            '--target','value.ts',*flag)
+                        self.assertEqual(result['state'],'protected-unavailable')
+                        self.assertEqual(result['reason']['code'],'scoped-git-release-unqualified')
+                        self.assertIn('Claude Code',result['reason']['message'])
+                        self.assertNotIn('login_command',result)
+                        self.assertNotIn('setup',result)
+                        self.assert_no_switch(result)
+            intake.assert_not_called()
+            tools.assert_not_called()
+            ordinary.assert_not_called()
+        self.assertEqual(before,self.scope_head())
+
+    def test_copy_preview_distinguishes_new_selection_from_an_existing_grant(self):
+        before = self.scope_head()
+        request = ('work','preview',self.work_name,'--kind','protected','--agent-kind','claude-code',
+                   '--pseudonym','--target','summary.md','--title','Summary')
+        with (patch('colvia.managed_scoped_git.current_platform',return_value=('macos','arm64')),
+              patch('colvia.pseudonym_intake.request_copy',side_effect=AssertionError('opened a picker')),
+              patch('colvia.work_start_preview.managed_plan_tools',return_value={}) as tools,
+              patch('colvia.work_start_preview.managed_service') as service):
+            result = self.managed(*request)
+            self.assertEqual(result['state'],'pseudonym-owner-selection-required')
+            self.assertFalse(result['writes_records'])
+            self.assert_no_switch(result)
+            tools.assert_not_called()
+            service.assert_not_called()
+            plan = service.return_value.plan
+            plan.return_value = dict(title='Summary',changes={'summary.md':'add'},renames={},
+                                     new_directories=[],check_command=['check'],check_inputs=[])
+            with patch('colvia.pseudonym_intake.commitment_for',return_value='a'*64) as grant:
+                result = self.managed(*request)
+            self.assertEqual(grant.call_args.args[1:],(self.work_name,'summary.md'))
+            self.assertEqual(result['state'],'protected-proposed')
+            self.assertTrue(plan.call_args.kwargs['preview'])
+            self.assertEqual(plan.call_args.kwargs['pseudonym_grant'],'a'*64)
+            self.assertNotIn('ordinary_command',result)
+        self.assertEqual(self.scope_head(),before)
+
+    def test_conflicting_copy_or_protection_arguments_stop(self):
+        for args in (['--pseudonym'],['--pseudonym-grant','1'*64],['--input','check.ts'],
+                     ['--agent-kind','codex'],['--reuse-prettier'],['--network','work-only'],['--network','external']):
+            with self.subTest(args=args):
+                refusal = self.managed('work','preview',self.work_name,'--kind','ordinary',*args)
+                self.assertEqual(refusal['reason']['code'],'work-preview-mode-conflict')
+                self.assert_no_switch(refusal)
+
+    def test_repeated_mode_or_explicit_network_never_switches_to_direct_edits(self):
+        from contextlib import redirect_stderr
+
+        for repeated in (['--kind','protected','--kind','ordinary'],
+                         ['--network','external','--network','work-only']):
+            with self.subTest(arguments=repeated), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parser(managed=True).parse_args(['work','preview',self.work_name,*repeated])
+        with self.qualified():
+            preview = self.managed('work','preview',self.work_name,'--network','work-only')
+            self.assertEqual(preview['state'],'protected-inputs-required')
+            self.assert_no_switch(preview)
+
+    def test_ordinary_preview_does_not_bypass_git_policy_or_invalid_files(self):
+        before = self.scope_head()
+        for args in (['--target','missing.ts'],['--add','value.ts'],['--delete','.git/index'],
+                     ['--rename','value.ts','check.ts'],['--target','value.ts','--delete','value.ts']):
+            with self.subTest(args=args):
+                result = self.managed('work','preview',self.work_name,*args)
+                self.assertEqual(result['state'],'ordinary-unavailable')
+                self.assertNotIn('ordinary_command',result)
+        with patch.object(type(self.git),'index',side_effect=RecordError('unmerged-index')):
+            refused = self.managed('work','preview',self.work_name,'--add','new.md')
+            self.assertEqual(refused['reason']['code'],'unmerged-index')
+            self.assertNotIn('ordinary_command',refused)
+        self.assertEqual(before,self.scope_head())
 
     def test_complete_attribute_diagnostics_only(self):
         from colvia.adapters.git import _only_attribute_syntax
@@ -252,7 +417,7 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertEqual(before,self.scope_head())
         self.assertEqual((self.runner.starts,self.runner.checks),(0,0))
 
-    def test_login_hint_belongs_only_to_the_matching_windows_preview(self):
+    def test_login_hint_belongs_only_to_the_matching_provider_and_platform(self):
         before = self.scope_head()
         with (self.qualified(), patch('colvia.work_start_preview.qualified_profile'),
               patch('colvia.work_start_preview.managed_plan_tools',return_value={}),
@@ -263,8 +428,8 @@ class ManagedPreviewTests(TextAutoCases):
                         check_command=['check'], check_inputs=['check.ts'])
             service.return_value.plan.return_value = plan
             for os_name, arch in (('windows','arm64'), ('windows','x64'), ('macos','arm64')):
-                cases = [('claude-code',True)] if os_name=='macos' else [
-                    ('claude-code',False), ('codex',False), ('codex',True)]
+                cases = [('claude-code',True), ('codex',True)] if os_name=='macos' else [
+                    ('claude-code',False), ('claude-code',True), ('codex',False), ('codex',True)]
                 for agent, masked in cases:
                     with (self.subTest(platform=os_name, arch=arch, agent=agent, masked=masked),
                           patch('colvia.work_start_preview.profile_key',return_value=(os_name,arch,agent))):
@@ -274,7 +439,7 @@ class ManagedPreviewTests(TextAutoCases):
                         result = self.managed('work','preview',self.work_name,*args)
                         self.assertEqual(result.get('proposal'),plan,result)
                         self.assertNotIn('login_command',plan)
-                        if os_name=='macos':
+                        if os_name=='macos' and agent=='claude-code':
                             self.assertNotIn('login_command',result)
                             self.assertNotIn('login',result)
                             continue
@@ -285,7 +450,9 @@ class ManagedPreviewTests(TextAutoCases):
                             with patch('colvia.ui_language.language_status',return_value={'language':lang}):
                                 shown = human(result)
                                 self.assertIn(phrase,shown)
-                                self.assertIn(r'.\colvia.cmd '+expected,shown.splitlines())
+                                launcher = './colvia ' if os_name=='macos' else r'.\colvia.cmd '
+                                self.assertIn(launcher+expected,shown.splitlines())
+                                self.assertEqual('PowerShell' in shown,os_name=='windows')
             login.assert_not_called()
         self.assertEqual(before,self.scope_head())
 
@@ -654,7 +821,7 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertIn('--target / --add / --delete / --rename',preview['missing'])
         self.assertEqual(self.scope_head(),before)
 
-    def test_old_windows_build_does_not_offer_a_new_ordinary_work(self):
+    def test_old_windows_build_blocks_protection_without_changing_the_ordinary_default(self):
         host = 'colvia.platforms.windows_architecture.sys'
         before = self.scope_head()
         with (
@@ -663,8 +830,10 @@ class ManagedPreviewTests(TextAutoCases):
             patch('colvia.work_start_preview.qualified_profile') as profile,
             patch('colvia.work_start_preview.managed_plan_tools') as tools,
         ):
-            for selection in ([], self.selection):
-                with self.subTest(selection=bool(selection)):
+            default = self.managed('work','preview',self.work_name,'--target','value.ts')
+            self.assertEqual('ordinary-proposed',default['state'])
+            for selection in (['--kind','protected'], self.selection):
+                with self.subTest(selection=selection):
                     outcome = self.managed('work','preview',self.work_name,*selection)
                     self.assertEqual('protected-unavailable', outcome['state'])
                     self.assertEqual('scoped-git-windows-build-unqualified', outcome['reason']['code'])
@@ -699,6 +868,43 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertNotIn('recommended',result)
         self.assertEqual(self.scope_head(),before)
         self.assertEqual(self.workspace_calls,[(True,False)])
+
+    def test_previous_release_cannot_open_a_windows_claude_copy_or_offer_an_ordinary_fallback(self):
+        before = self.scope_head()
+        for arch in ('arm64', 'x64'):
+            for release in ('0.7.0', '0.7.2', None):
+                with (self.subTest(arch=arch, release=release),
+                      patch('colvia.managed_scoped_git.current_platform', return_value=('windows', arch)),
+                      patch('colvia.platforms.windows_architecture.native_windows_architecture', return_value=arch),
+                      patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
+                      patch('colvia.pseudonym_intake.commitment_for', side_effect=AssertionError('opened a copy')),
+                      patch('colvia.work_start_preview.managed_plan_tools', side_effect=AssertionError('prepare'))):
+                    result = self.managed('work', 'preview', self.work_name, '--agent-kind', 'claude-code',
+                                          '--target', 'summary.md', '--pseudonym', release=release)
+                    self.assertEqual(result['state'], 'protected-unavailable')
+                    self.assertEqual(result['reason']['code'], 'scoped-git-release-unqualified')
+                    self.assertNotIn('ordinary_command', result)
+                    self.assertNotIn('login_command', result)
+                    self.assertEqual(before, self.scope_head())
+
+    def test_windows_claude_copy_without_evidence_has_no_ordinary_fallback(self):
+        before = self.scope_head()
+        for arch, label in (('arm64','ARM64'), ('x64','x64')):
+            for lang, detail in (('ko','가명 Work'), ('en','pseudonymous Work')):
+                with (self.subTest(arch=arch, language=lang),
+                      patch('colvia.ui_language.language_status',return_value={'language':lang}),
+                      patch('colvia.work_start_preview.profile_key',return_value=('windows',arch,'claude-code')),
+                      patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
+                      patch.dict('colvia.release_protected_tools.WINDOWS_CLAUDE_COPY_EVIDENCE',clear=True),
+                      patch('colvia.work_start_preview.managed_plan_tools',side_effect=AssertionError('prepare'))):
+                    result = self.managed('work','preview',self.work_name,'--agent-kind','claude-code',
+                                          '--pseudonym-grant','a'*64)
+                    self.assertEqual(result['state'],'protected-unavailable')
+                    self.assertEqual(result['reason']['code'],'scoped-git-release-unqualified')
+                    for text in (label, detail, 'Claude Code'):
+                        self.assertIn(text,result['reason']['message'])
+                    self.assertNotIn('ordinary_command',result)
+                    self.assertEqual(before,self.scope_head())
 
     def test_arm64_ordinary_requires_release_evidence_before_showing_tool_preparation(self):
         from colvia.platforms import windows_architecture
@@ -808,6 +1014,40 @@ class ManagedPreviewTests(TextAutoCases):
         self.assertEqual(result['existing'],{'ordinary':'ordinary view'})
         self.assertEqual(self.scope_head(),before)
 
+    def test_pseudonym_output_guidance_keeps_codes_and_stops_before_selection(self):
+        from colvia.scoped_git_records import pseudonym_target
+
+        before = self.scope_head()
+        self.assertEqual(pseudonym_target(['summary.md']), ['summary.md'])
+        for language, detail in (('ko', '프로젝트 최상위'), ('en', 'project root')):
+            with (self.subTest(language=language),
+                  patch('colvia.ui_language.language_status', return_value={'language':language}),
+                  patch('colvia.work_start_preview.profile_key', return_value=('macos','arm64','claude-code')),
+                  patch('colvia.pseudonym_intake.commitment_for', side_effect=AssertionError('grant lookup')),
+                  patch('colvia.work_start_preview.managed_plan_tools', side_effect=AssertionError('tools'))):
+                args = ['--agent-kind','claude-code','--pseudonym','--target']
+                for name, code in (('민감한보고서.md','scoped-git-unsupported-filename'),
+                                   ('docs/report.md','scoped-git-unsupported-filename'),
+                                   ('report.MD','scoped-git-pseudonym-copy-unproven')):
+                    result = self.managed('work','preview',self.work_name,*args,name)
+                    self.assertEqual(result['state'],'protected-unavailable')
+                    self.assertEqual(result['reason']['code'],code)
+                    self.assertNotIn('ordinary_command',result)
+                    plan = self.managed('scoped-git','plan',self.work_name,'--title','Sample',*args,name,
+                                        expect_error=True)
+                    self.assertEqual(plan,{'error':code,'message':result['reason']['message']})
+                    for message in (human(result),plan['message']):
+                        self.assertIn('summary.md',message)
+                        self.assertIn(detail,message)
+                        self.assertNotIn(name,message)
+                with (patch('colvia.work_start_preview.qualified_profile'),
+                      patch('colvia.work_start_preview.managed_plan_tools',
+                            side_effect=RecordError('scoped-git-unsupported-filename'))):
+                    ordinary = self.managed('work','preview',self.work_name,*self.selection)
+                    self.assertEqual(ordinary['reason']['code'],'scoped-git-unsupported-filename')
+                    self.assertNotIn('summary.md',human(ordinary))
+                self.assertEqual(before,self.scope_head())
+
     def test_unsupported_copy_request_stops_before_loading_renderer(self):
         from contextlib import closing
         from colvia.cli import dispatch
@@ -837,14 +1077,15 @@ class ManagedPreviewTests(TextAutoCases):
         @contextmanager
         def window():
             def approve(frame):
-                self.assertIn('〔가림〕',frame['body'])
+                self.assertIn('〔Masked〕',frame['body'])
                 self.assertNotIn('first@example.invalid',frame['body'])
                 return {'action':'accept','values':[],'selected':[]}
             yield approve
 
         with closing(self.authority.store()) as store:
             workspace = self.work(store).workspace
-            with (patch('colvia.pseudonym_owner_selection.choose_source',return_value=(str(source),{})),
+            with (patch('colvia.ui_language.ui_language',return_value='en'),
+                  patch('colvia.pseudonym_owner_selection.choose_source',return_value=(str(source),{})),
                   patch('colvia.pseudonym_review_session.review_new_copy',new=partial(review_new_copy,window=window))):
                 approved = dispatch(args,store,workspace,self.authority,entry=entry)
             self.assertEqual(approved['status'],'approved')

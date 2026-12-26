@@ -262,9 +262,42 @@ class RevisionProjectionTest(TestCase):
             sealed_runner._pinned_tool_paths = Mock(return_value={'checker':'signed/node.exe','mxc':'signed/wxc.exe'})
             sealed_runner._signed_container_shell = Mock(return_value='signed-shell')
             sealed_runner._provisioned_tools.return_value.claude_login_root.return_value = auth_root
-            sealed_runner._claude_runtime = Mock(side_effect=AssertionError('completed CLI was reopened'))
             sealed_runner._check = lambda sealed,scratch,plan,inputs,*_: check(sealed,scratch,plan,inputs)
             service.runner.check_started.side_effect = sealed_runner.check_started
+            provisioned = sealed_runner._provisioned_tools.return_value
+            if fixed:
+                # A fixed image remains part of the signed three-tool check
+                # at submission. Only acceptance can run after retirement.
+                def fixed_admission(tools):
+                    with patch.object(admission, 'current_platform', return_value=('windows', arch)):
+                        return admission.active_admission(entry, agent, tools)
+
+                def fixed_check(sealed, scratch, plan, inputs):
+                    tools = plan['tools']
+                    self.assertEqual({role:tool['sha256'] for role,tool in tools.items()}, pins)
+                    paths = {role:Path(tool['path']) for role,tool in tools.items()}
+                    auth = canonical_bytes(dict(loggedIn=True, authMethod='claude.ai', apiProvider='firstParty',
+                                                subscriptionType='pro', configDirectory=str(auth_root)))
+                    replies = [SimpleNamespace(code=0, stdout=value) for value in (claude_version.encode(), auth)]
+                    with (patch.object(sealed_runner, 'inspect_tools', return_value=paths),
+                          patch.object(sealed_runner, '_pin', return_value=nullcontext()) as pin,
+                          patch('colvia.platforms.windows_group_workers.claude_managed_absent'),
+                          patch('colvia.platforms.windows_scoped_git._agent_env', return_value={}),
+                          patch('colvia.platforms.windows_scoped_git.run', side_effect=replies) as run):
+                        result = sealed_runner.check(sealed, scratch, plan, inputs)
+                    pin.assert_called_once_with('agent', tools['agent'])
+                    provisioned.verify_selected.assert_called_once_with(tools)
+                    self.assertEqual([call.args[0] for call in run.call_args_list],
+                                     [[str(paths['agent']), '--version'], [str(paths['agent']), 'auth', 'status']])
+                    return result
+
+                service.admit = fixed_admission
+                service.runner.check.side_effect = fixed_check
+                sealed_runner._signed_container_shell.return_value = Path('signed-shell')
+                provisioned.claude_version.return_value = claude_version
+                provisioned.claude_config.return_value = auth_root
+            else:
+                sealed_runner._claude_runtime = Mock(side_effect=AssertionError('completed CLI was reopened'))
         projected = None
         with (patch.object(managed,'qualified_scope',return_value=nullcontext(released)),
               patch.object(managed,'local',side_effect=lambda path:path),
@@ -290,11 +323,16 @@ class RevisionProjectionTest(TestCase):
                 service.start(f'start-{current}','review')
                 if agent=='claude-code':
                     entry.lease.check.reset_mock()
+                    provisioned.reset_mock()
                 review=service.submit(f'submit-{current}','review')
                 if agent=='claude-code':
                     entry.lease.check.assert_called()
-                    sealed_runner._provisioned_tools.return_value.verify_foundation.assert_called()
-                    sealed_runner._claude_runtime.assert_not_called()
+                    if fixed:
+                        self.assertEqual(service.runner.check.call_count, current + 1)
+                        service.runner.check_started.assert_not_called()
+                    else:
+                        provisioned.verify_foundation.assert_called_once()
+                        sealed_runner._claude_runtime.assert_not_called()
                 expected.update(edits[current])
                 self.assertEqual(review['revision'],current+1)
                 reviews.append(review)
@@ -304,6 +342,10 @@ class RevisionProjectionTest(TestCase):
             if agent=='claude-code':
                 # A new process has the same project and an updated Colvia. The
                 # old runner, edit folder and installed CLI are not evidence.
+                if fixed:
+                    tools = service.get('review')[1]['plan'].payload['tools']
+                    with self.assertRaisesRegex(RecordError, 'scoped-git-release-tools-changed'):
+                        service.admit(dict(tools, agent=dict(tools['agent'], sha256='0'*64)))
                 entry.home=SimpleNamespace(os_name='windows',slots=Mock())
                 entry.pointer={'manifest_sha256':'9'*64}
                 recovery={'manifest_sha256':manifest,'slot':'previous'}

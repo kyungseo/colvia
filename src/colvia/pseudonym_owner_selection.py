@@ -397,7 +397,7 @@ def confirm_restore(work, revision, submission, target, destination, partial):
         '선택한 판의 바꾼 이름을 되돌려 아래 위치에 저장합니다. 원본과 검토판은 그대로입니다.',
         'Restore names in the selected revision and save it to the location below. The original and review stay as they are.')
     if partial:
-        hint+=_t(' 〔가림〕은 저장한 문서에도 그대로 남습니다.', ' The saved document keeps 〔가림〕 mask marks in place.')
+        hint+=_t(' 가린 내용은 저장한 문서에서도 가려진 채로 남습니다.', ' Masked text stays hidden in the saved document.')
     with local_window() as ask:
         details=False
         while True:
@@ -475,6 +475,7 @@ def review_restore_names(target, revision, text, matches, *, blocked):
 _MASK_KINDS = {
     'email':('이메일', 'Email'), 'phone':('전화번호', 'Phone number'), 'person':('이름', 'Name'), 'vendor':('업체', 'Company'),
     'bank':('계좌', 'Bank account'), 'business':('사업자 정보', 'Business identifier'), 'account':('계좌', 'Bank account'), 'quote':('견적 번호', 'Quote number'),
+    'secret':('비밀번호·토큰·키', 'Password, token or key'),
     'label-collision':('원본에도 있던 가명 표기', 'Pseudonym also present in the original'),
 }
 
@@ -499,6 +500,11 @@ def confirm_masks(driver, *, decide=_local_decision):
     if entries and not _review_automatic(entries,decide):
         return None
     selected = set(getattr(driver,'review_positions',()))
+    suggestions = getattr(driver, 'suggestions', ())
+    if suggestions:
+        _select_positions(suggestions, selected, decide, _t(
+            '비밀번호, 토큰이나 민감한 번호일 수 있어요. 가릴 위치를 고르세요.',
+            'Check for passwords, tokens or sensitive numbers. Choose which locations to mask.'))
     while True:
         try:
             preview = driver.preview(selected)
@@ -588,8 +594,6 @@ def _review_input(decide, heading, buttons, *, placeholder, value=''):
 
 
 def _manual_search(driver, selected, decide):
-    from ._copydesk.text_render import indices
-
     button,phrase = _review_input(decide,_t('가릴 문구를 한 줄로 정확히 입력하세요.', 'Enter the exact text to mask on one line.'),[_t('취소', 'Cancel'),_t(
         '찾기',
         'Find')],
@@ -600,6 +604,12 @@ def _manual_search(driver, selected, decide):
     if not hits:
         decide({'notice':_t('이 문구와 정확히 일치하는 위치가 없습니다.', 'No exact match for this text.')})
         return
+    _select_positions(hits, selected, decide)
+
+
+def _select_positions(hits, selected, decide, heading=''):
+    from ._copydesk.text_render import indices
+
     for first in range(0,len(hits),_PAGE_POSITIONS):
         last = min(len(hits),first+_PAGE_POSITIONS)
         page = hits[first:last]
@@ -610,7 +620,7 @@ def _manual_search(driver, selected, decide):
             body = '\n\n'.join(f'{number:,}. {"●" if positions[number] in selected else "○"} · {display_review_location(hit.location)} · {hit.passage}'
                               for number,hit in enumerate(page,first+1))
             buttons = [_t('미리보기', 'Preview'),_t('위치 선택', 'Select locations')] + ([_t('다음 위치', 'Next locations')] if last < len(hits) else [])
-            action = decide({'review':{'heading':_t(
+            action = decide({'review':{'heading':(heading+'\n' if heading else '')+_t(
                 '찾은 위치 {0:,}–{1:,} / {2:,}곳',
                 'Matches {0:,}–{1:,} of {2:,}').format(first + 1, last, len(hits)) + error,
                                        'body':body,'buttons':buttons}})

@@ -25,6 +25,7 @@ colviaInstallEditMenu(app);
 var input = $.NSFileHandle.fileHandleWithStandardInput;
 var output = $.NSFileHandle.fileHandleWithStandardOutput;
 var pending = '', reply, fields, boxes, buttons, controls, focusOrder, window, capture = null;
+var ignoredClick=null;
 var readyHint, previewScroll, previewButton, scrollVerified, observation, selectionCount, scrollHint, previewState, previousScroll;
 var activeFrame, activeScroll, userSize, renderedSize, layingOut=false, resizePending=false;
 function checkEnd() {
@@ -60,6 +61,7 @@ function send(value) {
     output.writeData($(JSON.stringify(value)+'\n').dataUsingEncoding(4));
 }
 function closeReview() {
+    if (reply) return false;
     var dismiss=buttons.some(function(button) {return button[0]==='discard';}) ? 'discard' : 'cancel';
     reply = {action:dismiss, values:[], selected:[]};
     app.stopModal;
@@ -94,6 +96,16 @@ ObjC.registerSubclass({
         'choose:': {types:['void',['id']], implementation:function(sender) {
             if (reply || !sender.enabled) return;
             var action = buttons[sender.tag][0];
+            // A second mouse-up can land on a newly rendered confirmation.
+            // AppKit can keep that event current during a later accessibility action.
+            if (action==='accept' && activeFrame.cards) {
+                var event=app.currentEvent;
+                if (!event.isNil() && Number(event.type)===2 && event.windowNumber===window.windowNumber &&
+                    Number(event.clickCount)>1 && (!ignoredClick || !event.isEqual(ignoredClick))) {
+                    ignoredClick=event;
+                    return;
+                }
+            }
             if (previewState) {
                 previousScroll={key:previewState.key, depth:previewState.top-previewState.scroll.contentView.bounds.origin.y};
             }
@@ -103,7 +115,18 @@ ObjC.registerSubclass({
                          return ObjC.unwrap(editor.isNil() ? field.stringValue : editor.string);
                      }),
                      selected:boxes.map(function(b) {return Number(b.state) === 1;})};
-            app.stopModal;
+            try {
+                if (action==='accept' && activeFrame.cards) {
+                    var busy=text('처리 중…','Processing…');
+                    controls.forEach(function(button) {button.enabled=false;});
+                    sender.title=busy;
+                    sender.accessibilityHelp=busy;
+                    if (scrollHint) scrollHint.stringValue=busy;
+                    window.contentView.displayIfNeeded;
+                }
+            } finally {
+                app.stopModal;
+            }
         }},
         'control:textView:doCommandBySelector:': {types:['bool',['id','id',':']],
             implementation:function(control,editor,command) {
@@ -165,7 +188,7 @@ function placeButtons(view, width, frame) {
     });
     var automatic=shown.some(function(b) {return action(b)==='locations';});
     var priorities=automatic ? ['next','locations'] :
-        ['accept','next','save','apply','recheck','back','find','add','names','changes','reset','close'];
+        ['accept','next','open','save','apply','recheck','back','find','add','names','changes','reset','close'];
     var primary;
     for (var index=0; index<priorities.length && !primary; index++)
         primary=shown.find(function(control) {return action(control)===priorities[index];});
@@ -620,6 +643,13 @@ function renderFrame(frame) {
         display.textContainer.widthTracksTextView=true;
         display.autoresizingMask=2; display.textContainerInset=$.NSMakeSize(12,10);
         display.font=$.NSFont.systemFontOfSize(14);
+        if (frame.privateResult) {
+            display.richText=false; display.selectable=false;
+            display.automaticLinkDetectionEnabled=false;
+            display.continuousSpellCheckingEnabled=false;
+            display.grammarCheckingEnabled=false;
+            window.restorable=false;
+        }
         display.string=frame.body || '';
         scroll.documentView=display;
         if (!fields.length) focusOrder.push(display);
@@ -685,6 +715,7 @@ function run(args) {
     if (args.length) capture=args[0];
     var frame;
     while ((frame=nextRequest()) !== null) {
+        if (frame.privateResult && capture !== null) throw Error('Private display only');
         var view=render(frame);
         if (capture !== null) {
             view.appearance=$.NSAppearance.appearanceNamed('NSAppearanceNameAqua');
@@ -961,6 +992,12 @@ function Items($heading,$items) {
 function Document($frame) {
     $body=[Windows.Forms.RichTextBox]::new()
     $body.ReadOnly=$true; $body.DetectUrls=$false; $body.ShortcutsEnabled=$true
+    if ($frame.privateResult) {
+        $body.ShortcutsEnabled=$false
+        $body.EnableAutoDragDrop=$false
+        $body.ContextMenuStrip=[Windows.Forms.ContextMenuStrip]::new()
+        $body.add_SelectionChanged({if ($this.SelectionLength) {$this.DeselectAll()}})
+    }
     $body.Dock='Fill'; $body.BackColor=$paper; $body.ForeColor=$ink
     $body.ScrollBars='Vertical'; $body.BorderStyle='None'
     $body.Margin=[Windows.Forms.Padding]::new(12,10,12,10)
@@ -1195,7 +1232,7 @@ try {
         }
         $ids=@($frame.actions | ForEach-Object {$_[0]})
         $script:dismiss=if ('discard' -in $ids) {'discard'} else {'cancel'}
-        $primary=@('accept','next','save','apply','find','add','close') | Where-Object {$_ -in $ids} | Select-Object -First 1
+        $primary=@('accept','next','open','save','apply','find','add','close') | Where-Object {$_ -in $ids} | Select-Object -First 1
         $preview=$null; $scrollHint=$null
         $foot=[Windows.Forms.Panel]::new()
         $foot.Dock='Bottom'; $foot.TabIndex=1
@@ -1323,6 +1360,9 @@ def _launch():
 
 def _review_frame(frame):
     """Provide accessible guidance for scrolling through restoration locations too."""
+    if frame.get('privateResult'):
+        require(not any(frame.get(key) for key in ('editor','inputs','rows','cards','requireEnd'))
+                and set(dict(frame['actions'])) <= {'prev','next','cancel'}, INTAKE_ERROR)
     if 'errorField' in frame:
         index = frame['errorField']
         require(type(index) is int and 0 <= index < len(frame['inputs'])
@@ -1333,7 +1373,7 @@ def _review_frame(frame):
         ids = [key for key, _ in frame['actions'] if key not in ('cancel', 'discard')]
         require(not frame.get('editor') and not frame.get('rows') and not frame.get('inputs')
                 and (not ids or (sum(k in ('accept', 'next') for k in ids) == 1
-                                 and set(ids) <= {'names', 'find', 'auto', 'missing', 'changes',
+                                 and set(ids) <= {'names', 'find', 'suggestions', 'auto', 'missing', 'changes',
                                                   'undo', 'prev', 'details', 'next', 'accept'})),
                 INTAKE_ERROR)
     if (frame.get('requireEnd') and not frame.get('scrollHint')
@@ -1369,6 +1409,7 @@ def local_window():
                         and type(reply['action']) is str
                         and reply['action'] in {'cancel', *(action for action,_ in frame['actions'])}
                         and type(reply['values']) is list and type(reply['selected']) is list
+                        and (not frame.get('privateResult') or not (reply['values'] or reply['selected']))
                         and (reply['action'] in ('cancel','discard') or
                              len(reply['values']) == len(frame['inputs']) and
                              len(reply['selected']) == len(frame['rows']))

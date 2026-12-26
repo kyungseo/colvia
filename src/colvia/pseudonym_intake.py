@@ -65,6 +65,60 @@ def encode_review_positions(document, spans):
     return value
 
 
+def render_review(source, source_type, names, stored, *, manual_review, csv_headings=False,
+                  owner_confirm=None, preview_sha256=None):
+    """Recover the approved rendering without changing old grants or stored positions."""
+    from ._copydesk.engine.copy_names import PreviewError
+    from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver
+    from .ui_language import ui_language
+
+    def rendered(language, extracted=None):
+        driver = PptxDriver(source,names,lambda:None,source_type=source_type,language=language,
+                            manual_review=manual_review,csv_headings=csv_headings,owner_confirm=owner_confirm)
+        driver._extracted = extracted
+        driver._render()
+        return driver
+
+    def matches_preview(driver):
+        spans = review_positions(stored,driver.document.source)
+        try:
+            body = driver.document.preview(driver.mask_ranges(spans))
+        except PreviewError:
+            return False
+        return _sha(body.encode('utf-8')) == preview_sha256
+
+    # A legacy start with no stored rendering predates the language choice.
+    if stored is None:
+        return rendered('ko' if owner_confirm is not None else ui_language())
+    # Only generated Office titles and notes can move existing mask locations.
+    # Plain text and PDF extraction are reusable across marker languages.
+    office = source_type in ('.pptx','.docx','.xlsx')
+    language = ui_language()
+    alternate = 'en' if language == 'ko' else 'ko'
+    try:
+        current = rendered(language)
+    except MissingOriginalNames:
+        # The chosen wording may itself occur in a generated heading.
+        if not office:
+            raise
+        other = rendered(alternate)
+        if stored[:32] != encode_review_positions(other.document.source,()):
+            raise
+        return other
+    same_source = stored[:32] == encode_review_positions(current.document.source,())
+    if same_source:
+        if not preview_sha256 or matches_preview(current):
+            return current
+    elif not office:
+        return current
+    other = rendered(alternate, None if office else current._extracted)
+    if stored[:32] == encode_review_positions(other.document.source,()):
+        if not same_source or matches_preview(other):
+            return other
+    # The caller still requires exact approval or a fresh owner review.
+    return current
+
+
 def save_review_positions(files, root, previous, document, spans):
     if not spans and previous is None:
         return

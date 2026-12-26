@@ -8,7 +8,7 @@ from .managed_entry import current_platform
 from .release_protected_tools import CLAUDE_STREAM_IMAGE_SHA256, WINDOWS_CLAUDE_MINIMUM, WINDOWS_CLAUDE_SIGNER
 from .scoped_git import ScopedGitWork
 from .scoped_git_records import (WINDOWS_CLAUDE_INSTALLED, WINDOWS_EXPANDED_AUDITED_PROFILES,
-                                editable_names, filename, installed_claude_tool, uses_expanded_paths)
+                                editable_names, filename, held_mac_codex_copy, installed_claude_tool, uses_expanded_paths)
 
 
 # The signed payload owns this table. A product entry is added after native
@@ -68,7 +68,40 @@ def _qualified_codex(*, pseudonym=False):
     return value
 
 
+def _windows_copy(key, pseudonym):
+    return pseudonym and key[0] == 'windows' and key[2] == 'claude-code'
+
+
+def _require_copy_release(entry, key, profile):
+    from .release_protected_tools import qualified_windows_copy_release, windows_claude_copy_supported
+    from .scoped_git_records import WINDOWS_CLAUDE_COPY_PROFILES
+
+    require(windows_claude_copy_supported(key) and qualified_windows_copy_release(entry.lease.verified.release)
+            and (entry.home.os_name, entry.home.architecture) == key[:2]
+            and profile == WINDOWS_CLAUDE_COPY_PROFILES[key[1]], _UNQUALIFIED)
+
+
 def qualified_profile(key, *, pseudonym=False):
+    if _windows_copy(key, pseudonym):
+        from .release_protected_tools import windows_claude_copy_supported
+        from .platforms.windows_architecture import native_windows_architecture
+
+        require(windows_claude_copy_supported(key) and key == profile_key('claude-code')
+                and key[1] == native_windows_architecture(), _UNQUALIFIED)
+        from .scoped_git_records import WINDOWS_CLAUDE_COPY_PROFILES
+
+        _, pins = qualified_profile(key)
+        return WINDOWS_CLAUDE_COPY_PROFILES[key[1]], pins
+    if key == ('macos','arm64','codex') and pseudonym is True:
+        from .release_protected_tools import (MAC_CODEX_IMAGES, MAC_CODEX_PROFILE, MAC_PPTX_INSTALLED_NODE,
+                                              mac_codex_copy_registered)
+
+        require(mac_codex_copy_registered(), _UNQUALIFIED)
+
+        # Apple updates sandbox-exec separately. Authenticate its signature
+        # and bind the current image, including its stamp, to each plan.
+        return MAC_CODEX_PROFILE, dict(agent=MAC_CODEX_IMAGES['codex']['sha256'],
+                                       checker=MAC_PPTX_INSTALLED_NODE)
     if key[:2] == ('macos','arm64') and pseudonym:
         from .managed_mac_scoped import PPTX_PROFILE
 
@@ -105,12 +138,22 @@ def managed_plan_tools(entry,args):
     if explicit:
         require(all(given.values()),'protected-tool-complete-selection-required')
     key = profile_key(args.agent_kind)
+    if key == ('macos','arm64','codex') and (getattr(args,'pseudonym_grant',None)
+                                             or getattr(args,'pseudonym',False)):
+        from .platforms.darwin_codex_in_place import CodexSetup
+
+        qualified_profile(key, pseudonym=True)
+        require(not explicit,'protected-tool-agent-choice-required')
+        return CodexSetup(entry).plan_paths()
     if explicit and key[0] != 'windows':
         return given
     from .protected_tools import ProtectedTools
 
     pseudonym = bool(getattr(args,'pseudonym_grant',None))
-    _, pins = qualified_profile(key,pseudonym=pseudonym)
+    profile, pins = qualified_profile(key,pseudonym=pseudonym)
+    if _windows_copy(key, pseudonym):
+        _require_copy_release(entry, key, profile)
+        require(not explicit, 'protected-tool-agent-choice-required')
     if key == ('macos','arm64','claude-code') and pseudonym:
         from .platforms.darwin_pptx_in_place import InPlaceSetup
 
@@ -142,6 +185,13 @@ def active_admission(entry, agent, tools, *, preview=False, pseudonym=False):
     key = profile_key(agent)
     profile, qualified_tools = (qualified_profile(key,pseudonym=True) if pseudonym
                                 else qualified_profile(key))
+    if key == ('macos','arm64','codex') and pseudonym is True:
+        from .platforms.darwin_codex_in_place import CodexSetup
+
+        expected = CodexSetup(entry)._tools()
+        require(tools==expected, 'scoped-git-release-tools-changed')
+        entry.lease.check()
+        return admission_scope(entry,key,profile)
     if key == ('macos','arm64','claude-code') and pseudonym:
         from .release_protected_tools import mac_pptx_in_place
 
@@ -153,8 +203,11 @@ def active_admission(entry, agent, tools, *, preview=False, pseudonym=False):
             verify_tools(tools)
             entry.lease.check()
             return admission_scope(entry, key, profile)
+    if _windows_copy(key, pseudonym):
+        _require_copy_release(entry, key, profile)
+        require(installed_claude_tool(tools.get('agent')), _UNQUALIFIED)
     if installed_claude_tool(tools.get('agent')):
-        require(key[0] == 'windows' and agent == 'claude-code' and not pseudonym and
+        require(key[0] == 'windows' and agent == 'claude-code' and
                 tools['agent'] == claude_installed_policy() and set(tools) == set(qualified_tools) and
                 all(tools[role]['sha256'] == qualified_tools[role] for role in ('mxc','checker')),
                 'scoped-git-release-tools-changed')
@@ -296,6 +349,8 @@ def _foundation(entry, key, profile, pins, pseudonym, approved, tools, *, submit
             all(tools[k]==approved[k] for k in ('checker','mxc')),error)
     from .recorded_review import require_submit_release
     slot = require_submit_release(entry,submit) if submit is not None else None
+    if _windows_copy(key, pseudonym):
+        _require_copy_release(entry, key, profile)
     supplied = ProtectedTools(entry,key[2],pseudonym,slot_override=slot)
     if key[0]=='macos':
         from .platforms.darwin_pptx_in_place import verify_foundation
@@ -335,13 +390,14 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
     plan = None
     if action != 'plan':
         head, chain = service.get(work)
-        if action in ('start','submit','accept'):
-            service.begin_action(action, work, head)
         plan = chain['plan']
         approved = plan.payload.get('admission')
-        require(approved is not None, 'scoped-git-release-unqualified')
-        agent = approved['agent']
         pseudonym = 'pseudonym_grant' in plan.payload
+        require(not (pseudonym and held_mac_codex_copy(approved)), _UNQUALIFIED)
+        if action in ('start','submit','accept'):
+            service.begin_action(action, work, head)
+        require(approved is not None, _UNQUALIFIED)
+        agent = approved['agent']
         service.requires_pseudonym_owner_review = action == 'start' and pseudonym
     key = profile_key(agent)
     service.admit = lambda tools: active_admission(entry,agent,tools,preview=preview,pseudonym=pseudonym)
@@ -380,9 +436,13 @@ def managed_service(entry, authority, store, workspace, action, work, agent, *, 
     if key in WINDOWS_CODEX:
         service.runner = _codex_runner(entry, service, plan, pseudonym=pseudonym)
     elif key[0] == 'windows' and agent == 'claude-code':
-        from .platforms.windows_scoped_git import ScopedRunner
-
-        service.runner = ScopedRunner(authority.files, managed_entry=entry)
+        if pseudonym:
+            _require_copy_release(entry, key, profile)
+            from .platforms.windows_claude_copy import CopyRunner
+            service.runner = CopyRunner(authority.files, managed_entry=entry, service=service)
+        else:
+            from .platforms.windows_scoped_git import ScopedRunner
+            service.runner = ScopedRunner(authority.files, managed_entry=entry)
         if action == 'plan':
             def approved_agent(tool):
                 version = service.runner.installed_claude_preview(tool)

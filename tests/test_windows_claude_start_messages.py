@@ -2,10 +2,61 @@
 import unittest
 from unittest.mock import patch
 
-from colvia.presentation import failure, human_group_workers
+from colvia.presentation import failure, human_group_workers, protected_interruption_message
 
 
 class WindowsStartupMessages(unittest.TestCase):
+    def test_dedicated_copy_login_and_isolation_have_distinct_actions(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(language=lang), patch('colvia.ui_language.language_status',
+                                                    return_value={'language':lang}):
+                command = r'.\colvia.cmd manage protected-tools-login claude-code --pseudonym'
+                shown = failure('scoped-git-claude-copy-login-required')
+                self.assertIn(command, shown)
+                self.assertNotIn(command, failure('scoped-git-agent-login-required'))
+                reasons = ('mxc-network','mxc-policy','mxc-stream','host-tool')
+                messages = {failure('scoped-git-claude-'+reason+'-unproven') for reason in reasons}
+                self.assertEqual(len(messages), len(reasons))
+                for message in messages:
+                    self.assertIn('Claude Code', message)
+                    self.assertNotIn(command, message)
+
+    def test_sign_in_completion_does_not_claim_the_preview_verified_login(self):
+        from colvia.protected_tools import tool_setup_message
+
+        for lang, when in (('ko','Work를 시작할 때'), ('en','when the Work starts')):
+            with self.subTest(lang=lang), patch('colvia.ui_language.language_status', return_value={'language':lang}):
+                self.assertIn(when, tool_setup_message({'state':'login-command-completed'}))
+
+    def test_expired_login_points_to_the_affected_profile(self):
+        stopped = dict(work='case', stage='start', work_state='abandoned', execution_status='closed',
+                       project_application='not-applied', new_review='none', next_action='start-new-work')
+        def render(reason):
+            return protected_interruption_message(dict(stopped, first_failure='scoped-git-'+reason))
+
+        command = r'.\colvia.cmd manage protected-tools-login claude-code'
+        for lang, usual in (('ko','평소 Claude Code에서'), ('en','your usual Claude Code sign-in')):
+            with self.subTest(lang=lang), patch('colvia.ui_language.language_status', return_value={'language':lang}):
+                ordinary = render('windows-claude-login-expired')
+                copy = render('claude-copy-login-expired')
+                mac = render('mac-claude-login-required')
+                self.assertIn(command, ordinary)
+                self.assertNotIn('--pseudonym', ordinary)
+                self.assertIn(command+' --pseudonym', copy)
+                self.assertNotIn(usual, ordinary + copy)
+                self.assertIn(usual, mac)
+                self.assertNotIn(command, mac)
+
+    def test_pseudonym_failures_have_separate_next_steps(self):
+        for language, limit in (('ko','한도'), ('en','usage limit')):
+            with self.subTest(language=language), patch('colvia.ui_language.language_status',
+                                                        return_value={'language':language}):
+                prefix = 'scoped-git-claude-'
+                self.assertIn(limit, failure(prefix+'usage-limited'))
+                self.assertIn('protected-tools-login claude-code --pseudonym', failure(prefix+'copy-login-expired'))
+                for key in ('SSL_CERT_FILE', 'SSL_CERT_DIR', 'SSLKEYLOGFILE'):
+                    self.assertIn(key, failure(prefix+'mxc-tls-environment'))
+
     def test_catalog_and_live_init_are_distinct(self):
         for language, catalog, skills, action in [('ko','실행 전에','스킬','권한은 그대로'),
                                                    ('en','before starting','skill','Keep permissions')]:

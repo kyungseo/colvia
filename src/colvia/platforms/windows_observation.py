@@ -5,12 +5,12 @@ ordinary snapshots can also record junction leaves. Reparse ancestors refuse. Te
 check the algorithm only, not native Windows handle/filesystem qualification.
 """
 from pathlib import Path
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import os,stat,hashlib,base64,sys
 from ..binding import NativeLocation
 from ..codec import require,RecordError,canonical_bytes
 from ..tree import logical_path,canonical_entries
-from ..storage.windows import WINDOWS_SYNC_PLACEHOLDER, WindowsFiles, require_local_content
+from ..storage.windows import WINDOWS_SYNC_PLACEHOLDER, WindowsFiles, _PathSpellings, require_local_content
 from .posix import Snapshot,NativeStamp
 from .windows_directory import DirectoryObservationUnavailable, WindowsStamp, directory_stamps
 
@@ -430,7 +430,9 @@ class Observer:
         factory = getattr(type(self.api), 'observation_spellings', None)
         spellings = self.api.observation_spellings() if factory is not None else None
         try:
-            visit(root,(),0);require(self.location(root)==root_location,'root-observation-changed')
+            with spellings.pinned(self.api) if type(spellings) is _PathSpellings else nullcontext():
+                visit(root,(),0)
+            require(self.location(root)==root_location,'root-observation-changed')
             if plan_inventory is not None:
                 directories = {s.native_path for s in inventory if stat.S_ISDIR(s.mode)}
                 if any(stat.S_ISDIR(s.mode) and path not in directories for path,s in plan_inventory.stamps.items()):

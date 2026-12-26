@@ -101,6 +101,24 @@ class EnvironmentGuidanceTests(SetupFixture, TestCase):
         self.assertIn('plan_path', result)
         self.assertFalse((self.root / '.colvia-link.json').exists())
 
+    def test_request_copy_refuses_an_invalid_output_before_opening_the_picker(self):
+        service = SimpleNamespace(current_binding=lambda: (Mock(), Mock()))
+        self.entry.workspace = Mock(return_value=(Mock(), Mock(), object()))
+        args = ['--json', '--root', str(self.root), 'scoped-git', 'request-copy',
+                'report', '--target', '기밀.md']
+        for language, detail in (('ko', '프로젝트 최상위'), ('en', 'project root')):
+            self.select_language(language)
+            with (self.subTest(language=language), ui_scope(self.manager),
+                  patch('colvia.scoped_git.ScopedGitWork', return_value=service),
+                  patch('colvia.pseudonym_owner_selection.choose_source', side_effect=AssertionError('picker')),
+                  redirect_stdout(io.StringIO()) as stream):
+                self.assertEqual(2, cli.main(args, entry=self.entry))
+                result = json.loads(stream.getvalue())
+                self.assertEqual('scoped-git-unsupported-filename', result['error'])
+                self.assertIn('summary.md', result['message'])
+                self.assertIn(detail, result['message'])
+                self.assertNotIn('기밀', stream.getvalue())
+
     def test_initial_original_failure_preserves_json_and_shows_local_retry(self):
         selected = self.base / 'local-private-fixture.txt'
         selected.write_text('synthetic original')
@@ -185,6 +203,7 @@ class EnvironmentGuidanceTests(SetupFixture, TestCase):
             ('update-target-unavailable', 'update target', '갱신 대상'),
             ('update-clock-rollback', 'system date and time', '시스템 날짜와 시간'),
             ('release-update-approval-changed', 'changed after review', '확인한 뒤'),
+            ('release-cleanup-home-changed', 'does not match the cleanup record', '정리 기록과 일치하지 않습니다'),
             ('uninstall-standard-account-required', 'standard user account', '일반 사용자 계정'),
             ('uninstall-other-operation-pending', 'pending', '작업이 남아'),
             ('uninstall-resume-required', 'original operation ID', '원래 작업 번호'),

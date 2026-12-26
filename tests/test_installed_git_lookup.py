@@ -20,18 +20,22 @@ class InstalledReadTests(TestCase):
         for query in ('project status --resume', 'project recorded w', 'ordinary list', 'ordinary accepted w',
                       'ordinary history w', 'ordinary content w', 'ordinary review w',
                       'ordinary view w', 'managed view w', 'scoped-git view w',
+                      'scoped-git open-restored w --revision 1 --submission ' + '1'*64 + ' --result-id result-v4-' + '2'*32,
                       'group --destination area view g', 'group --destination area content g',
                       'group --destination=view content g'):
             for flags in ([], ['--json']):
                 self.assertTrue(_project_lookup(root + flags + query.split()), query)
         for command in ('--finish-plain-work ordinary view w', 'ordinary accept w',
                         'ordinary plan w --title project status', 'ordinary revise w',
+                        'scoped-git restore-review w', 'scoped-git request-copy w',
+                        'manage git-register w', 'manage scoped-git open-restored w',
                         'scoped-git submit w', 'scoped-git accept w', 'managed apply w',
                         'group --destination view accept g', 'group --destination=area accept g',
                         'manage project status',
                         'git-integration apply', 'knowledge link file', 'work attention w',
                         'project', '--json', '--root elsewhere project status'):
-            self.assertFalse(_project_lookup(root + command.split()), command)
+            for flags in ([], ['--json']):
+                self.assertFalse(_project_lookup(root + flags + command.split()), command)
 
     @skipUnless(sys.platform == 'darwin' and hasattr(os, 'O_SEARCH'), 'Darwin search descriptors')
     def test_ancestors_only_and_reset_after_error(self):
@@ -63,6 +67,37 @@ class InstalledReadTests(TestCase):
                 self.assertTrue(all(c.args[1] & os.O_SEARCH != os.O_SEARCH for c in opened.call_args_list))
 
 
+    @skipUnless(sys.platform == 'darwin' and hasattr(os, 'O_SEARCH') and os.geteuid()!=0,
+                'Darwin standard account')
+    def test_search_does_not_grant_project_read_or_write(self):
+        with TemporaryDirectory() as folder:
+            parent = Path(folder).resolve()
+            project = parent / 'project'
+            (project / 'entry').mkdir(parents=True)
+
+            def read_project():
+                fd = posix.open_directory(project)
+                try:
+                    return os.listdir(fd)
+                finally:
+                    os.close(fd)
+
+            try:
+                project.chmod(0o500)
+                parent.chmod(0o100)
+                with self.assertRaises(PermissionError):
+                    read_project()
+                with posix.lookup_directories():
+                    self.assertEqual(read_project(), ['entry'])
+                    with self.assertRaises(PermissionError):
+                        (project / 'new').write_bytes(b'blocked')
+                    project.chmod(0o100)
+                    with self.assertRaises(PermissionError):
+                        read_project()
+            finally:
+                parent.chmod(0o700)
+                project.chmod(0o700)
+
     @skipUnless(sys.platform == 'darwin', 'Darwin installed entry')
     def test_managed_lookup_is_scoped_even_on_startup_error(self):
         from colvia.managed_entry import main
@@ -78,10 +113,12 @@ class InstalledReadTests(TestCase):
                    '--runtime-manifest-sha256', '1' * 64, '--root', '/project']
         with patch('colvia.managed_entry.ManagedEntry', side_effect=fail), redirect_stdout(StringIO()):
             for argv in (['--json', 'project', 'status'], ['ordinary', 'accept', 'w'],
-                         ['--finish-plain-work', 'ordinary', 'view', 'w'], ['ordinary', 'accepted', 'w']):
+                         ['--finish-plain-work', 'ordinary', 'view', 'w'], ['ordinary', 'accepted', 'w'],
+                         ['--json', 'scoped-git', 'open-restored', 'w'],
+                         ['--json', 'scoped-git', 'restore-review', 'w'], ['manage', 'git-register']):
                 self.assertEqual(main(runtime + argv), 2)
                 self.assertFalse(posix._lookup.get())
-        self.assertEqual(observed, [True, False, False, True])
+        self.assertEqual(observed, [True, False, False, True, True, False, False])
 
 
 class WindowsGitSourceTests(TestCase):

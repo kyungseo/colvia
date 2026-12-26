@@ -6,7 +6,7 @@ from .codec import RecordError, require
 from .maps import map_get, scan_map
 from . import progress, work_lifecycle, work_dependencies
 from .records import application_registry, head_summary, link, text
-from .scoped_git_records import PREFIX, read_work_chain, revision_predecessor, select_work_head
+from .scoped_git_records import PREFIX, held_mac_codex_copy, read_work_chain, revision_predecessor, select_work_head
 from .storage.sqlite import _token
 from .ui_language import ui_text
 
@@ -218,6 +218,11 @@ def _scoped_row(key, ref, load, workspace, *, accepted):
         'submission': ('review', ui_text('제출본 검토하기', 'Review the submission')),
         'effect': ('unavailable', ui_text('같은 Work의 반영 복구 상태 확인하기', 'Check application recovery for this Work')),
     }[state]
+    if (state in ('plan','approval','revision','session') and 'pseudonym_grant' in chain['plan'].payload
+            and held_mac_codex_copy(chain['plan'].payload.get('admission'))):
+        group, action = 'unavailable', ui_text(
+            '이 설치판에서는 Mac용 Codex 가명 Work 기록만 확인할 수 있습니다.',
+            'This release can only display records of pseudonymous Work with Codex on Mac.')
     return dict(value, group=group, here=workspace==value['workspace'],
                 head=ref.sha256, plan=chain['plan'].ref.sha256, next_action=action)
 

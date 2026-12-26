@@ -6,7 +6,7 @@ Colvia는 사람과 AI가 함께 일하는 로컬 워크플로 도구입니다. 
 
 [누가 무엇을 맡나요](#roles) · [세 가지 결정](#decisions) · [Work 하나의 흐름](#work) · [무엇이 어디에 남나요](#where) · [Colvia가 하지 않는 일](#not)
 
-Windows에서 파일 작업을 맡기면 Colvia가 먼저 Git 보호 Work를 쓸 수 있는지 확인합니다. 별도 로그인이 필요할 수 있습니다. [준비 조건](work.md#protected-tool-preparation)
+Mac과 Windows 모두 새 파일 편집의 기본 방식은 일반 Work입니다. 에이전트가 프로젝트를 직접 편집하며, 결과를 수락하지 않아도 변경은 남습니다. Windows에서 수락할 때까지 원본을 유지하려면 [Git 보호 Work](work.md#protected-tool-preparation)를 요청하세요.
 
 | 하려는 일 | 시작하기 |
 | --- | --- |

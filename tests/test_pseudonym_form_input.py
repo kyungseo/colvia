@@ -10,7 +10,7 @@ from unittest.mock import patch
 from colvia import pseudonym_review_window as window
 from colvia.codec import RecordError
 from colvia.pseudonym_intake import INTAKE_ERROR
-from colvia.pseudonym_review_session import screen
+from colvia.pseudonym_review_session import Review, screen
 
 
 class ReviewInputTests(unittest.TestCase):
@@ -83,6 +83,7 @@ class ReviewInputTests(unittest.TestCase):
     def test_scroll_frame_cannot_hide_or_replace_its_decision(self):
         valid = screen('Review', '', 'Text', require_end=True, actions=(('next', 'Next'),))
         for change in ({'actions': [('save', 'Save')]},
+                       {'actions': [('suggestions', 'Suggested masks'), ('cancel', 'End request')]},
                        {'actions': [('accept', 'Send'), ('next', 'Next')]},
                        {'actions': [('next', 'Next'), ('send', 'Unexpected action')]},
                        {'editor': {'footer': ['cancel']}},
@@ -94,6 +95,46 @@ class ReviewInputTests(unittest.TestCase):
             frame = screen('Review', '', 'Text', require_end=True, actions=actions)
             self.assertEqual(window._review_frame(frame)['actions'], frame['actions'])
 
+    def _edited_frames(self, language, editable):
+        # Use the real labels, suggestion count and page decisions. Put a manual
+        # edit on every page so the changed-card hints consume space as well.
+        source = ('reviewer@example.invalid\n〔원본 확인 필요 · 합성 화면〕\n' +
+                  ('local-only\n' + '비밀번호는 정기적으로 변경하세요.\n' * 570) * 3 + 'local-only\n')
+        frames = []
+
+        def advance(frame):
+            frames.append(window._review_frame(frame))
+            return {'action': 'next' if 'next' in dict(frame['actions']) else 'cancel'}
+
+        with patch('colvia.ui_language.language_status', return_value={'language': language}):
+            review = Review(source.encode(), '.txt', {}, None, lambda _: {'action': 'cancel'},
+                            scope='requirements.md', editable_names=editable, agent='claude-code')
+            self.assertIsNone(review.finish())
+            hits = review.driver.find('local-only')
+            review.apply_masks({(hit.start, hit.end) for hit in hits}, hits)
+            review.ask = advance
+            self.assertIsNone(review.finish())
+        self.assertEqual(len(frames), 3)
+        return frames[1:] if editable else frames[-1:]
+
+    def test_edited_review_uses_the_full_footer_with_one_scroll_decision(self):
+        for language in ('ko', 'en'):
+            for editable in (True, False):
+                with self.subTest(language=language, editable=editable):
+                    frames = self._edited_frames(language, editable)
+                    for frame in frames:
+                        actions = dict(frame['actions'])
+                        primary = 'accept' if frame is frames[-1] else 'next'
+                        expected = ['names'] if editable else []
+                        expected.extend(['find', 'suggestions', 'auto', 'missing', 'changes',
+                                         'undo', 'prev', primary, 'cancel'])
+                        self.assertEqual([key for key, _ in frame['actions']], expected)
+                        self.assertTrue(frame['requireEnd'] and any(frame['changedCards']))
+                        self.assertIn('가림 추천' if language == 'ko' else 'Suggested masks',
+                                      actions['suggestions'])
+                        for hint in ('readyHint', 'scrollHint'):
+                            self.assertIn(actions[primary], frame[hint])
+
     def test_native_review_after_an_edit(self):
         """Measure the actual Windows controls, including the wrapped footer."""
         import os
@@ -102,31 +143,45 @@ class ReviewInputTests(unittest.TestCase):
             self.skipTest('Requires Windows Forms')
         path = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell',
                             'v1.0', 'powershell.exe')
-        actions = (('names', '이름 바꾸기'), ('find', '직접 가리기'), ('auto', '자동 가림 내역'),
-                   ('changes', '바뀐 위치 보기'), ('undo', '마지막 가림 변경 취소'),
-                   ('next', '다음 확인할 구간'))
-        body = 'Example text to be reviewed.\n' * 400
-        draft = screen('가명 사본 미리보기', '가림 추가 1곳\n바뀐 내용을 확인하세요.', body,
-                       actions=actions, require_end=True)
-        draft.update(cards=[['1', body]], changedCards=[True], below='Review\nthis section',
-                     progress='Section 1 of 3\nCheck this section')
-        with patch.object(window, 'ui_language', return_value='ko'):
+        env = dict(os.environ)
+        env.pop('COLVIA_FORM_ICON', None)
+        for language in ('ko', 'en'):
+            for editable in (True, False):
+                for frame in self._edited_frames(language, editable):
+                    with self.subTest(language=language, editable=editable, section=frame['progress']):
+                        self._check_native_footer(path, env, language, frame)
+
+    def _check_native_footer(self, path, env, language, frame):
+        with patch.object(window, 'ui_language', return_value=language):
             cmd = window._windows_review_command(
                 [path, '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', ''])
         seam = '            Start-Sleep -Milliseconds 15'
         self.assertEqual(cmd[-1].count(seam), 1)
+        self.assertEqual(cmd[-1].count('$form.Show()'), 1)
         check = r"""
             if ($script:reached) {
-                if ($preview.Enabled) { $script:answer='cancel' }
+                if ($preview.Enabled) {
+                    $form.CancelButton.PerformClick()
+                    if ($script:answer -ne 'cancel') {throw 'cancel failed'}
+                }
                 elseif (++$script:waits -gt 60) {throw 'end unreachable'}
                 continue
             }
             if ($preview.Enabled -or $null -ne $form.AcceptButton) {throw 'early advance'}
-            foreach ($size in @(@(824,514),@(608,432),@(960,660),@(824,514))) {
+            if ($form.CancelButton.Tag -ne 'cancel' -or $preview.Tag -notin @('next','accept')) {
+                throw 'incorrect decision'
+            }
+            if ($foot.Controls.Count -ne $frame.actions.Count) {throw 'missing action'}
+            for ($i=0; $i -lt $frame.actions.Count; $i++) {
+                $c=$foot.Controls[$i]
+                if ($c.Tag -cne $frame.actions[$i][0] -or $c.Text -cne $frame.actions[$i][1]) {
+                    throw 'incorrect action'
+                }
+            }
+            foreach ($size in @(@(824,514),@(608,432),@(960,660),@(824,514),@(540,400))) {
                 $form.ClientSize=[Drawing.Size]::new($size[0],$size[1])
                 [Windows.Forms.Application]::DoEvents()
                 if ($body.ClientSize.Height -lt 3*$body.Font.Height) {throw 'collapsed review'}
-                if ($foot.Controls.Count -ne 7) {throw 'missing action'}
                 if ($foot.Bottom -ne $form.ClientSize.Height -or $root.Bottom -gt $foot.Top) {
                     throw 'footer outside client area'
                 }
@@ -137,7 +192,6 @@ class ReviewInputTests(unittest.TestCase):
                     }
                 }
             }
-            $form.ClientSize=[Drawing.Size]::new(540,400)
             $body.Focus() | Out-Null
             $body.Select($body.TextLength,0)
             $body.ScrollToCaret()
@@ -146,8 +200,10 @@ class ReviewInputTests(unittest.TestCase):
 """
         cmd[-1] = cmd[-1].replace(seam, check).replace(
             '$form.Show()', '$form.ShowInTaskbar=$false; $form.Opacity=0; $form.Show()')
-        proc = subprocess.run(cmd, input=json.dumps(window._review_frame(draft)).encode('ascii')+b'\n',
-                              capture_output=True, timeout=60)
+        size = 1 + len(subprocess.list2cmdline(cmd).encode('utf-16-le')) // 2
+        self.assertLessEqual(size, window._WIN32_COMMAND_LIMIT)
+        proc = subprocess.run(cmd, input=json.dumps(frame).encode('ascii') + b'\n',
+                              capture_output=True, timeout=60, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr[:600])
         self.assertEqual(json.loads(proc.stdout)['action'], 'cancel')
 

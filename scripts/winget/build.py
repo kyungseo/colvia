@@ -38,7 +38,8 @@ def make_seed(package, verified, pin, destination, canonical_bytes):
     official_config(config, arch)
     require(verified.os_name == 'windows' and manifest['python'] == 'runtime/python.exe' and
             'winget-uninstall-v1' in manifest['features'] and
-            'lib/colvia/updates/windows_package.py' in data,
+            'lib/colvia/updates/windows_package.py' in data and
+            'lib/colvia/updates/winget_target.py' in data,
             'Use an integrated Windows package with the WinGet uninstall contract.')
     manifest['inventory'] = [item for item in manifest['inventory'] if item['path'] in data]
     seed_manifest = canonical_bytes(manifest)
@@ -52,6 +53,8 @@ def make_seed(package, verified, pin, destination, canonical_bytes):
                        'manifest_sha256': verified.manifest_sha256},
     }
     check_target(target, arch, pin)
+    from colvia.updates.winget_target import install_name
+    install_name(target)
     parts = {**{'payload/' + name: raw for name, raw in data.items()},
              'winget_entry.py': ENTRY.read_bytes().replace(b'@SEED_MANIFEST@', seed_hash.encode('ascii')),
              'winget_target.json': canonical_bytes(target)}

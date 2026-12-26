@@ -4,48 +4,63 @@ In the first plan and each revised plan, show the title and intended result, Wor
 
 ## Start a new Work
 
-On Windows, use the connected project's read-only `--json work preview WORK
---agent-kind codex` or `--agent-kind claude-code`, matching the host already in
-use. Include the available title, edited/added/deleted/renamed paths, check
-inputs and actual checker arguments. For a pseudonym Work with the built-in
-check, leave the check inputs and arguments out of both preview and plan. Read `work preview --help` for the exact
-flags. For a new folder without Git, see the first connection in
-`guide management`. Ask whether to prepare Git when it is needed for the
-protected route. A connection preview, a tool inspection and a Work preview
-grant no permission to write a plan, install tools or start a Work.
+On Mac and Windows, preview new file edits with the connected launcher's
+`--json work preview WORK`. Use `--title`, `--target` for existing files, `--add`
+for new files, `--delete` or `--rename FROM TO` as appropriate. The preview is
+read-only. Existing Works keep their recorded modes. Short questions and
+eligible direct corrections still follow the startup guide.
 
+- `ordinary-proposed` is the default. You may specify `--kind ordinary`.
+  Before editing, explain that ordinary Work changes the project directly
+  before acceptance. Declining a result or a failed submission leaves edits
+  in place. Never promise an automatic rollback. Preserve unrelated edits.
+  Confirm the files, checks and exclusions. Use `ordinary plan` with the
+  approved `--path` entries, title, goal and checks only when authorized.
+  For a large project, relay `plan_wait_notice` before recording the plan.
+  A Git count may omit untracked files. If size is unknown, mention that
+  planning can take minutes above 10,000 files. Do not scan again to count.
+  On Windows, mention protected Git Work as a separate option if ready.
+- `ordinary-unavailable`: stop and explain the blocker. Never bypass a
+  failed Git, file or policy check or start an unrecorded edit.
+- If the person requests protection or says “원본 건드리지 말고” or “leave
+  the originals untouched”, request `--kind protected --agent-kind codex`
+  or `--kind protected --agent-kind claude-code` for the chosen agent.
+  For sensitive copies follow the local review below. Use `--pseudonym`
+  on preview and plan. Include the actual check inputs and arguments
+  except for the built-in copy check. See `work preview --help` for flags.
+  If protection or the copy is unavailable, stop and ask how to meet the
+  requested protection. Never offer or start direct edits, even if an older
+  preview includes an ordinary option. Never open a private original.
+  Without Git, see `guide management`. A preview never authorizes setup,
+  plan recording or execution.
 - `protected-proposed`: show the actual changes, checks, protection, network
   limits and compatibility notice. When `login` is `not-checked`, explain
   that the preview did not check protected Work sign-in. Before recording
-  the plan, check that any existing sign-in is current for this provider
-  in this installation. Use the preview command for the exact Work mode
-  (including `--pseudonym` when present). The provider shares sign-in across
-  modes in one installation.
+  the plan, use a current confirmation from the connection preview or
+  the person who signed in for this provider in this installation. A tool
+  preview reporting `ready` confirms tool setup only. For setup, use the
+  preview command for the exact Work mode (including `--pseudonym` when
+  present). Obtain approval before preparing tools. Finish setup before
+  sign-in. On Windows, a provider shares sign-in across modes in one installation.
   If sign-in is still needed, show the returned `login_command` after
-  `.\colvia.cmd` in the connected folder. The person signs in directly.
+  `.\colvia.cmd` on Windows or `./colvia` on Mac in the connected folder.
+  The person signs in directly.
   Wait for success. Never collect authentication codes or copy credentials.
   With authorization to record this exact
-  protected plan, use `scoped-git plan` with the same inputs and the actual
-  agent kind, then follow `guide work` for approval and start.
+  protected plan, use `scoped-git plan` with the same inputs and agent kind.
+  Omit the preview-only `--kind` and `--network` flags. Follow `guide work` for
+  approval and start.
 - `existing-work`: open the existing record using its returned command. If
   more than one route is shown, match the intended Work before changing it.
 - `protected-inputs-required`: fill what the conversation already supplies;
   ask only about a missing fact that changes the proposed scope or checks.
 - `protected-tools-setup-required` or `protected-unavailable`: show the reason
   and next available preparation. Follow `guide recovery` or the returned
-  tool preview. `ordinary-choice-required` allows presenting ordinary Work as
-  a separate choice. Proceed with ordinary Work only after the person chooses
-  it and authorizes the presented plan. A failed or declined protected route,
-  a closed owner window and missing data grant no ordinary start.
-  Never suggest switching modes for a pseudonymous copy, a failed Git or
-  policy check, or an unknown error. Keep the original request and preview
-  again after the problem is resolved. Offer an ordinary alternative only
-  when the preview explicitly supplies `ordinary_command`.
-
-On macOS, propose ordinary Work for normal requests. For an explicitly
-requested protected flow, use its read-only preview and verify support. An
-existing ordinary Work on any platform continues under its existing record.
-Short questions and eligible direct corrections still follow the startup guide.
+  tool preview. Resolve the blocker before previewing again.
+- Older commands with provider, checker or network flags and no `--kind`
+  still preview protection. An `ordinary-choice-required` result does not
+  authorize a mode change. Follow the protection request above. For an
+  unrelated new file edit, preview again without protected options.
 
 ## Use a sensitive source document
 
@@ -54,32 +69,42 @@ details”) as a reason to offer local review before opening the source. Start
 with the requested result: “Colvia can prepare a copy on this device so you can
 review any names and masks before I use it.” Ask once whether to open local
 review if the person has only flagged sensitivity. If the person already asks
-to hide customer names or work from a guarded copy, open local review without
-an extra chat confirmation. A routine document request needs no privacy prompt.
+to hide customer names or work from a guarded copy, run the support check
+below without an extra chat confirmation. A routine document request needs no privacy prompt.
 
 - Do not open, upload, search, quote, or ask for the path, private names, or any
   password of the original. The owner chooses the original outside the project,
   enters any real names, and reviews the copy in the Colvia window. If the
   protected setup is unavailable, explain what the user can do from the
   installed preview. Keep the source local while the user decides.
+- Before any new picker or reuse request, run the connected launcher's
+  `--json work preview WORK --kind protected --agent-kind AGENT --pseudonym --target PATH --title TITLE`.
+  Replace AGENT with the selected `codex` or `claude-code`. If unclear, ask.
+  Use a short, non-sensitive title and one Markdown output at the project
+  root, such as `summary.md`. Keep this Work, agent and target throughout.
+  Include the requested check, if any. Never supply a private source path.
+- Only `state` = `pseudonym-owner-selection-required` permits a new copy window.
+  Stop for Mac Codex or an unsupported Windows configuration. On missing
+  or failed checks, resolve the blocker before previewing again. Never switch
+  agents or fall back to ordinary edits. If the person chooses a new agent,
+  preview again with that choice. For `existing-work`, inspect that record.
+  If a copy is already approved for this Work and target, follow the preview
+  without reopening the picker. Approval does not establish delivery.
 - When the local Windows picker cannot verify the selected file's path, have
   the owner keep the original and select the actual file outside the project.
   If needed, they can save a separate copy in an unsynced local NTFS folder
   and choose it in the same request. Confirm that this attempt sent no copy.
   Keep the original and its path out of chat.
-- Use the connected launcher with `scoped-git request-copy WORK --target PATH`.
+- Only for `pseudonym-owner-selection-required`, use the connected launcher
+  with `scoped-git request-copy WORK --target PATH`.
   If the starting folder is already known locally, add `--from-directory DIRECTORY`.
   This opens the picker in that folder. Let the person select the source and
   approve the copy. Do not ask for a private path in chat.
-  Choose one project Markdown output per Work. When the person has not named a
-  file, propose a clear name such as `requirements.md` or `implementation.md`.
   The owner can stage multiple name and mask changes, remove mistakes from
   their lists and apply each list at once. Discarding a list returns to the
   same preview with the earlier choices. Sending still requires approval.
-  The Work identifier and target describe the result, not the source.
-  “이 문서를 가명 처리해서 요약해 줘” can start with one approved summary,
-  for example `summary.md`. Use a short title that does not mention the
-  original name, location or private contents.
+  For “이 문서를 가명 처리해서 요약해 줘”, propose `summary.md`.
+  Describe only the result in the Work ID, output name and title.
 - If the response says the copy is already approved, check the existing Work
   for delivery and review status before retrying. Approval on this device
   does not establish delivery. If no Work was recorded, continue with its
@@ -93,17 +118,18 @@ an extra chat confirmation. A routine document request needs no privacy prompt.
   After the local review window closes, check its response. Show the scope
   in chat or the terminal. For the built-in check, explain that it covers
   one nonempty UTF-8 Markdown file up to 512 KiB. The owner reviews the
-  content. Select the eligible installed agent for this OS using `--agent-kind` when needed. The preview
+  content. Keep the same `--agent-kind` on both preview and plan. The preview
   shows whether the target is new, untracked, or already tracked. Present the
   actual scope and ask for the usual Work approval before starting. A locally
   approved preview is permission to use that copy within the approved Work.
   A checked result reaches the project only after acceptance of its review.
 - “이걸 바탕으로 구현 계획서도 만들어 줘” uses a separate Work for the new output.
-  When the earlier approved source and Work are unambiguous, use
+  Preview that new Work first. Only for `pseudonym-owner-selection-required`
+  and an unambiguous earlier approved source and Work, use
   `scoped-git request-copy NEW_WORK --target NEW_PATH --reuse APPROVED_WORK APPROVED_TARGET`
   so the person can review the same names and masks again. Keep both Work
   approvals and future revisions independent.
-- If the window closes, the same request and original can resume. If the
+- If the window closes, preview the same request again before reopening. If the
   original has changed, follow the product guidance to choose it in a new
   Work. An unreadable or locked document stays local. Ask the owner to prepare
   a readable copy on this device and then choose it through the picker.

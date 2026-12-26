@@ -377,7 +377,20 @@ if ($ok -ne {expected}) {{throw 'preview {index}'}}
         self.assertLess(script.index('Update completion does not match'), script.index('Initialize-ColviaNotifications $homeItem.FullName'))
         self.assertIn('Initialize-ColviaNotifications (Join-Path $parent', script)
         start = script.index("if ($result.state -ceq 'enabled')")
-        self.assertIn('Colvia notification registration confirmed.', script[start:script.index('} catch', start)])
+        self.assertIn("Write-ColviaSetupMessage 'Colvia notification registration confirmed.", script[start:script.index('} catch', start)])
+        helper = script[script.index('function Write-ColviaSetupMessage'):script.index('function Initialize-ColviaNotifications')]
+        self.assertIn("$Host.Name -ceq 'ConsoleHost' -and [Environment]::UserInteractive", helper)
+        for stream, redirected, method in (('Out', 'Output', 'WriteLine'), ('Error', 'Error', 'WriteErrorLine')):
+            gate = helper.index('-not [Console]::Is' + redirected + 'Redirected')
+            display = helper.index('$Host.UI.' + method + '($Message)')
+            fallback = helper.index('[Console]::' + stream + '.WriteLine($Message)')
+            self.assertLess(gate, display)
+            self.assertLess(display, fallback)
+            self.assertIn('return', helper[display:fallback])
+        self.assertNotIn('OutputEncoding', helper)
+        self.assertIn("Write-ColviaSetupMessage -ToError 'Colvia is installed.", script)
+        self.assertIn("Write-ColviaSetupMessage -ToError 'Update complete.", script)
+        self.assertIn("Write-ColviaSetupMessage -ToError ('설치 준비 파일", script)
         self.assertIn("'bootstrap-resume-repair','bootstrap-uninstall-restore'", script)
         self.assertLess(script.index('New-ColviaStageDirectory $probe $acl -VerifyLocation -ProbeOnly'),
                         script.index("Receive-ColviaBundle 'https://"))

@@ -15,8 +15,8 @@ from ._copydesk.engine.copy_names import PreviewError, key, validate_text
 from ._copydesk.engine.copy_office import LABELS, PRESENCE_ONLY, READING_NOTES, VISIBLE_OMISSIONS
 from .ui_language import ui_text as _t
 from .codec import RecordError, require
-from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver, ReviewLimit
-from .pseudonym_intake import INTAKE_ERROR, MappingLimit, _mapping, encode_review_positions, review_positions
+from .platforms.pptx_pseudonym_driver import MissingOriginalNames, ReviewLimit
+from .pseudonym_intake import INTAKE_ERROR, MappingLimit, _mapping, encode_review_positions, render_review, review_positions
 from .pseudonym_owner_selection import display_review_location, mask_kind
 from .pseudonym_review_window import local_window
 from .pseudonym_limits import COPY_LIMIT, NAME_CHARACTERS, NAME_LABEL_CHARACTERS, NAMES_COUNT, NAMES_LIMIT
@@ -55,8 +55,9 @@ def pages(text):
 
 
 def _missing(text):
-    unread = [line for line in text.splitlines() if _UNREAD.fullmatch(line)]
-    if not unread and '〔원본 확인 필요' in text:
+    unread = [line for line in text.splitlines() if _UNREAD.fullmatch(line)
+              or re.fullmatch(r'\[Check original slide [0-9]+\. .+\]',line)]
+    if not unread and ('〔원본 확인 필요' in text or '[Check the original. Some tables,' in text):
         unread = [_t(
             '원본에서 읽지 못한 그림·표 또는 다른 요소를 확인하세요.',
             'Check the original for unreadable images, tables or other elements.')]
@@ -191,7 +192,8 @@ class Review:
         self.reused = reused
         self.agent = agent
         self.previous = previous
-        self.driver=self._prepare(self.names) if driver is None else driver
+        self.driver = driver if driver is not None else render_review(
+            source,source_type,self.names,stored,manual_review=True,csv_headings=source_type=='.csv')
         body = self.driver.document.source
         self.positions=set(review_positions(stored,body))
         self.saved_unproven = (stored is not None and not self.positions and
@@ -210,12 +212,6 @@ class Review:
         self._location_cache = None
         self._queries = OrderedDict()
         self._frame_number = 0
-
-    def _prepare(self,names):
-        driver=PptxDriver(self.source,names,lambda:None,source_type=self.source_type,manual_review=True,
-                          csv_headings=self.source_type=='.csv')
-        driver._render()
-        return driver
 
     def source_review_notes(self):
         if self._notes_cache is not None and self._notes_cache[0] is self.driver:
@@ -740,7 +736,7 @@ class Review:
             start = max(0,bisect_right(starts,left)-1)
             stop = bisect_left(starts,right)
             nearby = [(max(left,a)-left,min(right,b)-left) for a,b in ranges[start:stop] if b>left]
-            sentence=MaskedCopy(body[left:right],'question','ko').preview(nearby)
+            sentence=MaskedCopy(body[left:right],'question',self.driver.language).preview(nearby)
             changes.append((display_review_location(hit.location),title,sentence[:180]))
         self.mask_changes=tuple(changes)
         self.mask_undo=self.positions
@@ -775,9 +771,14 @@ class Review:
 
     def edit_actions(self):
         direct=(('find',_t('직접 가리기','Mask text')),)
+        if self.driver.suggestions:
+            direct+=(('suggestions', _t('가림 추천 {0:,}곳','Suggested masks ({0:,})').format(
+                len(self.driver.suggestions))),)
         return (('names',_t('이름 바꾸기','Change names')),*direct) if self.editable_names else direct
 
     def perform_edit(self, action):
+        if action=='suggestions':
+            return self.positions_screen(self.driver.suggestions, manual=True)
         return {'names':self.rename,'find':self.find,'auto':self.automatic,'missing':self.review_sources}[action]()
 
     def _preview(self):
@@ -786,7 +787,8 @@ class Review:
         if cached is None or (cached[0],cached[1])!=(self.driver,selection):
             preview=self.driver.preview(selection)
             sections,_=self._structure()
-            cards=tuple(card_pages(preview,sections,self.driver.mask_ranges(selection),budget=_PREVIEW_CHARACTERS))
+            cards=tuple(card_pages(preview,sections,self.driver.mask_ranges(selection),
+                                   marker=self.driver.marker,budget=_PREVIEW_CHARACTERS))
             chunks=tuple(''.join(body for _,body in group) for group in cards)
             require(''.join(chunks)==preview,INTAKE_ERROR)
             omissions=tuple(_display_omission(note) for note in _missing(preview))
@@ -856,6 +858,9 @@ class Review:
                      if self.editable_names else
                      _t('화면에 보이는 이름은 그대로 전달돼요. 필요하면 ‘직접 가리기’를 사용하세요.',
                         'Names still visible here will be sent as shown. Use “Mask text” if needed.'))
+            if self.driver.suggestions:
+                intro=_t('‘가림 추천’에서 비밀번호, 토큰이나 민감한 번호를 확인하고 가릴 위치를 고르세요. ',
+                         'Check “Suggested masks” for passwords, tokens or sensitive numbers. Choose which locations to mask. ') + intro
             if not self.driver.hits:
                 intro = _t('자동으로 가린 내용이 없어요. ', 'No automatic masks. ') + intro
             privacy=_t('Colvia는 원본을 AI에 전달하지 않으며, 사용자가 승인한 최종 사본만 전달합니다.',
@@ -929,8 +934,8 @@ class Review:
                     '(revision {1}, {2}). Colvia blocks delivery if this review fails the current masking check.'
                 ).format(agent, number, submission[:12], self.scope)
             restore_note = _t(
-                '결과의 가명은 실제 이름으로 되돌릴 수 있어요. 〔가림〕은 그대로 남아요.',
-                'In the result, you can restore pseudonyms to the original names. 〔가림〕 marks masked text and stays in place.')
+                '결과의 가명은 실제 이름으로 되돌릴 수 있어요. {0} 표시는 그대로 남아요.',
+                'You can restore original names in the result. Masked text stays marked {0}.').format(self.driver.marker)
             origin = (_t(
                 '이전 작업의 사본 설정을 확인하고 있습니다. 여기서 바꾼 내용은 이 작업에만 적용됩니다.',
                 'You are reviewing settings from an earlier Work. Changes here apply only to this Work.')
@@ -948,7 +953,7 @@ class Review:
             self.message=''
             if selected=='cancel':
                 return None
-            if selected in ('names','find','auto','missing'):
+            if selected in ('names','find','auto','missing','suggestions'):
                 if self.perform_edit(selected)=='cancel':
                     return None
             elif selected=='changes':

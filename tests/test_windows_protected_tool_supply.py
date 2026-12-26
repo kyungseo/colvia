@@ -23,6 +23,23 @@ from colvia.storage.files import PosixFiles
 
 
 class WindowsProtectedSupplyTests(unittest.TestCase):
+    def test_new_release_needs_one_explicit_qualification_for_windows_copies(self):
+        from colvia import release_protected_tools as supply
+        from colvia.managed_scoped_git import _require_copy_release
+        from colvia.scoped_git_records import WINDOWS_CLAUDE_COPY_PROFILES
+
+        for arch in ('arm64', 'x64'):
+            key = ('windows', arch, 'claude-code')
+            entry = SimpleNamespace(home=SimpleNamespace(os_name='windows', architecture=arch),
+                                    lease=SimpleNamespace(verified=SimpleNamespace(release='0.7.2')))
+            profile = WINDOWS_CLAUDE_COPY_PROFILES[arch]
+            self.assertIsNone(supply.supply_for((*key, True), entry=entry))
+            with self.assertRaises(RecordError):
+                _require_copy_release(entry, key, profile)
+            with patch.object(supply, 'WINDOWS_COPY_RELEASES', ('0.7.1','0.7.2')):
+                self.assertIsNotNone(supply.supply_for((*key, True), entry=entry))
+                _require_copy_release(entry, key, profile)
+
     def test_both_x64_agents_use_the_qualified_standalone_node_at_prepare_and_seal(self):
         from colvia.platforms.windows_codex_x64_qualification import qualified_codex_x64
 
@@ -719,7 +736,11 @@ class WindowsProtectedSupplyTests(unittest.TestCase):
                     for role, package, filename in SUPPLIES[(*key, False)].roles
                 })
                 self.assertTrue(all(image.signer for package in packages.values() for image in package.images))
-                with self.assertRaisesRegex(RecordError, 'scoped-git-release-unqualified'):
+                with (patch.dict('colvia.release_protected_tools.WINDOWS_CLAUDE_COPY_EVIDENCE', clear=True),
+                      patch('colvia.managed_scoped_git.current_platform', return_value=key[:2]),
+                      patch('colvia.platforms.windows_architecture.native_windows_architecture',
+                            return_value=architecture),
+                      self.assertRaisesRegex(RecordError, 'scoped-git-release-unqualified')):
                     qualified_profile(key, pseudonym=True)
                 args = SimpleNamespace(agent_kind='claude-code', agent=None, checker=None, mxc=None)
                 entry = object()

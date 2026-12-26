@@ -1,5 +1,8 @@
 """Semantic denial rows must reach the bound read and terminal validators."""
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -9,7 +12,7 @@ from uuid import UUID
 from colvia.codec import RecordError
 from colvia.platforms import darwin_claude_startup as startup
 from colvia.platforms import darwin_scoped_git as mac
-from colvia.platforms.darwin_claude_pptx import HOST_TOOLS
+from colvia.platforms.darwin_claude_pptx import HOST_TOOLS, environment
 from test_darwin_claude_turn_progress import (
     REQUEST, THREAD, Transcript, fake_handler, lifecycle, message, terminal,
 )
@@ -74,6 +77,29 @@ class StartupDenials(unittest.TestCase):
                          cwd=str(self.scratch), permissionMode='dontAsk', sandbox_enabled=True,
                          plugins=[], skills=[], tools=['Read', *HOST_TOOLS],
                          mcp_servers=[dict(name='colvia', status='connected', source='sdk')])
+
+    def test_fresh_start_uses_only_work_scratch_for_claude_temp(self):
+        # Simulate startup with no pre-existing provider temp directory. Never
+        # depend on a real CLI, login or the host's shared temporary directory.
+        default = self.root/'absent-default'
+        inherited = self.root/'outside-work'
+        account = SimpleNamespace(pw_dir=str(self.root), pw_name='synthetic')
+        with patch('pwd.getpwuid', return_value=account), patch.dict(
+                os.environ, TMPDIR=str(inherited), CLAUDE_CODE_TMPDIR=str(inherited)):
+            env = environment(self.scratch)
+        self.assertEqual(env['TMPDIR'], str(self.scratch))
+        self.assertEqual(env.get('CLAUDE_CODE_TMPDIR'), str(self.scratch))
+        self.assertFalse(default.exists())
+        child = """import os, sys
+from pathlib import Path
+base = Path(os.environ.get('CLAUDE_CODE_TMPDIR', sys.argv[1]))
+(base / 'claude-fixture').mkdir()
+"""
+        subprocess.run([sys.executable, '-I', '-B', '-S', '-c', child, str(default)],
+                       cwd=self.scratch, env=env, check=True, timeout=10)
+        self.assertTrue((self.scratch/'claude-fixture').is_dir())
+        self.assertFalse(default.exists())
+        self.assertFalse(inherited.exists())
 
     def exchange(self):
         ids = tuple(self.fixtures)

@@ -29,11 +29,13 @@ from .scoped_git_attributes import attribute_evidence, explicit_line_endings, re
 from .scoped_git_records import (SESSION_ABANDONED, CLOSED_SESSION_REQUIRED,
                                  LIMIT, MODE, PREFIX, REVISION_STATEMENT_LIMIT, TOTAL_LIMIT,
                                  CODEX_PROVIDER_POLICY_STATES, NODE_INPUT_ENV, NODE_INPUT_MANIFEST, PSEUDONYM_ADMISSIONS, PSEUDONYM_NEW_TARGET_PLAN, PSEUDONYM_PLANS,
+                                 held_mac_codex_copy,
                                  WINDOWS_CLAUDE_FLAT_PLAN, WINDOWS_CLAUDE_EXPANDED_PLAN,
                                  change_intent, check_input_count, check_plan, namespace_only, new_parents, validate_ancestors,
                                  editable_names, file_record, filename, linked_files, namespace_key, scoped_paths, uses_expanded_paths,
                                  installed_claude_tool, pseudonym_receipt, pseudonym_target, revision_goal, validate_claude_launch,
-                                 revision_predecessor, session_proof_version, digest as require_digest)
+                                 revision_predecessor, session_proof_version, validate_copy_plan, windows_claude_copy,
+                                 digest as require_digest)
 from .storage.sqlite import _token
 from .work import WorkService
 
@@ -465,8 +467,8 @@ class ScopedGitWork:
         head, chain, _ = self.get_with_review(work)
         return head, chain
 
-    def get_with_review(self, work):
-        """Return the validated submitted body references with the same Work read."""
+    def status_chain(self, work):
+        """Validate the Work and workspace links without opening review bodies."""
         ref = self.store.head(self.key(work))
         require(ref is not None,'scoped-git-work-not-found')
         from .scoped_git_records import read_work_chain
@@ -482,11 +484,17 @@ class ScopedGitWork:
             require(chain['session'].payload['session'].get('profile')==admission['profile'],
                     'scoped-git-release-approval-changed')
             self.require_claude_launch(plan, chain['session'].payload['session'])
+        return next(iter(chain.values())), chain
+
+    def get_with_review(self, work):
+        """Return the validated submitted body references with the same Work read."""
+        head, chain = self.status_chain(work)
+        plan = chain['plan']
         reviewed = self.reviewed_refs(plan,chain['submission']) if 'submission' in chain else {}
         if 'revision' in chain:
             prior,_ = self.revision_predecessor(chain['revision'],chain['approval'])
             self.reviewed_refs(plan,prior)
-        return next(iter(chain.values())),chain,reviewed
+        return head,chain,reviewed
 
     def require_managed_admission(self, plan):
         approved = plan.payload.get('admission')
@@ -650,7 +658,14 @@ class ScopedGitWork:
             require(type(admission) is dict and tuple(admission.get(k) for k in ('os','architecture','agent')) in
                     PSEUDONYM_ADMISSIONS,
                     'scoped-git-pseudonym-copy-unproven')
-            inspect_grant(self, pseudonym_grant, work, targets[0])
+            require(not held_mac_codex_copy(admission), 'scoped-git-release-unqualified')
+            inspected = inspect_grant(self, pseudonym_grant, work, targets[0])
+            if (admission['os'], admission['agent']) in (('windows','claude-code'),('macos','codex')):
+                if admission['os']=='macos':
+                    require(builtin,'scoped-git-pseudonym-copy-unproven')
+                _, grant = inspected
+                require(grant.get('manual_review') is True, 'scoped-git-pseudonym-copy-unproven')
+                require_digest(grant.get('preview_sha256'))
         try:
             git_target = dict.fromkeys(changes,'add') if new_pseudonym else target
             context, endings = self.git_context(git_target,names,expanded=expanded)
@@ -699,6 +714,8 @@ class ScopedGitWork:
             payload['fixed_agent'] = True
         elif admission is not None and self.installed_selection is not None and self.installed_selection(tools):
             payload['agent_selection'] = 'installed'
+        if pseudonym_grant is not None:
+            validate_copy_plan(dict(payload,admission=admission,pseudonym_grant=pseudonym_grant))
         if preview:
             selected = dict(payload,preimages=pins,admission=admission)
             if pseudonym_grant is not None:
@@ -743,10 +760,9 @@ class ScopedGitWork:
                     scoped['admission'] = admission
                 if pseudonym_grant is not None:
                     scoped['pseudonym_grant'] = pseudonym_grant
-                if current_agent_version is not None:
-                    version = WINDOWS_CLAUDE_FLAT_PLAN
-                else:
-                    version = (6 if pseudonym_grant is not None else 4) if admission is not None else 2
+                version = (6 if pseudonym_grant is not None else
+                           WINDOWS_CLAUDE_FLAT_PLAN if current_agent_version is not None else
+                           4 if admission is not None else 2)
                 pair = file_record('scoped-git.plan',scoped,enrollment_link,'original',
                                    {name:body[0] for name,body in bodies.items()},version=version)
             else:
@@ -902,6 +918,30 @@ class ScopedGitWork:
                 'scoped-git-session-closure-unproven')
         return evidence
 
+    def _require_copy_review(self, plan, revision, originals):
+        """Check the owner's current local decision before creating any editing bytes."""
+        from .platforms.windows_pseudonym_work import inspect_grant
+        from .pseudonym_intake import read_review_positions
+
+        error = 'scoped-git-pseudonym-approval-changed'
+        review = getattr(self, 'pseudonym_owner_review', None)
+        require(getattr(self, 'requires_pseudonym_owner_review', False) is True and
+                type(review) is tuple and len(review) == 3 and review[0] == plan.ref, error)
+        _, driver, access = review
+        require(driver.ready() is True and driver.review_status() == 'confirmed' and
+                type(driver.candidate) is str, error)
+        target, = pseudonym_target(originals)
+        p = plan.payload
+        root, grant = inspect_grant(self, p['pseudonym_grant'], p['work'], target)
+        preview = sha256(driver.candidate.encode('utf-8')).hexdigest()
+        require(grant.get('manual_review') is True, error)
+        if revision is None:
+            require(access is None and preview == grant.get('preview_sha256'), error)
+        else:
+            require(type(access) is tuple and len(access) == 3 and
+                    access == (sha256(originals[target]).hexdigest(),
+                               read_review_positions(self.authority.files, root), preview), error)
+
     def start(self, operation, work, *, expected_approval=None):
         head, chain = self.get(work)
         require(expected_approval is None or expected_approval == head.ref,
@@ -913,6 +953,11 @@ class ScopedGitWork:
         plan = chain['plan']
         self.require_managed_admission(plan)
         p = plan.payload
+        admission = p.get('admission') or {}
+        copy = windows_claude_copy(p) or ('pseudonym_grant' in p and
+                (admission.get('os'),admission.get('agent'))==('macos','codex'))
+        if copy:
+            require(expected_approval == head.ref, 'scoped-git-pseudonym-approval-changed')
         run = {}
         require('agent_selection' not in p or callable(self.select_start_tools),
                 'scoped-git-agent-launch-unproven')
@@ -961,6 +1006,8 @@ class ScopedGitWork:
                 'scoped-git-multiple-targets-unqualified')
         port = self.port(plan)
         self.verify_preimage(plan,port,check_paths=True)
+        if copy:
+            self._require_copy_review(plan, revision, originals)
         files = self.authority.files
         files.private_directory(self.authority.root)
         directory = self.authority.root/('scope-'+uuid4().hex)
@@ -978,6 +1025,9 @@ class ScopedGitWork:
         ownership_pin = None
 
         try:
+            if copy:
+                require(self.store.head(self.key(work)) == started.ref, 'scoped-git-pseudonym-approval-changed')
+                self._require_copy_review(plan, revision, originals)
             directory = self.edit_root(started)
             edit = directory/'editing'
             files.create_directory(edit)
@@ -1012,6 +1062,8 @@ class ScopedGitWork:
 
         from .scoped_git_interruption import claude_diagnostics
 
+        from .codex_copy_diagnostics import codex_diagnostics
+
         diagnostics = claude_diagnostics(ended)
         if self.attempt is not None and type(ended) is dict:
             self.attempt.stage = ended.get('failure_stage', 'start')
@@ -1019,6 +1071,7 @@ class ScopedGitWork:
             self.attempt.step = claude_failure_step(ended.get('first_failure_step'))
             self.attempt.frame_failure = claude_frame_failure(ended.get('first_failure_diagnostic'))
             self.attempt.claude_diagnostics = diagnostics
+            self.attempt.codex_diagnostics = codex_diagnostics(ended)
         require(ended.get('closed') is True and ended.get('child') in ('closed','not-launched'),
                 'scoped-git-session-closure-unproven')
         admission = p.get('admission')
@@ -1030,6 +1083,8 @@ class ScopedGitWork:
         if protected:
             from .scoped_git_records import require_execution_agent
             try:
+                if windows_claude_copy(p):
+                    require(EDITING_COPY_PIN not in ended, 'scoped-git-agent-launch-unproven')
                 require_execution_agent(plan,started,ended)
                 if _codex_windows_expanded_review(plan):
                     _require_codex_namespace_proof(plan,ended)
@@ -1066,6 +1121,8 @@ class ScopedGitWork:
             from .platforms.darwin_managed_policy import MANAGED_POLICY_ISSUES
 
             if type(issue) is str and (issue in ('scoped-git-agent-login-required','scoped-git-codex-login-required',
+                                       'scoped-git-codex-workspace-routing-failed','scoped-git-codex-account-unverified',
+                                       'scoped-git-codex-subscription-unsupported',
                                        'group-worker-claude-managed-policy-unverified','scoped-git-claude-extension-inventory-unproven',
                                                      'scoped-git-agent-cli-missing','scoped-git-agent-cli-unverified')
                                        or issue in MANAGED_POLICY_ISSUES or issue in CODEX_MANAGED_POLICY_ISSUES):
@@ -1083,6 +1140,8 @@ class ScopedGitWork:
         head,c=self.get(work)
         self.require_managed_admission(c['plan'])
         require(head is c.get('session'),CLOSED_SESSION_REQUIRED)
+        if windows_claude_copy(c['plan'].payload):
+            require(self.verify_closed_session is not None, 'scoped-git-recorded-review-unproven')
         if self.verify_closed_session is not None:
             self.verify_closed_session(c)
         self.begin_action('submit', work, head)
@@ -1139,6 +1198,10 @@ class ScopedGitWork:
             return captured
 
         editing = edits()
+        if windows_claude_copy(p):
+            target, = pseudonym_target(editing)
+            require(sha256(editing[target]).hexdigest() == head.payload['session']['pseudonym']['edit_sha256'],
+                    'scoped-git-pseudonym-copy-unproven')
         if 'changes' not in p:
             for raw in editing.values():
                 raw.decode('utf-8','strict')
@@ -1271,8 +1334,13 @@ class ScopedGitWork:
                   'reviewed':reviewed[plan.payload['target']] if plan.ref.version==1 else reviewed,
                   'check_output':json.loads(self.raw(link(submitted,'output')))}
         session = self.obj(link(submitted,'previous')).payload['session']
+        admission = plan.payload.get('admission') or {}
         if 'provider_policy_status' in session:
             result['provider_policy_status'] = session['provider_policy_status']
+        elif (admission.get('os'), admission.get('agent')) == ('windows', 'codex'):
+            # Older readable records can predate the verdict. This view must
+            # never supply a missing session proof to submission or acceptance.
+            result['provider_policy_status'] = 'unconfirmed'
         if _codex_namespace_review(plan):
             result['file_plan_validated'] = True
             result['copy_edited'] = False
@@ -1646,6 +1714,7 @@ class ScopedGitWork:
             return self.view(work)
         plan=c['plan']
         if self.verify_sealed_review is None:
+            require(not windows_claude_copy(plan.payload), 'scoped-git-recorded-review-unproven')
             self.require_managed_admission(plan)
         else:
             self.verify_sealed_review(c)

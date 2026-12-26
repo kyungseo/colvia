@@ -365,7 +365,7 @@ class ManagedEntry:
                         workspace_id=registration.workspace
                     else:workspace_id=require_registered(resolution)
             else:workspace_id=require_registered(resolution)
-            workspace=LocalWorkspace(store,root,workspace_id,git=git,locator_reader=lambda:read_locator(root,git))
+            workspace=LocalWorkspace(store,root,workspace_id,git=git)
             workspace.verify();self.lease.check();return authority,store,workspace
         except BaseException:store.close();raise
 
@@ -391,7 +391,7 @@ def _project_lookup(argv):
     return tuple(argv[start:start+2]) in {
         ('project', 'recorded'), ('project', 'status'), ('ordinary', 'list'), ('ordinary', 'view'),
         ('ordinary', 'history'), ('ordinary', 'review'), ('ordinary', 'accepted'),
-        ('ordinary', 'content'), ('scoped-git', 'view'), ('managed', 'view'),
+        ('ordinary', 'content'), ('scoped-git', 'view'), ('scoped-git', 'open-restored'), ('managed', 'view'),
     }
 
 

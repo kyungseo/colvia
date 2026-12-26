@@ -127,7 +127,9 @@ On Windows, connect from a fixed local NTFS drive. If a sync placeholder, shortc
 
 In the connection preview your agent shows in the chat, check the folder, the launcher and guidance Colvia will add, and where it will store records. Then approve the connection. Colvia uses your existing project rules and appends its guidance to the agent instructions where applicable.
 
-Once connected, [tell your agent what you want to do](work.md#start). On Mac, you’ll use ordinary Work. Before starting your first protected Git Work on Windows, check the plan preview to see which tools you need and whether to sign in separately. [Prepare protected Work](work.md#protected-tool-preparation)
+Before sharing sensitive material, look under `Protected Work readiness` in the connection preview. Check the `Pseudonymous copy` row for your tool. Its requirements can differ from those for `Standard protected Work`. On Apple silicon Macs, only Claude Code can process [pseudonymized copies](pseudonym-copy.md#copy-ready). You can still connect folders and use ordinary Work with Codex on Mac. If the copy row says `Not supported in this release`, you cannot start a pseudonymized Work with that tool. You decide whether to use another tool.
+
+Once connected, [tell your agent what you want to do](work.md#start). On Mac and Windows, the agent first suggests ordinary Work. It edits your project files directly before acceptance. Changes remain if you decline the result. To edit a separate copy on Windows, ask for [protected Git Work](work.md#protected-tool-preparation) and check tools and dedicated sign-in in the connection preview. The Work preview does not check sign-in.
 
 ### Change the Colvia display language
 
@@ -165,7 +167,7 @@ Keep your team rules when running parallel Codex tasks on Windows. If a Work fol
 
 ### Start Git during the first connection
 
-On supported Windows setups, connecting a folder to start new file work begins with a proposal to connect with Git and use protected Work. You can connect the folder on its own or defer Git.
+On Mac and Windows, you can start ordinary Work without Git. Protected Git Work and pseudonymized copies require a Git project with at least one commit. You can start Git when you connect the folder.
 
 If the folder has never been connected and does not use Git, you can start Git during connection when the folder is on the same volume as Colvia’s local records and the two directories do not overlap. This works with an empty folder or one that already holds files.
 

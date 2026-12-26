@@ -23,7 +23,7 @@ from .release_protected_tools import (APPLE_SANDBOX_PATH, APPLE_SANDBOX_REQUIREM
                                       BUNDLED_NODE_PATH, BUNDLED_NODE_LICENSE,
                                       WINDOWS_CLAUDE_MINIMUM, WINDOWS_CLAUDE_SIGNER,
                                       installed_codex_packages, windows_node_image, windows_node_license_sha256,
-                                      INVENTORY_PATH, SUPPLIES, package_record, release_inventory, supply_record)
+                                      INVENTORY_PATH, supply_for, package_record, release_inventory, supply_record)
 from .updates.space import STAGING_ALLOWANCE, require_space, write_space
 
 _ERROR = 'protected-tool-verification-failed'
@@ -169,6 +169,11 @@ def setup_service(entry, agent, pseudonym, *, node=None):
 
         return InPlaceSetup(entry, node)
     require(node is None, _SOURCE)
+    if (home.os_name, home.architecture, agent, pseudonym) == ('macos','arm64','codex',True):
+        require(supply_for((home.os_name, home.architecture, agent, pseudonym), entry=entry) is not None,
+                'scoped-git-release-unqualified')
+        from .platforms.darwin_codex_in_place import CodexSetup
+        return CodexSetup(entry)
     return ProtectedTools(entry, agent, pseudonym)
 
 
@@ -183,7 +188,10 @@ def tool_setup_message(value):
         return setup_text(value)
     state = value['state']
     if state=='login-command-completed':
-        return '공식 로그인 명령이 종료됐습니다. 보호 Work 미리보기에서 전용 환경을 다시 확인해 주세요.'
+        from .ui_language import ui_text
+
+        return ui_text('로그인 명령이 끝났습니다. 채팅으로 돌아가 보호 Work 미리보기를 이어가세요. Colvia는 Work를 시작할 때 로그인 상태를 확인합니다.',
+                       'The sign-in command finished. Return to the chat to continue the protected Work preview. Colvia checks your sign-in when the Work starts.')
     if state=='agent-choice-required':
         lines = ['이 보호 Work의 조건을 충족하는 기존 에이전트를 찾지 못했습니다. '
                  '공식 설치를 확인한 뒤 미리보기를 다시 실행하세요.']
@@ -196,6 +204,16 @@ def tool_setup_message(value):
     if state=='source-verification-required':
         return '이 보호 실행 조합은 공식 공급본을 더 확인해야 합니다. 연결된 Work 기록과 기존 도구를 보존했습니다.'
     if state=='verification-required':
+        if (value.get('os') == 'macos' and value.get('agent') == 'codex'
+                and value.get('pseudonym') is True):
+            from .release_protected_tools import MAC_CODEX_VERSION
+            from .ui_language import ui_text
+
+            return ui_text(
+                'Mac 가명 Work의 실행 환경을 확인하지 못했습니다. '
+                f'이 버전의 Colvia에서 검증한 Codex {MAC_CODEX_VERSION} 실행 파일과 보조 도구가 함께 설치돼 있는지 확인하세요.',
+                'Colvia could not verify the environment for pseudonymous Work on Mac. '
+                f'Check that the Codex {MAC_CODEX_VERSION} executable and helper verified for this Colvia release are installed together.')
         if value.get('error') == _CODEX_SOURCE_PENDING:
             return (f"공식 Codex {value['observed_agent_version']}의 서명된 실행 파일을 찾았습니다. "
                     "이 설치본의 보조 파일 출처와 보호 실행 조건을 확인해야 합니다. "
@@ -256,7 +274,7 @@ class ProtectedTools:
         self._recovery_slot = slot_override
         self.entry, self.files = entry, entry.home.files
         self.key = entry.home.os_name,entry.home.architecture,agent,pseudonym
-        self.supply = SUPPLIES.get(self.key)
+        self.supply = supply_for(self.key, entry=entry)
         self.root = entry.home.root/'protected-tools'
         self.fetch, self.system = fetch, system
         self.verify = verify or (_windows_sign if self.key[0]=='windows' else _mac_sign)
@@ -1060,6 +1078,8 @@ class ProtectedTools:
 
                     env = dict(environment(config),CLAUDE_CONFIG_DIR=str(config))
                 argv = [str(agent),'auth','login']
+                if self.key[0] == 'windows' and self.key[3] is True:
+                    argv.append('--claudeai')
             else:
                 from .platforms.windows_scoped_git import _host_env
 

@@ -18,7 +18,9 @@ Once connected, describe the task in your usual chat. You don’t need to memori
 
 The agent proposes which files to create and how to check the report. Approve the scope if it matches your request. Read the report, then request changes or accept the revision you want. Colvia calls each assignment a Work.
 
-For file edits on Windows, Colvia suggests protected Git Work first. You may be asked to initialize Git, approve a first commit or sign in separately for protected Work. [Ordinary and protected Work](work.md#protected-git-work)
+On Mac and Windows, the agent first suggests ordinary Work to create or edit files. Your project files change before acceptance and stay changed if you decline the result.
+
+To keep the originals untouched, ask to work on a copy before editing starts. On Windows, you can request [protected Git Work](work.md#protected-git-work). On Apple silicon Macs, protected Work is available only for [pseudonymized copies](pseudonym-copy.md#copy-ready) with Claude Code. If the requested mode is unavailable, the agent stops. Only you can choose a different way to proceed.
 
 | Goal | Start here |
 | --- | --- |
@@ -36,7 +38,7 @@ If these features are new to you, check [how to open the portal](knowledge-porta
 
 ## If something goes wrong
 
-[Access](install.md#access) · [Blocked submission](work.md#review) · [Interrupted copy](pseudonym-copy.md#copy-help) · [Setup or update recovery](maintenance.md#update-recovery) · [Backup and restore](records.md#backup)
+[Access](install.md#access) · [Blocked submission](work.md#review) · [Interrupted copy](pseudonym-copy.md#copy-help) · [Setup or update recovery](maintenance.md#update-recovery) · [Backup and restore](records.md#backup) · [Check status and save an error report](support.md)
 
 <details>
 <summary>What to check if editing a pseudonymized copy stops</summary>

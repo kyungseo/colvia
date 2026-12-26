@@ -78,9 +78,22 @@ class WorkerCommandTests(WorkerFixture,unittest.TestCase):
         self.assertEqual(b'worker result\n', installed.read_bytes())
 
     def test_recovery_guidance_does_not_claim_rollback_or_show_internal_paths(self):
-        for code in ('effect-path-unknown','effect-destination-occupied','worker-outside-scope-change','worker-cancel-requires-all-pre'):
-            text=failure(code);self.assertLess(len(text),180);self.assertNotIn(code,text);self.assertNotIn('/Users/',text)
-        text=human(dict(work='source',delegation=True,state='active'))
-        self.assertIn('아직 파일을 적용하지 않았습니다',text)
+        from unittest.mock import patch
+        for lang, steps in (
+            ('ko', ('적용 대상 외의 파일도', '파일을 보존', '반영 상태', '취소 가능', '새로 실행하지 말고', '기존 적용 기록')),
+            ('en', ('Files outside scope changed', 'Keep your edits', 'check what was applied', 'cancel', 'do not rerun', 'original application record')),
+        ):
+            with self.subTest(lang=lang), patch('colvia.ui_language.ui_preference', return_value=lang):
+                for code in ('effect-path-unknown','effect-destination-occupied','worker-outside-scope-change','worker-cancel-requires-all-pre'):
+                    text = failure(code)
+                    self.assertLess(len(text), 180)
+                    self.assertNotIn(code, text)
+                    self.assertNotIn('/Users/', text)
+                changed = failure('worker-outside-scope-change')
+                for step in steps:
+                    self.assertIn(step, changed)
+                if lang == 'ko':
+                    text = human(dict(work='source', delegation=True, state='active'))
+                    self.assertIn('아직 파일을 적용하지 않았습니다', text)
 
 if __name__=='__main__':unittest.main()

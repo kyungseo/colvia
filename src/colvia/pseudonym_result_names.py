@@ -5,7 +5,7 @@ import re
 from unicodedata import category, normalize
 
 from ._copydesk.answer_names import LABEL
-from ._copydesk.engine.copy_names import KINDS, WIDTH
+from ._copydesk.engine.copy_names import KINDS, WIDTH, particle_fits
 
 _KIND = {kind.casefold(): kind for kind in KINDS}
 _SPELLINGS = dict.fromkeys((*KINDS, *(normalize('NFD',kind) for kind in KINDS)))
@@ -98,7 +98,38 @@ class UnresolvedReferences(ValueError):
         self.matches = matches
 
 
-def restore_names(text, mapping, *, input_size, max_bytes):
+_ALTERNATE = {'은':'는', '는':'은', '이':'가', '가':'이', '을':'를', '를':'을',
+              '과':'와', '와':'과', '로':'으로', '으로':'로'}
+_PARTICLE = re.compile(r'(?:으로|[은는이가을를과와로])(?=\s|\Z)')
+
+
+def _particle_changes(text, matches, mapping):
+    # Correct only complete particles directly attached to an exact alias.
+    # Skip code and uncertain spelling, punctuation or pronunciation.
+    edits = {}
+    end = 0
+    fence = None
+    for ref in matches:
+        while end <= ref.start:
+            line = end
+            end = text.find('\n', line) + 1 or len(text) + 1
+            unit = text[line:end]
+            marker = re.match(r' {0,3}(`{3,}|~{3,})', unit)
+            plain = fence is None and not marker and '`' not in unit and not unit.startswith(('    ', '\t'))
+            if marker:
+                if fence is None:
+                    fence = marker[1]
+                elif marker[1].startswith(fence) and not unit[marker.end():].strip():
+                    fence = None
+        if not plain or ref.needs_owner_review or text[ref.start:ref.end] != ref.label:
+            continue
+        suffix = _PARTICLE.match(text, ref.end)
+        if suffix and not particle_fits(mapping[ref.label], suffix[0]):
+            edits[ref.end] = (suffix[0], _ALTERNATE[suffix[0]])
+    return edits
+
+
+def restore_names(text, mapping, *, input_size, max_bytes, correct_particles=True):
     """Restore verified spans without allocating a result beyond the byte limit."""
     matches = tuple(references(text,mapping))
     unresolved = tuple(ref for ref in matches if not ref.resolved)
@@ -106,6 +137,8 @@ def restore_names(text, mapping, *, input_size, max_bytes):
         raise UnresolvedReferences(unresolved)
     result_size = input_size + sum(len(mapping[ref.label].encode('utf-8')) -
                                   len(text[ref.start:ref.end].encode('utf-8')) for ref in matches)
+    changes = _particle_changes(text, matches, mapping) if correct_particles else {}
+    result_size += sum(len(new.encode('utf-8')) - len(old.encode('utf-8')) for old, new in changes.values())
     if result_size > max_bytes:
         return None, result_size, ()
     parts = []
@@ -113,5 +146,9 @@ def restore_names(text, mapping, *, input_size, max_bytes):
     for ref in matches:
         parts.extend((text[end:ref.start],mapping[ref.label]))
         end = ref.end
+        if end in changes:
+            old, new = changes[end]
+            parts.append(new)
+            end += len(old)
     parts.append(text[end:])
     return ''.join(parts).encode('utf-8'), result_size, tuple(ref for ref in matches if ref.needs_owner_review)

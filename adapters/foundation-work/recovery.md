@@ -1,10 +1,21 @@
 ## Check Colvia without changing it
 
-For “Colvia 좀 점검해 줘,” use the verified project launcher. Start with
-`--json manage status` for installation and `--json project status` for the
-connected project's Work. If the project launcher cannot start, use the
-installed manager's own `--json status` to check the account installation.
-Use only the relevant additional read.
+For “Colvia 좀 점검해 줘” or “Check Colvia”, start with the read-only
+`--json doctor` on the verified installed manager (`colvia-manage` on macOS,
+`colvia-manage.exe` on Windows). Use its verified absolute path from the
+account that installed Colvia. Report each check separately. A tool listing
+does not verify installation or sign-in. Keep `unknown` results
+unknown. Do not list Works, contact the update server or save a report
+as part of this check.
+
+0.7.1 introduced `doctor` and `failure-report`. On 0.7.0 use the verified
+installed manager's `--json status` for installation only. If the manager
+cannot start, explain the gap and use the installed recovery instructions.
+Never switch installations or run an update to obtain a missing command.
+
+For a specific request go directly to the relevant check. Use the verified
+project launcher for project commands. For a Work list use
+`--json project status` subject to the startup guide's Mac Codex status rule.
 
 - Protected preparation: `--json manage protected-tools-preview codex` or
   `claude-code` for the current provider. Add `--pseudonym` only for that
@@ -23,13 +34,28 @@ Use only the relevant additional read.
 If one check fails, continue the other applicable reads. Report the parts you
 could verify and the next action. Diagnose
 without enabling, re-registering, installing, retrying or sending a report.
-The person can review a report draft locally if they request one.
 
-## Inspect a stopped Work and prepare a report
+## Choose the report the person requested
+
+For a private diagnostic file, preview the installed manager's
+`--json failure-report` with the same selection. Follow `guide management`
+for the empty folder, review and explicit save approval. Never upload it.
+For a Work issue draft, inspect that Work below. If the request is unclear,
+ask which result the person wants before preparing either.
+
+## Inspect a stopped Work and draft an issue
 
 Open the Work with the installed launcher. Use `--json ordinary view WORK_ID` for an ordinary Work or `--json scoped-git view WORK_ID` for a protected Work or its pseudonym copy. Reuse an interruption result you already have. Show the failure reason from Colvia’s message, the confirmed file or project application status, the current and earlier reviews, and the existing next action. If the result calls for a recovery or comparison view, use that command first. Keep unknown states unknown. Put local masking and restoration details in the local user's view. Do not run a second whole-project comparison to explain an error.
 
-If these checks suggest a Colvia defect, offer `work report-draft WORK_ID --kind ordinary|protected --channel bug|security --language ko|en` with actual choices in place of the alternatives. Use the draft and its destination from the command. Keep titles, Work IDs, paths, file contents, tool output and credentials out of the draft; use a synthetic example for any reproduction. For a suspected vulnerability choose the private security channel. The person reviews and submits the draft. Never post it from the conversation.
+Use the project launcher for a requested draft. For example, for a public
+bug in an ordinary Work, use
+`--json work report-draft WORK_ID --kind ordinary --channel bug --language ko`.
+Use the recorded kind (`--kind protected` for a protected Work) and the
+person's language (`ko` or `en`). For a suspected vulnerability or data
+exposure use only `--channel security`, the private channel. The bug channel
+is public. Use the returned draft and destination. Keep titles, Work IDs,
+paths, contents, tool output and credentials out of the draft. Use a synthetic
+reproduction. The person reviews and submits it. Never post it from chat.
 
 ## Access failures
 

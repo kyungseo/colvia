@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 import re
 
 from ..codec import METADATA_LIMIT, RecordError, canonical_bytes, decode_canonical, require
-from ..platforms.owned_install_files import move, present, remove_empty
+from ..platforms.owned_install_files import directory_pin, move, present, remove_empty
 from ..storage.sqlite import _token
 from .package import descriptor
 from .uninstall import MARKER, OTHER_PENDING
@@ -167,13 +167,26 @@ def _slot_plan(home, target, *, retired=None):
     return {'manifest': manifest, 'nodes': nodes}
 
 
-def _retired_matches(home, plan, captured, saved):
+def _remap_nodes(row, source, destination):
+    # Only nodes captured on the home device may use its volume UUID. Preserve
+    # the inode and creation time for every subsequent live comparison.
+    nodes = row['slot']['nodes'].values() if row['slot'] is not None else ()
+    for node in (row['archive'], *nodes):
+        if node is not None:
+            identity = node['identity']
+            require(type(identity) is list and len(identity) == 3 and
+                    type(identity[0]) is type(source) and identity[0] == source and
+                    all(type(v) is int and v > 0 for v in identity[1:]), _ERROR)
+            identity[0] = destination
+
+
+def _retired_matches(home, device, captured, saved):
     if captured == saved:
         return True
     # Cleanup moves use native identities. A retired slot has an independent
     # removal receipt bound to the verified home volume. Compare in that
     # namespace only if the capture belongs to the cleanup plan's device.
-    if home.os_name != 'macos' or captured['identity'][0] != plan['home'][0]:
+    if home.os_name != 'macos' or captured['identity'][0] != device:
         return False
     from ..platforms.owned_install_files import saved_directory
     volume = saved_directory(home.files, home.root, _ERROR)[0]
@@ -202,6 +215,16 @@ def _record(home, area, completed, *, history=False, operation_dirs=None):
     plan = decode_canonical(raw)
     require(digest(raw) == receipt and plan['version'] == 1 and
             type(plan['targets']) is list and plan['targets'], _ERROR)
+    # Verify the original receipt before translating the decoded copy. Never
+    # upgrade a legacy device number to a volume identity during recovery.
+    saved = plan['home']
+    pinned = home.os_name == 'macos' and type(saved) is list and len(saved) == 2 and type(saved[0]) is str
+    if pinned:
+        live = files.directory_identity(home.root)
+        require(saved == directory_pin(files, home.root, live, _ERROR), 'release-cleanup-home-changed')
+        for row in plan['targets']:
+            _remap_nodes(row, saved[0], live[0])
+        plan['home'] = live
     seen = set()
     retired = None
     for row in plan['targets']:
@@ -223,7 +246,7 @@ def _record(home, area, completed, *, history=False, operation_dirs=None):
             retirement, index, node = retired[operation]
             require(row['retired'] == [retirement.operation, index] and
                     node['slot'] == pointer and retirement.reinstall in completed and
-                    _retired_matches(home, plan, row['slot']['nodes']['.'], node['snapshot']), _ERROR)
+                    _retired_matches(home, plan['home'][0], row['slot']['nodes']['.'], node['snapshot']), _ERROR)
         if row['slot'] is not None:
             hashes, dirs = _slot_members(row['slot']['manifest'], pointer)
             nodes = row['slot']['nodes']
@@ -239,7 +262,7 @@ def _record(home, area, completed, *, history=False, operation_dirs=None):
     require(not done or deleting, _ERROR)
     current = files.directory_identity(home.root)
     if canonical_bytes(plan['home']) != canonical_bytes(current):
-        require(done, 'release-cleanup-home-changed')
+        require(done and not pinned, 'release-cleanup-home-changed')
         require(history, _ERROR)
         _past_device(home, plan['home'], current, plan['targets'])
         # This record cannot supply a receipt or a seal to the apply path.
@@ -391,8 +414,9 @@ class ReleaseCleanup:
     def _make_plan(self, completed, protected, archives, slots, *, archive_operation=None):
         home, files = self.home, self.files
         targets = []
-        plan = dict(version=1, home=files.directory_identity(home.root),
-                    selection=home.slots.selection()[1], targets=targets)
+        live = files.directory_identity(home.root)
+        saved = directory_pin(files, home.root, live, _ERROR) if home.os_name == 'macos' else live
+        plan = dict(version=1, home=saved, selection=home.slots.selection()[1], targets=targets)
         selected = plan['selection']['selected']
         retired = _retired_for_cleanup(home) if selected is not None else {}
         # Fit the active download before older slots can exhaust the plan
@@ -422,7 +446,7 @@ class ReleaseCleanup:
                         path.stat().st_size == download['length'], _ERROR)
             if held is not None:
                 slot = _slot_plan(home, pointer, retired=held)
-                require(_retired_matches(home, plan, slot['nodes']['.'], node['snapshot']), _ERROR)
+                require(_retired_matches(home, live[0], slot['nodes']['.'], node['snapshot']), _ERROR)
             elif archive_operation is None and unselected:
                 slot = _slot_plan(home, pointer)
             if archive or slot:
@@ -431,6 +455,8 @@ class ReleaseCleanup:
                                     slot=slot))
                 if held is not None:
                     targets[-1]['retired'] = [history.operation, index]
+                if saved != live:
+                    _remap_nodes(targets[-1], live[0], saved[0])
                 try:
                     canonical_bytes(plan)
                 except RecordError as error:

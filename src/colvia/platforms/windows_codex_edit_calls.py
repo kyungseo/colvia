@@ -115,6 +115,10 @@ class _ReadCall:
     continuation_version: int | None
     reply: _ReadReply | None = None
 
+    def matches(self, args):
+        # Dict equality alone would let a JSON false echo a zero byte offset.
+        return type(args) is dict and type(args.get('offset_bytes', 0)) is int and args == self.args
+
 
 class FileEditCalls:
     def __init__(self, channel, thread, target, read_projection, editor, *, authorize_write=None,
@@ -183,7 +187,7 @@ class FileEditCalls:
             return
         watch_work(self.channel, 'approved-read-completion')
         call = self._reads.get(ident)
-        require(method == 'item/completed' and call is not None and args == call.args
+        require(method == 'item/completed' and call is not None and call.matches(args)
                 and call.reply is not None and item.get('status') == 'completed'
                 and item.get('success') is True and item.get('contentItems') == call.reply.items
                 and call.continuation_version in (None, call.reply.version), _ERROR)
@@ -194,7 +198,7 @@ class FileEditCalls:
         watch_work(self.channel, 'approved-read-request')
         call = self._reads.get(_call_id(params.get('callId')))
         require(self.approved_read and call is not None and call.reply is None
-                and params.get('arguments') == call.args, _ERROR)
+                and call.matches(params.get('arguments')), _ERROR)
         version = len(self.receipts)
         # A new read sees the verified version at dispatch. A continuation must
         # still belong to the version that issued its offset.

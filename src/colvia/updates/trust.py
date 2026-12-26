@@ -152,6 +152,9 @@ class Trust:
             return dict(path=target,length=info.length,sha256=info.hashes['sha256'],
                         custom=info.unrecognized_fields.get('custom'))
 
+    def _download_name(self, target, info):
+        return target
+
     def _bootstrap_stream(self, held, bootstrap, info, description, *, max_bytes):
         if bootstrap is None:
             return None
@@ -209,7 +212,7 @@ class Trust:
                         if staging is not None:
                             staging.download_created(description, stream)
                         if source is None:
-                            name=target
+                            name=self._download_name(target,info)
                             if updater._trusted_set.root.consistent_snapshot:
                                 parent,sep,base=name.rpartition('/');name=parent+sep+next(iter(info.hashes.values()))+'.'+base
                             url=self.target_url+name
@@ -308,5 +311,8 @@ class Trust:
         trusted.update_snapshot(self.files.read(self.root/'metadata/snapshot.json',16*1024*1024))
         trusted.update_targets(self.files.read(self.root/'metadata/targets.json',16*1024*1024))
         require({role:getattr(trusted,role).version for role in ROLES}==state['versions'],'update-version-rollback')
+        return self._cached_info(trusted, target)
+
+    def _cached_info(self, trusted, target):
         info=trusted.targets.targets.get(target);require(info is not None,'update-target-unavailable')
         return info

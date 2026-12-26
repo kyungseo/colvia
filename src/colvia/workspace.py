@@ -13,8 +13,21 @@ from .platforms.observation_port import location,selected,capture
 from .storage.sqlite import SnapshotBudget
 
 
+def _read_marker(topology):
+    from .adapters.git import read_file
+    from .binding import Locator
+    path = (Path(topology.common.path)/'colvia/connection.json' if topology.kind == 'git'
+            else Path(topology.root.path)/'.colvia-link.json')
+    return Locator.parse(read_file(path, 16384), kind=topology.kind)
+
+
+def read_locator(root, git):
+    from .adapters.git import discover
+    return _read_marker(discover(Path(root), git))
+
+
 class LocalWorkspace:
-    def __init__(self,store,root:Path,workspace:str,*,locator_reader,git=None,budget=None):
+    def __init__(self,store,root:Path,workspace:str,*,locator_reader=None,git=None,budget=None):
         self.store=store;self.root=Path(root);self.workspace=workspace
         self.locator_reader=locator_reader;self.git=git
         self.budget=budget or ObservationBudget(100000,2*1024*1024*1024)
@@ -24,6 +37,33 @@ class LocalWorkspace:
     def topology(self):
         from .connection_boundary import workspace_topology
         return workspace_topology(self.root, self.git)
+
+    def _locator(self, topology=None):
+        # Custom callers own their read path. Never reuse discovery across a
+        # snapshot, a filesystem scan, a retry or a second verification.
+        if self.locator_reader is not None:
+            return self.locator_reader()
+        if (sys.platform != 'win32' or type(self) is not LocalWorkspace or topology is None
+                or topology.kind != 'git' or len(topology.members) != 1
+                or topology.common != topology.gitdir or str(self.root) != topology.root.path
+                or str(self.root / '.git') != topology.gitdir.path):
+            return read_locator(self.root, self.git)
+
+        # workspace_topology just proved the primary checkout with two
+        # identical worktree listings. Re-read the locator itself every time
+        # and bracket that read with native checks on its containing tree.
+        from .platforms.owned_install_files import present
+        directory = self.root / '.git'
+        def primary():
+            require(location(self.root) == topology.root and location(directory) == topology.gitdir,
+                    'workspace-observation-changed')
+            return not (present(directory / 'commondir') or present(directory / 'worktrees')
+                        or present(self.root / '.colvia-link.json'))
+        if not primary():
+            return read_locator(self.root, self.git)
+        locator = _read_marker(topology)
+        require(primary(), 'workspace-observation-changed')
+        return locator
 
     def verify(self):
         verified,_ = self._verify()
@@ -59,7 +99,7 @@ class LocalWorkspace:
         # Live topology and locator observation must not hold the record view.
         topology=self.topology()
         current=topology.common if topology.kind=='git' else topology.root
-        locator=self.locator_reader()
+        locator=self._locator(topology)
         if locator==bound.locator and topology.kind==bound.kind and revalidates(bound.location,current):
             from .connection_boundary import ConnectionBoundaryError
             raise ConnectionBoundaryError('connection-identity-review-required',topology.root.path)
@@ -112,7 +152,7 @@ class LocalWorkspace:
             # compare authority, connection and concurrent/local write stamps.
             workspace_topology(self.root,self.git,observed=result.topology)
             if ((self.store,self.root,self.workspace,self.git,self.locator_reader)!=inputs
-                    or self.locator_reader()!=locator or self.store.workspace_verification_stamp()!=stamp):
+                    or self._locator()!=locator or self.store.workspace_verification_stamp()!=stamp):
                 self.verify()
         return reference,result
 

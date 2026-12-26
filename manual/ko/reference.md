@@ -35,7 +35,9 @@ Colvia를 처음 설치할 때는 운영체제에 맞는 공식 설치 명령을
 
 Git 보호 Work를 계획할 때는 파일당 4 MiB, 검사 입력을 포함해 총 32 MiB까지 처리할 수 있습니다. 기본 편집은 최대 8개 경로, 확장 계획은 최대 64개 경로를 변경할 수 있습니다. 이름 변경은 이전 경로와 새 경로를 각각 셉니다. 규모가 크면 필요한 검사 입력을 유지하면서 여러 Work로 나누세요. 편집 도구가 한 번에 처리할 수 있는 양은 이보다 작을 수 있습니다.
 
-설치판의 지원표에서 사용 중인 조합을 확인하세요. 공식 CLI에 개인 구독 계정으로 로그인해야 합니다. Colvia가 전용 로그인을 요청하면 해당 조합에 표시된 공식 로그인 명령을 사용하세요. 조직 관리 계정과 API 키 인증은 이 Preview의 보호 Work 지원 범위 밖입니다.
+설치판의 지원표에서 사용 중인 조합을 확인하세요. 공식 CLI에 개인 구독 계정으로 로그인하세요. Claude Code로 보호 Work를 실행하려면 Claude Pro 또는 Max 개인 구독이 필요합니다. Colvia가 전용 로그인을 요청하면 해당 조합에 표시된 공식 로그인 명령을 사용하세요. 조직 관리 계정과 API 키 인증은 이 Preview의 보호 Work 지원 범위 밖입니다.
+
+Apple Silicon Mac에서는 Codex와 Claude Code로 일반 Work를 진행할 수 있습니다. 가명 사본을 처리할 때는 Claude Code를 선택하세요. 이 Preview에서 Mac용 Codex는 가명 사본을 직접 처리할 수 없습니다. Mac에서 두 도구 모두 일반 문서나 코드를 편집하는 Git 보호 Work는 지원하지 않습니다.
 
 Windows에서 일반 Work를 사용할 때는 에이전트가 프로젝트 파일을 직접 편집합니다. Git 보호 Work에서는 Colvia가 별도 사본에서 에이전트를 실행하고 수락한 변경만 원래 프로젝트에 반영합니다. Git과 Windows 11 빌드 26300 이상이 필요합니다. Windows 설정 → 시스템 → 정보에서 빌드를 확인하세요. 공식 독립 설치본인 Codex 0.172.0 이상과 동반 파일 또는 Claude Code 2.1.333 이상이 필요합니다. 버전이 맞아도 [도구와 보호 검사](work.md#protected-tool-preparation)를 통과해야 합니다. 검사에서 멈추면 미리보기의 안내에 따라 해당 도구와 로그인을 확인하세요.
 
@@ -54,6 +56,7 @@ Windows에서 일반 Work를 사용할 때는 에이전트가 프로젝트 파�
 | Windows 11 ARM64 | Codex CLI | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | 공식 독립 설치형 Codex CLI 0.172.0 이상과 동반 파일, 전용 ChatGPT 로그인 |
 | Windows 11 x64 | Claude Code | Git 보호 Work | Claude Code 2.1.333 이상, 전용 Claude 개인 구독 로그인 |
 | Windows 11 ARM64 | Claude Code | Git 보호 Work | Claude Code 2.1.333 이상, 전용 Claude 개인 구독 로그인 |
+| Windows 11 x64·ARM64 | Claude Code | [가명 사본](pseudonym-copy.md#copy-ready) · Colvia 0.7.1 | Windows용 네이티브 Claude Code 2.1.333 이상, Claude Pro 또는 Max 개인 계정으로 전용 로그인, 프록시 없이 직접 연결 |
 | macOS Apple Silicon | Claude Code | 가명 사본. 작업을 시작하기 전에 보호 Work 미리보기에서 사용 가능 여부를 확인하세요. [지원 문서 형식](work.md#pseudonym-copy) | Claude Code 2.1.340 이상, Claude 개인 구독 로그인. [준비 확인](pseudonym-copy.md#copy-ready) |
 
 준비와 복구는 [보호 Work 시작하기](work.md#protected-git-work)를 참고하세요. 계획을 승인하기 전에 필요한 파일 작업, 재제출, Prettier 재사용, Work 내부 `localhost` 연결을 쓸 수 있는지 확인하세요. Colvia가 명시적 줄바꿈을 지원한다고 표시하면 제출 파일은 계획의 `eol=lf` 또는 `eol=crlf`와 일치해야 합니다. Colvia는 검토한 바이트를 그대로 반영합니다. 다른 Git 속성으로 계획이 거절되면 안내에 표시된 속성을 확인하세요.

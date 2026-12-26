@@ -2,8 +2,7 @@
 import argparse,json,sys,uuid,time
 from pathlib import Path
 
-from .adapters.git import Git,discover,read_file
-from .binding import Locator
+from .adapters.git import Git,read_file
 from .guide_topics import TOPIC_NAMES
 from .codec import RecordError,require
 from .maps import command_map_reads
@@ -13,18 +12,22 @@ from .records import head_summary
 from .storage.authority import Authority
 from .work import WorkService
 from .ui_language import ui_language
-from .workspace import LocalWorkspace
-
-
-def read_locator(root,git):
-    topology=discover(Path(root),git)
-    path=Path(topology.common.path)/'colvia/connection.json' if topology.kind=='git' else Path(topology.root.path)/'.colvia-link.json'
-    return Locator.parse(read_file(path,16384),kind=topology.kind)
+from .workspace import LocalWorkspace, read_locator
 
 
 class ExactParser(argparse.ArgumentParser):
     def __init__(self,*args,**kwargs):
         kwargs['allow_abbrev']=False;super().__init__(*args,**kwargs)
+
+class _PreviewOption(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        # Never let a later flag silently override a request for protection.
+        marker = self.dest + '_explicit'
+        if getattr(namespace, marker, False):
+            raise argparse.ArgumentError(self, 'Specify this option only once.')
+        setattr(namespace, marker, True)
+        setattr(namespace, self.dest, values)
+
 
 def _protected_plan_options(plan, *, managed, required):
     plan.add_argument('work')
@@ -84,7 +87,10 @@ def parser(*,managed=False):
         attention.add_argument('--kind', choices=('ordinary', 'protected'), required=True, dest='work_kind')
         preview=work_modes.add_parser('preview',help='Review how to start a new Work without recording it')
         _protected_plan_options(preview,managed=True,required=False)
-        preview.add_argument('--network',choices=('work-only','external'),default='work-only')
+        preview.add_argument('--kind', dest='work_kind', action=_PreviewOption, choices=('ordinary','protected'),
+                             help='Default to direct edits. For protected edits use --kind protected and --agent-kind. '
+                                  'Legacy provider options still request a protected preview.')
+        preview.add_argument('--network',action=_PreviewOption,choices=('work-only','external'),default='work-only')
         report = work_modes.add_parser('report-draft', help='Read existing Work status and prepare a private local draft')
         report.add_argument('work', metavar='WORK_ID')
         report.add_argument('--kind', choices=('ordinary', 'protected'), required=True, dest='work_kind')
@@ -285,6 +291,11 @@ def parser(*,managed=False):
         restore_review.add_argument('work')
         restore_review.add_argument('--revision', type=int, required=True, metavar='NUMBER')
         restore_review.add_argument('--submission', required=True, metavar='SHA256')
+        open_saved = scoped.add_parser('open-restored', help='Ask to view a saved revision only on this device')
+        open_saved.add_argument('work')
+        open_saved.add_argument('--revision', type=int, required=True, metavar='NUMBER', action=_PreviewOption)
+        open_saved.add_argument('--submission', required=True, metavar='SHA256', action=_PreviewOption)
+        open_saved.add_argument('--result-id', required=True, action=_PreviewOption)
     for name in ('approve','accept','revise','start','resolve-start','submit','view','recovery-preview','resolve-effect'):
         command=scoped.add_parser(name)
         command.add_argument('work')
@@ -391,6 +402,10 @@ def effect_authority(args,authority):
 
 
 def dispatch(args,store,workspace,authority=None,*,available_features=None,display=False,entry=None):
+    if entry is not None and args.group=='scoped-git' and args.action=='open-restored':
+        from .pseudonym_review_restore import open_managed_restored
+
+        return open_managed_restored(entry,Path(args.root),args.work,args.revision,args.submission,args.result_id)
     if args.group == 'project' and args.action == 'status':
         from .project_status import project_status, resume_status
         if args.resume:
@@ -832,7 +847,7 @@ def command_readonly(args):
     if args.group=='managed':return args.action in ('notice','view')
     if args.group == 'dependency':
         return args.action in ('show','history','preview')
-    if args.group=='scoped-git':return args.action in ('view','recovery-preview')
+    if args.group=='scoped-git':return args.action in ('view','recovery-preview','open-restored')
     if args.group=='project' and args.action in ('status','view'):
         return True
     return (args.group=='group' and args.action in ('view','content','workers-plan')) or (args.group=='git-integration' and args.action=='show') or args.group in ('operation','backup') or (args.group=='configuration' and args.action in ('show','preview')) or (args.group=='delivery' and args.action in ('view','preview','details')) or (args.group=='execution' and args.action in ('view','resolve-preview')) or (args.group=='composition' and args.action=='rebind-preview') or (args.group=='worker' and args.action in ('view','preview')) or (args.group=='ordinary' and args.action in ('view','review','plan-review','list','content','history','accepted','scope-preview','lifecycle-preview')) or (args.group=='candidate' and args.action in ('list','ranked','priority-preview','priority-history')) or (args.group=='followup' and args.choice is None)
@@ -896,6 +911,24 @@ def work_error(args, value, *, error=None):
     if 'blocking_work' in value:
         value['message'] += '\n먼저 반영 상태를 확인할 Work · '+value['blocking_work']
 
+def _emit_open_saved(args, value=None):
+    from .ui_language import ui_text
+
+    # Neither provider details nor private document metadata belong in chat.
+    status = value.get('status') if type(value) is dict else None
+    if type(status) is not str or status not in ('opened','closed'):
+        status = 'unavailable'
+    if args.json:
+        print(json.dumps({'status':status}))
+    elif status == 'opened':
+        print(ui_text('이 기기에서 원복본을 열었습니다.', 'Opened the saved copy on this device.'))
+    elif status == 'closed':
+        print(ui_text('원복본을 열지 않고 창을 닫았습니다.', 'Closed without opening the saved copy.'))
+    else:
+        print(ui_text('저장한 원복본을 열 수 없습니다.', 'The saved copy could not be opened.'))
+    return 2 if status == 'unavailable' else 0
+
+
 def _emit_work_report(args, entry, view=None):
     from .work_support import render, report
 
@@ -922,6 +955,9 @@ def _notify_after(entry, store, workspace, args, value):
 def main(argv=None,*,entry=None):
     command_parser = parser(managed=entry is not None)
     args, extras = command_parser.parse_known_args(argv)
+    open_saved = (args.group, getattr(args, 'action', None)) == ('scoped-git', 'open-restored')
+    if open_saved and (extras or args.operation is not None or args.finish_plain_work):
+        return _emit_open_saved(args)
     if extras and args.group != 'guide':
         command_parser.error('unrecognized arguments: ' + ' '.join(extras))
     store = workspace = None
@@ -1059,13 +1095,16 @@ def main(argv=None,*,entry=None):
 
                 require(ManagedFileCheck(entry).available(), 'group-windows-arm64-unavailable')
             console = OwnerConsole()
+        if open_saved:
+            # Each verification owns a fresh read-only workspace. A local
+            # window must not pin the outer store or lease between decisions.
+            return _emit_open_saved(args,dispatch(args,None,None,entry=entry))
         readonly=command_readonly(args)
         if entry is None:
             authority=Authority(Path(args.authority),project=args.project)
             store=authority.store(readonly=readonly)
             git=Git(Path(args.git)) if args.git else None
-            def locator_reader():return read_locator(args.root,git)
-            workspace=LocalWorkspace(store,Path(args.root),args.workspace,git=git,locator_reader=locator_reader)
+            workspace=LocalWorkspace(store,Path(args.root),args.workspace,git=git)
         else:
             if (args.group == 'delivery' and args.action == 'notify'
                     and getattr(entry, '_inventory', None) is not None):
@@ -1272,6 +1311,8 @@ def main(argv=None,*,entry=None):
         _notify_after(entry, store, workspace, args, value)
         return 0
     except (RecordError,OSError,ValueError,TypeError) as exc:
+        if open_saved:
+            return _emit_open_saved(args)
         if report_work:
             return _emit_work_report(args, entry)
         code=exc.code if isinstance(exc,RecordError) else ('invalid-command-input' if isinstance(exc,(ValueError,TypeError)) else 'access-denied' if isinstance(exc,PermissionError) else 'workspace-access-unavailable')
@@ -1305,6 +1346,13 @@ def main(argv=None,*,entry=None):
                 '처리 결과를 확인하지 못했습니다. 같은 명령을 반복하기 전에 현재 상태를 확인해 주세요.',
                 'The outcome is unconfirmed. Check the current status before repeating the command.',
             ) + ' ' + guidance
+        if entry is not None and args.group == 'scoped-git' and args.action in ('request-copy', 'plan'):
+            from .scoped_git_records import PseudonymTargetRefused
+
+            if isinstance(exc, PseudonymTargetRefused):
+                from .presentation import pseudonym_target_message
+
+                guidance = pseudonym_target_message()
         if entry is not None and args.group == 'scoped-git' and args.action == 'request-copy':
             from .pseudonym_intake import PseudonymSourcePathRefused
 
@@ -1435,6 +1483,8 @@ def main(argv=None,*,entry=None):
         _notify_after(entry, store, workspace, args, value)
         return 2
     except Exception as exc:
+        if open_saved:
+            return _emit_open_saved(args)
         if report_work:
             return _emit_work_report(args, entry)
         # An unexpected failure may occur after publication. Never report rollback

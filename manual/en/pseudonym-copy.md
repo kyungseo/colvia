@@ -6,19 +6,19 @@
 
 ## 1. Start with one request
 
-Ask your usual agent in a [connected project](install.md).
+Connect a [Git project](install.md#first-git) with at least one commit. [Check copy readiness](#copy-ready) for your agent before making this request.
 
 > This RFP is sensitive. Use a pseudonymized copy to draft the requirements in requirements.md.
 
-Choose the original in Colvia. Colvia masks information it detects, such as email addresses, and shows you a preview. Replace names with aliases or mask anything Colvia missed.
+Before you select a file, the Work preview checks whether your chosen agent supports pseudonymized copies. Stop here if you use Codex on Mac or an unsupported Windows configuration. If you choose a different agent, preview the Work again.
 
-Check the [requirements](#copy-ready) for Claude Code on Mac or Codex on Windows.
+Choose the original on your device only when Colvia asks. If you already approved a copy for this Work and output file, you can continue without selecting it again. Colvia masks information it detects, such as email addresses, and shows you a preview. Replace names with aliases or mask anything Colvia missed.
 
 | Where | What is visible? |
 | --- | --- |
-| Your current chat | Colvia reports status and result identifiers. Your usual agent may have permission to read local files under your account. Don’t ask it to open the original, the mapping or a restored document containing real names. Use pseudonyms in follow-up questions. |
+| Your current chat | Colvia reports status and result identifiers. Your usual agent may have permission to read local files under your account. Don’t ask it to read the original, name mapping, restored file or a screen showing real names. Use pseudonyms in follow-up questions. |
 | Separate worker | Once you approve the copy and scope, the worker drafts the requirements from that copy. Colvia withholds the original and name mapping from the worker. An external model may process the approved text. |
-| Local restoration | Choose a reviewed revision and restore the names on your device. Anything you masked, such as a phone number, still appears as 〔가림〕 (masked). Open restored documents yourself on your device. |
+| Local restoration | Choose a reviewed revision and restore the names on your device. Anything you masked, such as a phone number, still appears as 〔Masked〕. [Reopen a saved copy](#open-restored) in the local Colvia window. |
 
 **Keep the original, its path, real names and the name mapping out of chat.** Even a folder name can identify a client. Colvia can’t take back information you type directly into chat. Use the aliases from the copy in follow-up questions and revision requests too.
 
@@ -30,10 +30,15 @@ Colvia keeps a copy of the original, the name mapping and restored documents in 
 
 ### Can I use this on my computer?
 
-Ask “Can I use a pseudonymized copy here?” Colvia checks your tools and sign-in. Use a personal subscription. Organization-managed accounts and API keys aren’t supported for this feature. [Requirements by platform](reference.md#protected-git-environments)
+Ask “Can I use a pseudonymized copy here?” Check the tool and sign-in requirements in the connection preview. The Work preview does not check sign-in. Use a personal subscription. Organization-managed accounts and API keys aren’t supported for this feature. [Requirements by platform](reference.md#protected-git-environments)
 
-- **Windows 11 x64 or ARM64** — Use build 26300 or later and the official standalone Codex CLI 0.172.0 or later with its companion files. If prompted, sign in separately with your personal ChatGPT account. Colvia includes Microsoft Execution Containers (MXC) and Node.js for its internal checks.
-- **Apple silicon Mac** — Use Claude Code 2.1.340 or later with your existing sign-in. Colvia includes the Node.js checker and uses the macOS sandbox.
+- **Windows 11 x64 or ARM64** — Use build 26300 or later. Check the “Pseudonymous copy” row for your agent when connecting. Standard protected Work can be ready even when copies are unavailable. Colvia includes Microsoft Execution Containers (MXC) and Node.js for its internal checks.
+  - For Codex, use the official standalone Codex CLI 0.172.0 or later with its companion files. If prompted, sign in separately with your personal ChatGPT account.
+  - Use native Claude Code for Windows 2.1.333 or later. Pseudonymous Work with Claude Code requires a direct connection to the service. It cannot start on a network that requires a proxy. Consult your network administrator before changing any security settings.
+  - If “Claude Code · Pseudonymous copy” shows “Dedicated sign-in required”, keep using your current Windows account. Finish setting up the tools, open a regular PowerShell window in the connected folder and run the sign-in command shown. Sign in again for Colvia with your usual personal Claude Pro or Max account. On this installation, Claude Code uses that sign-in for both standard protected Work and pseudonymized copies. If you see “Not supported in this release”, keep the original out of chat and check which agents support copies.
+- **Apple silicon Mac** — Use Claude Code 2.1.340 or later with your existing personal Claude Pro or Max sign-in. Colvia includes the Node.js checker and uses the macOS sandbox.
+
+Choose one Markdown file in the project root for the result. If Colvia rejects a Korean filename, try a short name with English letters and a lowercase `.md` extension, such as `summary.md`. The text can still be in Korean.
 
 If the result file is missing, Colvia shows the scope needed to create it. For an existing file, it starts from the current contents. The project file changes when you accept the reviewed result.
 
@@ -58,23 +63,30 @@ The way a name appears matters. If Colvia finds “Vendor: Blue Island Store,”
 | --- | --- |
 | Email addresses | An address with a local part and a domain, such as `demo@example.org` |
 | Korean phone numbers | Groups of digits separated by spaces or hyphens, including an area or mobile prefix. Some `+82` formats also match. |
+| Passwords, API keys and tokens | Values with clear boundaries after labels such as `password=`, `비밀번호:` or `비밀번호는`, and some recognizable token formats |
 | Company names | A vendor or supplier field, or a name in the title of a quotation |
 | People’s names | Fields or table columns such as Contact, Approver, Notify, Project manager or Project lead |
 | Business registration numbers | Ten digits in a field such as Business registration number or BRN |
 | Bank account numbers | Eight to eighteen digits in an account field. Values that resemble dates are excluded. |
 
+Security requirements such as password length or token expiration may remain visible. Check that the copy preserves those requirements and hides actual passwords and tokens.
+
+Open `Suggested masks` to check possible passwords or tokens with unclear boundaries. Colvia also flags some numbers that look like Korean resident registration numbers, 15- or 16-digit card numbers or international phone numbers starting with `+`. It checks the format only, so it may flag order numbers or miss sensitive numbers.
+
+Select the occurrences to hide and choose `Add selected locations to the list`. Unselected values and text after a space or a column separator may remain visible. Review the entire copy even if there are no suggestions.
+
 Names visible in the preview will be sent as shown. Colvia can recognize a name followed by a period at the end of a field. Check names carefully when another sentence follows on the same line or table columns are unclear.
 
-**To restore a name later**, use `Change names` to assign an alias. Check that the alias appears in the preview. Anything marked 〔가림〕 will stay masked when you restore names.
+**To restore a name later**, use `Change names` to assign an alias. Check that the alias appears in the preview. Anything marked 〔Masked〕 will stay masked when you restore names.
 
 **Check the preview for details that may still be visible.**
 
 - Names that appear only in a sentence, phone numbers without separators and numbers outside Korea can remain visible.
-- Colvia has no dedicated rules for login IDs, postal addresses, internal hostnames, IP addresses, intranet URLs, Korean resident registration numbers or card numbers.
+- Colvia has no dedicated rules for login IDs, postal addresses, internal hostnames, IP addresses or intranet URLs.
 
 Use `Mask text` to search for details you need to hide and select the occurrences to mask. Check any warnings about missing content. Colvia can’t check text it couldn’t extract from an image or scan.
 
-If the document contains API keys or passwords, remove them from the file you’ll use before selecting it. The [Git credential check](git.md#credential-coverage) runs when preparing a commit. It doesn’t screen the copy for your agent.
+Colvia can miss passwords and tokens. Remove real credentials from the file before selecting it. The [Git credential check](git.md#credential-coverage) runs separately when you prepare a commit.
 
 ## 2. Choose the original on your device
 
@@ -88,9 +100,11 @@ Colvia opens **Pseudonym copy preview** after masking any information it detects
 
 ### Check what Colvia masked
 
-In the example, 〔가림〕 replaces the email address. “Blue Island Store” and `sample.invalid` are still visible. Check your own documents for details that need the same attention.
+In the example, 〔Masked〕 replaces the email address. “Blue Island Store” and `sample.invalid` are still visible. Check your own documents for details that need the same attention.
 
-Review the cards for slides, PDF pages, sheets or sections. If a section extends beyond the window, scroll to the end. Select `Next section to review` until you have checked every section. For a new Work, select `Review Work scope` in the final section. If a section fits in the window, its button is available right away. This step does not send the copy.
+Review the cards for slides, PDF pages, sheets or sections. Each slide number appears in the card title and in the copy sent to the agent. Earlier copies or copies prepared in Korean may show `슬라이드 1` and 〔가림〕 instead of `Slide 1` and 〔Masked〕.
+
+If a section extends beyond the window, scroll to the end. Select `Next section to review` until you have checked every section. For a new Work, select `Review Work scope` in the final section. If a section fits in the window, its button is available right away. This step does not send the copy.
 
 ### Use aliases for names you’ll want to restore
 
@@ -108,7 +122,7 @@ Use a supported alias format, such as Organization A or Department B. If the rep
 
 ### Review what the agent will receive
 
-Colvia returns to the section you were reading. Review the changed sections and any you haven’t read yet. Look for “Organization A,” the 〔가림〕 marker in place of the email and internal server, and `sample.invalid` in the public example.
+Colvia returns to the section you were reading. Review the changed sections and any you haven’t read yet. Look for “Organization A,” the 〔Masked〕 marker in place of the email and internal server, and `sample.invalid` in the public example.
 
 <details>
 <summary>How to check or change a mask</summary>
@@ -122,7 +136,7 @@ Colvia returns to the section you were reading. Review the changed sections and 
 
 ### Approve the copy and scope
 
-You can restore names you replaced with aliases. Text marked 〔가림〕 stays masked.
+You can restore names you replaced with aliases. Text marked 〔Masked〕 stays masked.
 
 - For a new Work, selecting `Review Work scope` closes the preview. Return to your chat or terminal to check the output file and the proposed check before you approve. Follow the same steps when reusing a previous copy in a new Work.
 - When revising a Work, check the masks and the previous review number. Choosing `Send the copy to the agent` lets the agent read this copy and the immediately preceding pseudonym review of this Work. End the request if you do not want to share that review. If it fails the current masking check, Colvia blocks delivery and discards your mask changes. Check the masks again when you start a new Work.
@@ -189,12 +203,22 @@ The local window highlights name locations when spacing or punctuation differs, 
 In **Save a copy with the original names?**, check the file, revision and destination. Use `Show details` to inspect the selection and `Hide details` to collapse it.
 
 1. Choose `Save only this document` to restore that revision, or `Cancel` to leave without saving.
-2. Open the saved file at the location shown. “Blue Island Store” should appear in place of “Organization A.” The email address and internal server address should still appear as 〔가림〕.
+2. Open the saved file at the location shown. “Blue Island Store” should appear in place of “Organization A.” The email address and internal server address should still appear as 〔Masked〕. In Korean text, check the particles after restored names. Colvia adjusts clear cases such as “기관 A는” to “푸른섬상점은” but leaves particles unchanged after names ending in Latin letters or digits.
 3. To restore the implementation plan as well, choose its revision separately.
 
-If you forget the location, check the save status of that same revision and ask to reopen its confirmation window. Note the location. Selecting `Cancel` leaves the saved file intact.
-
 Chat receives a save status and result ID. Keep the restored file on this device and use names from the pseudonymized copy when you continue in chat. Review and accept any changes you want to apply to the project separately.
+
+<a id="open-restored"></a>
+
+### Reopen a saved copy on this device
+
+> Open the restored copy.
+
+If the revision is unclear, name it in your request, for example, “Open the restored copy of the requirements, revision 2.” Stop sharing your screen first because the original names will appear. Check the Work and revision in the local window, then choose `Open saved copy` or `Cancel`.
+
+The read-only view shows the copy Colvia verified when you opened it. Later file changes won’t appear in this window. When you choose `Close`, chat receives only the opening status. Colvia keeps the contents and location on this device. If you move or edit the file and Colvia can no longer verify the saved revision, the viewer won’t open it.
+
+If you forget the location, check the save status of that same revision and ask to reopen its confirmation window. Note the location. Selecting `Cancel` leaves the saved file intact.
 
 The knowledge portal excludes the original, name mapping and restored file when you select them. Copies that Colvia verifies have the same content are also excluded from portal results and chat excerpts. To share information with others, write a separate document using material you can share.
 

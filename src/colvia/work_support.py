@@ -2,6 +2,9 @@
 
 import re
 
+from .codex_copy_diagnostics import MODERATION_FAILURES
+from .failure_guidance import CODEX_COPY_OBSERVATIONS, CODEX_COPY_SUBSCRIPTION, CODEX_MODERATION_STOP
+
 _ISSUES = "https://github.com/kyungseo/colvia/issues"
 _SECURITY = "https://github.com/kyungseo/colvia/security/advisories/new"
 _UNKNOWN = "unknown"
@@ -10,6 +13,13 @@ _STATES = {
     "ordinary": frozenset(("planned", "approved", "active", "paused", "review", "completed", "discarded")),
     "protected": frozenset(("plan", "approval", "start", "session", "submission", "acceptance",
                             "abandoned", "effect", "released", "revision")),
+}
+# These actions are safe only for their recorded operation, not for
+# arbitrary Work states that happen to contain a matching display string.
+_CODEX_ACTIONS = {
+    "prepare-codex-search": ("protected-tool-codex-rg-verification-required", ("approval", "revision"), ("start",)),
+    "check-codex-and-start": ("scoped-git-codex-runtime-changed", ("approval", "revision"), ("start",)),
+    "check-records-and-submit": ("scoped-git-codex-runtime-changed", ("session",), ("seal", "submit")),
 }
 _FIELDS = {
     "stage": frozenset(("start", "edit", "seal", "submit", "apply", "accept")),
@@ -21,13 +31,14 @@ _FIELDS = {
     "new_review": frozenset(("available", "none")),
     "execution_status": frozenset(("closed", "not-launched")),
     "next_action": frozenset(("check-work-status", "start-new-work", "resolve-start", "inspect-application",
-                              "open-review", "check-local-mask", "compare-and-resubmit", "attribute-changes")),
+                              "open-review", "check-local-mask", "compare-and-resubmit", "attribute-changes",
+                              *_CODEX_ACTIONS)),
 }
 _FAILURE_STEPS = frozenset((
     "turn-moderation-conflict", "turn-moderation-decision-shape", "turn-moderation-display",
     "turn-moderation-restricted", "turn-moderation-turn-binding", "notification-thread",
-    "native-startup-job-members", "claude-startup", "claude-goal-send", "claude-turn",
-    "claude-effects", "claude-result-policy", "claude-local-review",
+    "app-server-startup", "native-startup-observation", "native-startup-binding",
+    "native-startup-host-live", "native-startup-host-policy", "native-startup-job-members",
     "dynamic-tool-notification", "edit-notification-prerequisite", "edit-notification-tool",
     "edit-notification-id", "edit-notification-arguments", "edit-notification-start-binding",
     "edit-notification-arguments-fields", "edit-notification-arguments-file-id",
@@ -38,10 +49,13 @@ _FAILURE_STEPS = frozenset((
 ))
 _PUBLIC_FIELDS = ("work_state", "stage", "project_application", "work_copy", "file_status",
                   "comparison_basis", "new_review", "earlier_review", "execution_status",
-                  "first_failure", "first_failure_step")
+                  "first_failure", "first_failure_step", "next_action")
 
 _ACTIONS = {
     "ko": {
+        "prepare-codex-search": "보호 도구 미리보기에서 Codex 검색 도구(rg) 다운로드를 검토하고 준비를 승인한 뒤 같은 Work를 시작하세요.",
+        "check-codex-and-start": "보호 도구 미리보기에서 공식 Codex와 동반 파일을 확인한 뒤 같은 Work를 시작하세요.",
+        "check-records-and-submit": "편집을 다시 실행하지 마세요. 같은 Work에서 종료 기록과 검사 도구를 확인한 뒤 제출하세요.",
         "check-work-status": "기존 Work 조회에서 현재 상태를 확인해 주세요.",
         "start-new-work": "오류 원인을 확인한 뒤 새 Work로 다시 시작해 주세요.",
         "resolve-start": "종료 근거를 확인한 기존 시작 예약을 정리해 주세요.",
@@ -52,6 +66,9 @@ _ACTIONS = {
         "attribute-changes": "승인 범위 밖에서 어떤 파일이 왜 바뀌었는지 확인해 주세요.",
     },
     "en": {
+        "prepare-codex-search": "Review the Codex search tool (rg) download in the protected tools preview. Approve setup before starting the same Work.",
+        "check-codex-and-start": "Check the official Codex installation and its companion files in the protected tools preview before starting the same Work.",
+        "check-records-and-submit": "Do not rerun the edit. Check the closed run and checker, then submit the same Work.",
         "check-work-status": "Check the current state in the existing Work view.",
         "start-new-work": "Check the cause before starting a new Work.",
         "resolve-start": "Use the existing recovery action for the start whose closure was confirmed.",
@@ -87,6 +104,68 @@ _LOCAL_LABELS = {
         "earlier_review": ("Earlier review", {"available":"Available", "none":"None"}),
         "execution_status": ("Execution", {"closed":"Closure confirmed", "not-launched":"Did not start"}),
     },
+}
+
+
+# Explain what the record establishes. A first error does not identify
+# the underlying cause, and cleanup output must not replace the first error.
+_OBSERVATIONS = {
+    **CODEX_COPY_OBSERVATIONS,
+    "scoped-git-codex-file-callback-unproven": (
+        "Codex의 사본 도구 요청이나 응답을 확인하지 못했습니다.", "Colvia could not verify a Codex copy tool request or response."),
+    "scoped-git-codex-unexpected-notice": (
+        "Codex에서 예상하지 못한 알림을 받았습니다.", "Colvia received an unexpected notification from Codex."),
+    "scoped-git-codex-descriptor-limit": (
+        "Codex 작업 중 동시에 열 수 있는 파일 수를 초과했습니다.", "The Codex session reached the open file limit."),
+    "scoped-git-codex-protocol-refused": (
+        "Codex 응답이 보호 Work의 통신 규칙과 맞지 않았습니다.", "The Codex response did not match the protected Work protocol."),
+    "scoped-git-codex-workspace-routing-failed": (
+        "Codex가 ChatGPT 작업 공간에 연결하지 못했습니다.", "Codex could not connect to the ChatGPT workspace."),
+    "scoped-git-codex-account-unverified": (
+        "Codex가 보호 Work용 계정을 확인하지 못했습니다.", "Codex could not verify the account for protected Work."),
+    "outside-scope-change": ("승인 범위 밖의 변경 여부를 확인해야 합니다.", "Check for changes outside the approved scope."),
+    "reviewed-files-changed": ("현재 파일과 검토판이 다릅니다.", "The current files differ from the review."),
+    "protected-tool-codex-rg-verification-required": (
+        "Codex의 검색 도구(rg)를 확인해야 합니다.", "Colvia needs to verify the Codex search tool (rg)."),
+    "scoped-git-codex-runtime-changed": (
+        "Codex 설치와 실행 기록을 대조할 수 없습니다.", "Colvia could not verify Codex against its execution record."),
+    "scoped-git-claude-startup-unproven": (
+        "Claude Code의 시작 상태를 확인할 수 없습니다.", "Colvia could not verify Claude Code startup."),
+    "scoped-git-codex-startup-unproven": (
+        "Codex의 시작 상태를 확인할 수 없습니다.", "Colvia could not verify Codex startup."),
+    "scoped-git-claude-provider-exit": (
+        "작업 완료를 확인하기 전에 Claude Code가 종료됐습니다.", "Claude Code exited before Colvia could verify completion."),
+    "scoped-git-codex-login-required": (
+        "보호 Work용 Codex 로그인 확인이 필요합니다.", "Colvia needs to verify the Codex sign-in for protected Work."),
+    "scoped-git-claude-copy-login-required": (
+        "가명 Work용 Claude Code 로그인 확인이 필요합니다.", "Colvia needs to verify the Claude Code sign-in for pseudonymous Work."),
+    "scoped-git-mac-claude-login-required": (
+        "Claude Code 로그인 확인이 필요합니다.", "Colvia needs to verify your Claude Code sign-in."),
+    "scoped-git-windows-claude-login-expired": (
+        "보호 Work용 Claude Code 로그인이 만료됐습니다.", "Your Claude Code sign-in for protected Work expired."),
+    "scoped-git-claude-copy-login-expired": (
+        "가명 Work용 Claude Code 로그인이 만료됐습니다.", "Your Claude Code sign-in for pseudonymous Work expired."),
+}
+_COPY_SIGN_IN = (
+    "가명 Work용 Claude Code에 로그인한 뒤 새 Work를 시작하세요.",
+    "Sign in to Claude Code for pseudonymous Work, then start a new Work.")
+_RESTART = {
+    'scoped-git-codex-subscription-unsupported': CODEX_COPY_SUBSCRIPTION,
+    "scoped-git-codex-workspace-routing-failed": (
+        "인터넷 연결과 서비스 상태를 확인한 뒤 새 Work를 시작하세요.", "Check the network connection and service status before starting a new Work."),
+    "scoped-git-codex-account-unverified": (
+        "전용 Codex에서 ChatGPT 개인 구독을 확인한 뒤 새 Work를 시작하세요.", "Check your personal ChatGPT subscription in the dedicated Codex environment before starting a new Work."),
+    "scoped-git-claude-copy-login-required": _COPY_SIGN_IN,
+    "scoped-git-claude-copy-login-expired": _COPY_SIGN_IN,
+    "scoped-git-codex-login-required": (
+        "보호 Work용 Codex에 로그인한 뒤 새 Work를 시작하세요.",
+        "Sign in to Codex for protected Work, then start a new Work."),
+    "scoped-git-mac-claude-login-required": (
+        "평소 사용하는 Claude Code에서 로그인을 확인한 뒤 새 Work를 시작하세요.",
+        "Check your usual Claude Code account and sign in if needed, then start a new Work."),
+    "scoped-git-windows-claude-login-expired": (
+        "같은 Windows 계정에서 보호 Work용 Claude Code에 다시 로그인한 뒤 새 Work를 시작하세요.",
+        "In the same Windows account, sign in to Claude Code for protected Work again, then start a new Work."),
 }
 
 
@@ -132,7 +211,9 @@ def _diagnosis(view, mode):
                                     "none" if prior_key in stop and prior is None else _UNKNOWN)
         if _product_failure(stop.get("first_failure")):
             result["first_failure"] = stop["first_failure"]
-        step = _allowed(stop.get("first_failure_step"), _FAILURE_STEPS, None)
+        from .scoped_git_interruption import _NATIVE_FAILURE_STEPS, claude_failure_step
+        raw_step = stop.get("first_failure_step")
+        step = claude_failure_step(raw_step) or _allowed(raw_step, _FAILURE_STEPS | _NATIVE_FAILURE_STEPS, None)
         if step is not None:
             result["first_failure_step"] = step
     elif mode == "protected" and state in ("submission", "acceptance") and _positive_number(view.get("revision")):
@@ -146,6 +227,15 @@ def _diagnosis(view, mode):
     result.setdefault("new_review", _UNKNOWN)
     if result["next_action"] == _UNKNOWN:
         result["next_action"] = "check-work-status"
+    if (mode == 'protected' and result["next_action"] == 'start-new-work'
+            and result.get('first_failure') in MODERATION_FAILURES):
+        result["next_action"] = 'check-work-status'
+    if expected := _CODEX_ACTIONS.get(result["next_action"]):
+        code, states, stages = expected
+        if (mode != "protected" or result.get("first_failure") != code
+                or state not in states or result.get("stage") not in stages
+                or result["new_review"] == "available" or result.get("project_application") in ("partial", "applied")):
+            result["next_action"] = "check-work-status"
 
     # The local view can confirm a milestone without exposing the restored document.
     pseudonym = _record(view.get("pseudonym_status")) or _record(stop.get("pseudonym"))
@@ -167,14 +257,27 @@ def report(view, *, mode, channel, language, os_name=None, architecture=None, re
     if _positive_number(sequence):
         environment["release_sequence"] = sequence
     fields = {key: diagnosis[key] for key in _PUBLIC_FIELDS if key in diagnosis}
-    return {
+    action = diagnosis["next_action"]
+    code = diagnosis.get("first_failure")
+    next_step = _ACTIONS[language][action]
+    index = 0 if language == "ko" else 1
+    if mode == "protected" and action == "check-work-status" and code in MODERATION_FAILURES:
+        next_step = CODEX_MODERATION_STOP[index]
+    elif action == "start-new-work" and code in _RESTART:
+        next_step = _RESTART[code][index]
+    result = {
+        "schema_version": 1,
         "kind": "work-support-draft", "language": language, "work_mode": mode, "channel": channel,
         "destination": _ISSUES if channel == "bug" else _SECURITY,
         "visibility": "public" if channel == "bug" else "private",
         "source_status": "available" if type(view) is dict else "unavailable",
-        "environment": environment, "diagnosis": diagnosis, "next_step": _ACTIONS[language][diagnosis["next_action"]],
+        "environment": environment, "diagnosis": diagnosis, "next_step": next_step,
         "draft": _draft(language, channel, mode, environment, fields),
     }
+    if type(view) is dict and _record(view.get("interruption")):
+        unknown = ("이 기록만으로는 중단 원인을 확인할 수 없습니다.", "The cause of the interruption is unknown.")
+        result["failure_summary"] = _OBSERVATIONS.get(code, unknown)[index]
+    return result
 
 
 def _draft(language, channel, mode, environment, fields):
@@ -200,6 +303,8 @@ def render(value):
     lines = [f"{label} · {words.get(diagnosis.get(key), uncertainty)}"
              for key, (label, words) in labels.items()
              if key in diagnosis or key in ("new_review", "project_application")]
+    if value.get("failure_summary"):
+        lines.insert(0, value["failure_summary"])
     if value["source_status"] == "unavailable":
         lines.insert(0, "기존 Work 상태를 확인하지 못했습니다." if language == "ko"
                      else "The existing Work state could not be checked.")

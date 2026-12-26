@@ -35,7 +35,8 @@ def catalog(result, *, init_before_goal=False):
 
     check(type(result.code) is int and type(result.stdout) is bytes,'shape')
     check(len(result.stdout)<=LIMIT,'limit')
-    # Only the Mac in-place handshake proves the live inventory before sending the goal.
+    # Only the Mac in-place path permits an absent catalog command. Windows
+    # requires a valid list even when the SDK also checks the live inventory.
     # Never treat an exception, signal, partial response or bad image as an absent command.
     if init_before_goal and result.code in (1,2) and not result.stdout.strip():
         return ()

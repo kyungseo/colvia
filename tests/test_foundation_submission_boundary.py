@@ -83,14 +83,21 @@ class RefusalTests(WorkFixture,unittest.TestCase):
         self.assertEqual('review',self.service.view('report')['state'])
     def test_guard_failure_keeps_original_error_and_active_import(self):
         self.ready();guard=self.store.write_check
-        def refuse(*_, plan_budget, require_full):
+        refusal=RecordError('synthetic-refusal')
+        def refuse(observed,scope,*,original,earlier,pages,previous_pages,stable,provisional,
+                   plan_budget,require_full,verify_touches,independent_scope):
+            self.assertEqual(frozenset({'report.md'}),scope)
+            self.assertEqual(scope,independent_scope)
+            self.assertIs(verify_touches, True)
             self.assertIs(plan_budget, True)
             self.assertIs(require_full, True)
             self.store.write_check=lambda:(_ for _ in ()).throw(RecordError('synthetic-guard'))
-            raise RecordError('synthetic-refusal')
+            raise refusal
         try:
             with patch.object(self.service,'_recheck_observation',side_effect=refuse):
                 with self.assertRaisesRegex(RecordError,'synthetic-refusal') as caught:self.submit(operation='guarded')
+            self.assertIsInstance(caught.exception,PublicationRefused)
+            self.assertIs(caught.exception.__cause__,refusal)
             self.assertEqual('unconfirmed',caught.exception.preparation_state)
             self.assertEqual(('ordinary-result','active'),self.row('guarded'))
         finally:self.store.write_check=guard

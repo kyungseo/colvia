@@ -24,6 +24,47 @@ def initial_intent(operation,target):
     return dict(version=1,operation=operation,target=target)
 
 
+def initial_target(trust, config):
+    return getattr(trust, 'initial_name', None) or config['target']
+
+
+def _catalog_pin(home, config, marker):
+    from .winget_target import install_name
+    require(type(marker) is dict and type(marker.get('version')) is int
+            and marker['version'] in (1, 2), 'initial-install-identity-changed')
+    if marker['version'] == 1:
+        require('winget' not in marker, 'initial-install-identity-changed')
+        return None
+    pin = marker.get('winget')
+    install_name(pin)
+    require(home.os_name == 'windows' and home.architecture == pin['architecture']
+            and config['target'] == pin['name'] and config['channel'] == pin['channel'],
+            'initial-install-identity-changed')
+    return pin
+
+
+def recovery_trust_type(home, config, *, default=Trust):
+    # Only explicit first-install recovery may reopen a catalog pin. Neither
+    # the installed updater nor repair/reinstallation inherits that selection.
+    from .winget_target import pinned_trust
+    path = home.root / 'initial-install.json'
+    if not home.files.exists(path):
+        return default
+    marker = decode_canonical(home.files.read(path))
+    pin = _catalog_pin(home, config, marker)
+    return default if pin is None else pinned_trust(pin)
+
+
+def check_initial_download(trust, config, download):
+    require(download.get('path') == initial_target(trust, config),
+            'installation-release-description-changed')
+    pin = getattr(trust, 'initial_pin', None)
+    if pin is not None:
+        from .winget_target import require_target
+        require_target(pin, config['target'], download.get('length'), download.get('sha256'),
+                       download.get('custom'))
+
+
 def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_digest,fetcher,
                     checkpoint=lambda _:None,trust_type=Trust):
     root=Path(root);operation='install-'+uuid.uuid4().hex
@@ -40,9 +81,13 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
         live = files.directory_identity(stage)
         marker=dict(version=1,operation=operation,final_root=str(root),identity=home_pin(files, stage, live),
                     payload_sha256=payload_digest,config=saved,anchor_sha256=hashlib.sha256(anchor).hexdigest())
+        pin = getattr(trust_type, 'initial_pin', None)
+        if pin is not None:
+            marker.update(version=2, winget=pin)
+            _catalog_pin(home, config, marker)
         files.create(stage/'initial-install.json',canonical_bytes(marker));checkpoint('identity-saved')
         area=stage/'operations'/operation;files.create_directory(area)
-        files.create(area/'install-intent.json',canonical_bytes(initial_intent(operation,config['target'])))
+        files.create(area/'install-intent.json',canonical_bytes(initial_intent(operation,initial_target(trust_type,config))))
         checkpoint('intent-saved')
         trust_type.initialize(stage/'trust',anchor=anchor,anchor_sha256=marker['anchor_sha256'],
             metadata_url=config['metadata_url'],target_url=config['target_url'],fetcher=fetcher,files=files)
@@ -83,15 +128,19 @@ def require_initial_completion(home, target):
 def initial_head(home,trust,config,anchor):
     f=home.files;marker=decode_canonical(f.read(home.root/'initial-install.json'))
     saved={k:config[k] for k in ('version','channel','metadata_url','target_url','target')}
-    require(type(marker) is dict and set(marker)=={'version','operation','final_root','identity','payload_sha256','config','anchor_sha256'} and
-            type(marker['version']) is int and marker['version']==1 and marker['final_root']==str(home.root) and
+    pin = _catalog_pin(home, config, marker)
+    fields = {'version','operation','final_root','identity','payload_sha256','config','anchor_sha256'}
+    if pin is not None:
+        fields.add('winget')
+    require(pin == getattr(trust, 'initial_pin', None) and set(marker) == fields and
+            marker['final_root']==str(home.root) and
             matches_home(f,home.root,marker['identity']) and marker['config']==saved,'initial-install-identity-changed')
     require(marker['anchor_sha256']==hashlib.sha256(anchor).hexdigest()==trust.state()[1]['anchor_sha256'],'initial-install-anchor-changed')
     operation=marker['operation'];seen=set()
     while True:
         _token(operation);require(operation not in seen and len(seen)<4096,'initial-attempt-chain-invalid');seen.add(operation)
         area=home.root/'operations'/operation;f.private_directory(area)
-        require(decode_canonical(f.read(area/'install-intent.json'))==initial_intent(operation,config['target']),'installation-intent-changed')
+        require(decode_canonical(f.read(area/'install-intent.json'))==initial_intent(operation,initial_target(trust,config)),'installation-intent-changed')
         if not f.exists(area/'retried-by.json'):return operation
         link=decode_canonical(f.read(area/'retried-by.json'))
         require(type(link) is dict and set(link)=={'version','previous','next'} and link['version']==1 and link['previous']==operation,'initial-attempt-chain-invalid')
@@ -122,7 +171,7 @@ def retry_claim(home,trust,config,anchor,*,previous,operation):
         require({p.name for p in area.iterdir()}<= {'retry-of.json','install-intent.json'},'initial-retry-area-changed')
     else:f.create_directory(area)
     link=dict(version=1,previous=previous,next=operation)
-    for name,value in (('retry-of.json',link),('install-intent.json',initial_intent(operation,config['target']))):
+    for name,value in (('retry-of.json',link),('install-intent.json',initial_intent(operation,initial_target(trust,config)))):
         raw=canonical_bytes(value)
         if f.exists(area/name):require(f.read(area/name)==raw,'initial-retry-area-changed')
         else:f.create(area/name,raw)

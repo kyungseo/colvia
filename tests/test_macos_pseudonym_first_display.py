@@ -64,7 +64,69 @@ function run() {
             controls[index].performClick(null);
         }
         if (!reply) throw Error('Missing AppKit reply');
+        var busy=text('처리 중…','Processing…');
+        if (action==='accept' && frame.cards) {
+            if (ObjC.unwrap(controls[index].title)!==busy ||
+                ObjC.unwrap(controls[index].accessibilityHelp)!==busy ||
+                (frame.readyHint && (!scrollHint || scrollHint.hidden ||
+                                     ObjC.unwrap(scrollHint.stringValue)!==busy)) ||
+                controls.some(function(button) {return button.enabled;}))
+                throw Error('Copy confirmation is still actionable or missing its status');
+            var first=reply, snapshot=JSON.stringify(reply);
+            controls[index].performClick(null);
+            window.performClose(null);
+            if (reply!==first || JSON.stringify(reply)!==snapshot)
+                throw Error('Repeated input changed the confirmation');
+        } else if (controls.some(function(button) {return ObjC.unwrap(button.title)===busy;})) {
+            throw Error('Unexpected processing state outside copy confirmation');
+        }
         return [initial,reply.action];
+    }));
+}
+"""
+
+
+# A resized review can put Next and the final action under the same pointer.
+# Only the hidden window's own button cells see these events.
+_APPKIT_REPEAT_CLICK = r"""
+function click(point,count,stamp) {
+    var hit=window.contentView.hitTest(point);
+    if (window.isVisible || hit.isNil() || !previewButton.isEqual(hit) || !hit.enabled)
+        throw Error('Expected a reachable preview button in a hidden window');
+    function mouse(type) {
+        return $.NSEvent.mouseEventWithTypeLocationModifierFlagsTimestampWindowNumberContextEventNumberClickCountPressure(
+            type,point,0,stamp+(type===2 ? 0.015 : 0),window.windowNumber,null,2*count+type,count,type===1 ? 1 : 0);
+    }
+    // Queue only the release in this process for AppKit's cell tracking loop.
+    var down=mouse(1);
+    app.postEventAtStart(mouse(2),true);
+    hit.cell.trackMouseInRectOfViewUntilMouseUp(down,hit.bounds,hit,true);
+}
+function run() {
+    var frames=PROBE_CASES;
+    userSize=$.NSMakeSize(840,650);
+    return JSON.stringify(['mouse','accessibility'].map(function(method) {
+        render(frames[0]);
+        reply=null;
+        var clip=previewScroll.contentView, doc=previewScroll.documentView;
+        var end=doc.isFlipped ? doc.bounds.size.height-clip.bounds.size.height : 0;
+        clip.scrollToPoint($.NSMakePoint(0,Math.max(0,end)));
+        previewScroll.reflectScrolledClipView(clip);
+        var rect=previewButton.frame, origin=window.frame.origin;
+        var point=$.NSMakePoint(rect.origin.x+rect.size.width/2,rect.origin.y+rect.size.height/2);
+        var stamp=$.NSProcessInfo.processInfo.systemUptime;
+        click(point,1,stamp);
+        if (!reply || reply.action!=='next') throw Error('First click did not advance');
+        render(frames[1]);
+        reply=null;
+        if (origin.x!==window.frame.origin.x || origin.y!==window.frame.origin.y)
+            throw Error('Repeated click moved to a different screen coordinate');
+        click(point,2,stamp+0.12);
+        if (reply || !previewButton.enabled) throw Error('A repeated click confirmed or locked the copy');
+        if (method==='mouse') click(point,1,stamp+$.NSEvent.doubleClickInterval+0.25);
+        else previewButton.accessibilityPerformPress;
+        if (!reply || reply.action!=='accept') throw Error('Independent confirmation failed: '+method);
+        return reply.action;
     }));
 }
 """
@@ -81,10 +143,10 @@ class NativePseudonymFirstDisplayTests(unittest.TestCase):
                 'Private: private.test.invalid\nPublic example: private.test.invalid\n'
                 + '\n'.join(sections)).encode(), '.md'
 
-    def native(self, steps):
+    def native(self, steps, program=_APPKIT_PROBE):
         script = window._mac_review_script()
         script = script[:script.rindex('function run(args)')]
-        probe = _APPKIT_PROBE.replace('PROBE_CASES',json.dumps(steps,ensure_ascii=True),1)
+        probe = program.replace('PROBE_CASES',json.dumps(steps,ensure_ascii=True),1)
         result = subprocess.run(
             ['/usr/bin/osascript','-l','JavaScript','-'],
             input=(script+probe).encode(),capture_output=True,timeout=20,
@@ -92,6 +154,24 @@ class NativePseudonymFirstDisplayTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace'))
         return json.loads(result.stdout)
+
+    def test_next_double_click_cannot_confirm_or_send_a_short_last_section(self):
+        body='\n\n'.join('Note '+str(number) for number in range(15)).encode()
+        for lang in ('ko','en'):
+            for editable in (True,False):
+                with self.subTest(language=lang,editable=editable), patch(
+                        'colvia.ui_language.language_status',return_value={'language':lang}):
+                    frames=[]
+
+                    def capture(frame):
+                        frames.append(window._review_frame(frame))
+                        return {'action':'next' if len(frames)==1 else 'cancel'}
+
+                    review=Review(body,'.txt',{},None,capture,scope='summary.md',
+                                  editable_names=editable,agent='claude-code')
+                    self.assertIsNone(review.finish())
+                    self.assertEqual([len(frame['cards']) for frame in frames],[14,1])
+                    self.assertEqual(self.native(frames,_APPKIT_REPEAT_CLICK),['accept','accept'])
 
     def test_long_preview_first_display_next_final_and_reopen(self):
         source,kind=self.source()
@@ -141,6 +221,28 @@ class NativePseudonymFirstDisplayTests(unittest.TestCase):
                 self.assertEqual([reply for _,reply in observed],
                                  ['next']*(len(steps)-2)+['accept'])
 
+    def test_suggested_mask_opens_positions_and_returns_to_preview(self):
+        for language in ('ko', 'en'):
+            with self.subTest(language=language), patch(
+                    'colvia.ui_language.language_status', return_value={'language': language}):
+                steps = []
+
+                def choose(frame):
+                    action = ('suggestions', 'apply', 'accept')[len(steps)]
+                    steps.append((window._review_frame(frame), action, None))
+                    if action == 'apply':
+                        self.assertTrue(frame['selection'])
+                        return {'action': action, 'selected': [True]}
+                    return {'action': action}
+
+                body = '비밀번호는 확인 필요\n토큰: SyntheticOnly82'
+                reviewed = Review(body.encode(), '.txt', {}, None, choose,
+                                  scope='requirements.md', editable_names=True).finish()
+                marker = '〔가림〕' if language=='ko' else '〔Masked〕'
+                self.assertEqual(reviewed.preview, f'비밀번호는 {marker}\n토큰: {marker}')
+                self.assertEqual([reply for _, reply in self.native(steps)],
+                                 ['suggestions', 'apply', 'accept'])
+
     def test_short_preview_editors_and_save_confirmation(self):
         for lang in ('ko','en'):
             with self.subTest(language=lang), patch(
@@ -154,6 +256,11 @@ class NativePseudonymFirstDisplayTests(unittest.TestCase):
                              lambda frame:capture(frame,'accept','fit'),
                              scope='requirements.md',editable_names=True)
                 self.assertIsNotNone(short.finish())
+                send=Review(b'Sign the recovery report.\n','.txt',{},None,
+                            lambda frame:capture(frame,'accept','fit'),
+                            scope='requirements.md',editable_names=False,agent='claude-code')
+                self.assertIsNotNone(send.finish())
+                self.assertNotEqual(*(dict(frame['actions'])['accept'] for frame,_,_ in steps))
                 short.ask=lambda frame:capture(frame,'discard','ungated')
                 self.assertEqual(short.rename(),'back')
                 self.assertEqual(short.find(),'back')
@@ -166,7 +273,7 @@ class NativePseudonymFirstDisplayTests(unittest.TestCase):
                     self.assertFalse(owner.confirm_restore('sample',3,'c'*64,'requirements.md',
                                                            'synthetic.md',True))
                 self.assertEqual(self.native(steps),
-                                 [['fit','accept'],['ungated','discard'],
+                                 [['fit','accept'],['fit','accept'],['ungated','discard'],
                                   ['ungated','discard'],['ungated','cancel']])
 
     def test_restore_name_review_uses_the_same_scroll_gate(self):

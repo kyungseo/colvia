@@ -3,10 +3,10 @@ from contextlib import nullcontext
 from hashlib import sha256
 
 from .codec import RecordError, require
-from .platforms.pptx_pseudonym_driver import PptxDriver, ReviewLimit
+from .platforms.pptx_pseudonym_driver import ReviewLimit
 from .platforms.windows_pseudonym_work import ERROR, owner_inputs
 from .pseudonym_intake import (SOURCE_CHANGED, encode_review_positions, read_review_positions, review_positions,
-                               save_review_positions, verify_source)
+                               render_review, save_review_positions, verify_source)
 from .pseudonym_owner_selection import confirm_masks, explain_mask_limit
 
 
@@ -59,9 +59,10 @@ def start_after_owner_review(service, operation, work, *, resume=nullcontext,
 
         # This checkpoint belongs to the owner operation, before any protected
         # process or start reservation. The launch installs its normal guard.
-        driver = PptxDriver(source,mapping,lambda: None,source_type=grant.get('source_type','.pptx'),
-                            owner_confirm=apply_review,csv_headings=grant.get('csv_headings',False),
-                            manual_review=current_review is not None or grant.get('manual_review',False))
+        driver = render_review(source,grant.get('source_type','.pptx'),mapping,positions,
+                               preview_sha256=grant.get('preview_sha256'),owner_confirm=apply_review,
+                               csv_headings=grant.get('csv_headings',False),
+                               manual_review=current_review is not None or grant.get('manual_review',False))
         if driver.prepare() is None:
             return _status('closed')
         require(driver.ready(), ERROR)

@@ -1,5 +1,6 @@
 """Owner-side PPTX conversion for an approved Colvia Work."""
 
+from bisect import bisect_right
 import re
 from zipfile import BadZipFile
 
@@ -12,9 +13,10 @@ from .._copydesk.engine.copy_office import (
 from .._copydesk.engine.copy_ooxml import OfficeResourceLimit
 from .._copydesk.engine.copy_xlsx import SpreadsheetLayoutError
 from .._copydesk.engine.copy_docx import TrackedReadingRequired
-from .._copydesk.review_masks import MaskedCopy, selected_phrase
+from .._copydesk.review_masks import MaskedCopy, selected_phrase, value_matches
 from .._copydesk.text_render import CsvStructureError, MarkdownStructureError, render
 from ..codec import RecordError, require
+from ..credentials import copy_secret_label, copy_secret_spans
 from ..pseudonym_result_names import UnresolvedReferences, references, restore_names
 from ..scoped_git_records import LIMIT
 from ..pseudonym_limits import COPY_LIMIT, NAMES_COUNT, NAME_CHARACTERS, PSEUDONYM_RESULT_LIMIT
@@ -96,15 +98,47 @@ class PagedReview:
             self.status = 'closed'
 
 
+def _secret_matches(body, kind, replacements):
+    """Inspect pre-substitution values, then project spans onto the reviewed copy."""
+    # A registered name can be inside a value, or can obscure its field label.
+    # Use the serialized spelling so CSV quoting and generated notes stay aligned.
+    pieces, starts, spans = [], [], []
+    cursor = shift = 0
+    for first, last, _, original in replacements:
+        pieces.extend((body[cursor:first], original))
+        start = first + shift
+        starts.append(start)
+        spans.append((start + len(original), first, last))
+        cursor = last
+        shift += len(original) - (last-first)
+    pieces.append(body[cursor:])
+
+    def translated(pos, right):
+        index = bisect_right(starts, pos) - 1
+        if index < 0:
+            return pos
+        end, first, last = spans[index]
+        if pos < end:
+            return last if right and pos > starts[index] else first
+        return last + pos-end
+
+    for hit in value_matches(''.join(pieces), kind, copy_secret_label, copy_secret_spans):
+        yield type(hit)(translated(hit.start, False), translated(hit.end, True),
+                        hit.kind, hit.location, hit.passage)
+
+
 class PptxDriver:
     def __init__(self, source, mapping, checkpoint, review=None, *, source_type='.pptx',
-                 owner_confirm=None, manual_review=False, csv_headings=False):
+                 owner_confirm=None, manual_review=False, csv_headings=False, language="ko"):
         self.source, self.mapping, self.source_type = source, mapping, source_type
         self.checkpoint, self.review = checkpoint, review
         self.document = self.candidate = self.masked = None
-        self.hits = ()
+        self.hits = self.suggestions = ()
         self.owner_confirm = owner_confirm
         self.owner_decision = None
+        require(language in ('ko', 'en'), ERROR)
+        self.language = language
+        self.marker = '〔가림〕' if language == 'ko' else '〔Masked〕'
         self.manual_review = manual_review
         self.csv_headings = csv_headings
         self.office_notices = ()
@@ -121,7 +155,7 @@ class PptxDriver:
         if self.source_type in ('.pptx','.docx','.xlsx'):
             # Decline transformations requiring interpretation or additional source reads.
             try:
-                text, counts = extract_bytes(self.source, self.source_type, 'ko', lambda _: 'n')
+                text, counts = extract_bytes(self.source, self.source_type, self.language, lambda _: 'n')
             except (OfficeResourceLimit, ExtractedTextLimit):
                 raise
             except SpreadsheetLayoutError:
@@ -154,7 +188,7 @@ class PptxDriver:
     def reconfigure(self, mapping):
         candidate = PptxDriver(self.source,mapping,self.checkpoint,
                                source_type=self.source_type,manual_review=self.manual_review,
-                               csv_headings=self.csv_headings)
+                               csv_headings=self.csv_headings,language=self.language)
         candidate._extracted = self._extracted
         candidate._render()
         return candidate
@@ -167,7 +201,7 @@ class PptxDriver:
             replacements = [Name(value, label) for label, value in self.mapping.items()]
             selection = ('*','*') if kind == 'csv' else set()
             spans, display_sections = [], []
-            _, body, _, omitted = render(text, '', replacements, selection, kind=kind, lang='ko',
+            _, body, _, omitted = render(text, '', replacements, selection, kind=kind, lang=self.language,
                                          slide_notes=slide_notes, question_required=False,replacements=spans,
                                          name_limit=NAMES_COUNT, spelling_limit=NAME_CHARACTERS,
                                          source_sections=structure,display_sections=display_sections)
@@ -178,9 +212,11 @@ class PptxDriver:
                 raise MissingOriginalNames(ERROR)
             protected = tuple((first,last) for first,last,_,_ in spans)
             if omissions:
-                note = '〔원본 확인 필요 · 사본에서 제외된 표, 그림 또는 다른 읽지 못한 요소가 있습니다〕'
+                note = ('〔원본 확인 필요 · 사본에서 제외된 표, 그림 또는 다른 읽지 못한 요소가 있습니다〕'
+                        if self.language == 'ko' else
+                        '[Check the original. Some tables, images or other content are missing from this copy.]')
                 body = body + ('\n' + note + '\n' if kind != 'csv' else '\n"' + note + '"\n')
-            document = MaskedCopy(body,'csv' if kind == 'csv' else 'md','ko',csv_headings=self.csv_headings)
+            document = MaskedCopy(body,'csv' if kind == 'csv' else 'md',self.language,csv_headings=self.csv_headings)
             if len(body.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
                 raise ReviewLimit()
             hits = list(document.matches(protected=protected))
@@ -195,7 +231,17 @@ class PptxDriver:
                     bounds = hit.start,hit.end
                     if bounds in literal and bounds not in detected:
                         hits.append(type(hit)(*bounds,'label-collision',hit.location,hit.passage))
-            require(used or hits or self.manual_review, ERROR)
+                        detected.add(bounds)
+            suggestions = []
+            for hit in _secret_matches(body, document.kind, spans):
+                if hit.kind == 'possible-secret':
+                    suggestions.append(hit)
+                elif (hit.start,hit.end) not in detected:
+                    hits.append(hit)
+                    detected.add((hit.start,hit.end))
+            self.suggestions = tuple(hit for hit in sorted(suggestions, key=lambda hit:hit.start)
+                                     if (hit.start,hit.end) not in detected)
+            require(used or hits or self.suggestions or self.manual_review, ERROR)
         except OfficeResourceLimit:
             raise ReviewLimit(reason='office-package') from None
         except ExtractedTextLimit:
@@ -214,7 +260,7 @@ class PptxDriver:
         self.replacement_origins = tuple((first,last,original) for first,last,_,original in spans)
         self.hits, self.document = tuple(sorted(hits,key=lambda hit:hit.start)), document
         self.forbidden += tuple(dict.fromkeys(key(body[hit.start:hit.end]) for hit in hits
-                                             if body[hit.start:hit.end] not in used))
+                                             if hit.kind != 'secret' and body[hit.start:hit.end] not in used))
 
     def groups(self):
         groups = {}
@@ -252,7 +298,8 @@ class PptxDriver:
         self.checkpoint()
         if self.document is None:
             self._render()
-            if self.owner_confirm is not None and (self.hits or self.manual_review):
+        if self.masked is None and self.owner_decision is None:
+            if self.owner_confirm is not None and (self.hits or self.suggestions or self.manual_review):
                 selected = self.owner_confirm(self)
                 if selected is None:
                     self.owner_decision = 'closed'
@@ -260,26 +307,36 @@ class PptxDriver:
                 offsets, approved_preview = selected
                 self.masked = self.preview(offsets)
                 require(self.masked == approved_preview, ERROR)
-                visible = key(self.masked)
-                hidden = {key(selected_phrase(self.document.source[first:last],self.document.kind))
-                          for first,last in offsets}
-                self.forbidden += tuple(term for term in hidden if term and term not in visible)
+                self._forbid_hidden(offsets)
                 self.owner_decision = 'confirmed'
             else:
                 self.masked = self.preview()
-                if self.hits:
-                    self.review.open(tuple(hit.passage for hit in self.hits))
+                if self.hits or self.suggestions:
+                    caution = _t('직접 확인 · 가리지 않음', 'Review · Still visible')
+                    self.review.open(tuple(hit.passage for hit in self.hits) +
+                                     tuple(caution+' · '+hit.passage for hit in self.suggestions))
                     return None
-        if (self.hits or self.manual_review) and self.review_status() != 'confirmed':
+        if (self.hits or self.suggestions or self.manual_review) and self.review_status() != 'confirmed':
             return None
         self.checkpoint()
+        if self.candidate is None:
+            # As with manual choices, never forbid a fragment still required
+            # in visible text (for example a one-letter password in a heading).
+            self._forbid_hidden((h.start,h.end) for h in self.hits if h.kind == 'secret')
         self.candidate = self.masked
         return self.candidate
+
+    def _forbid_hidden(self, offsets):
+        hidden = {key(selected_phrase(self.document.source[first:last], self.document.kind))
+                  for first,last in offsets}
+        if hidden:
+            visible = key(self.masked)
+            self.forbidden += tuple(term for term in hidden if term and term not in visible)
 
     def review_status(self):
         if self.document is None:
             return 'not-shown'
-        if not self.hits and not self.manual_review:
+        if not self.hits and not self.suggestions and not self.manual_review:
             return 'not-needed'
         if self.owner_confirm is not None:
             return self.owner_decision or 'waiting'
@@ -313,7 +370,9 @@ class PptxDriver:
             found = (forbidden[1].search(normalized) is not None if forbidden[1] is not None
                      else any(value in normalized for value in self.forbidden))
             return (not found
-                    and not any(MaskedCopy(text,kind,'ko',csv_headings=self.csv_headings).matches(protected=known)))
+                    and not any(hit.kind == 'secret' for hit in
+                                value_matches(text,kind,copy_secret_label,copy_secret_spans))
+                    and not any(MaskedCopy(text,kind,self.language,csv_headings=self.csv_headings).matches(protected=known)))
         except (PreviewError, ValueError):
             return False
 

@@ -138,6 +138,19 @@ def parser(*,bound=False):
     p.add_argument('--json',action='store_true')
     commands=p.add_subparsers(dest='command',required=True)
     commands.add_parser('status')
+    for name in ('doctor', 'failure-report'):
+        description = ('Read-only checks. No repair or retry.' if name == 'doctor' else
+                       'Preview a local report. Saving requires the preview receipt.')
+        support = commands.add_parser(name, allow_abbrev=False, help=description, description=description)
+        source = support.add_mutually_exclusive_group()
+        source.add_argument('--project-root', type=Path, action=RuntimeOptionOnce, help='Absolute project folder')
+        source.add_argument('--update', action=RuntimeOptionOnce, help='Existing update operation ID')
+        support.add_argument('--work', action=RuntimeOptionOnce, help='Protected Work ID. Requires --project-root.')
+        if name == 'failure-report':
+            support.add_argument('--output-dir', type=Path, action=RuntimeOptionOnce,
+                                 help='Preview for an empty local folder outside projects and the Colvia home.')
+            support.add_argument('--save', action=RuntimeOptionOnce, metavar='RECEIPT',
+                                 help='Save one new file in the same --output-dir after reviewing the preview.')
     skills = commands.add_parser('agent-skills', help='Choose the account-local Colvia connection Skill')
     skills.add_argument('action', nargs='?', default='status', choices=('status', 'offer', 'enable', 'disable'))
     for name in ('preview-local-removal', 'prepare-local-removal'):
@@ -906,6 +919,9 @@ def main(argv=None,*,entry=None):
 
 def _managed_command(args, entry, resources):
     args.repair=args.repair is True
+    if not args.repair and args.command in ('doctor', 'failure-report'):
+        from .support_report import support_command
+        return support_command(args, entry, ManagedEntry)
     if args.command=='update' and args.operation is None:args.operation='update-'+uuid.uuid4().hex
     try:
         pointer=None if entry is not None else dict(slot=args.runtime_slot,manifest_sha256=args.runtime_manifest_sha256)

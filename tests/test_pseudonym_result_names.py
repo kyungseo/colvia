@@ -11,6 +11,7 @@ from colvia import pseudonym_review_restore as restore
 from colvia.codec import RecordError
 from colvia.platforms.pptx_pseudonym_driver import PptxDriver
 from colvia.presentation import pseudonym_restore_message
+from colvia.pseudonym_result_names import restore_names
 import test_pseudonym_retention_contract as fixture
 
 ORDINARY = "프로젝트 API 설계, 제품 UI 개선, 프로젝트 ID 발급, Project ID, Vendor SDK, Product ERP."
@@ -110,6 +111,52 @@ class AliasContract(TestCase):
         with self.assertRaises(RecordError):
             acronym.restore("Project API")
         self.assertFalse(candidate.safe_for_result(f"{NAME} · 〔가림〕"))
+
+    def test_particles_only_change_in_the_new_local_document(self):
+        text = '업체 A는 업체 A가 맡은 일을 업체 A를 통해 업체 A와 함께 업체 A로 보냅니다. 〔Masked〕'
+        expected = f'{NAME}은 {NAME}이 맡은 일을 {NAME}을 통해 {NAME}과 함께 {NAME}으로 보냅니다. 〔Masked〕'
+        self.text(text)
+        self.assertEqual('closed',self.restore(confirm=lambda *_:False)['status'])
+        self.assertEqual([],self.case.files.published)
+        self.assertEqual('saved',self.restore()['status'])
+        self.assertEqual(expected.encode(),self.case.files.saved[self.case.paths()[0]])
+        self.assertEqual(text,self.case.reviewed[1]['reviewed'][self.case.target])
+        self.assertEqual('saved',self.case.status())
+
+    def test_particle_endings_and_ambiguous_contexts(self):
+        for name, tail, expected in (('가람','는','은'), ('가람','가','이'), ('가람','로','으로'),
+                                     ('누리','은','는'), ('누리','이','가'), ('누리','을','를'),
+                                     ('누리','과','와'), ('누리','으로','로'), ('가을','으로','로'),
+                                     ('A12','으로','으로'), ('Acme','이','이'), ('가람','이름','이름'),
+                                     ('가람','가는','가는'), ('누리','이라는','이라는')):
+            with self.subTest(name=name,tail=tail):
+                text = 'Person B' + tail
+                result = (name + expected).encode()
+                args = (text,{'Person B':name})
+                self.assertEqual((result,len(result),()), restore_names(
+                    *args,input_size=len(text.encode()),max_bytes=len(result)))
+                self.assertEqual((None,len(result),()), restore_names(
+                    *args,input_size=len(text.encode()),max_bytes=len(result)-1))
+        code = '`업체 A는 상태`\n~~~text\n업체 A는 상태\n~~~\n업체 A는, 업체 A는지'
+        self.assertEqual(driver().restore(code),code.replace('업체 A',NAME).encode())
+
+    def test_pre_correction_file_or_proof_pins_original_bytes(self):
+        old = f'{NAME}는 다음과 같습니다.'.encode()
+        for part in ('complete','file','proof'):
+            with self.subTest(part=part):
+                self.case.setUp()
+                self.text('업체 A는 다음과 같습니다.')
+                leaf,proof=self.case.paths()
+                if part != 'proof':
+                    self.case.files.saved[leaf] = old
+                    self.assertEqual('saved',self.case.status())
+                if part != 'file':
+                    self.case.files.saved[proof] = sha256(old).hexdigest().encode()
+                self.assertEqual('saved',self.restore()['status'])
+                self.assertEqual('saved',self.case.status())
+                self.assertEqual(old,self.case.files.saved[leaf])
+                self.assertEqual(sha256(old).hexdigest().encode(),self.case.files.saved[proof])
+                self.assertEqual({'complete':[], 'file':[proof], 'proof':[leaf]}[part],self.case.files.published)
 
     def test_old_completed_and_old_partial_remain_byte_identical(self):
         leaf,proof = self.case.paths()

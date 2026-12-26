@@ -106,9 +106,9 @@ Windows에서 설치할 때 채팅 연결 설정을 묻지 않았다면 PowerShe
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
 ~~~
 
-연결할 폴더와 추가할 파일을 확인한 뒤 승인하세요.
+가명 사본을 쓰려면 첫 커밋을 마친 Git 프로젝트가 필요합니다. [처음 연결할 때 Git을 시작](manual/ko/install.md#first-git)할 수도 있습니다. 연결 미리보기의 `보호 Work 준비`에서 사용할 도구의 `가명 사본` 행을 확인하세요. `일반 보호 Work`와 지원 조건이 다릅니다. 연결할 폴더와 추가할 파일을 확인한 뒤 승인하세요.
 
-Colvia에서는 에이전트에게 맡긴 작업 한 건을 Work라고 부릅니다. Mac에서는 일반 Work를 사용합니다. Windows에서 파일 편집을 맡기면 Colvia가 Git 보호 Work를 먼저 제안합니다.
+Colvia에서는 에이전트에게 맡긴 작업 한 건을 Work라고 부릅니다. Mac과 Windows 모두 새 파일을 만들거나 고칠 때는 일반 Work를 먼저 제안합니다. 수락 전에도 프로젝트 파일이 바뀌며 결과를 거절해도 변경이 남습니다.
 
 [첫 보고서 만들기](manual/ko/tutorial.md) · [지원 환경과 계정 조건](manual/ko/reference.md#environments) · [설치가 중단됐을 때](manual/ko/install.md#windows-install-security)
 
@@ -120,7 +120,7 @@ Colvia 실행에 필요한 Python은 설치 파일에 포함되어 있습니다.
 | 환경 | 프로젝트 작업 | 가명 사본을 사용하려면 |
 | --- | --- | --- |
 | Apple Silicon Mac · 로컬 APFS | Codex 또는 Claude Code로 일반 Work를 진행합니다. | Claude Code 2.1.340 이상이 필요합니다. 가명 사본 검사에 쓰는 Node.js는 Colvia에 포함되어 있습니다. |
-| Windows 11 x64·ARM64 · 로컬 NTFS | 일반 Work는 Codex 또는 Claude Code로 진행합니다. Git 보호 Work에는 Git과 빌드 26300 이상, Codex CLI 또는 Claude Code가 필요합니다. | 빌드 26300 이상에서 공식 독립 설치형 Codex CLI 0.172.0 이상을 사용하세요. |
+| Windows 11 x64·ARM64 · 로컬 NTFS | 일반 Work는 Codex 또는 Claude Code로 진행합니다. Git 보호 Work에는 Git과 빌드 26300 이상, Codex CLI 또는 Claude Code가 필요합니다. | 빌드 26300 이상에서 사용할 도구의 [가명 사본 준비 상태](manual/ko/pseudonym-copy.md#copy-ready)를 확인하세요. 공식 독립 설치형 Codex CLI 0.172.0 이상 또는 Windows용 네이티브 Claude Code 2.1.333 이상이 필요합니다. |
 
 OneDrive나 iCloud로 동기화하는 폴더에서는 동작을 검증하지 않았습니다. 바탕 화면과 문서 폴더도 동기화될 수 있습니다. 처음 연결할 때는 동기화하지 않는 로컬 폴더를 권장합니다.
 
@@ -156,7 +156,7 @@ Windows의 빌드와 시스템 종류는 설정 → 시스템 → 정보에서 �
 
 **제출 후 파일을 다시 저장하면 어떻게 되나요?** 일반 Work에서는 결과를 수락하기 전에 Colvia가 현재 파일을 검토판과 대조합니다. 파일이 승인 범위를 넘어 이동한 사실을 확인하면 수락을 막습니다. 다만 두 검사 사이에만 존재한 파일이 어디서 왔는지는 알 수 없습니다. 편집기가 임시 파일로 기존 파일을 교체하는 경우처럼 처음 보는 파일이 그 자리에 있으면, 본문과 기록된 실행 권한이 검토판과 일치하고 작업 기준도 다시 확인된 경우에만 수락할 수 있습니다.
 
-Windows에서 Git 저장소가 없는 폴더에 작업을 맡길 때는 초기화할지, 첫 커밋에 어떤 파일을 포함할지 확인하세요. [보호 Work 준비](manual/ko/work.md#protected-git-work) · [수정 요청과 재검토](manual/ko/work.md#revise)
+Windows에서 원본을 수락 전까지 그대로 두려면 “Git 보호 Work로 진행해 줘”라고 요청하세요. Git 저장소가 없다면 초기화 여부와 첫 커밋에 포함할 파일을 따로 확인하세요. [보호 Work 준비](manual/ko/work.md#protected-git-work) · [수정 요청과 재검토](manual/ko/work.md#revise)
 
 ### Git과 Colvia에는 어떤 기록이 남나요?
 
@@ -193,7 +193,9 @@ Colvia는 원본과 이름 대응표를 작업 에이전트에 넘기지 않습�
 
 **채팅에서는 실제 이름 대신 사본에 표시된 가명을 사용하세요.** 사용자가 채팅에 직접 입력한 정보는 Colvia가 되돌리거나 회수할 수 없습니다. 추가로 질문하거나 수정을 요청할 때도 ‘푸른섬상점’ 대신 ‘기관 A’라고 말씀하세요.
 
-Windows의 Codex는 격리된 실행 환경(MXC)에서 전용 도구를 사용합니다. Mac의 Claude Code는 macOS 샌드박스(Seatbelt) 안에서 MCP 도구로 사본을 받아 작업합니다. [원본·대응표·원복본 보관과 삭제](manual/ko/records.md#pseudonym-retention)
+Windows용 Colvia 0.7.1에서는 Claude Code로도 가명 사본을 사용할 수 있습니다. 일반 보호 Work가 준비돼 있어도 연결 화면에서 ‘Claude Code · 가명 사본’ 행을 따로 확인하세요. [도구별 준비 상태와 로그인](manual/ko/pseudonym-copy.md#copy-ready)
+
+Windows에서는 지원되는 도구가 격리된 실행 환경(MXC)에서 승인된 사본을 처리합니다. Mac의 Claude Code는 macOS 샌드박스(Seatbelt) 안에서 MCP 도구로 사본을 받아 작업합니다. [원본·대응표·원복본 보관과 삭제](manual/ko/records.md#pseudonym-retention)
 
 <a id="git에-반영하기-전-자격증명-검사--v020"></a>
 

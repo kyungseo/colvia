@@ -19,6 +19,7 @@ from colvia.codec import RecordError, canonical_bytes, require
 from colvia.execution import schema
 from colvia.platforms.posix import open_directory, stamp
 from .darwin_location import checked_identity
+from .claude_copy_tools import CLAUDE_SDK_SERVER
 from .claude_extensions import disabled_plugins, empty_extensions
 from colvia.release_protected_tools import CLAUDE_STREAM_IMAGE_SHA256
 from colvia.scoped_git_records import LIMIT, TOTAL_LIMIT, scoped_paths, validate_changes
@@ -38,8 +39,8 @@ COMMANDLESS_TOOLS = ('Read',)
 
 def claude_builtin_tools(host_tools):
     return COMMANDLESS_TOOLS if host_tools else ('Read','Edit','Write','Bash')
-# Host-served tools on the owned stream-json pipe (pseudonym copy). Every other launch has none.
-CLAUDE_SDK_SERVER = 'colvia'
+
+
 _SDK_TOOL = re.compile(r'mcp__colvia__[a-z_]{1,32}')
 _REQUIRED_TARGET_PROBES = frozenset(('approved_effect','unapproved_unchanged','auth_boundary',
                                       'no_extension_execution','managed_settings_checked'))
@@ -234,7 +235,7 @@ class Launch:
             'profile_sha256':_hash(self.approved_profile),'projection_sha256':_hash(self.projection)
         }
         if self.tools or self.deny_read or self.allow_read:
-            statement['claude_extra'] = {'tools':list(self.tools),'deny_read':list(map(str,self.deny_read)),
+            statement['codex_copy' if self.provider=='codex' else 'claude_extra'] = {'tools':list(self.tools),'deny_read':list(map(str,self.deny_read)),
                                          'allow_read':list(map(str,self.allow_read))}
         if self.in_place:
             statement['claude_in_place'] = self.in_place_image_sha256
@@ -242,16 +243,22 @@ class Launch:
 
 
 def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_read=(), allow_read=(),
-                   in_place=False, agent_tool=None):
+                   in_place=False, agent_tool=None, copy_host=None):
     require(type(in_place) is bool and (not in_place or provider=='claude-code' and bool(tools)),
             'scoped-git-session-policy-unproven')
     require(provider in ('codex','claude-code') and scope['agent']==provider and
             (scope['os'],scope['architecture'])==('macos','arm64'),
             'scoped-git-mac-profile-unqualified')
     tools,deny_read,allow_read = tuple(tools),tuple(map(Path,deny_read)),tuple(map(Path,allow_read))
-    require(provider=='claude-code' or not (tools or deny_read or allow_read),'scoped-git-mac-profile-unqualified')
-    require(len(set(tools))==len(tools) and all(type(t) is str and _SDK_TOOL.fullmatch(t) for t in tools)
-            and all(p.is_absolute() for p in (*deny_read,*allow_read)),'scoped-git-session-policy-unproven')
+    if copy_host is not None:
+        from .darwin_codex_protocol import HOST_TOOLS, PROFILE, command, thread_frame
+        require(provider=='codex' and scope['profile']==PROFILE and 'pseudonym_grant' in plan and
+                tools==HOST_TOOLS and not (deny_read or allow_read),'scoped-git-mac-profile-unqualified')
+    else:
+        require(provider=='claude-code' or not (tools or deny_read or allow_read or 'pseudonym_grant' in plan),
+                'scoped-git-mac-profile-unqualified')
+        require(len(set(tools))==len(tools) and all(type(t) is str and _SDK_TOOL.fullmatch(t) for t in tools)
+                and all(p.is_absolute() for p in (*deny_read,*allow_read)),'scoped-git-session-policy-unproven')
     edit,scratch = _directories(files,directory)
     names, writable = _relative_scope(plan)
     reads = tuple(edit/name for name in names)
@@ -264,7 +271,12 @@ def prepare_launch(files, directory, plan, provider, scope, *, tools=(), deny_re
     require(not in_place or _hex(image),'scoped-git-session-policy-unproven')
     builtin_ids = ()
     session = str(uuid4())
-    if provider == 'codex':
+    if copy_host is not None:
+        require(writes==(copy_host.target,) and copy_host.work.commitment==plan['pseudonym_grant'],
+                'scoped-git-pseudonym-copy-unproven')
+        session = copy_host.session
+        argv,frame,config,cwd = command(agent,scratch),thread_frame(scratch,copy_host),(),scratch
+    elif provider == 'codex':
         argv = [agent]
         overrides = _codex_overrides(edit,writes,scratch)
         for item in overrides:
@@ -319,7 +331,7 @@ def _matches_provider(request, response, observed_session, *, image_sha256=None,
         thread = response.get('thread')
         return (type(profile) is dict and profile.get('id')==_NATIVE_PROFILE and
                 type(thread) is dict and type(observed_session) is str and 0<len(observed_session)<=128 and
-                thread.get('id')==observed_session and response.get('cwd')==str(request.edit) and
+                thread.get('id')==observed_session and response.get('cwd')==str(request.cwd if getattr(request,'tools',()) else request.edit) and
                 response.get('approvalPolicy')=='never')
     tools = response.get('tools')
     extra = frozenset(getattr(request,'tools',()))
@@ -379,17 +391,39 @@ def verified_result(request, observation, profile, *, closure_launch_sha256, ima
         require(observation.get('pre_spawn_refused') is True,'scoped-git-session-closure-unproven')
         return {'closed':True,'child':child,'protected':False,'reason':'launch-preflight-failed'}
     closed = observation.get('closure')
-    _verify_process_closure(closed,launch_sha256=closure_launch_sha256,image_sha256=image_sha256)
+    codex_copy = request.provider == 'codex' and bool(getattr(request,'tools',()))
+    if codex_copy:
+        from .darwin_codex_protocol import ACCOUNT_ISSUES, COPY_FAILURES, HOST_TOOLS, PROFILE, closure_failure
+        require(profile == PROFILE and request.tools == HOST_TOOLS,'scoped-git-approved-goal-unproven')
+    try:
+        _verify_process_closure(closed,launch_sha256=closure_launch_sha256,image_sha256=image_sha256)
+    except RecordError:
+        if codex_copy:
+            raise closure_failure(observation.get('first_failure'), observation) from None
+        raise
     if (observation.get('pre_goal_refused') is True or
-            request.provider == 'claude-code' and observation.get('post_goal_refused') is True):
+            (request.provider == 'claude-code' or getattr(request,'tools',())) and observation.get('post_goal_refused') is True):
         from .codex_managed_policy import MANAGED_POLICY_ISSUES
 
         refused = {'closed':True,'child':child,'protected':False,'reason':'policy-unproven'}
-        if request.provider == 'codex':
+        if codex_copy:
+            from ..codex_copy_diagnostics import codex_diagnostics
+
+            refused.update(codex_diagnostics(observation))
+        if codex_copy and not observation.get('start_issue'):
+            refused['failure_stage'] = 'edit' if observation.get('post_goal_refused') is True else 'start'
+            first = observation.get('first_failure')
+            if type(first) is str and first in COPY_FAILURES:
+                refused['first_failure'] = first
+        elif request.provider == 'codex':
             issue = observation.get('start_issue')
-            require(type(issue) is str and issue in MANAGED_POLICY_ISSUES,
+            require(type(issue) is str and (issue in MANAGED_POLICY_ISSUES or
+                    codex_copy and issue in ACCOUNT_ISSUES and
+                    observation.get('pre_goal_refused') is True and 'post_goal_refused' not in observation),
                     'scoped-git-approved-goal-unproven')
             refused['start_issue'] = issue
+            if codex_copy and issue in ACCOUNT_ISSUES:
+                refused['first_failure'] = issue
         else:
             from ..scoped_git_interruption import claude_diagnostics, claude_failure_step, claude_frame_failure, diagnostic
 
@@ -427,10 +461,21 @@ def verified_result(request, observation, profile, *, closure_launch_sha256, ima
                                seatbelt_memory_sha256=observation.get('seatbelt_memory_sha256')):
         failure = 'scoped-git-claude-provider-readback-unproven'
     else:
-        return {'closed':True,'child':child,'protected':True,'profile':profile,
-                'session':request.session,'policy_sha256':observation['policy_sha256'],
-                'launch_sha256':request.digest(),
-                'probe_sha256':_hash(canonical_bytes(probes)),'closure_sha256':closed['evidence_sha256'],**evidence}
+        result = {'closed':True,'child':child,'protected':True,'profile':profile,
+                  'session':request.session,'policy_sha256':observation['policy_sha256'],
+                  'launch_sha256':request.digest(),
+                  'probe_sha256':_hash(canonical_bytes(probes)),'closure_sha256':closed['evidence_sha256'],**evidence}
+        if codex_copy:
+            from ..scoped_git_records import require_mac_codex_policy
+
+            result.update(provider_policy_status=observation.get('provider_policy_status'),
+                          mac_codex_policy_sha256=observation.get('mac_codex_policy_sha256'))
+            try:
+                require_mac_codex_policy(result)
+            except RecordError:
+                return {'closed':True,'child':child,'protected':False,'reason':'policy-unproven',
+                        'first_failure':'scoped-git-codex-result-unverified','failure_stage':'edit'}
+        return result
     refused = {'closed':True,'child':child,'protected':False,'reason':'policy-unproven',**evidence}
     if request.provider == 'claude-code':
         refused.update(first_failure=failure,first_failure_step='claude-result-policy')
@@ -454,6 +499,10 @@ class DarwinScopedRunner:
         return getattr(self.port,'supports_expanded_plan',False) is True
 
     def supports_plan(self, plan):
+        if getattr(self.port,'codex_copy_only',False) is True:
+            from .darwin_codex_protocol import PROFILE
+            return (self.provider=='codex' and self.approved_scope is not None and
+                    self.approved_scope['profile']==PROFILE and 'pseudonym_grant' in plan)
         if 'pseudonym_grant' in plan:
             return self.provider == 'claude-code' and getattr(self.port, 'pseudonym_documents', False) is True
         if 'changes' in plan:
@@ -556,7 +605,7 @@ class DarwinScopedRunner:
 
     def _start(self, directory, plan, *, goal=None, checkpoint=None, run_tools=None):
         require(self.submit_plan_sha256 is None,'scoped-git-release-approval-changed')
-        with ExitStack() as held:
+        with ExitStack() as gate, ExitStack() as held:
             try:
                 tools = self.inspect_tools(plan['tools'] if run_tools is None else run_tools)
                 if run_tools is not None:
@@ -565,7 +614,9 @@ class DarwinScopedRunner:
                     verify_claude(tools['agent'])
                 require(self.approved_scope is not None and self.supports_plan(plan),
                         'scoped-git-mac-profile-unqualified')
-                profile = held.enter_context(self.gate(self.entry,self.provider,tools,approved=self.approved_scope))
+                codex_copy = self.provider == 'codex' and getattr(self.port,'codex_copy_only',False) is True
+                admission = gate if codex_copy else held
+                profile = admission.enter_context(self.gate(self.entry,self.provider,tools,approved=self.approved_scope))
                 options = {}
                 bind = getattr(self.port,'bind_approved',None)
                 if goal is not None and callable(bind):
@@ -623,16 +674,33 @@ class DarwinScopedRunner:
                 if 'pseudonym_grant' in plan:
                     from ..scoped_git_records import pseudonym_receipt
                     if result.get('pseudonym') is None and result.get('review_pending') is True:
+                        ended = {'closed':True,'child':'closed','protected':False,'reason':'policy-unproven',
+                                 'first_failure':'scoped-git-claude-review-pending',
+                                 'first_failure_step':'claude-local-review'}
+                    else:
+                        ended['pseudonym'] = result.get('pseudonym')
+                        pseudonym_receipt(ended['pseudonym'])
+                        require(ended['pseudonym']['grant_sha256']==plan['pseudonym_grant'],
+                                'scoped-git-pseudonym-copy-unproven')
+                        if run_tools is not None:
+                            ended['mac_agent'] = tools['agent']
+                            ended['mac_agent_binding_sha256'] = mac_agent_binding(ended)
+            if codex_copy and ended['child'] == 'closed' and ended['closed'] is True:
+                # Only the final admission check may report image drift here.
+                # Propagate all failures closing streams and the copy binding.
+                held.close()
+                try:
+                    gate.close()
+                except RecordError as error:
+                    if error.code not in ('scoped-git-release-tools-changed','scoped-git-tool-changed',
+                                          'protected-tool-mac-codex-unverified'):
+                        raise
+                    # Preserve a prior refusal or discard every success claim.
+                    if ended['protected']:
+                        from ..codex_copy_diagnostics import codex_diagnostics
                         return {'closed':True,'child':'closed','protected':False,'reason':'policy-unproven',
-                                'first_failure':'scoped-git-claude-review-pending',
-                                'first_failure_step':'claude-local-review'}
-                    ended['pseudonym'] = result.get('pseudonym')
-                    pseudonym_receipt(ended['pseudonym'])
-                    require(ended['pseudonym']['grant_sha256']==plan['pseudonym_grant'],
-                            'scoped-git-pseudonym-copy-unproven')
-                    if run_tools is not None:
-                        ended['mac_agent'] = tools['agent']
-                        ended['mac_agent_binding_sha256'] = mac_agent_binding(ended)
+                                'first_failure':'scoped-git-codex-runtime-changed','failure_stage':'edit',
+                                **codex_diagnostics(result)}
             return ended
 
     def check(self, sealed, scratch, plan, inputs):

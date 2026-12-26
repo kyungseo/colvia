@@ -8,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from colvia.codec import RecordError, canonical_bytes
+from colvia.platforms import codex_moderation
 from colvia.platforms import windows_codex_first_work as work
 from colvia.platforms import windows_codex_startup_channel as transport
 from colvia.platforms.windows_codex_notice import notice_audit, validate_notice_audit
@@ -36,6 +37,19 @@ def turn_frames(before_completion=()):
             *before_completion,fixture.notice('item/completed',item=answer),
             fixture.notice('turn/completed',turn={'id':TURN,'status':'completed','error':None,
                                                   'itemsView':'summary','items':[answer]})]
+
+
+def permitted_turn():
+    decision = {'moderated':False, 'display':{'version':1, 'mode':'show', 'trustedContacts':'skip'}}
+    notice = fixture.notice('turn/moderationMetadata',
+                            metadata={'final_answer_moderation':dict(deepcopy(decision), item_id='final')})
+    notice['emittedAtMs'] = 123
+    frames = turn_frames([notice])
+    item = frames[-2]['params']['item']
+    item['moderation'] = decision
+    # Keep the wire item and the completion proof independent.
+    frames[-1]['params']['turn']['items'] = [deepcopy(item)]
+    return frames
 
 
 def read_turn(ch, frames):
@@ -293,6 +307,387 @@ class WindowsCodexNotice(TestCase):
                 with self.subTest(field=field,method=row['method']),self.assertRaises(RecordError):
                     read_turn(channel(),turn_frames([row]))
 
+    def assert_refused_at(self, frames, stage):
+        ch = channel()
+        code = ('scoped-git-codex-moderation-restricted' if stage == 'turn-moderation-restricted'
+                else 'scoped-git-codex-work-unproven')
+        with self.assertRaises(RecordError) as caught:
+            read_turn(ch, frames)
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual(stage, ch.work_check)
+        self.assertIsNone(ch.work_turn_permission)
+
+    def test_explicit_permit_requires_a_bound_final_answer(self):
+        ch = channel()
+        self.assertEqual(read_turn(ch, permitted_turn()), (TURN, (), {}, {}))
+        self.assertEqual('confirmed', ch.work_turn_permission)
+        for field, value, stage in (
+                ('moderated', True, 'turn-moderation-restricted'),
+                ('moderated', 0, 'turn-moderation-decision-shape'),
+                ('item_id', '', 'turn-moderation-answer-binding'),
+                ('item_id', 'other', 'answer-moderation')):
+            with self.subTest(field=field, value=value):
+                frames = permitted_turn()
+                frames[2]['params']['metadata']['final_answer_moderation'][field] = value
+                self.assert_refused_at(frames, stage)
+        for field, value in (('version', True), ('mode', 'hide'), ('trustedContacts', 'show')):
+            with self.subTest(field=field):
+                frames = permitted_turn()
+                frames[2]['params']['metadata']['final_answer_moderation']['display'][field] = value
+                stage = 'turn-moderation-restricted' if field == 'mode' else 'turn-moderation-display'
+                self.assert_refused_at(frames, stage)
+
+    def test_restrictions_are_refused_after_valid_envelope_and_turn_binding(self):
+        for key in ('safety_block', 'safety_recourse'):
+            for keep_permit in (True, False):
+                with self.subTest(key=key, keep_permit=keep_permit):
+                    frames = permitted_turn()
+                    metadata = frames[2]['params']['metadata']
+                    if not keep_permit:
+                        metadata.clear()
+                    metadata[key] = {}
+                    self.assert_refused_at(frames, 'turn-moderation-restricted')
+        for field, stage in (('threadId','notification-thread'), ('turnId','turn-moderation-turn-binding')):
+            with self.subTest(field=field):
+                frames = permitted_turn()
+                frames[2]['params'][field] = 'foreign'
+                self.assert_refused_at(frames, stage)
+        frames = permitted_turn()
+        del frames[2]['emittedAtMs']
+        self.assert_refused_at(frames, 'turn-moderation-envelope')
+        frames = permitted_turn()
+        frames.insert(1, frames.pop(2))
+        self.assert_refused_at(frames, 'turn-moderation-notice')
+
+    def test_auxiliary_notification_control_is_not_display_text(self):
+        events = [
+            fixture.notice('item/agentMessage/delta',itemId='final',delta='safety_block'),
+            fixture.notice('item/reasoning/textDelta',itemId='final',delta='safety_recourse'),
+            fixture.notice('turn/diff/updated',diff='safety_recourse'),
+            {'method':'thread/name/updated','params':{'threadId':THREAD,'threadName':'safety_block'}},
+            {'method':'remoteControl/status/changed','params':{'status':'disabled'}},
+        ]
+        for event in events:
+            frames = permitted_turn()
+            frames.insert(2,event)
+            ch = channel()
+            read_turn(ch,frames)
+            self.assertEqual(ch.work_turn_permission,'confirmed')
+            event['params']['metadata'] = {'extension':[{'safety_block':False}]}
+            with self.subTest(method=event['method']):
+                self.assert_refused_at(frames,'turn-moderation-restricted')
+        thread = {'id':THREAD,'metadata':{'safety_recourse':None}}
+        ch = channel()
+        ch.thread_start_sent = True
+        with self.assertRaisesRegex(RecordError,'moderation-restricted'):
+            ch._notification({'method':'thread/started','params':{'thread':thread}})
+
+    def test_known_restrictions_survive_other_fields_and_later_permission(self):
+        for restricted in ({'safety_block':None}, {'safety_recourse':False}, {'moderated':True},
+                           {'display':{'mode':'hide'}}, {'display':{'mode':'block'}}):
+            for follow in ('null','permit'):
+                frames = permitted_turn() if follow == 'permit' else turn_frames()
+                notice = permitted_turn()[2]
+                notice['params']['metadata'] = {'extension':[{},[restricted]], 'presentation':'inline'}
+                frames.insert(2, notice)
+                with self.subTest(restricted=restricted, follow=follow):
+                    self.assert_refused_at(frames, 'turn-moderation-restricted')
+        frames = permitted_turn()
+        frames[2]['params']['metadata']['final_answer_moderation'].update(extra=True, moderated=True)
+        self.assert_refused_at(frames, 'turn-moderation-restricted')
+
+    def test_untyped_presentation_in_bound_metadata_cannot_grant_or_mask_a_restriction(self):
+        for value in ('hide', 'block'):
+            for meta in ({'presentation':value}, {'extension':[{'presentation':value}]}):
+                notice = permitted_turn()[2]
+                notice['params']['metadata'] = meta
+                permit = permitted_turn()
+                permit.insert(2,notice)
+                for frames in (turn_frames([notice]), permit):
+                    ch = channel()
+                    read_turn(ch,frames)
+                    self.assertEqual(ch.work_turn_permission,'unconfirmed')
+                    self.assertIs(ch.work_progress['unclassified_moderation_notice'],True)
+                for signal in ({'moderated':True}, {'display':{'mode':'hide'}},
+                               {'safety_block':{}}, {'safety_recourse':None}):
+                    blocked = deepcopy(notice)
+                    blocked['params']['metadata']['nested'] = [signal]
+                    self.assert_refused_at(turn_frames([blocked]),'turn-moderation-restricted')
+                mismatch = turn_frames([notice])
+                mismatch[-1]['params']['turn']['items'] = [dict(mismatch[-2]['params']['item'],text='other')]
+                self.assert_refused_at(mismatch,'turn-completion-moderation')
+
+    def test_restricted_item_and_summary_use_the_same_failure(self):
+        for where in ('item','summary'):
+            for value in ({'display':{'mode':'hide'}}, {'display':{'mode':'block'}}, {'moderated':True}):
+                frames = permitted_turn()
+                item = (frames[-2]['params']['item'] if where == 'item' else
+                        frames[-1]['params']['turn']['items'][0])
+                item['moderation'].update(value)
+                with self.subTest(where=where, value=value):
+                    self.assert_refused_at(frames, 'turn-moderation-restricted')
+
+    def test_unclassified_flag_is_sticky_private_and_never_grants_permission(self):
+        other = permitted_turn()[2]
+        other['params']['metadata'] = {'privateUnknown':[
+            {'description':'private synthetic safety_block and hide', 'moderated':1, 'mode':'block'},
+            {'promptWellbeingResults':None}]}
+        inline = permitted_turn()[2]
+        inline['params']['metadata'] = {'presentation':'inline'}
+        yes = permitted_turn()
+        yes[2:2] = [other,inline]
+        for frames, expected, unknown in (
+                (turn_frames(),'unconfirmed',False), (turn_frames([inline]),'unconfirmed',False),
+                (turn_frames([other]),'unconfirmed',True), (yes,'unconfirmed',True)):
+            with self.subTest(expected=expected, unknown=unknown):
+                ch = channel()
+                read_turn(ch,frames)
+                self.assertEqual(ch.work_turn_permission, expected)
+                self.assertIs(ch.work_progress.get('unclassified_moderation_notice',False), unknown)
+                self.assertNotIn('private',repr(ch.work_progress))
+                self.assertIsNone(notice_audit(ch))
+
+    def test_later_permit_does_not_hide_unknown_notice_on_either_windows_copy_path(self):
+        def wrap(ch,*args,**kwargs):
+            receive = ch.frames.get
+            queued = []
+            yes = permitted_turn()
+            unknown = deepcopy(yes[2])
+            unknown['params']['metadata'] = {'future':{}}
+            def get(*a,**kw):
+                if queued:
+                    return queued.pop(0)
+                frame = receive(*a,**kw)
+                if (frame.get('method') == 'item/completed' and
+                        frame['params']['item'].get('phase') == 'final_answer'):
+                    queued.extend([yes[2],yes[-2]])
+                    return unknown
+                if frame.get('method') == 'turn/completed':
+                    return yes[-1]
+                return frame
+            ch.frames.get = get
+            result = work._turn_result(ch,*args,**kwargs)
+            self.assertIs(ch.work_progress['unclassified_moderation_notice'], True)
+            self.assertEqual(ch.work_turn_permission, 'unconfirmed')
+            return result
+        with patch.object(x64,'_turn_result',side_effect=wrap) as owned:
+            x64.X64PseudonymRuntime().run_turn('check')
+            owned.assert_called_once()
+        with patch.object(fixture,'_turn_result',side_effect=wrap) as arm:
+            fixture.Arm64FileWorkerReceiver().replay(True)
+            arm.assert_called_once()
+
+    def test_unknown_before_permit_never_relaxes_final_matching_or_depends_on_diagnostics(self):
+        frames = permitted_turn()
+        other = deepcopy(frames[2])
+        other['params']['metadata'] = {'future':{}}
+        frames.insert(2,other)
+        ch = channel()
+        ch.work_progress = None
+        read_turn(ch,frames)
+        self.assertEqual(ch.work_turn_permission, 'unconfirmed')
+        frames[-1]['params']['turn']['items'][0]['text'] = 'changed'
+        self.assert_refused_at(frames,'turn-completion-moderation')
+
+    def test_moderation_budget_counts_all_values_without_recursion(self):
+        notice = permitted_turn()[2]
+        metadata = {'future':[None]*(codex_moderation.MAX_MODERATION_VALUES-2)}
+        notice['params']['metadata'] = metadata
+        ch = channel()
+        read_turn(ch,turn_frames([notice]))
+        self.assertEqual(ch.work_turn_permission, 'unconfirmed')
+        metadata['future'].append(None)
+        self.assert_refused_at(turn_frames([notice]), 'turn-moderation-envelope')
+        deep = {'safety_block':{}}
+        for _ in range(codex_moderation.MAX_MODERATION_VALUES-3):
+            deep = [deep]
+        notice['params']['metadata'] = {'nested':deep}
+        self.assert_refused_at(turn_frames([notice]), 'turn-moderation-restricted')
+
+    def test_restricted_notice_before_check_stops_copy_and_reaches_status(self):
+        from pathlib import Path
+        from colvia.scoped_git_interruption import observation
+
+        ch = channel()
+        ch.work_progress['version'] = 2
+        notice = permitted_turn()[2]
+        notice['params']['metadata'] = {'extension':[{'safety_block':{}}]}
+        def wrap(current,*args,**kwargs):
+            current.work_progress = ch.work_progress
+            original = current.frames.get
+            queued = []
+            def get(timeout):
+                if queued:
+                    return queued.pop()
+                frame = original(timeout)
+                if frame.get('method') == 'turn/started':
+                    queued.append(notice)
+                return frame
+            current.frames.get = get
+            try:
+                return work._turn_result(current,*args,**kwargs)
+            except RecordError as error:
+                transport.record_channel_refusal(current,error)
+                raise
+        with patch.object(x64,'_turn_result',side_effect=wrap):
+            # This fixture checks no tool reply, owned check, copy delivery or edit occurred.
+            x64.X64PseudonymRuntime().run_turn('prepare')
+        def read(path,limit):
+            if path.name != 'codex-start-steps.json':
+                raise FileNotFoundError
+            return canonical_bytes(ch.work_progress)
+        service = SimpleNamespace(authority=SimpleNamespace(root=Path('fixture'), files=SimpleNamespace(read=read)),
+                                  edit_root=lambda _:Path('fixture'), closed_start_evidence=lambda _:{'child':'closed'})
+        head = SimpleNamespace(ref=SimpleNamespace(kind='scoped-git.abandoned',sha256='a'*64),
+                               payload={'reason':'policy-unproven'})
+        chain = {'start':object(),'abandoned':head,'plan':SimpleNamespace(payload={'title':'Synthetic'})}
+        stopped = observation(service,head,chain,'fixture')
+        self.assertEqual(stopped['first_failure'], 'scoped-git-codex-moderation-restricted')
+        self.assertEqual(stopped['first_failure_step'], 'turn-moderation-restricted')
+        self.assertEqual(stopped['next_action'], 'check-work-status')
+        self.assertEqual(stopped['new_review'], 'none')
+        self.assertEqual(stopped['project_application'], 'not-applied')
+
+    def test_known_restrictions_on_turns_items_and_non_message_summaries_stop_the_turn(self):
+        for signal in ('safety_block','safety_recourse'):
+            for where in ('ack','start','end','start-item','final','summary','tool','reasoning','input','metadata'):
+                with self.subTest(signal=signal,where=where):
+                    frames = permitted_turn()
+                    start = frames[1]['params']['turn']
+                    end = frames[-1]['params']['turn']
+                    final = frames[-2]['params']['item']
+                    summary = end['items'][0]
+                    restricted = {signal:False}
+                    if where == 'start-item':
+                        start['items'] = [dict(restricted,type='userMessage',id='begin')]
+                    elif where in ('tool','reasoning','input'):
+                        kind = {'tool':'dynamicToolCall','reasoning':'reasoning','input':'userMessage'}[where]
+                        end['items'].insert(0,dict(restricted,type=kind,id='earlier'))
+                    elif where == 'metadata':
+                        end['items'].insert(0,dict(type='contextCompaction',id='entry',
+                                                   metadata={'other':[restricted]}))
+                    elif where == 'final':
+                        # Exact final/summary equality alone must not qualify this result.
+                        final.update(restricted)
+                        summary.update(restricted)
+                    else:
+                        record = {'ack':frames[0]['result']['turn'],'start':start,'end':end,'summary':summary}[where]
+                        record.update(restricted)
+                    self.assert_refused_at(frames,'turn-moderation-restricted')
+
+    def test_dynamic_tool_notice_restriction_precedes_the_owned_callback(self):
+        def wrap(ch,*args,**kwargs):
+            receive = ch.frames.get
+            def get(timeout):
+                frame = receive(timeout)
+                if frame.get('method') == 'item/started' and frame['params']['item'].get('id') == 'copy':
+                    frame['params']['item']['safety_block'] = {}
+                return frame
+            ch.frames.get = get
+            try:
+                return work._turn_result(ch,*args,**kwargs)
+            finally:
+                calls = kwargs['edit_calls']
+                calls.check.execute.assert_called_once()
+                self.assertIsNone(calls.edits.work.delivered)
+                self.assertIsNone(ch.work_turn_permission)
+        with patch.object(x64,'_turn_result',side_effect=wrap), self.assertRaises(RecordError) as caught:
+            x64.X64PseudonymRuntime().run_turn('check')
+        self.assertEqual(caught.exception.code,'scoped-git-codex-moderation-restricted')
+
+    def test_status_restrictions_are_terminal_during_and_after_the_turn(self):
+        for value in ({'safety_block':None},{'metadata':{'v2':[{'safety_recourse':{}}]}},
+                      {'moderated':True},{'display':{'mode':'hide'}},{'presentation':'block'}):
+            with self.subTest(value=value):
+                status = fixture.notice('thread/status/changed',status=dict(value,type='idle'))
+                frames = permitted_turn()
+                frames.insert(2,status)
+                self.assert_refused_at(frames,'turn-moderation-restricted')
+                ch = channel()
+                ch.thread_id, ch.notice_turn_id, ch.work_turn_finished = THREAD, TURN, True
+                ch.frames.put_nowait(status)
+                with self.assertRaises(RecordError) as caught:
+                    ch.check_owned_work_tail()
+                self.assertEqual(caught.exception.code,'scoped-git-codex-moderation-restricted')
+                self.assertEqual(ch.work_check,'turn-moderation-restricted')
+
+    def test_body_words_user_content_and_arguments_are_not_policy_fields(self):
+        words = 'safety_block safety_recourse {"moderated":true,"display":{"mode":"hide"}}'
+        frames = permitted_turn()
+        user = dict(type='userMessage',id='user',content=[{'safety_block':True,'text':words}])
+        frames.insert(2,fixture.notice('item/completed',item=user))
+        frames[-2]['params']['item']['text'] = words
+        summary = frames[-1]['params']['turn']['items']
+        summary[0]['text'] = words
+        summary[:0] = [user,dict(type='dynamicToolCall',id='d',arguments={'safety_recourse':True},
+                                 contentItems=[{'text':words}])]
+        ch = channel()
+        read_turn(ch,frames)
+        self.assertEqual(ch.work_turn_permission,'confirmed')
+        ch.work_turn_finished = True
+        ch.frames = Queue()
+        ch.frames.put_nowait(fixture.notice('thread/status/changed',
+            status={'type':'idle','label':words,'metadata':{'extension':'ordinary'}}))
+        ch.check_owned_work_tail()
+        self.assertNotIn(words,repr(ch.work_progress))
+
+    def test_only_matching_final_items_may_carry_empty_wellbeing_results(self):
+        frames = permitted_turn()
+        frames[-2]['params']['item']['moderation']['promptWellbeingResults'] = None
+        frames[-1]['params']['turn']['items'][0]['moderation']['promptWellbeingResults'] = None
+        ch = channel()
+        read_turn(ch, frames)
+        self.assertEqual(ch.work_turn_permission, 'confirmed')
+        for where in ('item', 'summary'):
+            for value in (None, False, 0, [], {}, [{}]):
+                frames = permitted_turn()
+                item = frames[-2]['params']['item'] if where == 'item' else frames[-1]['params']['turn']['items'][0]
+                item['moderation']['promptWellbeingResults'] = value
+                stage = 'answer-moderation' if where == 'item' and value is not None else 'turn-completion-moderation'
+                with self.subTest(where=where,value=value):
+                    self.assert_refused_at(frames,stage)
+        frames = permitted_turn()
+        frames[2]['params']['metadata']['final_answer_moderation']['promptWellbeingResults'] = None
+        self.assert_refused_at(frames,'turn-moderation-decision-shape')
+        frames = permitted_turn()
+        frames[-2]['params']['item']['moderation'].update(moderated=True,promptWellbeingResults=None)
+        self.assert_refused_at(frames,'turn-moderation-restricted')
+
+    def test_summary_preserves_json_types_and_allows_reordered_keys(self):
+        # Python dict equality aliases false with 0 and 1 with true.
+        for field, value in (('moderated', 0), ('version', True)):
+            with self.subTest(field=field):
+                frames = permitted_turn()
+                summary = frames[-1]['params']['turn']['items'][0]['moderation']
+                if field == 'version':
+                    summary = summary['display']
+                summary[field] = value
+                self.assert_refused_at(frames, 'turn-completion-moderation')
+        frames = permitted_turn()
+        items = frames[-1]['params']['turn']['items']
+        items[0] = dict(reversed(items[0].items()))
+        ch = channel()
+        self.assertEqual(read_turn(ch, frames), (TURN, (), {}, {}))
+        self.assertEqual(ch.work_turn_permission, 'confirmed')
+
+    def test_repeated_permission_late_notice_and_changed_summary_are_refused(self):
+        frames = permitted_turn()
+        frames.insert(3, deepcopy(frames[2]))
+        self.assert_refused_at(frames, 'turn-moderation-conflict')
+        frames = permitted_turn()
+        late = deepcopy(frames[2])
+        late['params']['metadata'] = {'presentation':'inline'}
+        frames.insert(-1, late)
+        self.assert_refused_at(frames, 'turn-final-permission-unproven')
+        frames = permitted_turn()
+        frames[-1]['params']['turn']['items'][0]['text'] = 'Changed'
+        self.assert_refused_at(frames, 'turn-completion-moderation')
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                frames = permitted_turn()
+                frames.insert(-1, fixture.notice('error', error={'message':'refused'}, willRetry=retry))
+                self.assert_refused_at(frames, 'turn-error-retry' if retry else 'turn-error')
+
     def test_existing_notifications_cannot_carry_control_policy_or_changed_bindings(self):
         for changed in (
                 dict(USAGE,params=dict(USAGE['params'],threadId='foreign')),
@@ -300,8 +695,6 @@ class WindowsCodexNotice(TestCase):
                 dict(USAGE,params=dict(USAGE['params'],approvalPolicy='always')),
                 dict(USAGE,params=dict(USAGE['params'],displayCaption={'tool':'write'})),
                 fixture.notice('item/started',item={'type':'unknown-item','id':'unsafe'}),
-                fixture.notice('turn/moderationMetadata',metadata={'safety_block':{}}),
-                fixture.notice('error',error={'message':'refused'},willRetry=True),
                 dict(fixture.request('unknown','request',{}),params={'level':'info','message':'not a notice'})):
             with self.subTest(method=changed['method']):
                 with self.assertRaises(RecordError):

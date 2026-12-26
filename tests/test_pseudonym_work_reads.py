@@ -102,6 +102,13 @@ class MacEditContractTests(unittest.TestCase):
         self.assertEqual(_refusal_code(caught.exception), caught.exception.code)
         self.assertEqual(before, (self.path.read_bytes(), self.host.edited))
 
+    def correctable(self, args):
+        before = self.path.read_bytes(), self.host.edited
+        reply = self.host.invoke('edit_copy', args)
+        self.assertEqual(reply['status'], 'denied')
+        self.assertTrue(self.host.retry_pending)
+        self.assertEqual(before, (self.path.read_bytes(), self.host.edited))
+
     def test_declared_edit_keys_before_and_after_each_initial_edit(self):
         schema = next(t for t in self.host.tools() if t['name']=='edit_copy')['inputSchema']
         self.assertEqual(set(schema['required']), set(IDS) | {'markdown'})
@@ -159,7 +166,7 @@ class MacEditContractTests(unittest.TestCase):
         self.refused('overwrite', dict(self.args, before_sha256=current))
         self.refused('missing-version', dict(self.args, old_text='NEXT'))
         self.refused('version', dict(self.args, old_text='NEXT', before_sha256=self.initial))
-        self.refused('anchor', dict(self.args, old_text='absent', before_sha256=current))
+        self.correctable(dict(self.args, old_text='absent', before_sha256=current))
         self.refused('result-version', dict(IDS, sha256=self.initial), READ_RESULT)
         self.refused('result-check', dict(IDS, sha256=current, part=2), READ_RESULT)
         receipt = self.host.invoke('edit_copy', dict(IDS, old_text='NEXT', before_sha256=current, markdown='Done'))
@@ -177,9 +184,11 @@ class MacEditContractTests(unittest.TestCase):
                 self.refused('arguments', dict(base, markdown=None))
                 self.refused('arguments', dict(base, markdown=''))
                 self.refused('unchanged', dict(base, markdown=INITIAL.decode()))
-                self.refused('safety', dict(base, markdown='FORBIDDEN FIXTURE'))
+                self.correctable(dict(base, markdown='FORBIDDEN FIXTURE'))
                 self.refused('edit-too-large', dict(base, markdown='가'*7000))
         result = self.host.invoke('edit_copy', dict(IDS, markdown='again again'))
+        self.assertFalse(self.host.retry_pending)
+        # Successful edits never replenish the turn's two correction opportunities.
         self.refused('anchor', dict(self.args, old_text='again', before_sha256=result['after_sha256']))
 
     def test_initial_anchor_and_empty_replacement(self):

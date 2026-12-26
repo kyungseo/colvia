@@ -109,9 +109,9 @@ If setup on Windows didn’t offer to register the Skill, run this once in Power
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
 ~~~
 
-Check the folder and the files Colvia will add, then approve the connection.
+Pseudonymized copies require a Git project with at least one commit. You can [start Git when you connect](manual/en/install.md#first-git). Check the `Pseudonymous copy` row for your tool under `Protected Work readiness` in the connection preview. Requirements differ from those for `Standard protected Work`. Check the folder and the files Colvia will add, then approve the connection.
 
-Colvia calls each assignment a Work. On Mac, Colvia uses ordinary Work. On Windows, Colvia suggests protected Git Work first for file edits.
+Colvia calls each assignment a Work. On Mac and Windows, the agent first suggests ordinary Work for new file edits. Project files change before acceptance, and edits remain if you decline the result.
 
 [Create your first report](manual/en/tutorial.md) · [Supported environments and accounts](manual/en/reference.md#environments) · [Troubleshoot installation](manual/en/install.md#windows-install-security)
 
@@ -123,7 +123,7 @@ Colvia includes its own Python runtime. Use the Codex or Claude Code installatio
 | Environment | Project work | To use pseudonymized copies |
 | --- | --- | --- |
 | Apple silicon Mac · local APFS | Ordinary Work with Codex or Claude Code | Use Claude Code 2.1.340 or later. Colvia includes Node.js for checking pseudonymized copies. |
-| Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | Use the official standalone Codex CLI 0.172.0 or later on build 26300 or later. |
+| Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | On build 26300 or later, check [copy readiness for your agent](manual/en/pseudonym-copy.md#copy-ready). Use the official standalone Codex CLI 0.172.0 or later, or native Claude Code for Windows 2.1.333 or later. |
 
 We have not verified folders synced by services such as OneDrive or iCloud. Desktop and Documents may also be synced. For your first project, choose a local folder outside these locations.
 
@@ -159,7 +159,7 @@ Compare the new revision with the previous one. Ask for further changes as neede
 
 **What if I save a file again after submission?** Before you accept an ordinary Work, Colvia compares the current file with the revision you reviewed. It blocks acceptance if it detects that a file moved into or out of the approved scope. Colvia cannot trace a file that existed only between checks. If a previously unseen file takes its place, as when an editor saves through a temporary file, Colvia must verify that the contents and recorded executable mode match the reviewed revision and that the Work still meets the approved conditions.
 
-On Windows, if the folder has no Git repository, review whether to initialize one and what the first commit should contain. [Prepare protected Work](manual/en/work.md#protected-git-work) · [Request a revision](manual/en/work.md#revise)
+On Windows, ask for protected Git Work to keep original files unchanged until acceptance. If the folder has no repository, decide whether to initialize Git and what to include in the first commit. [Prepare protected Work](manual/en/work.md#protected-git-work) · [Request a revision](manual/en/work.md#revise)
 
 ### What do Git and Colvia each record?
 
@@ -190,11 +190,13 @@ Keep the original out of chat. Select the file in Colvia. Colvia masks informati
   <img src="manual/assets/gallery/guide-copy-en.png" width="960" alt="Replace Blue Island Store with Organization A and restore the name locally in the revision you choose.">
 </picture>
 
-Colvia keeps the original and the name mapping out of the working agent’s inputs. The agent writes the document using the approved copy. When you restore a reviewed revision on your device, aliases revert to the original names and masked contact details still appear as 〔가림〕.
+Colvia keeps the original and the name mapping out of the working agent’s inputs. The agent writes the document using the approved copy. When you restore a reviewed revision on your device, aliases revert to the original names and masked contact details stay hidden. Copies prepared in English use 〔Masked〕. Older copies or copies prepared in Korean may show 〔가림〕.
 
 **Use the alias in chat, including in follow-up questions and revision requests.** Say “Organization A” instead of “Blue Island Store.” Colvia can’t take back information you type directly into chat.
 
-On Windows, Codex uses dedicated tools in Microsoft Execution Containers (MXC). On Mac, Claude Code uses MCP tools to obtain the copy inside the macOS sandbox (Seatbelt). [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
+Colvia 0.7.1 for Windows also supports pseudonymized copies with Claude Code. Check the “Claude Code · Pseudonymous copy” row when connecting, even if standard protected Work is ready. [Check your tools and sign-in](manual/en/pseudonym-copy.md#copy-ready)
+
+On Windows, supported tools process the approved copy inside Microsoft Execution Containers (MXC). On Mac, Claude Code uses MCP tools to obtain the copy inside the macOS sandbox (Seatbelt). [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
 
 <a id="check-for-credentials-before-a-git-commit--v020"></a>
 

@@ -14,6 +14,8 @@ For an authorized task in progress, a status update does not end the task. Conti
 4. If this exact review is ready for a decision, ask whether to accept it or request changes. Respect required warnings and prior instructions to stop at submission. If blocked or ambiguous, explain the next safe step instead. A request for changes is not acceptance.
 5. After verified acceptance, identify the accepted revision and what was actually applied. Mention any separate action still needed. Do not assume a Git commit.
 
+If an ordinary review reports `current_unavailable=wrong-workspace`, show its recorded revision and explain `review_guidance`. Do not offer acceptance or revision here, even if the file contents happen to match. Use the original workspace for that decision. If it is gone, offer a new Work in this folder and wait for the person's choice.
+
 Short ordinary example, only if verified:
 
 > Greeting · Revision 1 · Awaiting review
@@ -77,14 +79,17 @@ review.
 After a new chat or an interrupted response, read the selected revision and
 its `review_restoration`. Report saved, absent or unconfirmed for that exact
 review. A read may verify an existing local save and opens no window.
-After a restore request, relay the save status and opaque result ID. The person
-opens the saved copy on this device from the location in the local confirmation.
-If they lost the location, verify that the exact selected review is already
-saved before offering to show that revision's confirmation again. They can
-note the location and cancel without another save. Report any prior save
-independently of a cancellation. The launcher has no command to open a saved
-restored copy in 0.7. Never read the stored restoration or mapping to answer
-in chat, send it as an attachment, or request its path.
+After a restore request, relay the save status and opaque result ID. Keep any
+prior save separate from a cancelled operation.
+
+For an explicit request to open a saved copy, such as “원복본 열어줘”, identify
+the Work and revision. If ambiguous, ask which one. Use that revision's
+`--json scoped-git view WORK --revision NUMBER` and require
+`review_restoration.status=saved`. Use its submission and opaque result ID with
+`--json scoped-git open-restored WORK --revision NUMBER --submission SHA256 --result-id RESULT_ID`.
+The user confirms locally. Report only opened, closed or unavailable. Never
+retry a cancellation, recreate the file, or open the path yourself. Never
+read, capture or return the restored text or mapping or request the local path.
 
 ## Look up an earlier decision
 

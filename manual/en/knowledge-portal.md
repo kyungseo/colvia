@@ -53,6 +53,8 @@ This reduces customer wait times. Operations checks recovery after the last fail
 2. Expand Surrounding text and open the source. In the decision card, expand Document references and open the earlier proposal under Replaces. The proposal suggested five retries. The decision explains why the team chose three. For separate search hits with no link, or conflicting decisions, check the sources to see which applies.
 3. Select Back to search results and search for `Operations`. Open the passage that identifies who checks recovery.
 
+Search for `0.7.0` to see standalone mentions of `0.7.0` or `v0.7.0` first. Results also include the number in filenames, product names, version ranges and prerelease labels. Extra digits, as in `0.7.01`, rule out a match. For a specific prerelease, enter the label as written, such as `0.7.0-rc1` or `0.7.0rc1`. Search for `0.7` or `0.7.x` to find the entire series, including prereleases.
+
 **The exercise has no evidence of implementation yet.** You’ve created two documents. The card can say “Work application unverified. No accepted revision is linked.” If it says an accepted revision needs confirmation, check the acceptance history for the Work the document refers to.
 
 ## 4. Take two sentences back to chat
@@ -67,6 +69,8 @@ This reduces customer wait times. Operations checks recovery after the last fail
 > What retry limit did we choose, and why?
 
 Check that the reply distinguishes the proposal of five retries from the decision to allow three to reduce customer wait times. These two documents cannot establish whether the decision was implemented.
+
+When a line contains several sentences, compare the highlighted sentence with the one in `Review text to copy`. For very long sentences, Colvia copies the text around the match and marks omissions with `…`.
 
 Use `Deselect sentence` to remove one selection or `Clear all` to start over. For a large selection, copy the current batch and choose `Review remaining sentences`.
 
@@ -103,6 +107,8 @@ You can also ask in chat to add sources.
 > Include the docs and meeting notes folders in this project’s knowledge search.
 
 The same scope manager opens in the default browser. Review the candidates and preview the selection, then choose Include in search to apply it.
+
+If the chat tool rejects a folder, ask “Open Manage search scope” and choose the folder yourself. When calling the tool, set `view=scope` and pass only names such as `docs` in `folders`. Enter subfolder paths in the browser.
 
 Keep the conversation open while you browse. To close only the portal, select **Close portal** at the top of the page. If the session expires, open the portal again.
 

@@ -31,7 +31,9 @@ def owner_window():
 
 
 def review_first(*args):
-    return review_new_copy(*args,window=owner_window)
+    # Bind the initial grant to the Korean copy even on an English host.
+    with patch('colvia.ui_language.ui_language',return_value='ko'):
+        return review_new_copy(*args,window=owner_window)
 
 
 def review_again(driver,**kwargs):

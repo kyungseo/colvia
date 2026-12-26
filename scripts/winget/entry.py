@@ -24,7 +24,7 @@ from colvia.platforms.owned_install_files import present
 from colvia.storage.files import platform_files
 from colvia.updates.initial_home import require_initial_completion
 from colvia.updates.installation import bootstrap, existing_manager
-from colvia.updates.package import descriptor
+from colvia.updates.winget_target import pinned_trust, require_target
 from colvia.updates.release import ReleaseUpdate, require_release_completion
 from colvia.updates.release_cleanup import ReleaseCleanup
 from colvia.updates.space import SpaceError
@@ -35,24 +35,6 @@ from colvia.updates.windows_package import require_uninstall_version, synchroniz
 # build.py substitutes the SHA-256 of the reduced seed manifest.
 SEED_MANIFEST = '@SEED_MANIFEST@'
 DISK_ERRORS = frozenset(('update-space-insufficient', 'update-disk-full', 'package-space-unavailable'))
-
-
-def require_target(expected, name, length, sha256, custom):
-    signed = descriptor(custom, channel=expected['channel'], os_name='windows',
-                        architecture=expected['architecture'])
-    require((name, length, sha256, signed) ==
-            (expected['name'], expected['length'], expected['sha256'], expected['descriptor']),
-            'winget-exact-signed-target-unavailable')
-
-
-def pinned_trust(expected):
-    class PinnedTrust(Trust):
-        def _target_info(self, updater, target, max_bytes):
-            info = super()._target_info(updater, target, max_bytes)
-            require_target(expected, target, info.length, info.hashes['sha256'],
-                           info.unrecognized_fields.get('custom'))
-            return info
-    return PinnedTrust
 
 
 def release_key(release):
@@ -79,6 +61,22 @@ def report_cleanup(result):
               manager_command('update-cleanup-preview'), sep='\n', file=sys.stderr)
 
 
+def report_powershell(action):
+    if action != 'pending':
+        print('A newer Colvia version may be available. / 이 설치 파일보다 최신 버전의 Colvia가 공개됐을 수 있습니다.',
+              file=sys.stderr)
+    if action == 'upgrade':
+        print('To update Colvia, run the official install command in a regular PowerShell window.',
+              '일반 PowerShell 창에서 공식 설치 명령을 실행해 Colvia를 업데이트하세요.', sep='\n', file=sys.stderr)
+    elif action == 'initial':
+        print('Check the first install with the official PowerShell script and -InstallStatus.',
+              '공식 PowerShell 설치 스크립트에 -InstallStatus를 붙여 첫 설치 상태를 확인하세요.', sep='\n', file=sys.stderr)
+    elif action in ('reinstall', 'pending'):
+        print('To resume reinstalling, run the official PowerShell install script with -ResumeReinstall.',
+              '공식 PowerShell 설치 스크립트에 -ResumeReinstall을 붙여 재설치를 이어가세요.', sep='\n', file=sys.stderr)
+    print('https://colvia.github.io/downloads/#en', 'https://colvia.github.io/downloads/#ko', sep='\n', file=sys.stderr)
+
+
 def report_upgrade(done):
     try:
         result = json.loads(done.stdout)
@@ -93,6 +91,8 @@ def report_upgrade(done):
         code = result.get('error')
         diagnostic = result.get('diagnostic')
         disk_full = code in DISK_ERRORS or (isinstance(diagnostic, dict) and diagnostic.get('winerror') in (39, 112, 1295))
+        if not disk_full and code in ('release-update-approval-changed', 'winget-exact-signed-target-unavailable'):
+            report_powershell('upgrade')
         if disk_full and code not in DISK_ERRORS:
             print('Free space on the installation volume, then check the same operation. / '
                   '설치 볼륨의 여유를 확보한 뒤 같은 작업의 상태를 확인하세요.', file=sys.stderr)
@@ -246,18 +246,24 @@ def main(root, exe, removing=False):
                 raise error
             code = existing(root, expected, files)
             return code if code else registered(root, expected, exe)
-    result = bootstrap(root, SEED, SEED_MANIFEST, trust_type=pinned_trust(expected),
-                       launch=refuse_state_change, reuse_bootstrap_archive=False)
+    try:
+        result = bootstrap(root, SEED, SEED_MANIFEST, trust_type=pinned_trust(expected, initial=fresh),
+                           launch=refuse_state_change, reuse_bootstrap_archive=False)
+    except RecordError as error:
+        if error.code == 'winget-exact-signed-target-unavailable':
+            # A reinstall claims its operation before it checks the signed target.
+            report_powershell('initial' if fresh else 'reinstall')
+        elif error.code == 'uninstall-reinstall-resume-required':
+            report_powershell('pending')
+        raise
     require(result['state'] in ('installed', 'updated'), 'winget-installation-incomplete')
     report_cleanup(result)
     return registered(root, expected, exe, offer=fresh and result['state'] == 'installed')
 
 
-if __name__ == '__main__':
-    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
-    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
+def setup_status(args):
     try:
-        status = main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:] == ['--uninstall'])
+        status = main(Path(args[0]), Path(args[1]), args[2:] == ['--uninstall'])
     except SpaceError as error:
         print(space_message(error, failure(error.code)), file=sys.stderr)
         if operation := getattr(error, 'operation', None):
@@ -284,4 +290,10 @@ if __name__ == '__main__':
             print('Check the update, then use its resume command. / 갱신 상태를 확인한 뒤 표시된 명령으로 재개하세요.',
                   manager_command('update-status', operation), sep='\n', file=sys.stderr)
         status = 112 if getattr(error, 'winerror', None) in (39, 112, 1295) else 1603
-    raise SystemExit(status)
+    return status
+
+
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
+    raise SystemExit(setup_status(sys.argv[1:]))

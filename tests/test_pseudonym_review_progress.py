@@ -78,7 +78,9 @@ class ReviewProgressTests(unittest.TestCase):
                 self.assertTrue(earlier['requireEnd'])
                 self.assertEqual(previews[-1]['progress'],'전체 3개 중 3번째' if ko else 'Section 3 of 3')
             self.assertEqual(result.preview,review.driver.preview(review.positions))
-            self.assertIn('〔가림〕',result.preview)
+            marker = '〔가림〕' if ko else '〔Masked〕'
+            self.assertIn(marker,result.preview)
+            self.assertIn(marker,previews[-1]['below'])
             self.assertNotIn('internal.example',result.preview)
             return previews
 

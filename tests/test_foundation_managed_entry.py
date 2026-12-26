@@ -499,15 +499,23 @@ class ManagedEntryTests(unittest.TestCase):
         (directory/'work.md').write_text('unlisted guide')
         with self.assertRaisesRegex(RecordError, 'managed-guide-unavailable'):
             self.entry.guide('work')
-        for bad in (['WORK'], [''], ['../private'], ['--private'], ['work', 'private']):
-            for prefix in ([], ['--json']):
+        from itertools import product
+        from colvia.guide_topics import TOPIC_NAMES
+        invalid = (['WORK'], [''], ['../private'], ['--private'], ['work', 'private'])
+        for lang, bad, prefix in product(('ko', 'en'), invalid, ([], ['--json'])):
+            with self.subTest(lang=lang, bad=bad, prefix=prefix), patch('colvia.ui_language.ui_preference', return_value=lang):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                     self.assertEqual(2, main(prefix + ['guide', *bad], entry=self.entry))
                 self.assertNotIn('private', output.getvalue())
-                self.assertIn('recovery', output.getvalue())
+                message = output.getvalue()
                 if prefix:
-                    self.assertEqual('invalid-guide-topic', json.loads(output.getvalue())['error'])
+                    result = json.loads(message)
+                    self.assertEqual('invalid-guide-topic', result['error'])
+                    message = result['message']
+                self.assertIn('recovery', message)
+                self.assertIn(', '.join(TOPIC_NAMES), message)
+                self.assertIn('guide 앞에 --json' if lang == 'ko' else '--json before guide', message)
 
     def test_project_launcher_manager_is_bound_without_opening_work_records(self):
         with patch.object(self.entry,'workspace',side_effect=AssertionError('must not open Work records')):

@@ -9,7 +9,7 @@ from ..codec import canonical_bytes,decode_canonical,require
 from ..storage.sqlite import _token
 from ..platforms.owned_install_files import present,capture,move,remove_empty
 from .initial_files import InitialFiles
-from .initial_home import initial_head,retry_claim
+from .initial_home import initial_head,retry_claim,check_initial_download
 from .package import descriptor
 
 FORBIDDEN=('native-update.json','notice-app.pending','notice-choice.json','notice-registration.json','notice-registration.pending')
@@ -41,7 +41,8 @@ class InitialQuarantine:
         require(type(p) is dict and set(p)=={'version','target','download','native_sha256'} and p['version']==1,'installation-preparation-invalid')
         d=descriptor(p['download'].get('custom'),channel=self.config['channel'],os_name=h.os_name,architecture=h.architecture)
         slot=h.slots.verify(p['target'])
-        require(p['download'].get('path')==self.config['target'] and p['target']['manifest_sha256']==d['manifest_sha256'] and
+        check_initial_download(self.trust, self.config, p['download'])
+        require(p['target']['manifest_sha256']==d['manifest_sha256'] and
                 slot.release==d['release'] and slot.sequence==d['sequence'],'installation-release-description-changed')
         location=h.slots.root/'slots'/slot.slot;c=configuration(f,location)
         require(all(c[k]==self.config[k] for k in ('channel','metadata_url','target_url','target')),'installation-channel-changed')
