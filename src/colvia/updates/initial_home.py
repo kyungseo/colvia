@@ -137,6 +137,10 @@ def initial_head(home,trust,config,anchor):
             matches_home(f,home.root,marker['identity']) and marker['config']==saved,'initial-install-identity-changed')
     require(marker['anchor_sha256']==hashlib.sha256(anchor).hexdigest()==trust.state()[1]['anchor_sha256'],'initial-install-anchor-changed')
     operation=marker['operation'];seen=set()
+    if pin is not None:
+        _token(operation)
+        require(not f.exists(home.root/'operations'/operation/'retry-of.json'),
+                'initial-attempt-chain-invalid')
     while True:
         _token(operation);require(operation not in seen and len(seen)<4096,'initial-attempt-chain-invalid');seen.add(operation)
         area=home.root/'operations'/operation;f.private_directory(area)

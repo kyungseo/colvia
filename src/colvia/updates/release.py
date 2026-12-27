@@ -273,7 +273,7 @@ class ReleaseUpdate:
         entries=NativeEntryUpdate(self.home,plan['target'],plan['operation'])
         raw=entries.candidate()
         require(raw is not None,'uninstall-native-entry-required')
-        return InitialFiles(self.home,plan['operation'],plan['target'],raw)
+        return InitialFiles(self.home,plan['operation'],plan['target'],raw,reinstall=self.reinstall)
 
     def _finish_entries(self, plan):
         if self.reinstall is None:

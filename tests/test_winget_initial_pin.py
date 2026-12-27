@@ -23,8 +23,9 @@ from colvia.updates.initial_quarantine import InitialQuarantine
 from colvia.updates.installation import FirstInstall
 from colvia.updates.release import ReleaseUpdate
 from colvia.updates.trust import Trust
-from colvia.updates.uninstall import MARKER
+from colvia.updates.uninstall import MARKER, Uninstall
 from colvia.updates.winget_target import install_name, pinned_trust
+from test_foundation_winget_lifecycle import Registry
 from test_winget_versioned_trust import ENTRY, Repository, META, TARGETS
 
 
@@ -39,7 +40,7 @@ def bundle(repo, config):
         version=1, release='0.7.1', sequence=1, os='windows', architecture=arch,
         python_version='3.14.7', sqlite_version='3.54.0', python='bin/python', manager='manager.py',
         product='product.py', read_capabilities=['foundation-v1'], write_capabilities=['foundation-v1'],
-        features=[], inventory=entries))
+        features=['managed-uninstall', 'winget-uninstall-v1'], inventory=entries))
     stream = BytesIO()
     with ZipFile(stream, 'w') as out:
         for name, raw in files.items():
@@ -55,6 +56,12 @@ def bundle(repo, config):
 
 
 class InitialPinTests(unittest.TestCase):
+    def setUp(self):
+        # Never inspect or modify the user's uninstall registration.
+        self.registry = Registry()
+        self.enterContext(patch.dict(sys.modules, winreg=self.registry))
+        self.enterContext(patch.object(windows_package, 'sys', SimpleNamespace(platform='win32')))
+
     def open_home(self, arch):
         base = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.repo = repo = Repository(arch)
@@ -190,30 +197,362 @@ class InitialPinTests(unittest.TestCase):
                         trust.stage(repo.name, destination=base/'reinstall.zip')
                     self.assertFalse(repo.downloads)
 
-    def activate(self, arch):
+    @staticmethod
+    def publish(publication, *, guard, checkpoint):
+        # Substitute only native publication for the portable fixture.
+        guard()
+        home = publication.home
+        directories, files = publication.expected()
+        for name in sorted(directories):
+            home.files.create_directory(home.root / name)
+        for name, (content, _) in files.items():
+            home.files.create(home.root / name, content)
+
+    def activate(self, arch, *, retry=False):
         self.open_home(arch)
-        home = self.home
-
-        # Substitute only the native file moves. Verify the actual signed ZIP,
-        # selection, completion and installed bytes in the portable fixture.
-        def publish(publication, *, guard, checkpoint):
-            guard()
-            directories, files = publication.expected()
-            for name in sorted(directories):
-                home.files.create_directory(home.root / name)
-            for name, (content, _) in files.items():
-                home.files.create(home.root / name, content)
-
-        with patch.object(InitialFiles, 'publish', publish), patch.object(InitialFiles, 'verify_final'):
-            result = FirstInstall(home, self.trust, self.config).perform(
-                operation=self.operation, claimed=True, anchor=self.repo.anchor)
+        previous = None
+        if retry:
+            self.interrupt()
+            previous, self.operation = self.operation, 'retry-test'
+            self.area = self.home.root/'operations'/self.operation
+        with patch.object(InitialFiles, 'publish', self.publish), patch.object(InitialFiles, 'verify_final'):
+            result = FirstInstall(self.home, self.trust, self.config).perform(
+                operation=self.operation, claimed=not retry, retry_of=previous, anchor=self.repo.anchor)
         self.assertEqual(result['state'], 'installed')
+
+    def test_signed_setup_keeps_the_ordinary_channel_and_allows_app_removal(self):
+        for arch in ('x64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.activate(arch)
+                root = self.home.root
+                (self.area/'release.zip').unlink()
+                original = (root/'updates.json').read_bytes()
+                journal = (self.area/'prepared.json').read_bytes()
+                with patch('colvia.updates.uninstall.require_default_home'), \
+                     patch('colvia.updates.uninstall._recorder', return_value=None):
+                    removal = Uninstall(self.home)
+                    review = removal.preview('remove-app')
+                    self.assertEqual(review['state'], 'uninstall-preview')
+                    self.assertEqual(removal.apply('remove-app', review['receipt'])['state'], 'removed')
+                    removal.check_reinstall()
+                self.assertEqual((root/'updates.json').read_bytes(), original)
+                self.assertEqual((self.area/'prepared.json').read_bytes(), journal)
+                self.assertEqual(decode_canonical(original)['target'], self.repo.name)
+                self.assertEqual(len(self.repo.downloads), 1)
+
+    def test_modified_setup_journals_never_authorize_removal(self):
+        self.activate('x64')
+        area, root = self.area, self.home.root
+        selected = self.home.slots.selection()[1]['selected']
+        with patch('colvia.updates.uninstall.require_default_home'):
+            removal = Uninstall(self.home)
+        marker = root/'initial-install.json'
+        prepared = area/'prepared.json'
+        wrong = '0'*64
+        for path, keys, value in (
+            (marker, ('winget', 'length'), 1),
+            (marker, ('winget', 'sha256'), wrong),
+            (marker, ('winget', 'architecture'), 'arm64'),
+            (marker, ('anchor_sha256',), wrong),
+            (marker, ('final_root',), 'elsewhere'),
+            (marker, ('config', 'channel'), 'other'),
+            (marker, ('version',), 1),
+            (area/'install-intent.json', ('target',), self.repo.name),
+            (area/'completed.json', ('selection', 'selected', 'slot'), 'other'),
+            (prepared, ('download', 'path'), self.repo.name),
+            (prepared, ('download', 'path'), 'winget-0.7.2-' + self.repo.name),
+            (prepared, ('download', 'sha256'), wrong),
+            (prepared, ('download', 'length'), 1),
+            (prepared, ('download', 'custom', 'colvia', 'sequence'), 2),
+            (prepared, ('target', 'manifest_sha256'), wrong),
+        ):
+            with self.subTest(path=path.name, field=keys, value=value):
+                before = path.read_bytes()
+                row = node = decode_canonical(before)
+                for key in keys[:-1]:
+                    node = node[key]
+                node[keys[-1]] = value
+                try:
+                    path.write_bytes(canonical_bytes(row))
+                    with self.assertRaises(RecordError):
+                        removal._installed_target(selected)
+                finally:
+                    path.write_bytes(before)
+        for path in (marker, area/'completed.json', area/'install-intent.json'):
+            with self.subTest(missing=path.name):
+                before = path.read_bytes()
+                try:
+                    path.unlink()
+                    with self.assertRaises((RecordError, FileNotFoundError)):
+                        removal._installed_target(selected)
+                finally:
+                    path.write_bytes(before)
+        release = area/'release.json'
+        release.write_bytes(prepared.read_bytes())
+        with self.assertRaises(RecordError):
+            removal._installed_target(selected)
+        prepared.unlink()
+        with self.assertRaises(RecordError):
+            removal._installed_target(selected)
+        self.assertFalse((root/MARKER).exists())
+
+    def test_first_install_refuses_corrupt_native_and_mixed_update_evidence(self):
+        self.activate('x64')
+        area = self.area
+        selected = self.home.slots.selection()[1]['selected']
+        with patch('colvia.updates.uninstall.require_default_home'):
+            removal = Uninstall(self.home)
+        prepared = area / 'prepared.json'
+        first = decode_canonical(prepared.read_bytes())
+        for label, row in (
+            ('schema', dict(first, version=True)),
+            ('native', dict(first, native_sha256='0' * 64)),
+            ('missing', {key: value for key, value in first.items() if key != 'native_sha256'}),
+            ('extra', dict(first, operation=area.name)),
+        ):
+            with self.subTest(label=label):
+                prepared.write_bytes(canonical_bytes(row))
+                with self.assertRaises(RecordError):
+                    removal._installed_target(selected)
+        prepared.write_bytes(canonical_bytes(first))
+        download = area / 'download-intent.json'
+        download.write_bytes(canonical_bytes(dict(
+            version=1, target=self.repo.name, channel=self.config['channel'], before=None)))
+        with self.subTest(label='initial-with-download-intent'), self.assertRaises(RecordError):
+            removal._installed_target(selected)
+        prepared.unlink()
+        release = area / 'release.json'
+        release.write_bytes(canonical_bytes(dict(
+            version=1, operation=area.name, target=selected, channel=self.config['channel'],
+            before=None, unchanged=False, replacement=False,
+            download=dict(first['download'], path=self.repo.name))))
+        with self.subTest(label='both-intents'), self.assertRaises(RecordError):
+            removal._installed_target(selected)
+        (area / 'install-intent.json').unlink()
+        with self.subTest(label='no-activation'), self.assertRaises(RecordError):
+            removal._installed_target(selected)
+        self.assertFalse((self.home.root / MARKER).exists())
+
+    def test_retry_removal_uses_the_completed_attempt_and_original_selection(self):
+        self.activate('arm64', retry=True)
+        path = self.home.slots.root/'runtime.json'
+        old = decode_canonical(path.read_bytes())
+        path.write_bytes(canonical_bytes(dict(old, high_sequence=3)))
+        with patch('colvia.updates.uninstall.require_default_home'):
+            removal = Uninstall(self.home)
+        selected = old['selected']
+        self.assertEqual(removal._installed_target(selected), self.repo.expected['sha256'])
+        marker = self.home.root/'initial-install.json'
+        before = marker.read_bytes()
+        marker.write_bytes(canonical_bytes(dict(decode_canonical(before), operation=self.operation)))
+        with self.assertRaises(RecordError):
+            removal._installed_target(selected)
+        marker.write_bytes(before)
+        (self.area/'retry-of.json').write_bytes(canonical_bytes({}))
+        with self.assertRaises(RecordError):
+            removal._installed_target(selected)
+
+    def test_local_and_bootstrap_preview_match_then_registered_setup_removes(self):
+        from colvia.updates import installation, local_removal
+        self.activate('x64')
+        home = self.home
+        selection = home.slots.selection()[1]
+        selected = selection['selected']
+        folder, helper, pin = windows_package.paths(home.root)
+        home.files.create_directory(folder)
+        home.files.create(helper, b'fixture setup')
+        home.files.create(pin, sha256(b'fixture setup').hexdigest().encode())
+        with patch.object(windows_package, 'require_default_home',
+                          side_effect=lambda h: self.assertEqual(h.root, home.root)):
+            windows_package.synchronize(home, register_from=helper)
+        self.assertEqual(self.registry.values['DisplayVersion'][0], '0.7.1')
+        lease = SimpleNamespace(selection=selection, check=Mock())
+        entry = SimpleNamespace(home=home, lease=lease)
+        with (patch('colvia.updates.uninstall.require_default_home'),
+              patch('colvia.updates.uninstall._recorder', return_value=None),
+              patch.object(local_removal, 'standard_account'),
+              patch.object(installation, 'current_platform', return_value=('windows', 'x64')),
+              patch.object(sys, 'path', sys.path.copy())):
+            local = local_removal.preview(entry, 'uninstall-preview', 'remove-registered')
+            stage = home.slots.root/'slots'/selected['slot']
+            runtime = home.slots.verify(selected)
+            manifest = decode_canonical((stage/'manifest.json').read_bytes())
+            with patch.object(installation, 'process_runtime', return_value=(
+                    runtime.python, manifest['python_version'], manifest['sqlite_version'])):
+                external = installation.bootstrap(home.root, stage, selected['manifest_sha256'],
+                    maintenance=('uninstall-preview', 'remove-registered', None))
+            self.assertEqual(local, external)
+            remove = runpy.run_path(str(ENTRY))['remove']
+            self.assertEqual(remove(home.root, self.repo.expected), 0)
+            self.assertEqual(self.registry.deleted, 1)
+            self.assertIsNone(self.registry.values)
+            Uninstall(home).check_reinstall()
+
+    def prepare_reinstall(self, arch):
+        self.activate(arch)
+        repo = self.repo
+        # The two signed names refer to the same release, as on publication day.
+        info = TargetFile.from_data(repo.name, (self.area/'release.zip').read_bytes(), ['sha256'])
+        info.unrecognized_fields['custom'] = {'colvia': repo.expected['descriptor'].copy()}
+        repo.targets[repo.name] = info
+        repo.publish(2)
+        with (patch('colvia.updates.uninstall.require_default_home'),
+              patch('colvia.updates.uninstall._recorder', return_value=None)):
+            transition = Uninstall(self.home)
+            review = transition.preview('remove-before-reinstall')
+            transition.apply('remove-before-reinstall', review['receipt'])
+            binding, run, _ = transition.prepare_reinstall()
+        trust = Trust(self.home.root/'trust', metadata_url=META, target_url=TARGETS, fetcher=repo)
+        service = ReleaseUpdate(self.home, trust, channel='preview', replacement=True,
+                                reinstall=(transition, binding))
+        ready = service.prepare(operation=run, target=repo.name)
+        return service, run, ready['receipt']
+
+    def test_reinstall_after_setup_removal_uses_the_ordinary_target(self):
+        service, run, receipt = self.prepare_reinstall('arm64')
+        with (patch('colvia.updates.uninstall._recorder', return_value=None),
+              patch.object(InitialFiles, 'publish', self.publish), patch.object(InitialFiles, 'verify_final')):
+            result = service.apply(operation=run, receipt=receipt)
+            self.assertEqual(result['state'], 'updated')
+            record = self.home.root/'operations'/run/'release.json'
+            self.assertEqual(decode_canonical(record.read_bytes())['download']['path'], self.repo.name)
+            self.assertEqual(service.reinstall[0].preview('remove-again')['state'], 'uninstall-preview')
+
+    def exercise_publication(self, case, rejection=None):
+        from colvia.platforms import exclusive, owned_install_files as owned
+        from colvia.updates import initial_files
+
+        service, run, receipt = self.prepare_reinstall('x64')
+        transition, binding = service.reinstall
+        marker, removed, plan = transition.reinstall_guard(binding, run)
+        index, = [i for i, node in enumerate(plan['nodes']) if node['path'] == 'entry.json']
+        retired = removed/'retired'/str(index)
+        old = plan['nodes'][index]['snapshot']['identity']
+        root, area = self.home.root, self.home.root/'operations'/run
+        live = root/'entry.json'
+        selection = self.home.slots.selection()[0]
+        downloads = list(self.repo.downloads)
+        original_info, original_rename = owned._info, exclusive.rename
+        moves = []
+        staged = source = None
+        moved = False
+
+        def observe(files, path, **options):
+            result = original_info(files, path, **options)
+            # Win32 snapshots have no POSIX permission bits. Keep the real
+            # device, inode, content reads and rename on the POSIX test host.
+            if (path.parent.parent == area and path.parent.name.startswith('publication-')
+                    or path in (live, root/'bin') or path.parent == root/'bin'):
+                result.update(mode='100644', permissions=0)
+            identity = result['identity']
+            if path == source and case == 'staged-id':
+                identity[1] = old[1]
+            if path == source and case == 'staged-creation':
+                identity[2] = old[2]
+            if path == live and case != 'ordinary':
+                identity[2] = old[2]
+                if case == 'other-creation' or (moved and case == 'later-creation'):
+                    identity[2] = max(old[2], staged[2]) + 1
+                if case == 'other-id':
+                    identity[1] = old[1]
+                if case == 'other-volume':
+                    identity[0] += 1
+            return result
+
+        def posix_move(files, source, destination, expected, *, parent_identities, **options):
+            # Windows parents use three fields, POSIX rename checks dev/ino.
+            if destination.parent == root/'bin':
+                self.assertEqual(parent_identities[root/'bin'], owned.capture(files, root/'bin')['identity'])
+                parent_identities = {p: v[:2] for p, v in parent_identities.items()}
+            return owned.move(files, source, destination, expected,
+                              parent_identities=parent_identities, **options)
+
+        def rename(left, source, right, destination):
+            original_rename(left, source, right, destination)
+            if destination == live.name:
+                moves.append(source)
+                if case == 'resume':
+                    raise InterruptedError('lost entry move acknowledgement')
+                if case == 'live-body':
+                    live.write_bytes(b'changed')
+
+        def checkpoint(event):
+            nonlocal staged, source, moved
+            if event == 'initial-before-publish' and (root/'bin').exists() and not live.exists():
+                publication = decode_canonical((area/'publication.json').read_bytes())
+                entry, = [n for n in publication['nodes'] if n['path'] == live.name]
+                source = area/publication['stage']/entry['stage']
+                staged = entry['snapshot']['identity']
+                self.assertNotEqual(staged[1], old[1])
+                self.assertNotEqual(staged[2], old[2])
+                if case == 'staged-body':
+                    source.write_bytes(b'changed')
+                if case == 'retired-id':
+                    other = retired.with_name('another-entry')
+                    self.home.files.create(other, retired.read_bytes())
+                    other.replace(retired)
+            if event == 'initial-after-publish' and live.exists() and not moved:
+                moved = True
+                if case == 'retired-body':
+                    retired.write_bytes(b'changed')
+
+        with (patch.object(owned, '_info', observe), patch.object(initial_files, 'move', posix_move),
+              patch.object(exclusive, 'rename', rename)):
+            args = dict(operation=run, receipt=receipt, checkpoint=checkpoint)
+            if rejection:
+                with self.assertRaisesRegex(RecordError, rejection):
+                    service.apply(**args)
+                self.assertIsNotNone(staged)
+                self.assertEqual(moves, [] if case.startswith('staged-') else [source.name])
+                self.assertEqual((root/MARKER).read_bytes(), marker)
+                self.assertEqual(self.home.slots.selection()[0], selection)
+                self.assertFalse((removed/'reinstall-complete.json').exists())
+                return
+            if case == 'resume':
+                with self.assertRaisesRegex(InterruptedError, 'lost entry move'):
+                    service.apply(**args)
+                self.assertEqual(self.home.slots.selection()[0], selection)
+                self.assertEqual(transition.prepare_reinstall(resume=True), (binding, run, True))
+                journal = (area/'publication.json').read_bytes()
+                result = service.resume(**args)
+                self.assertEqual((area/'publication.json').read_bytes(), journal)
+            else:
+                result = service.apply(**args)
+            self.assertEqual(result['state'], 'updated')
+            self.assertEqual(moves, [source.name])
+            self.assertEqual(self.repo.downloads, downloads)
+            self.assertEqual(live.read_bytes(), retired.read_bytes())
+            final = owned.capture(self.home.files, live)['identity']
+            self.assertEqual(final[1:], [staged[1], staged[2] if case == 'ordinary' else old[2]])
+            self.assertEqual((removed/'reinstall-complete.json').read_bytes(), marker)
+            self.assertFalse((root/MARKER).exists())
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX stand-in for NTFS creation times')
+    def test_reinstall_accepts_verified_entry_creation_time(self):
+        for case in ('ordinary', 'inherited', 'resume'):
+            with self.subTest(case=case):
+                self.exercise_publication(case)
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX stand-in for NTFS creation times')
+    def test_reinstall_rejects_unverified_entry_changes(self):
+        for rejection, cases in (
+            ('initial-node-move-unconfirmed', ('other-creation', 'other-id', 'other-volume', 'live-body')),
+            ('native-entry-changed', ('staged-id', 'staged-body', 'staged-creation', 'later-creation')),
+            ('uninstall-owned-file-changed', ('retired-id', 'retired-body')),
+        ):
+            for case in cases:
+                with self.subTest(case=case):
+                    self.exercise_publication(case, rejection)
 
     def test_complete_removal_preview_includes_v2_marker_and_verified_helper(self):
         for arch in ('x64', 'arm64'):
             with self.subTest(arch=arch):
                 self.activate(arch)
                 root, files = self.home.root, self.home.files
+                if sys.platform != 'win32':
+                    # TUF inherits Windows private ACLs. The POSIX stand-in uses
+                    # the process umask, so give only its synthetic cache the same privacy.
+                    (root/'trust/metadata/root_history').chmod(0o700)
                 before = (root/'initial-install.json').read_bytes()
                 marker = decode_canonical(before)
                 self.assertEqual(marker['version'], 2)

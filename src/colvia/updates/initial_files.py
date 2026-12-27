@@ -7,7 +7,8 @@ from .notice_app import MacNoticeFiles
 from .initial_home import home_pin
 
 class InitialFiles:
-    def __init__(self,home,operation,target,raw):
+    def __init__(self,home,operation,target,raw,*,reinstall=None):
+        self.reinstall=reinstall
         self.home=home;self.f=home.files;self.operation=operation;self.target=target;self.raw=raw
         self.area=home.root/'operations'/operation;self.path=self.area/'publication.json'
     def expected(self):
@@ -80,6 +81,28 @@ class InitialFiles:
         value=dict(version=1,operation=self.operation,target=self.target,home=home,
                    stage=stage.name,stage_identity=pin,nodes=nodes)
         self.f.create(self.path,canonical_bytes(value));return self.read()
+    def _observer(self, node):
+        if self.reinstall is None or self.home.os_name != 'windows' or node['path'] != 'entry.json':
+            return capture
+
+        # NTFS can give the new entry the creation time of its former name.
+        # Check the retired file again even when resuming after a lost move ack.
+        def observe(files, path):
+            actual = capture(files, path)
+            expected = node['snapshot']
+            if path != self.home.root/'entry.json' or actual == expected:
+                return actual
+            previous, binding = self.reinstall
+            require(previous.home is self.home, 'uninstall-reinstall-intent-changed')
+            prior = previous.retired_entry_identity(binding, self.operation)
+            fresh = expected['identity']
+            if (fresh[0] == prior[0] and fresh[1] != prior[1] and
+                    actual == dict(expected, identity=[fresh[0], fresh[1], prior[2]])):
+                return expected
+            return actual
+
+        return observe
+
     def states(self,plan):
         states=[];h=self.home;f=self.f;expected=set()
         require(f.directory_identity(h.root)==plan['home'] and f.directory_identity(self.area/plan['stage'])==plan['stage_identity'],'initial-stage-changed')
@@ -87,7 +110,7 @@ class InitialFiles:
             staged=self.area/plan['stage']/node['stage'];live=h.root/node['path']
             a=present(staged);b=present(live)
             require(a!=b,'initial-publication-unknown')
-            require(capture(f,staged if a else live)==node['snapshot'],'native-entry-changed')
+            require(self._observer(node)(f,staged if a else live)==node['snapshot'],'native-entry-changed')
             states.append('staged' if a else 'live')
             if b:expected.add(node['path'])
         observed=set()
@@ -111,6 +134,7 @@ class InitialFiles:
                 parent_id=p['home'] if parent==self.home.root else snapshots[parent.relative_to(self.home.root).as_posix()]['identity']
                 if self.home.os_name!='windows':parent_id=parent_id[:2]
                 move(self.f,self.area/p['stage']/node['stage'],self.home.root/node['path'],node['snapshot'],
+                     inspect=self._observer(node),
                      parent_identities={self.area/p['stage']:p['stage_identity'],parent:parent_id})
                 checkpoint('initial-after-publish')
         self.verify_final(sync=True)
