@@ -450,12 +450,18 @@ class Uninstall:
                               'uninstall-owned-file-changed')
         return old['identity']
 
-    def verify_reinstall_download(self, binding, operation, download, verified):
+    def verify_reinstall_download(self, binding, operation, download, verified, *, before=None):
         _, _, plan = self.reinstall_guard(binding, operation)
-        high = plan['selected']['high_sequence']
-        require(verified.sequence > high or (verified.sequence == high and
-                verified.manifest_sha256 == plan['selected']['selected']['manifest_sha256'] and
-                download['sha256'] == plan['target_sha256']), 'uninstall-reinstall-target-changed')
+        selected = plan['selected']
+        require(before is None or canonical_bytes(before) == canonical_bytes(selected), 'uninstall-state-changed')
+        high = selected['high_sequence']
+        require(verified.sequence >= high, 'uninstall-reinstall-target-changed')
+        if verified.sequence == high:
+            if verified.manifest_sha256 == selected['selected']['manifest_sha256']:
+                require(download['sha256'] == plan['target_sha256'], 'uninstall-reinstall-target-changed')
+            else:
+                from .recovered_reinstall import require_recovered_download
+                require_recovered_download(self.home, selected, download, verified)
         require(all(download['versions'][role] >= version for role, version in plan['trust']['versions'].items()),
                 'uninstall-reinstall-trust-regressed')
 

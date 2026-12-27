@@ -242,6 +242,8 @@ Colvia moves the removed installation files to `operations/<operation ID>/retire
 
 **3. Reinstall when needed.** Run the usual install command in the same account. Open the same project to review its existing Work and submissions. If the installer reports that a reinstall is pending, use `--resume-reinstall` on macOS or `-ResumeReinstall` on Windows with the saved script. Keep your records and the entire management folder for recovery.
 
+If you removed the app after recovering an earlier version, reinstall the exact signed package you had before recovery or a newer release. Colvia checks the installation, update and recovery records to identify the original package. Once reinstallation has started, use the resume option above. You can no longer undo the removal.
+
 To undo an interrupted removal before starting a reinstall, use `-RestoreUninstall <operation ID> -Receipt <receipt>` on Windows or `--restore-uninstall <operation ID> <receipt>` on macOS. After a restore or reinstall, the Windows installer registers the receiver according to your saved preference. If prompted, [check notification registration](#notifications).
 
 <a id="remove-all" name="remove-all"></a>
