@@ -633,7 +633,7 @@ For a broad recap, say which Works and dates you verified. If evidence is
 missing, ambiguous or local-only, give the user the local portal and ask for
 one clue if needed. Suggest one or two search phrases from the question. If the
 person wants to share passages, use the button names in their portal language.
-Explain how to choose `Select sentence` beside each passage, then
+Explain how to choose `Select passage` beside each excerpt, then
 `Review text to copy` and `Copy with sources`. Ask them to paste the text into
 their chosen chat and review it before sending. This one-time copy needs no
 ongoing excerpt grant. Keep local-only searches and raw documents on the

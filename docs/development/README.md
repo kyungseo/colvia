@@ -10,6 +10,7 @@ Use the [document language guide](document-ownership.md#document-language) when 
 
 - [Interface guidelines](interface-guidelines.md) — Design and verify notifications, Work details, pseudonymous copy review and local knowledge search.
 
+- [0.7.1 document review and knowledge citations](FEAT-20261227-002-pseudonymous-review-and-knowledge.md)
 - [0.7.1 preparation and Windows Claude Code pseudonymous Work](FEAT-20261226-001-windows-claude-pseudonym-and-071.md)
 - [0.7 design and verification](preview-070-design-and-verification.md) — Current Work, protection, knowledge, installation and maintenance boundaries.
 - [Build and verify Preview packages](preview-build-and-release.md) — Inputs, assembly, comparison and publication handoff.
@@ -348,7 +349,7 @@ For the designated FEAT-20261018-003 candidate only, [Windows Verification Amend
   Let the user ask Colvia to open the current Work's saved result in a local window. Resolve the stored result ID locally and return only the open status to the agent.
   Validate successful opening, refusal without a user request or with the wrong Work or result ID, and the unavailable-window case using synthetic data. Keep restored text, file paths, previews and viewer URLs out of agent responses and records, and preserve direct-read restrictions for the source, mapping and restored result.
 
-- [Advanced local review for pseudonymous copies](pseudonym-review-followup.md#owner-planning-authorization--2026-12-11) — After 0.7.0, review related documents together, reuse name mappings, and inspect extraction and retention locally.
+- [Advanced local review for pseudonymous copies](pseudonym-review-followup.md#owner-planning-authorization--2026-12-11) — After 0.7.0, review related documents together, reuse name mappings, and inspect extraction and retention locally. The [image text follow-up](pseudonym-review-followup.md#image-text-and-review--owner-follow-up-on-2026-12-27) includes local recognition, redaction and optional summaries.
 
 - [Official CLI API-key authentication for protected Work](official-cli-api-key-protected-work-followup.md#owner-planning-authorization--2026-12-03) — Not started. After 0.7.0, verify a user-supplied API key in the official CLI, with clear metered billing and the existing protected Work safeguards.
 

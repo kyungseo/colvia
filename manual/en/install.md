@@ -167,7 +167,7 @@ Keep your team rules when running parallel Codex tasks on Windows. If a Work fol
 
 ### Start Git during the first connection
 
-On Mac and Windows, you can start ordinary Work without Git. Protected Git Work and pseudonymized copies require a Git project with at least one commit. You can start Git when you connect the folder.
+On Mac and Windows, you can start ordinary Work and prepare copies for chat without Git. Protected Work, including work with a pseudonymized copy, requires a Git project with at least one commit. You can start Git when you connect the folder.
 
 If the folder has never been connected and does not use Git, you can start Git during connection when the folder is on the same volume as Colvia’s local records and the two directories do not overlap. This works with an empty folder or one that already holds files.
 

@@ -31,6 +31,8 @@ Colvia normally [keeps the two latest automatic pre-update backups](maintenance.
 
 ## What happens to pseudonym-copy files?
 
+When you approve a copy for ordinary chat, Colvia leaves the original in place and stores its path and fingerprint, the positions of masked values and ordinary terms you chose to keep, the alias mapping and the approved text on this device. When you save a restored reply, Colvia first keeps a private local record, then writes a separate editable file where you choose. If saving stops, the private record may already exist. Moving or deleting the editable file leaves the approval and private record intact. These files are outside the project records backup. Manage your clipboard and anything you paste into chat separately.
+
 | Action | Files and records |
 | --- | --- |
 | Export and restore project records | The export contains Work records and submitted review contents. It excludes external originals, private source copies, mappings and local restorations. Before switching devices or removing everything, restore the revisions you need and save them in a private location outside Colvia storage. A records backup alone cannot reverse the old pseudonyms on another device. |

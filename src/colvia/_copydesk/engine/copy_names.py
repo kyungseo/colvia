@@ -47,12 +47,34 @@ def comparison(value):
     return "".join(parts), boundaries
 
 
-PARTICLES = "와의 과의 에서의 까지 부터 께서 처럼 보다 한테 에게는 에는 으로는 로서 로써 만큼 마다 이나 이랑 이란 이라는 이다 입니다 이며 이고 였다 이었다 에게서 에서는 으로 에서 에게 은 는 이 가 을 를 의 과 와 도 만 로 게".split()
+PARTICLES = "와의 과의 에서의 까지 부터 께서 처럼 보다 한테 에게는 에는 으로는 로서 로써 만큼 마다 이나 이랑 이란 이라는 이다 입니다 이며 이고 였다 이었다 에게서 에서는 으로 에서 에게 은 는 이 가 을 를 의 과 와 도 만 로 게 에 님".split()
 SUFFIX = "|".join(key(p) for p in sorted(PARTICLES, key=len, reverse=True))
 # Paired forms among the supported particles. For 로/으로, a final ㄹ
 # takes the same form as a vowel. Other scripts have no inferred ending.
 AFTER_CONSONANT = {"은", "이", "을", "과", "과의", "이나", "이랑", "이란", "이라는", "이었다"}
 AFTER_VOWEL = {"는", "가", "를", "와", "와의", "였다"}
+
+
+# An apostrophe can be a possessive or an internal name connector. Keep
+# both ends of a compound intact on the folded and the literal editing paths.
+_LETTER = r"(?:[^\W\d_]|[\u0300-\u036f])"
+_JOINER = r"[-‐‑－'’ʼ＇]"
+_INSIDE = re.compile(rf"(?<={_LETTER}{_JOINER})(?={_LETTER})")
+_CONTINUES = re.compile(rf"(?<={_LETTER})(?!['’ʼ＇][sSｓＳ](?!\w)){_JOINER}{_LETTER}")
+
+
+def compound_edge(text, first, last):
+    return bool(_INSIDE.match(text, first) or _CONTINUES.match(text, last))
+
+
+def word_pattern(tokens):
+    """Match whole spellings and trailing Korean particles in a key() view."""
+    word = r"[\w\u0300-\u036f]"
+    choices = "|".join(map(re.escape, sorted(set(tokens) - {""}, key=len, reverse=True)))
+    if not choices:
+        return None
+    return re.compile(rf"(?<!{word})(?!{_INSIDE.pattern})(?:{choices})(?!{_CONTINUES.pattern})"
+                      rf"(?=(?P<particle>{SUFFIX})?(?!{word}))")
 
 
 def contains_label(view, label):
@@ -149,11 +171,10 @@ class RegisteredNames:
                 continue
             options = self.options[spelling]
             options.extend(name for name in candidates if name not in options)
-        word = r"[\w\u0300-\u036f]"
-        choices = "|".join(re.escape(t) for t in sorted(self.options, key=len, reverse=True))
-        self.residual_pattern = re.compile(choices) if choices else None
         self.review_residual = None
-        self.pattern = re.compile(r"(?<!"+word+r")(?:"+choices+r")(?=(?P<particle>"+SUFFIX+r")?(?!"+word+r"))") if choices else None
+        # Residual review must use the same boundaries as replacement. A short
+        # spelling inside an unrelated word is not a remaining identity.
+        self.pattern = word_pattern(self.options)
 
     def check_collisions(self, text, *, allow_literal_labels=False):
         view = key(text)
@@ -180,14 +201,6 @@ class RegisteredNames:
                 continue
             if not particle_fits(m.group(), m.group("particle")):
                 continue  # The residual review will ask before altering this span.
-            # Check compound names and possessives in the same normalized view.
-            if "a" <= m.group()[0] <= "z":
-                left, right = m.span()
-                if left >= 2 and view[left-1] in "-'" and view[left-2].isalpha():
-                    continue
-                if right+1 < len(view) and view[right] in "-'" and view[right+1].isalpha():
-                    if not re.match(r"'s(?!\w)", view[right:]):
-                        continue
             options = self.options[m.group()]
             if len(options)==1:
                 chosen = options[0]
@@ -264,7 +277,7 @@ class RegisteredNames:
             folded, offsets = comparison(text)
             edits = []
             pos = 0
-            while match := self.residual_pattern.search(folded,pos):
+            while match := self.pattern.search(folded,pos):
                 if match.start() not in offsets or match.end() not in offsets:
                     raise PreviewError("글자 경계를 확인할 수 없습니다.", "Could not resolve the original character boundaries.")
                 first,last = offsets[match.start()],offsets[match.end()]

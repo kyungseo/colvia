@@ -1,8 +1,38 @@
 """Extract the accepted reading of selected Word stories with conservative hiding."""
 from dataclasses import dataclass
+from xml.etree.ElementTree import ParseError
 
-from .copy_ooxml import W, R, RT, on, unsupported
+from .copy_ooxml import A, W, R, RT, OfficeResourceLimit, on, unsupported
+from .copy_docx_structure import Paragraphs, table
 from .copy_names import PreviewError, validate_text
+
+
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_VML_TEXTPATH = "{urn:schemas-microsoft-com:vml}textpath"
+_COMMENT_METADATA = {
+    "http://schemas.microsoft.com/office/2011/relationships/commentsExtended":
+        ("{http://schemas.microsoft.com/office/word/2012/wordml}", "commentsEx", "commentEx"),
+    "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds":
+        ("{http://schemas.microsoft.com/office/word/2016/wordml/cid}", "commentsIds", "commentId"),
+}
+
+
+def _drawing_has_text(node):
+    return (any((item.text or "").strip() for item in node.iter(A+"t"))
+            or any((item.text or "").strip()
+                   for box in node.iter(W+"txbxContent") for item in box.iter(W+"t"))
+            or any(item.get("string", "").strip() for item in node.iter(_VML_TEXTPATH)))
+
+
+def _standard_note_separator(note):
+    kind = note.get(W+"type")
+    if kind not in ("separator", "continuationSeparator") or any(t.strip() for t in note.itertext()):
+        return False
+    return all(paragraph.tag == W+"p" and all(
+        item.tag == W+"pPr" or (item.tag == W+"r" and all(
+            child.tag in (W+"rPr", W+kind) for child in item
+        )) for item in paragraph
+    ) for paragraph in note)
 
 
 class TrackedReadingRequired(PreviewError):
@@ -55,11 +85,33 @@ def page_locations(uses, lang):
     return " / ".join(labels)
 
 
-def extract(k, lang, accept=False, ask=None):
+def extract(k, lang, accept=False, ask=None, *, legacy_omissions=False):
     styles = {}
     defaults = set()
     default_hidden = False
     for typ, path in k.rels(k.start).values():
+        if not legacy_omissions and typ in _COMMENT_METADATA and path in k.names:
+            namespace, section, item = _COMMENT_METADATA[typ]
+            try:
+                metadata = k.xml(path)
+            except ParseError:
+                k.counts["unread_comments"] += 1
+                continue
+            # The actual comment bodies are classified separately.
+            if (metadata.tag != namespace+section
+                    or any(child.tag != namespace+item or len(child) for child in metadata)
+                    or any(text.strip() for text in metadata.itertext())):
+                k.counts["unread_comments"] += 1
+        # Word can ship a second collection of style effects. Treat it as
+        # formatting only when the related part contains no story text.
+        if (typ == "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects"
+                and path == "word/stylesWithEffects.xml"):
+            effects = k.xml(path)
+            if (effects.tag != W+"styles"
+                    or any(item.tag not in (W+"docDefaults", W+"latentStyles", W+"style") for item in effects)
+                    or any(t.strip() for t in effects.itertext())
+                    or any(t.tag in (W+"vanish", W+"specVanish", W+"drawing", W+"object") for t in effects.iter())):
+                k.counts["other"] += 1
         if typ == RT+"styles":
             root = k.xml(path)
             defaults_root = root.find(W+"docDefaults")
@@ -94,6 +146,9 @@ def extract(k, lang, accept=False, ask=None):
     if story is None: raise unsupported()
     stories = [(k.start,story)]
     related={typ:path for typ,path in k.rels(k.start).values()}
+    numbering = k.xml(related[RT+"numbering"]) if RT+"numbering" in related else None
+    paragraphs_format = Paragraphs(styles, defaults, numbering, lang)
+    readable = False
     settings=k.xml(related[RT+"settings"]) if RT+"settings" in related else None
     def enabled(node):
         return node is not None and on(node.get(W+"val","1"))
@@ -125,6 +180,16 @@ def extract(k, lang, accept=False, ask=None):
     referenced_notes=[]
     printed_notes=set()
     note_cache={}
+
+    def load_notes(kind):
+        if kind not in note_cache:
+            root = k.xml(related[RT+kind+"s"])
+            notes = {note.get(W+"id"): note for note in root.findall(W+kind)}
+            if not legacy_omissions and (root.tag != W+kind+"s" or len(notes) != len(root) or None in notes):
+                k.counts["extra_text"] += 1
+            note_cache[kind] = notes
+        return note_cache[kind]
+
     output = []
     output_line = 1
 
@@ -139,16 +204,18 @@ def extract(k, lang, accept=False, ask=None):
     # A speculative read gathers details for the preview. If the user leaves
     # the entire container out, keep the parent omission in place of its details.
     def omission_checkpoint():
-        return dict(k.counts), {key: values.copy() for key, values in k.counts.locations.items()}
+        return readable, dict(k.counts), {key: values.copy() for key, values in k.counts.locations.items()}
 
     def restore_omissions(checkpoint):
-        counts, locations = checkpoint
+        nonlocal readable
+        readable, counts, locations = checkpoint
         k.counts.clear()
         k.counts.update(counts)
         k.counts.locations = locations
 
     for path, root in stories:
         k.rels(path)
+        paragraphs_format.counters = {}
         field_results = []
         for el in root.iter():
             if el.tag in (W+"ins",W+"del",W+"moveFrom",W+"moveTo"):
@@ -177,7 +244,7 @@ def extract(k, lang, accept=False, ask=None):
 
         def read(node, hide=False):
             suppressed = hide or any(not field.show_result for field in field_results)
-            nonlocal paragraph_number, story_location
+            nonlocal paragraph_number, story_location, readable
             tag = node.tag
             if tag==W+"p": paragraph_number+=1
             if tag in (W+"drawing",W+"pict",W+"object"):
@@ -195,12 +262,14 @@ def extract(k, lang, accept=False, ask=None):
                         # advance the numbering of the story that contains its anchor.
                         box_checkpoint = omission_checkpoint()
                         anchor_number, parent_story = paragraph_number, story_location
+                        anchor_counts, paragraphs_format.counters = paragraphs_format.counters, {}
                         story_location = location + (" 텍스트 상자 · " if lang == "ko" else " text box · ")
                         paragraph_number = 0
                         try:
                             text = read(boxes[0], hide)
                         finally:
                             paragraph_number, story_location = anchor_number, parent_story
+                            paragraphs_format.counters = anchor_counts
                         validate_text(text)
                         question=(f"{location} 텍스트 상자의 위치를 원본과 대조했습니까? 이 글을 포함할까요?"
                                   if lang=="ko" else f"{location} Include this text box after checking its position in the original?")
@@ -213,9 +282,14 @@ def extract(k, lang, accept=False, ask=None):
                             return ""
                     k.omit("unread_text_box" if len(boxes)>1 else "text_shape", location)
                     return ""
-                k.counts["objects"] += 1
+                if suppressed:
+                    return ""
+                reason = "text_shape" if not legacy_omissions and _drawing_has_text(node) else "objects"
+                k.omit(reason, paragraph_location())
                 k.counts["alt"] += sum("descr" in e.attrib or "title" in e.attrib for e in node.iter())
-                return ""
+                if tag == W+"object":
+                    return "〔개체 · 텍스트 미추출〕" if lang == "ko" else "[Object · text not extracted]"
+                return "〔그림 · 텍스트 미추출〕" if lang == "ko" else "[Image · text not extracted]"
             if tag==W+"del":
                 k.counts["deleted"] += 1
                 return ""
@@ -245,10 +319,14 @@ def extract(k, lang, accept=False, ask=None):
                     referenced_notes.append(pair)
                 title={"footnote":"각주","endnote":"미주"}[kind] if lang=="ko" else kind.title()
                 return f"[{title} {ident}]"
-            if tag=="{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent":
-                fallback=node.find("{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback")
+            if tag==_MC+"AlternateContent":
+                fallback=node.find(_MC+"Fallback")
+                if (not legacy_omissions and not suppressed and _drawing_has_text(node)
+                        and (fallback is None or not _drawing_has_text(fallback))):
+                    k.omit("text_shape", paragraph_location())
+                elif fallback is None:
+                    k.omit("unknown_item", paragraph_location())
                 if fallback is None:
-                    k.omit("unknown_item",paragraph_location())
                     return ""
                 return "".join(read(child,hide) for child in fallback)
             if tag==W+"fldChar":
@@ -263,16 +341,21 @@ def extract(k, lang, accept=False, ask=None):
                         if field.instruction.strip().upper() != "FORMCHECKBOX":
                             raise unsupported()
                         if not (hide or field.hidden):
+                            readable = True
                             return field.checkbox
                 else:
                     raise unsupported()
                 return ""
             if tag == W+"noBreakHyphen":
                 return "" if suppressed else "-"
-            if tag==W+"t": return "" if suppressed else node.text or ""
+            if tag==W+"t":
+                text = "" if suppressed else node.text or ""
+                if text.strip():
+                    readable = True
+                return text
             if tag in (W+"tab",W+"br",W+"cr"):
                 return "" if suppressed else ("\t" if tag==W+"tab" else "\n")
-            if tag == W+"r" and node.find(W+"commentReference") is not None:
+            if tag == W+"r" and legacy_omissions and node.find(W+"commentReference") is not None:
                 if all(c.tag in (W+"commentReference",W+"rPr") for c in node):
                     k.counts["extra_text"] += 1
                     return ""
@@ -284,13 +367,20 @@ def extract(k, lang, accept=False, ask=None):
                 if hide and tag==W+"r": k.counts["hidden_text"] += 1
             allowed = ("body","hdr","ftr","tbl","tr","tc","p","r","hyperlink","ins","sdtContent","txbxContent","smartTag","customXml","dir","bdo","footnote","endnote")
             if tag not in {W+t for t in allowed}:
+                if tag == W+"commentReference" and not legacy_omissions:
+                    return ""
                 if tag not in {W+t for t in ("pPr","rPr","tblPr","tblGrid","tcPr","trPr","sectPr","tblPrEx","proofErr","bookmarkStart","bookmarkEnd","lastRenderedPageBreak","commentRangeStart","commentRangeEnd","rPrChange","pPrChange","customXmlPr","smartTagPr","footnoteRef","endnoteRef")}:
                     k.omit("unknown_item",paragraph_location())
                 return ""
+            if tag == W+"tbl":
+                text = table(node, lambda child: read(child, hide), k.counts, lang)
+                return "" if hide else text
             parts = [read(c,hide) for c in node]
             if node is root and path == k.start:
                 line = output_line
                 paragraphs = tables = blocks = 0
+                body = []
+                previous_table = False
                 for child, part in zip(node, parts):
                     if child.tag == W+"p":
                         paragraphs += 1
@@ -302,16 +392,25 @@ def extract(k, lang, accept=False, ask=None):
                         blocks += 1
                         location = 'block', blocks
                     if part:
+                        # Keep adjacent Word tables independent even where
+                        # the intervening empty paragraph has no text.
+                        if previous_table and child.tag == W+"tbl":
+                            body.append("")
+                            line += 1
+                        previous_table = child.tag == W+"tbl"
+                        body.append(part)
                         k.counts.section_lines[line] = location
                         line += part.count('\n') + 1
+                return "\n".join(body)
             block_story = tag in (W+"sdtContent", W+"txbxContent", W+"footnote", W+"endnote")
-            if tag in (W+"body",W+"hdr",W+"ftr",W+"tbl",W+"tc") or (
+            if tag == W+"tc":
+                return "\n".join(text for child, text in zip(node, parts) if text or child.tag == W+"p")
+            if tag in (W+"body",W+"hdr",W+"ftr",W+"tr") or (
                 block_story and any(child.tag in (W+"p", W+"tbl") for child in node)
             ):
                 return "\n".join(p for p in parts if p)
-            if tag==W+"tr": return " | ".join(parts).strip(" |")
-            if tag==W+"p" and node.find("./"+W+"pPr/"+W+"numPr") is not None and any(parts):
-                return "- "+"".join(parts)
+            if tag == W+"p" and not hide:
+                return paragraphs_format.format(props, "".join(parts))
             return "".join(parts)
 
         paragraph_number=0
@@ -338,11 +437,8 @@ def extract(k, lang, accept=False, ask=None):
         append_output(story_text)
         while referenced_notes:
             kind,ident=referenced_notes.pop(0)
-            note_path=related.get(RT+kind+"s")
-            if not note_path: raise unsupported()
-            if kind not in note_cache:
-                note_cache[kind]={n.get(W+"id"):n for n in k.xml(note_path).findall(W+kind)}
-            note=note_cache[kind].get(ident)
+            if RT+kind+"s" not in related: raise unsupported()
+            note=load_notes(kind).get(ident)
             if note is None: raise unsupported()
             printed_notes.add((kind,ident))
             if any(n.tag in (W+"ins",W+"del",W+"moveFrom",W+"moveTo") or n.tag.endswith("Change") for n in note.iter()):
@@ -351,6 +447,25 @@ def extract(k, lang, accept=False, ask=None):
             if not ident or not ident.isascii() or not ident.isdigit(): raise unsupported()
             story_location = f'{title} {ident} '
             paragraph_number = 0
+            paragraphs_format.counters = {}
             append_output(f"[{title} {ident}] "+read(note,default_hidden), (kind,int(ident)))
             if field_results: raise unsupported()
+    note_kinds = () if legacy_omissions else ("footnote", "endnote")
+    for kind in note_kinds:
+        if related.get(RT+kind+"s") not in k.names:
+            continue
+        try:
+            notes = load_notes(kind)
+        except OfficeResourceLimit:
+            raise
+        except (ParseError, PreviewError, KeyError):
+            # The part was not needed for the body reading, but may hold text.
+            k.counts["extra_text"] += 1
+            continue
+        if any((kind, ident) not in printed_notes and not _standard_note_separator(note)
+               for ident, note in notes.items()):
+            k.counts["extra_text"] += 1
+    if not readable:
+        # Synthetic markers alone do not constitute a readable document.
+        raise unsupported()
     return "\n\n".join(t for t in output if t)+"\n"

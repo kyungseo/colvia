@@ -1,5 +1,6 @@
 """Exercise the review renderer boundary without sending user data to the shell."""
 
+import base64
 from contextlib import contextmanager
 import io
 import json
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from colvia import pseudonym_review_window as window
+from colvia import windows_window_transport as transport
 from colvia.codec import RecordError
 from colvia.pseudonym_intake import INTAKE_ERROR
 from colvia.pseudonym_review_session import Review, screen
@@ -21,13 +23,16 @@ class ReviewInputTests(unittest.TestCase):
                 args = [path, '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', 'unused']
                 call = window._windows_review_command(args)
                 self.assertEqual(call[:-1], args[:-2] + ['-Command'])
-                self.assertEqual(call[-1], "$colviaLanguage = '" + language + "'\n" + window._WINDOWS)
+                source = "$colviaLanguage = '" + language + "'\n" + window._WINDOWS
+                self.assertNotIn(source, call[-1])
+                self.assertEqual(base64.b64decode(call.preamble[:-1], validate=True), source.encode('utf-8'))
+                self.assertTrue(call.preamble.endswith(b'\n'))
                 size = 1 + len(subprocess.list2cmdline(call).encode('utf-16-le')) // 2
-                self.assertLess(size, 0.9 * window._WIN32_COMMAND_LIMIT)
-                with patch.object(window, '_WIN32_COMMAND_LIMIT', size - 1):
+                self.assertLess(size, 2048)
+                with patch.object(transport, 'WIN32_COMMAND_LIMIT', size - 1):
                     with self.assertRaisesRegex(RecordError, window.WINDOW_ERROR):
                         window._windows_review_command(args)
-                with patch.object(window, '_WIN32_COMMAND_LIMIT', size):
+                with patch.object(transport, 'WIN32_COMMAND_LIMIT', size):
                     self.assertEqual(window._windows_review_command(args), call)
 
     def test_language_is_not_arbitrary_script_text(self):
@@ -117,23 +122,26 @@ class ReviewInputTests(unittest.TestCase):
         self.assertEqual(len(frames), 3)
         return frames[1:] if editable else frames[-1:]
 
-    def test_edited_review_uses_the_full_footer_with_one_scroll_decision(self):
+    def test_edited_review_always_offers_explicit_approval_and_free_navigation(self):
         for language in ('ko', 'en'):
             for editable in (True, False):
                 with self.subTest(language=language, editable=editable):
                     frames = self._edited_frames(language, editable)
                     for frame in frames:
                         actions = dict(frame['actions'])
-                        primary = 'accept' if frame is frames[-1] else 'next'
                         expected = ['names'] if editable else []
                         expected.extend(['find', 'suggestions', 'auto', 'missing', 'changes',
-                                         'undo', 'prev', primary, 'cancel'])
+                                         'undo', 'prev'])
+                        if frame is not frames[-1]:
+                            expected.append('next')
+                        expected.extend(['accept', 'cancel'])
                         self.assertEqual([key for key, _ in frame['actions']], expected)
-                        self.assertTrue(frame['requireEnd'] and any(frame['changedCards']))
+                        self.assertFalse(frame['requireEnd'])
+                        self.assertTrue(any(frame['changedCards']))
                         self.assertIn('가림 추천' if language == 'ko' else 'Suggested masks',
                                       actions['suggestions'])
-                        for hint in ('readyHint', 'scrollHint'):
-                            self.assertIn(actions[primary], frame[hint])
+                        self.assertNotIn('scrollHint',frame)
+                        self.assertIn(actions['accept'], frame['readyHint'])
 
     def test_native_review_after_an_edit(self):
         """Measure the actual Windows controls, including the wrapped footer."""
@@ -152,23 +160,19 @@ class ReviewInputTests(unittest.TestCase):
                         self._check_native_footer(path, env, language, frame)
 
     def _check_native_footer(self, path, env, language, frame):
+        args = [path, '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', '']
         with patch.object(window, 'ui_language', return_value=language):
-            cmd = window._windows_review_command(
-                [path, '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', ''])
+            argv = window._windows_review_command(args)
+        source = base64.b64decode(argv.preamble[:-1], validate=True).decode('utf-8')
         seam = '            Start-Sleep -Milliseconds 15'
-        self.assertEqual(cmd[-1].count(seam), 1)
-        self.assertEqual(cmd[-1].count('$form.Show()'), 1)
+        self.assertEqual(source.count(seam), 1)
+        self.assertEqual(source.count('$form.Show()'), 1)
         check = r"""
-            if ($script:reached) {
-                if ($preview.Enabled) {
-                    $form.CancelButton.PerformClick()
-                    if ($script:answer -ne 'cancel') {throw 'cancel failed'}
-                }
-                elseif (++$script:waits -gt 60) {throw 'end unreachable'}
-                continue
+            if ($null -ne $preview -or $null -ne $form.AcceptButton -or $script:answer) {
+                throw 'unexpected automatic decision'
             }
-            if ($preview.Enabled -or $null -ne $form.AcceptButton) {throw 'early advance'}
-            if ($form.CancelButton.Tag -ne 'cancel' -or $preview.Tag -notin @('next','accept')) {
+            $confirm=@($foot.Controls | Where-Object {$_.Tag -eq 'accept'})
+            if ($form.CancelButton.Tag -ne 'cancel' -or $confirm.Count -ne 1 -or !$confirm[0].Enabled) {
                 throw 'incorrect decision'
             }
             if ($foot.Controls.Count -ne $frame.actions.Count) {throw 'missing action'}
@@ -192,17 +196,16 @@ class ReviewInputTests(unittest.TestCase):
                     }
                 }
             }
-            $body.Focus() | Out-Null
-            $body.Select($body.TextLength,0)
-            $body.ScrollToCaret()
-            $script:reached=$true
-            $script:waits=0
+            if ($script:answer) {throw 'resize confirmed the copy'}
+            $form.CancelButton.PerformClick()
+            if ($script:answer -ne 'cancel') {throw 'cancel failed'}
 """
-        cmd[-1] = cmd[-1].replace(seam, check).replace(
+        source = source.replace(seam, check).replace(
             '$form.Show()', '$form.ShowInTaskbar=$false; $form.Opacity=0; $form.Show()')
+        cmd = transport.windows_window_transport(args, source, window.WINDOW_ERROR)
         size = 1 + len(subprocess.list2cmdline(cmd).encode('utf-16-le')) // 2
-        self.assertLessEqual(size, window._WIN32_COMMAND_LIMIT)
-        proc = subprocess.run(cmd, input=json.dumps(frame).encode('ascii') + b'\n',
+        self.assertLessEqual(size, transport.WIN32_COMMAND_LIMIT)
+        proc = subprocess.run(cmd, input=cmd.preamble + json.dumps(frame).encode('ascii') + b'\n',
                               capture_output=True, timeout=60, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr[:600])
         self.assertEqual(json.loads(proc.stdout)['action'], 'cancel')

@@ -24,7 +24,9 @@ class Match:
 # quote or Markdown table separator by choosing a phrase across two cells.
 TABLE_CELL = re.compile(r'(?:\\.|[^|\\])+')
 MD_ESCAPE = re.compile(r'\\([\\`*_{}\[\]()<>#!|~])')
-PDF_NOTE = re.compile(r'^(?:〔(?:원본 )?\d+쪽(?:[ ·].*)?〕|\[.*\]|## (?:원본 \d+쪽|Original page \d+))$')
+# Only generated page headings have no source content. Bracketed lines,
+# including Markdown comments and labels, may contain private text.
+PDF_NOTE = re.compile(r'## (?:원본 \d+쪽|Original page \d+)')
 CSV_ESCAPE = re.compile(r'"(")')
 
 

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 582" width="960" height="582" role="img" aria-labelledby="guide-copy-routes-ko-title guide-copy-routes-ko-desc">
+<title id="guide-copy-routes-ko-title">가명 사본으로 답변 받기와 결과 파일 만들기</title><desc id="guide-copy-routes-ko-desc">가명 사본을 직접 채팅에 붙여 넣어 답변을 받거나, 승인 사본으로 만든 검토판을 받아 기기에서 이름을 복원합니다.</desc>
+<defs><marker id="guide-copy-routes-ko-tip" markerUnits="userSpaceOnUse" viewBox="0 0 8 8" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#1F5F5B"/></marker></defs>
+<rect width="960" height="582" fill="#FAFBF9"/>
+<g font-family="Pretendard, -apple-system, 'Segoe UI', sans-serif">
+<text x="26" y="52" font-size="30" fill="#1E2A28" font-weight="700" text-anchor="start">가명 사본으로 답변 받기와 결과 파일 만들기</text>
+<rect x="26" y="72" width="908" height="76" rx="16" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(50 92)">
+<path d="M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="86" y="104" font-size="22" fill="#1F5F5B" font-weight="700" text-anchor="start">원본과 이름 대응표는 내 기기에 남아요.</text>
+<text x="86" y="131" font-size="18" fill="#475E59" font-weight="400" text-anchor="start">바꾼 이름은 기기에서 복원합니다. 공유 전 사본에 남은 실제 이름을 확인하세요.</text>
+<rect x="26" y="165" width="436" height="391" rx="20" fill="#FFFFFF" stroke="#C6D8D3"/>
+<text x="46" y="197" font-size="24" fill="#1E2A28" font-weight="700" text-anchor="start">답변만 필요할 때</text>
+<rect x="44" y="211" width="400" height="94" rx="13" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(58 222)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="94" y="242" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="start">내 기기</text>
+<text x="62" y="268" font-size="19" fill="#1E2A28" font-weight="400" text-anchor="start">문서를 선택하고 이름을 가명으로 바꾸기</text>
+<text x="62" y="292" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="start">사본을 확인하고 복사</text>
+<path d="M244 309L244 322" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-ko-tip)"/>
+<rect x="44" y="325" width="400" height="94" rx="13" fill="#FFF0D9" stroke="#FFF0D9"/>
+<g transform="translate(58 336)">
+<path d="M4 3h16q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 1-2 M8 9h9 M8 13h5" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="94" y="356" font-size="17" fill="#805217" font-weight="700" text-anchor="start">채팅</text>
+<text x="62" y="382" font-size="19" fill="#1E2A28" font-weight="400" text-anchor="start">내가 채팅에 사본 붙여 넣기</text>
+<text x="62" y="406" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="start">답변 받기</text>
+<path d="M244 423L244 436" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-ko-tip)"/>
+<rect x="44" y="439" width="400" height="94" rx="13" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(58 450)">
+<path d="M2 5h8l2 3h10v12H2z M2 11h20" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="94" y="470" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="start">내 기기</text>
+<text x="62" y="496" font-size="19" fill="#1E2A28" font-weight="400" text-anchor="start">답변 가져오기</text>
+<text x="62" y="520" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="start">가명을 실제 이름으로 복원</text>
+<rect x="498" y="165" width="436" height="391" rx="20" fill="#FFFFFF" stroke="#C6D8D3"/>
+<text x="518" y="197" font-size="24" fill="#1E2A28" font-weight="700" text-anchor="start">결과 파일이 필요할 때</text>
+<rect x="516" y="211" width="400" height="94" rx="13" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(530 222)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="566" y="242" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="start">내 기기</text>
+<text x="534" y="268" font-size="19" fill="#1E2A28" font-weight="400" text-anchor="start">문서를 선택하고 이름을 가명으로 바꾸기</text>
+<text x="534" y="292" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="start">사본을 확인하고 승인</text>
+<path d="M716 309L716 322" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-ko-tip)"/>
+<rect x="516" y="325" width="400" height="94" rx="13" fill="#FFF0D9" stroke="#FFF0D9"/>
+<g transform="translate(530 336)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="566" y="356" font-size="17" fill="#805217" font-weight="700" text-anchor="start">에이전트</text>
+<text x="534" y="382" font-size="19" fill="#1E2A28" font-weight="400" text-anchor="start">승인 사본을 바탕으로 문서 작성</text>
+<text x="534" y="406" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="start">검토판 제출</text>
+<path d="M716 423L716 436" stroke="#1F5F5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-ko-tip)"/>
+<rect x="516" y="439" width="400" height="94" rx="13" fill="#E0F2EC" stroke="#E0F2EC"/>
+<g transform="translate(530 450)">
+<path d="M2 5h8l2 3h10v12H2z M2 11h20" stroke="#1F5F5B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="566" y="470" font-size="17" fill="#1F5F5B" font-weight="700" text-anchor="start">내 기기</text>
+<text x="534" y="496" font-size="19" fill="#1E2A28" font-weight="400" text-anchor="start">검토하고 필요하면 수정 요청</text>
+<text x="534" y="520" font-size="19" fill="#1E2A28" font-weight="700" text-anchor="start">이름을 복원해 검토판을 저장</text></g></svg>

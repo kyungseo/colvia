@@ -6,7 +6,7 @@ from zipfile import BadZipFile
 
 from ..ui_language import ui_text as _t
 from .._copydesk.answer_names import LABEL
-from .._copydesk.engine.copy_names import Name, PreviewError, key, validate_text
+from .._copydesk.engine.copy_names import Name, PreviewError, key, validate_text, word_pattern
 from .._copydesk.engine.copy_office import (
     EXTRACTED_TEXT_LIMIT, READING_NOTES, VISIBLE_OMISSIONS, ExtractedTextLimit, extract_bytes,
 )
@@ -29,7 +29,46 @@ _LOCAL_OFFICE_NOTICES = (
     'hidden_slide','notes','hidden_text','comments','unread_comments','hidden_sheet',
     'hidden_row','hidden_col','hidden_format','merged_covered','formula',
 )
-_RESTRICTED_TERMS = ('source.pptx', 'names.json', 'grant.json', 'source-locator.json', 'restored.md', 'pseudonym-work')
+_RESTRICTED_TERMS = ('source.pptx', 'names.json', 'grant.json', 'source-locator.json',
+                     'approved.txt', 'approved-word.json', 'restored.md', 'pseudonym-work')
+
+
+def source_text(raw):
+    """Prefer a declared encoding. Never silently replace undecodable bytes."""
+    try:
+        if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+            text = raw.decode('utf-16')
+        else:
+            try:
+                text = raw.decode('utf-8-sig')
+            except UnicodeDecodeError:
+                if raw.startswith(b'\xef\xbb\xbf'):
+                    raise
+                text = raw.decode('cp949')
+                # Some Western punctuation plus a Latin letter forms a
+                # valid CP949 extension syllable. Require at least one
+                # ordinary Korean syllable before inferring this encoding.
+                if not any('가' <= ch <= '힣' and len(ch.encode('euc_kr')) == 2 for ch in text):
+                    raise UnicodeError
+        validate_text(text)
+    except (LookupError, UnicodeError, PreviewError):
+        raise ReviewLimit(reason='source-unreadable') from None
+    return text
+
+
+def _shape_note(notices, language):
+    locations, total = [], 0
+    for kind, count, where in notices:
+        if kind in ('declined_text_box', 'unread_text_box', 'text_shape'):
+            total += count
+            locations.extend(where)
+    if not total:
+        return ''
+    places = ', '.join(dict.fromkeys(locations))
+    detail = (' · ' + places) if places else ''
+    if language == 'ko':
+        return f'〔원본 확인 · 글상자·도형의 글 {total}개 제외{detail}〕'
+    return f'[Check the original · Text omitted from shapes or text boxes ({total}){detail}]'
 
 
 class MissingOriginalNames(RecordError):
@@ -147,15 +186,21 @@ class PptxDriver:
         self.replacement_origins = ()
         self.forbidden = tuple(key(value) for value in (*mapping.values(), *_RESTRICTED_TERMS))
         self.names_in_copy = {}
+        # A short name like HR is not present in Chrome. Only registered
+        # short names get word boundaries. Never exempt a hidden secret.
+        self._short_names = frozenset(key(v) for v in mapping.values()
+                                      if len(v) <= 3 and v.isalpha())
         self._forbidden_pattern = None
         self._extracted = None
+        self._legacy_omissions = False
 
-    def _extract_source(self):
+    def _extract_source(self, *, legacy=False):
         slide_notes, omissions, notices, structure = None, False, (), None
         if self.source_type in ('.pptx','.docx','.xlsx'):
             # Decline transformations requiring interpretation or additional source reads.
             try:
-                text, counts = extract_bytes(self.source, self.source_type, self.language, lambda _: 'n')
+                options = {'legacy_omissions': True} if legacy else {}
+                text, counts = extract_bytes(self.source, self.source_type, self.language, lambda _: 'n', **options)
             except (OfficeResourceLimit, ExtractedTextLimit):
                 raise
             except SpreadsheetLayoutError:
@@ -169,27 +214,64 @@ class PptxDriver:
             structure = counts.section_lines
             categories = dict.fromkeys((*_LOCAL_OFFICE_NOTICES, *sorted(VISIBLE_OMISSIONS), *sorted(READING_NOTES)))
             notices = tuple((key,counts[key],tuple(counts.locations.get(key,()))) for key in categories if counts[key])
+            self._legacy_omissions = legacy
+            if not legacy and self.source_type == '.docx':
+                annotation = _shape_note(notices, self.language)
+                if annotation:
+                    text += '\n' + annotation
             kind = 'txt'
         elif self.source_type == '.pdf':
-            from .pdf_owner_text import PdfResourceLimit, extract
+            from .pdf_owner_text import PdfResourceLimit, available, extract
+
+            if not available():
+                raise ReviewLimit(reason='source-unsupported')
+            if not self.source.startswith(b'%PDF-'):
+                raise ReviewLimit(reason='pdf-unreadable')
 
             try:
-                text, slide_notes, structure = extract(self.source,self.checkpoint,with_sections=True)
+                text, slide_notes, structure = extract(
+                    self.source, self.checkpoint, with_sections=True, legacy=legacy, language=self.language)
             except PdfResourceLimit as limit:
                 raise ReviewLimit(reason=limit.code,pages=limit.pages) from None
             kind = 'txt'
         else:
             require(self.source_type in ('.md','.txt','.csv'), ERROR)
-            text, kind = self.source.decode('utf-8-sig'), self.source_type[1:]
+            text, kind = source_text(self.source), self.source_type[1:]
         if len(text.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
             raise ReviewLimit()
         return text, kind, slide_notes, omissions, notices, structure
+
+    def chat_source(self, *, legacy=False):
+        """Insert page notices before computing edit, mask and section offsets."""
+        text, kind, notes, omitted, notices, sections = (
+            self._extract_source(legacy=True) if legacy else self._extract_source())
+        pages = ()
+        if self.source_type == '.pdf' and notes and not legacy:
+            marked, adjusted = [], {}
+            for index, line in enumerate(text.split('\n'), 1):
+                if index in sections:
+                    adjusted[len(marked) + 1] = sections[index]
+                marked.append(line)
+                if index in notes:
+                    marked.append(notes[index][1])
+            text, sections = '\n'.join(marked), adjusted
+            pages = tuple(sorted({page for page, _ in notes.values()}))
+        self.office_notices = notices
+        # Metadata and deliberately hidden comments are not unreadable text.
+        attention = any(k != 'comments' for k, _, _ in notices)
+        footer = ''
+        if self.source_type == '.xlsx' and not legacy:
+            note = _shape_note(notices, self.language)
+            if note:
+                footer = '\n' + note
+        return text, kind, bool(omitted or attention or pages), sections, pages, footer
 
     def reconfigure(self, mapping):
         candidate = PptxDriver(self.source,mapping,self.checkpoint,
                                source_type=self.source_type,manual_review=self.manual_review,
                                csv_headings=self.csv_headings,language=self.language)
         candidate._extracted = self._extracted
+        candidate._legacy_omissions = self._legacy_omissions
         candidate._render()
         return candidate
 
@@ -211,7 +293,18 @@ class PptxDriver:
             if self.mapping and not used:
                 raise MissingOriginalNames(ERROR)
             protected = tuple((first,last) for first,last,_,_ in spans)
-            if omissions:
+            # Word already marks each unextracted drawing at its anchor.
+            # Keep the general notice for omissions that have no inline marker.
+            marked_inline = self.source_type == '.docx' and {
+                key for key, count, _ in self.office_notices if count and key in VISIBLE_OMISSIONS
+            } == {'objects'}
+            shape = _shape_note(self.office_notices, self.language)
+            if self.source_type == '.xlsx' and shape and not self._legacy_omissions:
+                body += '\n' + shape
+            if shape and body.endswith('\n' + shape):
+                marked_inline = all(k in ('text_shape', 'declined_text_box', 'unread_text_box')
+                                    for k, _, _ in self.office_notices if k in VISIBLE_OMISSIONS)
+            if omissions and not marked_inline:
                 note = ('〔원본 확인 필요 · 사본에서 제외된 표, 그림 또는 다른 읽지 못한 요소가 있습니다〕'
                         if self.language == 'ko' else
                         '[Check the original. Some tables, images or other content are missing from this copy.]')
@@ -331,6 +424,8 @@ class PptxDriver:
                   for first,last in offsets}
         if hidden:
             visible = key(self.masked)
+            self._short_names = self._short_names.difference(hidden)
+            self._forbidden_pattern = None
             self.forbidden += tuple(term for term in hidden if term and term not in visible)
 
     def review_status(self):
@@ -363,12 +458,15 @@ class PptxDriver:
             known = tuple(ref.span for ref in references(text,self.names_in_copy) if ref.resolved)
             forbidden = self._forbidden_pattern
             if forbidden is None or forbidden[0] != self.forbidden:
-                pattern = (re.compile('|'.join(map(re.escape,self.forbidden)))
-                           if sum(map(len,self.forbidden)) <= COPY_LIMIT else None)
-                forbidden = self.forbidden,pattern
+                exact = tuple(value for value in self.forbidden if value not in self._short_names)
+                pattern = (re.compile('|'.join(map(re.escape,exact)))
+                           if exact and sum(map(len,exact)) <= COPY_LIMIT else None)
+                forbidden = self.forbidden,pattern,exact,word_pattern(self._short_names)
                 self._forbidden_pattern = forbidden
             found = (forbidden[1].search(normalized) is not None if forbidden[1] is not None
-                     else any(value in normalized for value in self.forbidden))
+                     else any(value in normalized for value in forbidden[2]))
+            if forbidden[3] and forbidden[3].search(normalized):
+                return False
             return (not found
                     and not any(hit.kind == 'secret' for hit in
                                 value_matches(text,kind,copy_secret_label,copy_secret_spans))

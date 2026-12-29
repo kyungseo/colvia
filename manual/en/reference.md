@@ -37,7 +37,7 @@ When planning protected Git Work, allow up to 4 MiB per file and 32 MiB in total
 
 Use the combination shown in your installed build’s support table. Sign in to the official CLI with a personal subscription. Protected Work with Claude Code requires an individual Claude Pro or Max subscription. If Colvia asks for dedicated sign-in, use the official sign-in command shown for that combination. Organization-managed accounts and API-key authentication are outside the protected Work scope of this Preview.
 
-On an Apple silicon Mac, use Codex or Claude Code for ordinary Work. Choose Claude Code to process a pseudonymized copy. In this Preview, Codex cannot process that copy on Mac. Neither agent supports protected Git Work for general document or code edits on Mac.
+On an Apple silicon Mac, use Codex or Claude Code for ordinary Work. Only Claude Code supports protected Work with a pseudonymized copy on Mac. If you use Codex on Mac, see [how to paste a reviewed copy into chat and what to keep outside the project](pseudonym-copy.md#chat-file). Neither agent supports protected Git Work for general document or code edits on Mac.
 
 On Windows, ordinary Work edits project files directly. In protected Git Work on Windows, Colvia runs the agent in a separate copy and applies only accepted changes to your project. You need Git and Windows 11 build 26300 or later. Check Settings → System → About. Use official standalone Codex 0.172.0 or later with its companion files, or Claude Code 2.1.333 or later. The installation must also pass [tool and protection checks](work.md#protected-tool-preparation). If preparation stops, follow the preview to check the required tools and sign-in.
 

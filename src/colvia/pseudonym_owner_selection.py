@@ -20,7 +20,10 @@ ObjC.import('AppKit');
 var activationAccessory = 1, widthSizable = 2;
 var firstAlertButton = 1000, modalOK = 1;
 var application = $.NSApplication.sharedApplication;
-application.setActivationPolicy(activationAccessory);
+// Use a regular application for the ordinary-chat picker, including its
+// native Go to Folder sheet and text editing responder chain.
+application.setActivationPolicy(request.sourceOnly ? 0 : activationAccessory);
+if (request.sourceOnly) application.finishLaunching;
 colviaInstallEditMenu(application);
 
 function ownerAlert(title, message, buttons, content, inputAction) {
@@ -97,7 +100,10 @@ function run() {
     if (request.pdf) formats.push("pdf");
     var picker = $.NSOpenPanel.openPanel;
     picker.title = text("Colvia · 원본 문서 선택","Colvia · Choose the original");
-    picker.message = scope + text("\n프로젝트 밖 원본을 선택하세요. 원본은 이 기기에서만 읽습니다.","\nChoose an original outside the project. It is read only on this device.");
+    picker.message = scope + (request.pickerHint ? "" : text("\n프로젝트 밖 원본을 선택하세요.","\nChoose an original outside the project.")) +
+        text("\n원본은 이 기기에서만 읽습니다. HWP·HWPX는 Word(.docx)로 저장한 뒤 선택하세요.",
+             "\nRead only on this device. Save HWP or HWPX files as Word (.docx) first.");
+    picker.allowsMultipleSelection = false;
     picker.prompt = text("파일 선택","Choose file");
     if (request.initialDirectory) picker.directoryURL = $.NSURL.fileURLWithPath(request.initialDirectory);
     picker.allowedFileTypes = $(formats);
@@ -261,7 +267,10 @@ if ($null -ne $request.prior) {
 }
 $chooser = [System.Windows.Forms.OpenFileDialog]::new()
 try {
-    $chooser.Title = (Owner-Text 'Colvia · 원본 문서 선택 · 이 기기에서만 읽습니다' 'Colvia · Choose the original · Read on this device')
+    $hint = if ($request.pickerHint) { $request.target } else {
+        Owner-Text '프로젝트 밖의 원본을 선택하세요.' 'Choose a file outside the project.'
+    }
+    $chooser.Title = "Colvia · $hint" + (Owner-Text ' · HWP·HWPX는 Word(.docx)로 저장하세요.' ' · Save HWP or HWPX as Word (.docx) first.')
     $chooser.Filter = (Owner-Text '지원 문서|*.pptx;*.docx;*.xlsx;*.md;*.txt;*.csv' 'Supported documents|*.pptx;*.docx;*.xlsx;*.md;*.txt;*.csv')
     if ($request.pdf) { $chooser.Filter += ';*.pdf' }
     if ($request.initialDirectory) { $chooser.InitialDirectory = $request.initialDirectory }
@@ -376,14 +385,37 @@ def _picker_start_directory(value):
         raise RecordError(error) from None
 
 
-def choose_source(work, target, prior, *, source_only=False, initial_directory=None):
+def choose_work_source(project, work, target, prior, *, initial_directory=None):
+    """Offer another choice for a project original without reading its bytes.
+
+    This is an early location hint only. Intake still verifies both roots,
+    the file identity and the binding before creating any approval.
+    """
+    retry = False
+    while True:
+        choice = choose_source(work, project_source_hint() if retry else target, prior, source_only=True,
+                               initial_directory=None if retry else initial_directory, picker_hint=retry)
+        if prior is not None or not isinstance(choice, (tuple, list)) or not choice or type(choice[0]) is not str:
+            return choice
+        path = Path(choice[0])
+        if not path.is_absolute() or '..' in path.parts or not path.is_relative_to(project):
+            return choice
+        retry = True
+
+
+def project_source_hint():
+    return _t('프로젝트 안의 원본은 AI가 읽을 수 있습니다. 프로젝트 밖에서 다시 선택하세요.',
+              'Project files may be visible to agents. Choose a file outside this project.')
+
+
+def choose_source(work, target, prior, *, source_only=False, initial_directory=None, picker_hint=False):
     # The CLI consumes the source path and labels on the owner's device.
     from .platforms.pdf_owner_text import available
 
     if initial_directory is not None:
         initial_directory = _picker_start_directory(initial_directory)
     return _local_decision({'work':work,'target':target,'prior':prior,'pdf':available(),
-                            'sourceOnly':source_only,'initialDirectory':initial_directory})
+                            'sourceOnly':source_only,'initialDirectory':initial_directory,'pickerHint':picker_hint})
 
 
 def confirm_restore(work, revision, submission, target, destination, partial):

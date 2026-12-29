@@ -37,7 +37,7 @@ Git 보호 Work를 계획할 때는 파일당 4 MiB, 검사 입력을 포함해 
 
 설치판의 지원표에서 사용 중인 조합을 확인하세요. 공식 CLI에 개인 구독 계정으로 로그인하세요. Claude Code로 보호 Work를 실행하려면 Claude Pro 또는 Max 개인 구독이 필요합니다. Colvia가 전용 로그인을 요청하면 해당 조합에 표시된 공식 로그인 명령을 사용하세요. 조직 관리 계정과 API 키 인증은 이 Preview의 보호 Work 지원 범위 밖입니다.
 
-Apple Silicon Mac에서는 Codex와 Claude Code로 일반 Work를 진행할 수 있습니다. 가명 사본을 처리할 때는 Claude Code를 선택하세요. 이 Preview에서 Mac용 Codex는 가명 사본을 직접 처리할 수 없습니다. Mac에서 두 도구 모두 일반 문서나 코드를 편집하는 Git 보호 Work는 지원하지 않습니다.
+Apple Silicon Mac에서는 Codex와 Claude Code로 일반 Work를 진행할 수 있습니다. 가명 사본으로 결과 파일을 만드는 보호 Work는 Claude Code에서만 지원합니다. Mac에서 Codex를 쓴다면 [검토한 사본을 직접 붙여 넣는 방법과 주의 사항](pseudonym-copy.md#chat-file)을 확인하세요. Mac에서 두 도구 모두 일반 문서나 코드를 편집하는 Git 보호 Work는 지원하지 않습니다.
 
 Windows에서 일반 Work를 사용할 때는 에이전트가 프로젝트 파일을 직접 편집합니다. Git 보호 Work에서는 Colvia가 별도 사본에서 에이전트를 실행하고 수락한 변경만 원래 프로젝트에 반영합니다. Git과 Windows 11 빌드 26300 이상이 필요합니다. Windows 설정 → 시스템 → 정보에서 빌드를 확인하세요. 공식 독립 설치본인 Codex 0.172.0 이상과 동반 파일 또는 Claude Code 2.1.333 이상이 필요합니다. 버전이 맞아도 [도구와 보호 검사](work.md#protected-tool-preparation)를 통과해야 합니다. 검사에서 멈추면 미리보기의 안내에 따라 해당 도구와 로그인을 확인하세요.
 

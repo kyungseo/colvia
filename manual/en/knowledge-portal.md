@@ -12,7 +12,9 @@ In a [connected project](install.md), ask in your usual chat:
 
 The first time you open the portal, you may be asked to register the tool for this project. Register it to open the portal from chat next time, or say “Open it just this once without registering.” [Set up the tool or open it directly](#open-portal)
 
-Searching and reading in the browser uses no AI tokens. Chat requests to open the portal or analyze evidence can use tokens.
+Each new portal session has a different address. A bookmark will not reopen the portal. Ask in chat to open it again.
+
+Searching and reading in the browser use no AI tokens. Chat requests to open the portal or analyze evidence can use tokens.
 
 | Task | Where to look |
 | --- | --- |
@@ -21,7 +23,9 @@ Searching and reading in the browser uses no AI tokens. Chat requests to open th
 | Ask the agent to search across the project | Only sources approved for chat excerpts are eligible. Documents and Work evidence have separate permissions. |
 | Read an accepted pseudonym result | Open it in the local portal. Agent search excludes these results from its excerpts. |
 
-By default, the portal searches the project’s Work records and verified accepted revisions. If prompted to include the README or document folders, select the sources you want. You can add more later under `Manage search scope` below the search box.
+If the project has no searchable records yet, select `Choose documents to search` under `Choose documents for this project`. If you already have Work records, search by title or a phrase you remember, even before adding documents. Use `Manage search scope` below the search box to change which folders to include.
+
+Below the search box, check the number of project records and documents in each source. The results show how many documents the portal searched and how many documents and Work records appear on this page. You can select several passages from one document. `Not searched` means you selected a different scope. `Count incomplete` means the full count is unknown.
 
 ## 2. Register a practice folder
 
@@ -50,31 +54,37 @@ This reduces customer wait times. Operations checks recovery after the last fail
 ```
 
 1. Search for `retries`. The next search includes new documents in the approved folder.
-2. Expand Surrounding text and open the source. In the decision card, expand Document references and open the earlier proposal under Replaces. The proposal suggested five retries. The decision explains why the team chose three. For separate search hits with no link, or conflicting decisions, check the sources to see which applies.
-3. Select Back to search results and search for `Operations`. Open the passage that identifies who checks recovery.
+2. Expand `Surrounding text` and open the source. In the decision card, expand `Document references` and open the earlier proposal under `Replaces`. The proposal suggested five retries. The decision says the team lowered the limit to three to cut customer wait times. You’ll need more evidence to explain why they chose exactly three.
+3. Select `Back to search results` and search for `Operations`. Open the passage that identifies who checks recovery.
+
+In a large collection, the decision you need may be missing from the results. Try searching again with a key phrase or number from the source.
+
+Try asking two questions about the same documents. `How many retries were originally proposed?` leads to the proposal for five on line 2 of `Plan.md`. `How many retries did we decide on?` leads to the decision to allow three on line 3 of `Decision.md`.
 
 Search for `0.7.0` to see standalone mentions of `0.7.0` or `v0.7.0` first. Results also include the number in filenames, product names, version ranges and prerelease labels. Extra digits, as in `0.7.01`, rule out a match. For a specific prerelease, enter the label as written, such as `0.7.0-rc1` or `0.7.0rc1`. Search for `0.7` or `0.7.x` to find the entire series, including prereleases.
 
 **The exercise has no evidence of implementation yet.** You’ve created two documents. The card can say “Work application unverified. No accepted revision is linked.” If it says an accepted revision needs confirmation, check the acceptance history for the Work the document refers to.
 
-## 4. Take two sentences back to chat
+## 4. Take two passages back to chat
 
 ![Compare a proposal for five retries with a decision to allow three, then copy the passages with sources and review before sending.](../assets/gallery/guide-portal-en.png)
 
-1. Search for `retries`. Choose `Select sentence` beside the five-retry proposal in `Plan.md` and the three-retry decision in `Decision.md`. Selecting a sentence does not send it to chat.
-2. Choose `Review text to copy` at the bottom. Check both sources. Choose `Include the adjacent lines` to bring in the reason for the decision.
-3. Choose `Copy with sources`. Colvia rechecks the text and permissions. Paste into your conversation and check for names or sensitive values.
+1. Search for `retries`. Choose `Select passage` beside the five-retry proposal in `Plan.md` and the three-retry decision in `Decision.md`. A passage counts as one selection even when it contains several sentences. Selecting it does not send it to chat.
+2. Choose `Review text to copy` at the bottom. Check the filenames, line numbers and any document version or accepted revision. To bring in the reason, choose `Include adjacent sentences`. The extra text shown around the highlighted passage will be copied too.
+3. Other apps or devices may share your clipboard. Leave only the text you want to share and choose `Copy with sources`. Colvia rechecks the text and permissions. Paste into your conversation and check for names or sensitive values.
 4. Add a question and send it yourself.
 
 > What retry limit did we choose, and why?
 
 Check that the reply distinguishes the proposal of five retries from the decision to allow three to reduce customer wait times. These two documents cannot establish whether the decision was implemented.
 
-When a line contains several sentences, compare the highlighted sentence with the one in `Review text to copy`. For very long sentences, Colvia copies the text around the match and marks omissions with `…`.
+When a decision and its reason share a line, turn off `Include adjacent sentences` and use `Quote` to choose a sentence or `Entire line`. Turn on `Include adjacent sentences` to add the nearest sentences on the same line. If you selected the entire line, this adds the nearest sentences from the lines above and below. Review the text outside the highlight before copying. Quotes keep the source Markdown for bold text and links.
 
-Use `Deselect sentence` to remove one selection or `Clear all` to start over. For a large selection, copy the current batch and choose `Review remaining sentences`.
+If the preview reports missing text, copying is disabled. Leave out adjacent sentences or choose a shorter sentence. To verify the source, open `Source and revision details`. Copying leaves the agent’s excerpt permissions unchanged.
 
-This one-time copy works with chat excerpts off. You can review the preview while the portal stays open. If you leave the portal unused for two hours, reopen it from the chat or launcher. Your approved search scope stays available. If an item changes or access is withdrawn, search for the current source and choose it again. If automatic copy fails, copy the text shown. Your selection stays available. Use `I copied this batch. Clear it` after copying it yourself if you want to keep only the remaining sentences. Protected documents and credentials are excluded. The portal cannot remove text after you paste it into a chat.
+Use `Deselect passage` to remove one selection or `Clear all` to start over. For a large selection, copy the current batch and choose `Review remaining passages`.
+
+This one-time copy works with chat excerpts off. You can review the preview while the portal stays open. If you leave the portal unused for two hours, reopen it from the chat or launcher. Your approved search scope stays available. If an item changes or access is withdrawn, search for the current source and choose it again. If automatic copy fails, copy the text shown. Your selection stays available. Use `I copied this batch. Clear it` after copying it yourself if you want to keep only the remaining passages. Protected documents and credentials are excluded. The portal cannot remove text after you paste it into a chat.
 
 <a id="open-portal"></a>
 
@@ -114,7 +124,7 @@ Keep the conversation open while you browse. To close only the portal, select **
 
 ## Explore sources and search results
 
-At the top of the portal, choose English or 한국어 for this portal session. Choose Follow Colvia to use your Colvia language setting. Source documents and searches stay in their original language.
+At the top of the portal, choose `English` or `한국어` for this session. Choose `Follow Colvia` to return to your Colvia language setting. The portal doesn’t translate queries or documents. For a document that mixes languages, use the wording in the source, as in `Payment retries는 몇 회로 정했지?`.
 
 You can search business documents, contracts, meeting notes and customer materials locally within the scope you choose. Files added later to an approved folder appear on the next lookup. Chat excerpts require separate permission. To choose just one file, preview and confirm `./colvia knowledge select --file practice-notes/Plan.md`. The same command can select an individual file outside the project. Shared artifact folders are outside automatic discovery. For a PDF or presentation, save the passages you need in Markdown with the original title, version and page or slide number. Keep pseudonym-copy originals, name mappings and restored copies out of the search scope.
 
@@ -152,7 +162,7 @@ Open **Pick up from the record** and check three things.
 
 - **Why did the work start?** Read the original reason and approved plan. If a protected Work has no recorded reason, look at its plan and verification criteria.
 - **Which revision was accepted?** Check the revision requests and test results. A revision that passed its checks might differ from the one you accepted. Open the acceptance record to check the revision number, read that submission and see any reason you recorded.
-- **What comes next?** Open the next Work if it’s linked. You can also search by title or reason for ideas that haven’t been started. They appear as candidates.
+- **What comes next?** If a submission is in review, ask to open the revision in the chat where you started the Work, then select `Check again` in the portal. Open any linked next Work and check its prerequisites. You can find unstarted candidates by title or by the reason they were proposed.
 
 If you reopened or discarded a Work after accepting it, **Previously accepted result** still shows the text you accepted then. Before starting a dependent Work, check the current status to see whether you need to accept a revision again.
 
@@ -209,7 +219,13 @@ You can also check the same project from the terminal. The second command opens 
 
 For a question about both a change in direction and release scope, open the passages under **Evidence for this question** above the results. Read the recorded proposals and decisions there, then check any verified Work acceptance separately. Reasons or acceptance that you cannot trace to a record still need checking. Ask for an exact release to see decisions for that version. For a release series such as 0.7, check the version shown for each source.
 
-Open **Decision evidence and Work records** above the results to see the recorded decision, reasons for change, earlier proposals, and any verified acceptance and next Work. Choose `Show N more` to expand a group. If the summary covers only some of the evidence, open the sources in the search results below. When application or acceptance needs checking, compare the decision source with the Work’s acceptance record.
+In `Decision evidence and Work records`, check that each passage concerns the subject you asked about. For example, if you ask `Why did we limit payment retries to two?`, check for an unrelated SMS retry limit in the same document. If several decisions appear or a replacement is unclear, follow the line links to compare the sources.
+
+Suppose the minutes say “The team decided to reduce payment retries from the draft limit of five to two.” Five was the proposal. Two was the agreed limit. If the minutes themselves are a draft, look for the approved record.
+
+For a list under “Decisions” or “결정 사항”, read the heading and nearby sentences. “Limit payment retries to three” gives a value. “Operations will set the retry limit later” only tells you who will decide. The portal can miss or misclassify these statements. Check the date and any later changes before relying on a decision.
+
+“We decided not to” records a decision. “We have not yet decided” leaves the question open. If the document says the decision was withdrawn, look for a later record. Check the Work acceptance history to see which revision reflects the decision. Expand a group to see more evidence. If the summary covers only some passages, open the sources from the results below.
 
 A general question like “Where did we leave off?” can show suggested plans or progress documents. These suggestions are based on the type of document. Open the source to check what it says, or search for a phrase you remember for a more specific match.
 

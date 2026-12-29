@@ -294,7 +294,7 @@ class KnowledgeTests(unittest.TestCase):
         self.assertIn("<mark>## README</mark>", html)
         self.assertIn("문서 v5의 참조", html)
         self.assertIn("<details>", page(result, "test"))
-        self.assertIn("검색어 일치 · 주제 연결 미확인", page(result, "test"))
+        self.assertIn("검색어와 관련된 자료입니다. 채택 여부는 원문에서 확인하세요.", page(result, "test"))
 
     def test_idle_and_hard_cap(self):
         for idle, lifetime, expected in ((.03, 2, "idle"), (2, .03, "lifetime")):

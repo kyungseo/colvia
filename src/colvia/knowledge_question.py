@@ -2,7 +2,7 @@
 import re
 from time import monotonic
 
-from .knowledge_decisions import DECIDED, HEADING, UNRESOLVED
+from .knowledge_decisions import CONDITION, DECIDED, HEADING, QUOTED, UNRESOLVED
 from .knowledge_match import SENTENCE_END, VERSION, WHY, term_pattern, terms
 from .knowledge_relations import LINK
 
@@ -103,7 +103,8 @@ class DecisionQuestion:
 
     def release_passages(self, line):
         exact,families = self.versions
-        if UNRESOLVED.search(line):
+        if (UNRESOLVED.search(line) or CONDITION.search(line)
+                or any(DECIDED.search(item[0]) or EXPLICIT_RELEASE.search(item[0]) for item in QUOTED.finditer(line))):
             return
         for sentence in SENTENCE_END.split(line):
             for clause in CONTRAST.split(sentence):

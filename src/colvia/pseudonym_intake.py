@@ -5,6 +5,7 @@ from secrets import token_hex
 from struct import Struct
 
 from .adapters.git import read_file
+from . import pseudonym_approved_copy as snapshot
 from .codec import RecordError, canonical_bytes, decode_canonical, require
 from .platforms.windows_pseudonym_work import ERROR, SOURCE_LIMIT, SOURCE_TYPES, inspect_grant
 from .scoped_git_records import digest, pseudonym_target
@@ -66,16 +67,16 @@ def encode_review_positions(document, spans):
 
 
 def render_review(source, source_type, names, stored, *, manual_review, csv_headings=False,
-                  owner_confirm=None, preview_sha256=None):
+                  owner_confirm=None, preview_sha256=None, word=None):
     """Recover the approved rendering without changing old grants or stored positions."""
     from ._copydesk.engine.copy_names import PreviewError
-    from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver
+    from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver, ReviewLimit
     from .ui_language import ui_language
 
-    def rendered(language, extracted=None):
+    def rendered(language, extracted=None, *, legacy=False):
         driver = PptxDriver(source,names,lambda:None,source_type=source_type,language=language,
                             manual_review=manual_review,csv_headings=csv_headings,owner_confirm=owner_confirm)
-        driver._extracted = extracted
+        driver._extracted = driver._extract_source(legacy=True) if legacy else extracted
         driver._render()
         return driver
 
@@ -87,36 +88,54 @@ def render_review(source, source_type, names, stored, *, manual_review, csv_head
             return False
         return _sha(body.encode('utf-8')) == preview_sha256
 
+    if word is not None:
+        # Only reuse extraction. Always run the current replacement, masking
+        # and safety checks, including the approved source-position binding.
+        require(source_type == '.docx' and stored is not None, snapshot.CHANGED)
+        language, extracted = snapshot.decode_word(word, _sha(source))
+        driver = rendered(language, extracted)
+        document = driver.document.source
+        require(stored == encode_review_positions(document, review_positions(stored, document)),
+                snapshot.CHANGED)
+        return driver
+
     # A legacy start with no stored rendering predates the language choice.
     if stored is None:
         return rendered('ko' if owner_confirm is not None else ui_language())
-    # Only generated Office titles and notes can move existing mask locations.
-    # Plain text and PDF extraction are reusable across marker languages.
-    office = source_type in ('.pptx','.docx','.xlsx')
+    # Page titles, shape notices and masked spans are language-dependent.
+    # A legacy reading is eligible only for the exact saved source digest.
     language = ui_language()
     alternate = 'en' if language == 'ko' else 'ko'
-    try:
-        current = rendered(language)
-    except MissingOriginalNames:
-        # The chosen wording may itself occur in a generated heading.
-        if not office:
-            raise
-        other = rendered(alternate)
-        if stored[:32] != encode_review_positions(other.document.source,()):
-            raise
-        return other
-    same_source = stored[:32] == encode_review_positions(current.document.source,())
-    if same_source:
-        if not preview_sha256 or matches_preview(current):
-            return current
-    elif not office:
-        return current
-    other = rendered(alternate, None if office else current._extracted)
-    if stored[:32] == encode_review_positions(other.document.source,()):
-        if not same_source or matches_preview(other):
-            return other
-    # The caller still requires exact approval or a fresh owner review.
-    return current
+    localized = source_type in ('.pptx', '.docx', '.xlsx', '.pdf')
+    recover = localized
+    first_error = fallback = None
+    for legacy in ((False, True) if recover else (False,)):
+        for choice in (language, alternate):
+            extracted = fallback._extracted if not localized and fallback else None
+            try:
+                current = rendered(choice, extracted, legacy=legacy)
+            except (MissingOriginalNames, ReviewLimit) as error:
+                if isinstance(error, ReviewLimit) and error.reason not in ('extracted-text', 'pdf-output', 'pdf-no-text'):
+                    raise
+                if first_error is None:
+                    first_error = error
+                if not localized:
+                    raise
+                continue
+            if choice == language and not legacy:
+                fallback = current
+            if stored[:32] != encode_review_positions(current.document.source, ()):
+                if not localized:
+                    break
+                continue
+            if not preview_sha256 or matches_preview(current):
+                return current
+    # No old extraction may silently reassign saved masks. The caller
+    # still requires an exact approval or a fresh owner review.
+    if fallback is None:
+        require(first_error is not None, snapshot.CHANGED)
+        raise first_error
+    return fallback
 
 
 def save_review_positions(files, root, previous, document, spans):
@@ -337,9 +356,10 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
                 if not source.startswith(b'%PDF-'):
                     return {'kind':'pseudonym-request','status':'limit','reason':'pdf-unreadable'}
             else:
+                from .platforms.pptx_pseudonym_driver import ReviewLimit, source_text
                 try:
-                    source.decode('utf-8-sig')
-                except UnicodeDecodeError:
+                    source_text(source)
+                except ReviewLimit:
                     return {'kind':'pseudonym-request','status':'limit','reason':'source-unreadable'}
             names, document = _mapping(owner_mapping), 'document-' + token_hex(12)
         approved = None
@@ -358,7 +378,13 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
             if draft is not None:
                 names,positions=draft
             try:
-                approved = review(work,target,source,source_type,decode_canonical(names),positions)
+                args = (work, target, source, source_type, decode_canonical(names), positions)
+                if prior_id is not None and source_type == '.docx':
+                    previous, record = inspect_grant(service, prior_id, *reuse)
+                    _, word = snapshot.read_approved(files, previous, record)
+                    if word is not None:
+                        args += (word,)
+                approved = review(*args)
             except ReviewLimit as limit:
                 return {'kind':'pseudonym-request','status':'limit','reason':limit.reason,
                         'pages':limit.pages}
@@ -392,7 +418,7 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
         if manual:
             grant['manual_review'] = True
         if approved is not None:
-            grant['preview_sha256'] = _sha(approved.preview.encode('utf-8'))
+            preview, word = snapshot.bind(grant, approved)
             if source_type == '.csv':
                 grant['csv_headings'] = True
         if locator is not None:
@@ -405,6 +431,11 @@ def request_copy(service, work, target, *, select, reuse=None, review=None):
         identity = files.directory_identity(stage)
         for name, body in (('source.pptx', source), ('names.json', names), ('grant.json', approval)):
             files.create(stage / name, body)
+        if approved is not None:
+            files.create(stage / snapshot.APPROVED, preview)
+            if word is not None:
+                files.create(stage / snapshot.WORD, word)
+            require(snapshot.read_approved(files, stage, grant) == (preview, word), snapshot.CHANGED)
         if locator is not None:
             files.create(stage / LOCATOR, locator)
         if positions is not None:

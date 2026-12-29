@@ -77,6 +77,13 @@ class BundleTests(unittest.TestCase):
                      'support_diagnostics.py', 'support_report.py', 'manager_entry.py',
                      'knowledge_match.py', 'knowledge_continue.py', 'work.py', 'cli.py',
                      'pseudonym_review_restore.py', 'pseudonym_review_window.py',
+                     'pseudonym_chat.py', 'pseudonym_chat_store.py', 'pseudonym_chat_window.py',
+                     'pseudonym_prose.py', 'pseudonym_table.py', 'pseudonym_rules.py',
+                     'pseudonym_copy_editor.py', 'pseudonym_name_lookup.py', 'pseudonym_export.py', 'pseudonym_reply.py',
+                     'pseudonym_detection.py', 'pseudonym_document.py', 'pseudonym_approved_copy.py',
+                     'platforms/windows_copy_review.py', 'platforms/darwin_copy_review.py',
+                     '_copydesk/engine/copy_docx_structure.py', 'knowledge_protection.py',
+                     'knowledge_decisions.py', 'knowledge_continue_view.py', 'knowledge_portal.py',
                      'platforms/claude_copy_tools.py',
                      'platforms/pptx_pseudonym_driver.py', '_copydesk/review_masks.py', 'recorded_review.py',
                      'managed_scoped_git.py', 'release_protected_tools.py', 'protected_tools.py',
@@ -410,6 +417,9 @@ class BundleTests(unittest.TestCase):
             self.assertIn('A partial or failed lookup cannot establish that no Work exists.', short)
             self.assertIn('`--pseudonym` and the chosen agent before the picker', short)
             plan = entry.guide('plan')
+            for phrase in ('pseudonym review','pseudonym recent','pseudonym reopen COPY_ID','Never paste or transmit',
+                           'no Work isolation','does not authorize Work'):
+                self.assertIn(phrase, plan)
             check = plan.index('work preview WORK --kind protected --agent-kind AGENT --pseudonym --target PATH')
             gate = plan.index('Only `state` = `pseudonym-owner-selection-required`')
             self.assertLess(check, gate)

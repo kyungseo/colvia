@@ -1540,7 +1540,9 @@ class Snapshot:
                 "context":{key:visible(self.boundary.scrub(value)) if isinstance(value,str) else value for key,value in context.items()},
                 "method":passage.mode,"status":file["status"]}
 
-    def document_hits(self, query, needed):
+    def document_hits(self, query, needed, order):
+        from .knowledge_decisions import prioritize_passages
+
         top_passages = []
         related = {}
         attached = set()
@@ -1606,9 +1608,10 @@ class Snapshot:
                 self.read_document_pins[key] = (
                     file["sha256"], file.get("size",len(content)), bool(file.get("long"))
                 )
-                self.references[key] = references(content,Path(doc["path"]),keys,name_map)
-                if named_work := work_declarations(content):
-                    self.document_work[key] = named_work
+                # Unmatched documents still supply incoming replacement edges.
+                # Ordinary references and Work metadata are needed only for hits.
+                if "대체" in content or "supersedes" in content.casefold():
+                    self.references[key] = references(content,Path(doc["path"]),keys,name_map)
             if content and "title" not in doc:
                 heading = re.match(r"^\s*#\s+([^\n]+)",content[:240])
                 if heading:
@@ -1619,39 +1622,58 @@ class Snapshot:
                 kind = traits.get("document_type")
                 if kind in query.intent and traits.get("written_state") not in {"draft","superseded","초안","대체됨"}:
                     priority = len(query.intent)-query.intent.index(kind)
-                    if related.get(kind,0) < needed:
-                        related[kind] = related.get(kind,0)+1
+                    related_ids = related.setdefault(kind,[])
+                    if len(related_ids)<needed or order[key]>related_ids[0]:
+                        if len(related_ids)==needed:
+                            heapq.heapreplace(related_ids,order[key])
+                        else:
+                            heapq.heappush(related_ids,order[key])
+                        if content and key not in self.references:
+                            self.references[key] = references(content,Path(doc["path"]),keys,name_map)
+                        if content and (named_work := work_declarations(content)):
+                            self.document_work[key] = named_work
                         source = {"id":self.result_id("file",{"document":key,"label":doc.get("title",filename)}),
                                   "title":"문서 열기","status":file["status"]}
                         yield (-1,0,priority,0,0,0), {"id":key,"title":visible(title),"match":"document-context",
                             "rows":[{"role":"document","label":"질문과 관련된 문서 종류","text":"","sources":[source]}],
                             "work":{"state":"unlinked"},"metadata":traits}
                 continue
+            meta_score = max(query.score(title),query.score(filename))
             if passages:
+                level,relevant = (passages[0].score[0],0) if self.agent else prioritize_passages(content,query,passages)
                 first = passages[0]
-                rank = (*first.score[:4],first.score[7],first.score[5])
-                # Keep scanning links and Work declarations, but do not
-                # serialize excerpts that cannot reach this page or its
-                # lookahead. Earlier equal ranks win the stable final sort.
+                body_count,weight = first.score[2:4]
+                if not self.agent and query.question and not query.versions and not query.number_parts:
+                    # Corroborating metadata can refine equally broad body matches.
+                    # It cannot turn a partial passage into a higher match level.
+                    weight += query.score(title + "\n" + filename,literal=False)[1]
+                rank = (level,3*first.score[1]+relevant,body_count,weight,first.score[7],first.score[5])
+                # Use the same stable tie-break before truncation and at display.
+                candidate = rank,order[key]
                 if len(top_passages) < needed:
-                    heapq.heappush(top_passages, rank)
-                elif rank <= top_passages[0]:
+                    heapq.heappush(top_passages, candidate)
+                elif candidate <= top_passages[0]:
                     continue
                 else:
-                    heapq.heapreplace(top_passages, rank)
+                    heapq.heapreplace(top_passages, candidate)
                 lines = (knowledge_longtext.nearby_lines(content,(match.line for match in passages))
                          if file.get("long") else content.splitlines())
                 matches = [self.passage_source(key,file,lines,p) for p in passages]
                 label = {"exact":"문장 일치","paragraph":"같은 문단에서 검색어 일치","partial":"일부 검색어 일치"}[first.mode]
                 row = {"role":"document","label":label,"text":matches[0]["excerpt"],"sources":matches,
                        "match_count":count}
-            elif (meta_score := max(query.score(title), query.score(filename)))[0] >= 2:
+            elif meta_score[0] >= 2 or (not self.agent and query.question and not query.versions
+                                        and meta_score[1]>=2):
                 rank = (meta_score[0],0,*meta_score[1:],0,0)
                 row = {"role":"document","label":"제목 또는 파일명 일치","text":"",
                        "sources":[{"id":self.result_id("file", {"document":key,"label":doc.get("title",filename)}),
                                    "title":"문서 열기","status":file["status"]}]}
             else:
                 continue
+            if content and key not in self.references:
+                self.references[key] = references(content,Path(doc["path"]),keys,name_map)
+            if content and (named_work := work_declarations(content)):
+                self.document_work[key] = named_work
             yield rank, {"id":key,"title":visible(title),"match":"keyword","rows":[row],
                          "work":{"state":"unlinked"},"metadata":metadata(content) if content else {}}
 
@@ -1718,14 +1740,17 @@ class Snapshot:
         checked_query(query)
         require(type(page) is int and 1 <= page <= (DOCUMENT_COUNT + TOPIC_COUNT + 100) // PAGE_SIZE + 1,
                 "knowledge-page-invalid")
-        search = Search(query)
+        search = Search(query,natural=not self.agent)
         offset = (page - 1) * PAGE_SIZE
         started = monotonic()
         self.query_deadline = scan_deadline(started+QUERY_SECONDS) if search.exact else None
         self.first_segment_deadline = (scan_deadline(started+QUERY_RESPONSE_SECONDS)
                                        if search.exact and not self.agent else None)
         try:
-            ranked = list(self.document_hits(search, offset + PAGE_SIZE + 1)) if search.exact else []
+            # Break ties by direct registration, then by document identifier.
+            keys = sorted(self.documents,key=lambda key:(key in self.followed,key)) if search.exact else ()
+            order = {key:-index for index,key in enumerate(keys)}
+            ranked = list(self.document_hits(search, offset + PAGE_SIZE + 1, order)) if search.exact else []
         finally:
             self.first_segment_deadline = None
         accepted_next, accepted_partial = None,False
@@ -1733,7 +1758,7 @@ class Snapshot:
         search_work = self.allow_work and self.selected_scope in ("","work") and (not self.scan_from or self.selected_scope == "work")
         if search.exact and search_work and self.service.authority is not None and accepted_cursor is None:
             from .knowledge_work import WorkSearch
-            ranked.extend(WorkSearch(self).search(search,question=query))
+            ranked.extend(WorkSearch(self).search(Search(query),question=query))
         elif search_work and not self.agent:
             if accepted_cursor is None and _first_acceptance_page is not None:
                 accepted,accepted_next,accepted_partial = _first_acceptance_page
@@ -1746,7 +1771,7 @@ class Snapshot:
                 values = (item["work"],item["title"],*item["submitted_paths"])
                 if not search.exact or any(search.score(value)[0]>=2 for value in values):
                     accepted_hits.append(self.accepted_hit(item))
-        ranked.sort(key=lambda row:row[0],reverse=True)
+        ranked.sort(key=lambda row:(row[0],order.get(row[1]["id"],0),row[1]["id"]),reverse=True)
         hits = [value for _,value in ranked[offset:offset+PAGE_SIZE+1]]
         decisions = {} if _PORTAL_READ.get() is not None else None
         for hit in hits[:PAGE_SIZE]:
@@ -1758,6 +1783,7 @@ class Snapshot:
                   "next_page":page+1 if len(hits)>PAGE_SIZE else None,
                   "accepted_cursor":accepted_cursor,"accepted_next":accepted_next,"accepted_partial":accepted_partial}
         if decision_view and search.exact and not self.agent:
+            result["searched_documents"] = len(self.readable_documents)
             result["decision_view"] = self.decision_evidence(
                 result["results"],search,query,
                 more_results=bool(result["next_page"] or self.scan_next is not None or self.search_incomplete))
@@ -1780,7 +1806,7 @@ class Snapshot:
         return self.passage_source(key,file,lines,Passage(number,start,end,heading,"exact",()))
 
     def decision_evidence(self,hits,search,question,*,more_results=False):
-        from .knowledge_decisions import document_claims
+        from .knowledge_decisions import OTHER_ROLES, decision_lines, document_claims, priority
         from .knowledge_question import DecisionQuestion
         from .knowledge_work import WorkSearch
 
@@ -1823,7 +1849,7 @@ class Snapshot:
                 continue
             content = file["content"]
             lines = content.splitlines()
-            active_lines = declared_markdown(content).splitlines()
+            active_lines = decision_lines(content)
             if focus:
                 focus.consider(key,hit["title"],active_lines,hit.get("metadata",{}).get("written_state"))
                 evidence_files[key] = file,lines
@@ -1836,8 +1862,14 @@ class Snapshot:
                 role = row["role"]
                 if role=="current" and focus and focus.has_release_mismatch(lines[row["line"]-1]):
                     role = "related"
-                claims.append({"role":role,"document":key,"title":visible(self.boundary.scrub(row["title"])) or hit["title"],
-                               "source":source,"version":hit.get("metadata",{}).get("version")})
+                claim = {"role":role,"document":key,"title":visible(self.boundary.scrub(row["title"])) or hit["title"],
+                         "source":source,"version":hit.get("metadata",{}).get("version")}
+                if role=="recorded":
+                    from .knowledge_decisions import nearby_replacement
+                    number = nearby_replacement(active_lines,row["line"])
+                    if number and lines[number-1]==active_lines[number-1]:
+                        claim["nearby_replacement"] = self.evidence_line(key,file,lines,number)
+                claims.append(claim)
             for edge in hit.get("document_links",()):
                 if edge["kind"] not in {"supersedes","replacement-conflict"}:
                     continue
@@ -1904,15 +1936,14 @@ class Snapshot:
                 if row["document"] in conflicts:
                     row["role"] = "related"
                 elif row["document"] in replaced:
-                    row["role"] = "proposal"
+                    row["role"] = "superseded"
         # A mismatch in one document cannot invalidate another document's exact proof.
         work_conflicts = {(row["document"],row["id"]) for row in work if row["state"]=="conflict"}
         work = [row for row in work
                 if row["state"] == "conflict" or (row["document"],row["id"]) not in work_conflicts]
-        distinct = []
-        for role in ("proposal","reason","current","execution","plan","related"):
-            distinct.extend(row for row in claims if row["role"]==role)
-        result = {"claims":distinct,"replacements":replacements,"work":work}
+        # Preserve the search order within each group of equally direct claims.
+        claims.sort(key=lambda row:(row["role"] in OTHER_ROLES,-priority(row["role"],search.decision_goal)))
+        result = {"claims":claims,"replacements":replacements,"work":work}
         if focus and (stages := focus.results()):
             sections = {}
             for stage,entries in stages:
@@ -1928,6 +1959,8 @@ class Snapshot:
             result["question_evidence"] = sections
         if not any(result.values()):
             return None
+        if search.decision_goal=="proposal":
+            result["earlier"] = True
         if limits or focus and focus.limited:
             result["partial"] = True
         return result

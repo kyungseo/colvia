@@ -127,7 +127,26 @@ class Package:
         if typ != RT+kind or name not in self.names: raise unsupported()
         return name
 
-    def extras(self):
+    def _notes_category(self, path):
+        # A blank notes page often includes a slide number and footer fields.
+        # Only inspect text presence. Never retain the notes or field contents.
+        try:
+            notes = self.xml(path)
+        except OfficeResourceLimit:
+            raise
+        except (ET.ParseError, UnicodeError, PreviewError):
+            return "unread_notes"
+        if notes.tag != P+"notes":
+            return "unread_notes"
+        ignored = set()
+        for shape in notes.iter(P+"sp"):
+            ph = shape.find("./"+P+"nvSpPr/"+P+"nvPr/"+P+"ph")
+            if ph is not None and ph.get("type") in {"sldImg","sldNum","hdr","ftr","dt"}:
+                ignored.update(shape.iter(A+"t"))
+        return "notes" if any(node not in ignored and (node.text or "").strip()
+                              for node in notes.iter(A+"t")) else None
+
+    def extras(self, *, legacy_omissions=False):
         patterns = [
             ("extra_text","word/footnotes|word/endnotes"),("thumbnail","docprops/thumbnail|docprops/thumb"),("properties","docprops/"),
             ("custom","customxml/"),("comments","comments|threadedcomment|/persons/|commentauthors|/people"),
@@ -145,6 +164,15 @@ class Package:
                 "ppt/viewProps.xml","ppt/presProps.xml","ppt/tableStyles.xml"}:
                 continue
             category = next((k for k,p in patterns if re.search(p,path.lower())), "other")
+            if not legacy_omissions and self.start == "ppt/presentation.xml":
+                if re.fullmatch(r"ppt/notesMasters/notesMaster[0-9]+\.xml",path):
+                    category = "master"
+                elif re.fullmatch(r"ppt/printerSettings/printerSettings[0-9]+\.bin",path):
+                    category = "properties"
+                elif category == "notes":
+                    category = self._notes_category(path)
+                    if not category:
+                        continue
             if category=="comments":
                 lower=path.lower()
                 if any(token in lower for token in ("authors","/persons/","/people")):

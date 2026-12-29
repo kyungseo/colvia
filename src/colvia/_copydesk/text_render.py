@@ -172,13 +172,20 @@ def csv_copy(rows, selection, names, resolve, lang, replacements=None):
 
 
 def validate_markdown(text):
-    if (re.search(r"[<>\[\]\x60]|^ {0,3}(?:---|\+\+\+|~~~)",text,re.M)):
-        raise MarkdownStructureError("이 Markdown 구문은 아직 미리볼 수 없습니다.", "This Markdown contains syntax outside the plain-text preview subset.")
+    # Treat the whole UTF-8 source as visible text. Neither render inline
+    # HTML nor resolve links, image sources, comments or front matter.
+    try:
+        validate_text(text)
+    except PreviewError as error:
+        raise MarkdownStructureError(str(error), error.en) from None
 
 
 def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=None, confirm_merge=None, review_residual=None, slide_notes=None, question_required=True, replacements=None,
            name_limit=64, spelling_limit=128, source_sections=None, display_sections=None):
-    validate_text(text)
+    if kind == "md":
+        validate_markdown(text)
+    else:
+        validate_text(text)
     validate_text(question)
     if question_required and not question.strip():
         raise PreviewError("질문을 입력해 주세요.", "Enter a question.")
@@ -193,9 +200,6 @@ def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=N
     if kind == "csv":
         body, omitted = csv_copy(csv_rows(text),selection,names,resolve,lang,replacements)
     elif kind in {"txt","md"}:
-        # Only offer simple, visible Markdown until hidden-content extraction qualifies.
-        if kind == "md":
-            validate_markdown(text)
         body, omitted = line_copy(text,selection,lang,names,resolve,slide_notes,replacements,
                                   source_sections=source_sections,display_sections=display_sections)
     else:

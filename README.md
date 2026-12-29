@@ -109,7 +109,7 @@ If setup on Windows didn’t offer to register the Skill, run this once in Power
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
 ~~~
 
-Pseudonymized copies require a Git project with at least one commit. You can [start Git when you connect](manual/en/install.md#first-git). Check the `Pseudonymous copy` row for your tool under `Protected Work readiness` in the connection preview. Requirements differ from those for `Standard protected Work`. Check the folder and the files Colvia will add, then approve the connection.
+You can make a copy for ordinary chat without Git. Protected Work with a pseudonymized copy requires a Git project with at least one commit. You can [start Git when you connect](manual/en/install.md#first-git). Check the `Pseudonymous copy` row for your tool under `Protected Work readiness` in the connection preview. Requirements differ from those for `Standard protected Work`. Check the folder and the files Colvia will add, then approve the connection.
 
 Colvia calls each assignment a Work. On Mac and Windows, the agent first suggests ordinary Work for new file edits. Project files change before acceptance, and edits remain if you decline the result.
 
@@ -120,7 +120,9 @@ Colvia calls each assignment a Work. On Mac and Windows, the agent first suggest
 
 Colvia includes its own Python runtime. Use the Codex or Claude Code installation you already have. You don’t need both agents.
 
-| Environment | Project work | To use pseudonymized copies |
+You can [make a copy for ordinary chat](manual/en/pseudonym-copy.md#local-copy) in a connected plain folder. Creating a copy and restoring a reply require no AI sign-in.
+
+| Environment | Project work | Protected Work with a pseudonymized copy |
 | --- | --- | --- |
 | Apple silicon Mac · local APFS | Ordinary Work with Codex or Claude Code | Use Claude Code 2.1.340 or later. Colvia includes Node.js for checking pseudonymized copies. |
 | Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | On build 26300 or later, check [copy readiness for your agent](manual/en/pseudonym-copy.md#copy-ready). Use the official standalone Codex CLI 0.172.0 or later, or native Claude Code for Windows 2.1.333 or later. |
@@ -175,28 +177,32 @@ You can work without Git or a separate database server. The records use local di
 
 ## Sensitive documents and credentials
 
-### Work with a request for proposals without attaching the original to chat
+<a id="work-with-a-request-for-proposals-without-attaching-the-original-to-chat"></a>
 
-[→ Manual](manual/en/pseudonym-copy.md) · [What gets masked](manual/en/pseudonym-copy.md#mask-coverage) · [Check requirements](manual/en/pseudonym-copy.md#copy-ready)
+### What do you need?
 
-> Use a pseudonymized copy of this RFP to write the requirements in requirements.md.
+Use your own words. If you ask to hide information and the result you want is unclear, the agent asks whether you need an answer in chat or a file in your project.
 
-Keep the original out of chat. Select the file in Colvia. Colvia masks information it detects, such as email addresses, and shows you a preview.
+Keep the original and its path out of chat. Save the original outside your project and choose it in the Colvia window. If you leave out the request to hide information, the agent may read the original directly using your account permissions.
 
-**Review what the agent will receive.** For example, assign the alias “Organization A” to “Blue Island Store” and Colvia replaces the name in the copy. Mask any remaining names or internal addresses, then approve the copy and the scope of work.
+#### I only need an answer → Paste into chat
+
+> Hide the names in this contract and give me text I can paste into a chat.
+
+You can create a copy in a plain folder connected to Colvia. Creating a copy and restoring a reply require neither Git nor an AI sign-in. Review the copy, paste it into the chat you want to use, and ask your question. [Create a chat copy and restore a reply](manual/en/pseudonym-copy.md#local-copy)
+
+#### I need a result file → Ask an agent to write the document
+
+> This contract is sensitive. Hide the names and summarize the requirements in requirements.md.
+
+This route uses protected Work. Connect a Git project with at least one commit and sign in to a supported tool with a personal subscription. Use Claude Code on Apple silicon Macs. On Windows 11 x64 or ARM64 with build 26300 or later, use the official standalone Codex CLI or native Claude Code for Windows. Check your tool’s “Pseudonymous copy” row in the connection preview. Once you approve the copy and scope, the agent submits a revision for review. Accept the revision to apply it to `requirements.md`. [Check tools and sign-in requirements](manual/en/pseudonym-copy.md#copy-ready)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-en-dark.png">
-  <img src="manual/assets/gallery/guide-copy-en.png" width="960" alt="Replace Blue Island Store with Organization A and restore the name locally in the revision you choose.">
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-routes-en-dark.png">
+  <img src="manual/assets/gallery/guide-copy-routes-en.png" width="960" alt="For an answer, paste the reviewed copy into chat. For a result file, have an agent write it from the approved copy.">
 </picture>
 
-Colvia keeps the original and the name mapping out of the working agent’s inputs. The agent writes the document using the approved copy. When you restore a reviewed revision on your device, aliases revert to the original names and masked contact details stay hidden. Copies prepared in English use 〔Masked〕. Older copies or copies prepared in Korean may show 〔가림〕.
-
-**Use the alias in chat, including in follow-up questions and revision requests.** Say “Organization A” instead of “Blue Island Store.” Colvia can’t take back information you type directly into chat.
-
-Colvia 0.7.1 for Windows also supports pseudonymized copies with Claude Code. Check the “Claude Code · Pseudonymous copy” row when connecting, even if standard protected Work is ready. [Check your tools and sign-in](manual/en/pseudonym-copy.md#copy-ready)
-
-On Windows, supported tools process the approved copy inside Microsoft Execution Containers (MXC). On Mac, Claude Code uses MCP tools to obtain the copy inside the macOS sandbox (Seatbelt). [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
+The original and name mapping stay on your device. Colvia supplies the approved copy to the agent preparing the revision. Review the copy before sharing, since names, internal addresses or credentials can remain visible. Use the aliases shown in the copy in chat and follow-up questions. [User guide](manual/en/pseudonym-copy.md) · [What gets masked](manual/en/pseudonym-copy.md#mask-coverage) · [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
 
 <a id="check-for-credentials-before-a-git-commit--v020"></a>
 
@@ -231,7 +237,7 @@ flowchart TD
     F -->|Start a new Work| A
 ```
 
-The plan proposed **five retries**. The decision records why the team chose **three** to reduce customer wait times. Follow a linked Work to read the code you accepted. If the current file says five again, you have a starting point for investigating when it changed. Without a link to an accepted revision, the documents alone leave implementation unconfirmed.
+The plan proposed **five retries**. The decision records why the team chose **three** to reduce customer wait times. Check the heading, nearby sentences and any later changes. Follow a linked Work to read the code you accepted. If the current file says five again, look at revision requests made after acceptance. The decision alone cannot establish implementation.
 
 **Searching and reading directly in the browser uses no AI tokens.** You can include project documents and folders of meeting notes outside the project. Copy just the passages you need with their sources, review them in chat and ask “Where does the current code differ from this decision?” Asking an agent to open the portal or analyze the evidence can use tokens.
 

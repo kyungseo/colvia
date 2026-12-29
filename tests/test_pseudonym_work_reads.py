@@ -244,6 +244,43 @@ class MacEditContractTests(unittest.TestCase):
 
 
 
+class PseudonymInterruptionMessageTests(unittest.TestCase):
+    def test_changed_preview_separates_the_attempt_from_existing_copy_status(self):
+        stopped = dict(title='가명 사본 Work', work='fixture', action='start', stage='start',
+                       work_state='approval', execution_status='not-launched', project_application='not-applied',
+                       new_review='none', work_copy='not-edited', next_action='check-work-status',
+                       first_failure='scoped-git-pseudonym-preview-changed',
+                       pseudonym=dict(masking='unknown', copy='unknown', local_restoration='unknown', v4_review='none'))
+        cases = (
+            ('ko', '가명 사본 Work', '전송하지 않았습니다.', '기존 기록의 사본 상태', '가명 사본 전달 · 확인 필요'),
+            ('en', 'Pseudonym copy Work', 'Nothing was sent.', 'Copy status from existing records',
+             'Pseudonym copy delivery · Unconfirmed'),
+        )
+        for language, title, refused, saved, delivery in cases:
+            with self.subTest(language=language), patch(
+                    'colvia.ui_language.language_status', return_value={'language': language}):
+                before = canonical_bytes(stopped)
+                text = protected_interruption_message(stopped)
+                self.assertEqual(text.splitlines()[0], title)
+                self.assertIn(refused, text)
+                self.assertIn(saved, text)
+                self.assertIn(delivery, text)
+                self.assertLess(text.index(refused), text.index(saved))
+                self.assertLess(text.index(saved), text.index(delivery))
+                self.assertEqual(canonical_bytes(stopped), before)
+                for change in (dict(execution_status='unknown'), dict(action='submit'), dict(stage='edit'),
+                               dict(first_failure='scoped-git-pseudonym-copy-unproven')):
+                    with self.subTest(change=change):
+                        other = protected_interruption_message(dict(stopped, **change))
+                        self.assertNotIn(saved, other)
+                        self.assertIn(delivery, other)
+                custom = protected_interruption_message(dict(stopped, title='User-authored title'))
+                self.assertEqual(custom.splitlines()[0], 'User-authored title')
+                without_copy = dict(stopped)
+                without_copy.pop('pseudonym')
+                self.assertEqual(protected_interruption_message(without_copy).splitlines()[0], stopped['title'])
+
+
 class PseudonymReadTests(unittest.TestCase):
     def workspace(self):
         if os.name != 'posix':

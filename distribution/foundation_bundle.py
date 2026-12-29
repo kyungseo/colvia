@@ -41,7 +41,7 @@ _PPTX_PLATFORM_MODULES = {
 _PPTX_VENDOR = '_copydesk'
 _PPTX_SOURCE = frozenset((
     'answer_names.py', 'quote_candidates.py', 'review_masks.py', 'text_render.py',
-    'engine/__init__.py', 'engine/copy_docx.py', 'engine/copy_names.py',
+    'engine/__init__.py', 'engine/copy_docx.py', 'engine/copy_docx_structure.py', 'engine/copy_names.py',
     'engine/copy_office.py', 'engine/copy_ooxml.py', 'engine/copy_pptx.py',
     'engine/copy_xlsx.py', 'engine/omissions.py',
 ))

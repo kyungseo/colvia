@@ -128,13 +128,15 @@ def _validate_folder(folder, home, project):
 
 
 @contextmanager
-def _destination(folder, home, project):
+def _destination(folder, home, project, *, require_empty=True):
+    """Pin a local parent for exclusive creation. Reports require an empty folder."""
     require(folder.is_absolute() and '..' not in folder.parts and folder != folder.parent, _REFUSED)
     if os.name == 'nt':
         from .platforms.windows_backup import Destination
         with Destination(folder, files=home.files) as port:
             _validate_folder(folder, home, project)
-            require(not any(folder.iterdir()), _REFUSED)
+            if require_empty:
+                require(not any(folder.iterdir()), _REFUSED)
             yield port.original['identity'], port.create
             port.check()
         return
@@ -156,8 +158,9 @@ def _destination(folder, home, project):
                 os.close(current)
 
         check_location()
-        with os.scandir(fd) as entries:
-            require(next(entries, None) is None, _REFUSED)
+        if require_empty:
+            with os.scandir(fd) as entries:
+                require(next(entries, None) is None, _REFUSED)
 
         @contextmanager
         def create(name):

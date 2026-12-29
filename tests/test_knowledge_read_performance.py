@@ -146,12 +146,16 @@ class PortalReadTests(unittest.TestCase):
                         self.assertEqual([False] if fault == "disabled" else [True, False], calls)
                 self.assertFalse(store.db.in_transaction)
 
-    def test_store_closed_on_redirect_exception_and_wrong_binding(self):
+    def test_store_closed_on_first_page_exception_and_wrong_binding(self):
         (self.root / "docs").mkdir()
         (self.root / "docs/Plan.md").write_text("test", encoding="utf-8")
         origin, token = self.client.enter_portal()
         with self.stores() as opened:
-            self.assertEqual(303, self.client.http(origin, "/", headers={"Cookie": token})[0])
+            status, headers, body = self.client.http(origin, "/", headers={"Cookie": token})
+            self.assertEqual(200, status)
+            self.assertNotIn("Location", headers)
+            self.assertIn(b'<textarea id="query"', body)
+            self.assertIn(b'href="/scope"', body)
             with self.assertRaises(ValueError), portal_read(monotonic() + 5):
                 self.snapshot()
                 raise ValueError()
@@ -175,8 +179,12 @@ class PortalReadTests(unittest.TestCase):
             with portal_read(monotonic() + 5):
                 response = self.snapshot().lookup("rare symbol", page=page)
             self.assertEqual(page < 3, response["truncated"])
+            self.assertEqual((24, 24, 4)[page - 1], len(response["results"]))
+            self.assertEqual(page + 1 if page < 3 else None, response["next_page"])
             seen.extend(row["id"] for row in response["results"])
-        self.assertEqual(["d51"] + [f"d{i}" for i in range(51)], seen)
+        # The last registration wins on relevance. Equal scores use document
+        # identifiers, including across page boundaries (d10 precedes d2).
+        self.assertEqual(["d51"] + sorted(f"d{i}" for i in range(51)), seen)
 
     def test_readonly_guard_and_isolated_windows_verifier(self):
         for kwargs in (dict(readonly=False, allow_registration=False), dict(readonly=True),
@@ -301,20 +309,32 @@ class PortalReadTests(unittest.TestCase):
         self.assertNotIn(b"Finding a rare symbol", body)
         self.assertEqual(200, self.client.http(origin, "/api/search?q=rare", headers={"Cookie":token})[0])
 
-    def test_redirect_validates_before_headers_and_can_retry(self):
-        from colvia.knowledge_scope import ScopeManager
+    def test_first_page_validates_before_headers_and_can_retry(self):
+        from colvia.knowledge import Snapshot
 
         (self.root / "docs").mkdir()
         (self.root / "docs/Plan.md").write_text("test", encoding="utf-8")
         origin, token = self.client.enter_portal()
         marker = self.entry.home.root / "uninstall.json"
-        def change(*args, **kwargs):
-            marker.write_text("{}")
-            return True
-        with patch.object(ScopeManager, "suggest", change):
-            self.assertEqual(409, self.client.http(origin, "/", headers={"Cookie":token})[0])
+        lookup = Snapshot.lookup
+
+        def change_after_lookup(snapshot, *args, **kwargs):
+            result = lookup(snapshot, *args, **kwargs)
+            with marker.open("x", encoding="utf-8") as stream:
+                stream.write("{}")
+            return result
+
+        with patch.object(Snapshot, "lookup", change_after_lookup):
+            status, headers, body = self.client.http(origin, "/", headers={"Cookie": token})
+        self.assertEqual("{}", marker.read_text(encoding="utf-8"))
+        self.assertEqual(409, status)
+        self.assertNotIn("Location", headers)
+        self.assertNotIn(b'<textarea id="query"', body)
         marker.unlink()
-        self.assertEqual(303, self.client.http(origin, "/", headers={"Cookie":token})[0])
+        status, headers, body = self.client.http(origin, "/", headers={"Cookie": token})
+        self.assertEqual(200, status)
+        self.assertNotIn("Location", headers)
+        self.assertIn(b'<textarea id="query"', body)
 
     def test_whitespace_and_hangul_results_match_unfiltered_ranking(self):
         import re

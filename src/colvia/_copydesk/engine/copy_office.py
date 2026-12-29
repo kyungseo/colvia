@@ -30,7 +30,8 @@ LABELS = {
     "hidden_text": ('숨김 서식 구간', 'Hidden text runs'),
     "master": ('사용하지 않은 마스터·레이아웃', 'Unused slide masters and layouts'),
     "inherited_overlap": ('겹침 여부를 확인할 배경 문구(마스터·레이아웃) · 화면에 보이는 글도 사본에서 빠질 수 있습니다', 'Background text omitted (master or layout). Text visible on the slide may be missing from the copy'),
-    "notes": ('발표자 노트', 'Speaker notes'),
+    "notes": ('사본에서 제외한 발표자 노트', 'Speaker notes excluded from the copy'),
+    "unread_notes": ('읽지 못한 발표자 노트', 'Unreadable speaker notes'),
     "objects": ('그림·개체', 'Drawings and objects'),
     "off_slide": ('슬라이드 밖 도형', 'Shapes outside the slide'),
     "other": ('해석하지 않은 추가 자료', 'Additional uninterpreted material'),
@@ -64,16 +65,17 @@ class ExtractedTextLimit(PreviewError):
     pass
 
 
-def extract_bytes(data, ext, lang, ask, *, choose_grid=False):
+def extract_bytes(data, ext, lang, ask, *, choose_grid=False, legacy_omissions=False):
     with ZipFile(BytesIO(data)) as archive:
         k = Package(archive, ext.lstrip("."))
         if ext == ".xlsx":
             prompt = "원래 행·열 위치를 유지한 표로 볼까요?" if lang=="ko" else "Use a grid with the original row and column positions?"
-            content = copy_xlsx.extract(k,lang,grid=choose_grid and ask(prompt+" [y/N] ").strip().lower()=="y")
+            grid = choose_grid and ask(prompt+" [y/N] ").strip().lower()=="y"
+            content = copy_xlsx.extract(k,lang,grid=grid,legacy_omissions=legacy_omissions)
         elif ext == ".pptx": content = copy_pptx.extract(k,lang,ask)
         else:
             try:
-                content = copy_docx.extract(k,lang,ask=ask)
+                content = copy_docx.extract(k,lang,ask=ask,legacy_omissions=legacy_omissions)
             except copy_docx.TrackedReadingRequired as error:
                 prompt = str(error) if lang=="ko" else error.en
                 if ask(prompt+" [y/N] ").strip().lower() != "y": raise
@@ -81,8 +83,8 @@ def extract_bytes(data, ext, lang, ask, *, choose_grid=False):
                 k.counts.locations.clear()
                 k.relationships.clear()
                 k.rels("")
-                content = copy_docx.extract(k,lang,True,ask=ask)
-        k.extras()
+                content = copy_docx.extract(k,lang,True,ask=ask,legacy_omissions=legacy_omissions)
+        k.extras(legacy_omissions=legacy_omissions)
         if len(content.encode("utf-8")) > EXTRACTED_TEXT_LIMIT:
             raise ExtractedTextLimit('추출한 텍스트가 1 MiB를 넘습니다.', 'Extracted text exceeds 1 MiB.')
         validate_text(content)
@@ -90,7 +92,7 @@ def extract_bytes(data, ext, lang, ask, *, choose_grid=False):
 
 
 PRESENCE_ONLY = {"extra_text","other","properties","unread_comments","custom","notes","master","pivot","chart","embedding","thumbnail","external_cache","objects"}
-VISIBLE_OMISSIONS = {"slide_overlap","inherited_overlap","page_story","other","unknown_item","unknown_cell","unsupported_formula","rotated","partial_shape","unknown_position","objects","text_shape","declined_text_box","unread_text_box","chart","extra_text"}
+VISIBLE_OMISSIONS = {"slide_overlap","inherited_overlap","page_story","other","unread_notes","unknown_item","unknown_cell","unsupported_formula","rotated","partial_shape","unknown_position","objects","text_shape","declined_text_box","unread_text_box","chart","extra_text"}
 READING_NOTES = {"position_included","formula","ref_warning","overlap","raw_format"}
 
 

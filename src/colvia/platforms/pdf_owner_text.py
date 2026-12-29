@@ -37,7 +37,7 @@ def available():
             and (lib/'pdf_deps'/'pdfplumber'/'__init__.py').is_file())
 
 
-def extract(source, checkpoint, *, with_sections=False):
+def extract(source, checkpoint, *, with_sections=False, legacy=False, language="ko"):
     require(available() and type(source) is bytes and 0 < len(source) <= SOURCE_LIMIT, ERROR)
     lib = _lib()
     environment = {}
@@ -46,7 +46,8 @@ def extract(source, checkpoint, *, with_sections=False):
     checkpoint()
     try:
         with subprocess.Popen(
-            [sys.executable,'-I','-B','-c',_SPAWN,str(lib),str(lib/'pdf_deps')],
+            [sys.executable,'-I','-B','-c',_SPAWN,str(lib),str(lib/'pdf_deps'),
+             'legacy' if legacy else language],
             cwd=lib,env=environment,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL) as child:
             code, output, pages = _read_worker(child, source, checkpoint)
@@ -146,10 +147,10 @@ def _read_worker(child, source, checkpoint):
         reader.join()
 
 
-def _report(source, progress=None):
+def _report(source, progress=None, *, legacy=False, english=False):
     from .._copydesk.pdf_regions import read_regions
 
-    regions, pages = read_regions(source,progress=progress)
+    regions, pages = read_regions(source,progress=progress,legacy=legacy)
     per_page = [[] for _ in pages]
     for region in regions:
         require(1 <= region.page <= len(pages),ERROR)
@@ -158,7 +159,7 @@ def _report(source, progress=None):
     has_text = False
     for number, group in enumerate(per_page,1):
         sections.append(len(lines)+1)
-        lines.append(f'## 원본 {number}쪽')
+        lines.append(f'## Original page {number}' if english else f'## 원본 {number}쪽')
         labels = set()
         printable = False
         for region in group:
@@ -179,8 +180,13 @@ def _report(source, progress=None):
         if not printable and labels == {'그림 내용 제외'}:
             labels = {'스캔 또는 이미지 전용 페이지 제외'}
         if labels:
-            notes.append([len(lines),number,
-                          f'〔원본 {number}쪽 확인 · ' + ' · '.join(sorted(labels)) + '〕'])
+            note = f'〔원본 {number}쪽 확인 · ' + ' · '.join(sorted(labels)) + '〕'
+            if english:
+                reasons = {'그림 내용 제외': 'image omitted', '읽지 못한 표 제외': 'unreadable table omitted',
+                           '판독할 수 없는 텍스트 제외': 'unreadable text omitted',
+                           '스캔 또는 이미지 전용 페이지 제외': 'scan or image-only page omitted'}
+                note = f'[Check original page {number}: ' + ', '.join(reasons[k] for k in sorted(labels)) + ']'
+            notes.append([len(lines), number, note])
         has_text = has_text or printable
         lines.append('')
     if not has_text:
@@ -210,7 +216,8 @@ def main():
     try:
         source=sys.stdin.buffer.read(SOURCE_LIMIT+1)
         require(0 < len(source) <= SOURCE_LIMIT and source.startswith(b'%PDF-'),ERROR)
-        payload=canonical_bytes(_report(source,progress))
+        mode = sys.argv[3] if len(sys.argv) == 4 else 'ko'
+        payload=canonical_bytes(_report(source,progress,legacy=mode=='legacy',english=mode=='en'))
         if len(payload) > _EXTRACT_LIMIT:
             return finish(4)
         return finish(0,payload)

@@ -20,3 +20,17 @@ Use one synthetic Korean RFP and its spreadsheet appendix to check the same supp
 The following digest identifies only the original single-entry index change before integration.
 
 Source baseline `4db4f4194159c2235cfb60d5f8693ff4059abf78`. The bounded index change adds one link and its separating blank line under New Source Candidates. The resulting index SHA-256 is `d22a6b144b5ac00692fbb0ab1b2c2414d08c902564c525076a6a99d70dff8ccd`.
+
+## Image text and review · Owner follow-up on 2026-12-27
+
+The Owner extended this candidate to cover scanned pages and embedded images in documents of any kind. Reconsider after the current full-text review and restoration flow is verified. No implementation or release assignment is authorized for this follow-up.
+
+Evaluate local optical character recognition with an explicit link to the source page and region. Show the recovered text and uncertainty before sharing. Apply the same name replacement and sensitive-value redaction to text inside images. A separate optional summary must use the reviewed content and must never replace the source preview. Keep the original pixels, recognized raw text and name mapping local. Verify logos, diagrams, mixed scans, rotated labels, duplicate text layers and unreadable areas with synthetic examples, including disclosure limits when the region cannot be read.
+
+This supplements the advanced review entry. From source revision `e94f84f8ecabf2f60dcd650fcca8f18149936cd9`, the index adds one active task link and expands this existing candidate. Resulting index SHA-256 `75b1075b01c56eb716d6a19bfd2b6abcd72ff15abb00089b6e39e9ce3771ed84`.
+
+## Review ergonomics and sharing · Open questions
+
+Test a separate sharing summary against the in-place counts before adding another step. Consider a jump to the relevant restriction, a legend that works without color, and fewer clicks to review a group. Compare both desktop layouts with a mockup before changing navigation again.
+
+Keep automatic bulk replacement of similar financial values separate from reusing an exact active alias. Evaluate deliberate cross-document naming only with a clear scope for the mapping and a way to stop using it. These candidates have no assigned release.

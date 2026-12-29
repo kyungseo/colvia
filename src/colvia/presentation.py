@@ -327,6 +327,8 @@ def protected_interruption_message(stopped):
         # Retain the presence of a private Work without inferring delivery.
         stopped = dict(stopped, pseudonym={})
     title = stopped.get('title')
+    if 'pseudonym' in stopped and title == '가명 사본 Work':
+        title = ui_text('가명 사본 Work', 'Pseudonym copy Work')
     if (stopped.get('work_state') == 'start' and stopped.get('execution_status') == 'unknown'
             and stopped.get('first_failure') is None):
         lines = [ui_text('시작 예약 확인 중 · ', 'Checking the existing start · ')+_printable(stopped['work'])]
@@ -368,6 +370,10 @@ def protected_interruption_message(stopped):
     lines.append(ui_text('작업 사본 편집 · ', 'Work copy edited · ')+{'edited':ui_text('확인됨', 'Confirmed'),'not-edited':ui_text('없음', 'None'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[
         stopped.get('work_copy','unknown')])
     if stopped.get('pseudonym'):
+        if (stopped.get('first_failure') == 'scoped-git-pseudonym-preview-changed'
+                and stopped.get('action') == stopped['stage'] == 'start'
+                and stopped.get('execution_status') == 'not-launched'):
+            lines.append(ui_text('기존 기록의 사본 상태', 'Copy status from existing records'))
         lines.extend(pseudonym_status_lines(stopped['pseudonym']))
     if prior:
         lines.append(ui_text(f"이전 검토판 {prior['revision']}을 열 수 있습니다 · ", f"Open earlier review {prior['revision']} · ")+prior['command'])
@@ -540,7 +546,7 @@ def pseudonym_source_path_message(code):
     return '\n'.join((failure(code), *pseudonym_limit_outcome_lines(retry)))
 
 
-def pseudonym_limit_message(reason, *, detail=None):
+def pseudonym_limit_message(reason, *, detail=None, chat=False):
     from .pseudonym_limits import COPY_LIMIT, MAX_PDF_PAGES, SOURCE_LIMIT
 
     reasons = {
@@ -585,8 +591,8 @@ def pseudonym_limit_message(reason, *, detail=None):
             '원본이 이동했는지, 이 기기에서 열 권한이 있는지 확인하세요. 동기화 위치에서 원본을 열 수 없다면 기기의 일반 로컬 폴더에 별도로 저장해 같은 요청에서 선택하세요.',
             'Check whether the file moved or you have permission to open it. If it will not open from its sync location, save a separate copy to a regular local folder and choose it in the same request.'),
         'source-unsupported': ui_text(
-            '지원 형식으로 내보낸 뒤 이 기기에서 선택하세요. HWP·HWPX는 텍스트를 선택할 수 있는 PDF로 내보낼 수 있습니다.',
-            'Export it in a supported format and choose that file on this device. For HWP or HWPX, use a PDF with selectable text.'),
+            '지원 형식으로 저장한 뒤 이 기기에서 선택하세요. HWP·HWPX는 Word(.docx)로 저장하세요.',
+            'Save the file in a supported format and choose it on this device. Save HWP and HWPX files as Word (.docx).'),
         'source-unreadable': ui_text(
             '문서를 열어 내용을 확인한 뒤 UTF-8 또는 다른 지원 형식으로 저장해 다시 선택하세요.',
             'Check the contents in your document editor, save as UTF-8 or another supported format, and choose it again.'),
@@ -618,6 +624,8 @@ def pseudonym_limit_message(reason, *, detail=None):
             '파일이 손상됐거나 본문과 쪽 위치를 읽을 수 없습니다. 원래 문서에서 텍스트를 선택할 수 있는 PDF로 다시 내보내세요.',
             'The file may be damaged or its text and page locations may be unreadable. Export a new PDF with selectable text from the original document.'),
     }
+    if chat:
+        return '\n'.join(lines)
     if reason in actions:
         return '\n'.join((*lines, *pseudonym_limit_outcome_lines(actions[reason])))
     if reason == 'pdf-no-text':
@@ -1899,6 +1907,18 @@ def known_failure(code):
 
 
 def failure(code):
+    if code == 'copy-document-too-large':
+        return ui_text('본문이 비어 있거나 처리 한도를 넘었습니다. 본문을 확인하고, 내용이나 표시가 많으면 문서를 나누세요.',
+                       'The document is empty or exceeds a processing limit. Check the text and split the document if it has too much text or too many marks.')
+    if code == 'copy-permanent-mask':
+        return ui_text('보호된 값은 이렇게 바꿀 수 없습니다. 가림 상태를 확인하고 다른 부분을 선택하세요.',
+                       'This edit is unavailable for a protected value. Check the mask and select another part of the text.')
+    if code == 'copy-selection-crosses-line':
+        return ui_text('한 줄에서 바꿀 글을 선택하세요. 여러 줄은 한 줄씩 바꾸세요.',
+                       'Select text on one line. Edit multiple lines one at a time.')
+    if code == 'support-work-requires-project':
+        return ui_text('Work를 진단하려면 --work와 함께 --project-root에 프로젝트 폴더의 절대 경로를 지정하세요.',
+                       'To diagnose a Work, use --work with --project-root and the absolute path to the project folder.')
     if code in ('scoped-git-recorded-review-unproven', 'scoped-git-mac-pseudonym-recorded-seal-unproven',
                 'scoped-git-codex-recorded-seal-unproven'):
         return ui_text('승인 범위와 실행 기록을 대조하지 못해 중단했습니다. 편집 사본과 검토판을 보존하세요. '

@@ -106,7 +106,7 @@ Windows에서 설치할 때 채팅 연결 설정을 묻지 않았다면 PowerShe
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
 ~~~
 
-가명 사본을 쓰려면 첫 커밋을 마친 Git 프로젝트가 필요합니다. [처음 연결할 때 Git을 시작](manual/ko/install.md#first-git)할 수도 있습니다. 연결 미리보기의 `보호 Work 준비`에서 사용할 도구의 `가명 사본` 행을 확인하세요. `일반 보호 Work`와 지원 조건이 다릅니다. 연결할 폴더와 추가할 파일을 확인한 뒤 승인하세요.
+일반 채팅용 가명 사본은 Git 없이도 만들 수 있습니다. 가명 사본으로 보호 Work를 진행하려면 첫 커밋을 마친 Git 프로젝트가 필요합니다. [처음 연결할 때 Git을 시작](manual/ko/install.md#first-git)할 수도 있습니다. 연결 미리보기의 `보호 Work 준비`에서 사용할 도구의 `가명 사본` 행을 확인하세요. `일반 보호 Work`와 지원 조건이 다릅니다. 연결할 폴더와 추가할 파일을 확인한 뒤 승인하세요.
 
 Colvia에서는 에이전트에게 맡긴 작업 한 건을 Work라고 부릅니다. Mac과 Windows 모두 새 파일을 만들거나 고칠 때는 일반 Work를 먼저 제안합니다. 수락 전에도 프로젝트 파일이 바뀌며 결과를 거절해도 변경이 남습니다.
 
@@ -117,7 +117,9 @@ Colvia에서는 에이전트에게 맡긴 작업 한 건을 Work라고 부릅니
 
 Colvia 실행에 필요한 Python은 설치 파일에 포함되어 있습니다. Codex와 Claude Code는 평소 쓰던 설치본을 사용합니다.
 
-| 환경 | 프로젝트 작업 | 가명 사본을 사용하려면 |
+[일반 채팅용 사본](manual/ko/pseudonym-copy.md#local-copy)은 연결한 일반 폴더에서도 만들 수 있습니다. 사본을 만들고 답변을 복원할 때는 AI 로그인이 필요하지 않습니다.
+
+| 환경 | 프로젝트 작업 | 가명 사본으로 보호 Work를 하려면 |
 | --- | --- | --- |
 | Apple Silicon Mac · 로컬 APFS | Codex 또는 Claude Code로 일반 Work를 진행합니다. | Claude Code 2.1.340 이상이 필요합니다. 가명 사본 검사에 쓰는 Node.js는 Colvia에 포함되어 있습니다. |
 | Windows 11 x64·ARM64 · 로컬 NTFS | 일반 Work는 Codex 또는 Claude Code로 진행합니다. Git 보호 Work에는 Git과 빌드 26300 이상, Codex CLI 또는 Claude Code가 필요합니다. | 빌드 26300 이상에서 사용할 도구의 [가명 사본 준비 상태](manual/ko/pseudonym-copy.md#copy-ready)를 확인하세요. 공식 독립 설치형 Codex CLI 0.172.0 이상 또는 Windows용 네이티브 Claude Code 2.1.333 이상이 필요합니다. |
@@ -174,28 +176,32 @@ Git을 쓰지 않는 폴더에서도 별도 데이터베이스 서버 없이 사
 
 <a id="원본을-채팅에-올리지-않고-제안요청서로-일하기"></a>
 
-### 원본을 채팅에 올리지 않고 제안요청서 정리하기
+<a id="원본을-채팅에-올리지-않고-제안요청서-정리하기"></a>
 
-[→ 매뉴얼](manual/ko/pseudonym-copy.md) · [자동 가림과 직접 확인할 항목](manual/ko/pseudonym-copy.md#mask-coverage) · [사용 환경 확인](manual/ko/pseudonym-copy.md#copy-ready)
+### 무엇이 필요한가요?
 
-> 가명 사본으로 이 제안요청서의 요구사항을 requirements.md에 정리해 줘.
+정해진 문구는 없습니다. 가려 달라는 요청에서 원하는 결과가 분명하지 않으면, 에이전트가 채팅에서 답변을 받을지 프로젝트에 결과 파일을 남길지 묻습니다.
 
-원본 파일은 채팅에 첨부하지 말고 Colvia 창에서 선택하세요. Colvia는 문서에서 이메일 주소 등 민감한 정보를 찾아 자동으로 가린 뒤 사본을 보여 줍니다.
+원본 파일과 경로는 채팅에 넣지 마세요. 프로젝트 밖에 둔 원본을 Colvia 창에서 선택하세요. 가려 달라고 명시하지 않으면 에이전트가 계정 권한으로 원본을 직접 읽을 수 있습니다.
 
-**미리보기에서 에이전트에게 전달할 내용을 확인하세요.** 예를 들어 ‘푸른섬상점’의 가명을 ‘기관 A’로 지정하면 Colvia가 사본에서 해당 이름을 바꿔 줍니다. 자동으로 가려지지 않은 이름이나 내부 주소를 추가로 가린 뒤, 에이전트에게 전달할 사본과 작업 범위를 승인하세요.
+#### 답변만 필요해요 → 채팅에 붙여 넣기
+
+> 이 계약서 이름 가리고 채팅에 붙여 넣을 글로 만들어 줘.
+
+Colvia에 연결한 일반 폴더에서도 사본을 만들 수 있습니다. 사본을 만들고 답변을 복원하는 데는 Git이나 AI 로그인이 필요하지 않습니다. 확인한 사본을 복사해 원하는 채팅에 직접 붙여 넣고 질문하세요. [채팅용 사본 만들기와 복원](manual/ko/pseudonym-copy.md#local-copy)
+
+#### 결과 파일이 필요해요 → 에이전트에게 문서 맡기기
+
+> 민감한 계약서야. 이름 가리고 요구사항을 requirements.md로 정리해 줘.
+
+이 경로는 보호 Work를 사용합니다. 첫 커밋을 마친 Git 프로젝트를 연결하고 지원되는 도구에 개인 구독 계정으로 로그인하세요. Apple Silicon Mac은 Claude Code를 지원합니다. Windows 11 x64·ARM64는 빌드 26300 이상에서 공식 독립 설치형 Codex CLI나 Windows용 네이티브 Claude Code를 지원합니다. 연결 미리보기에서 사용할 도구의 ‘가명 사본’ 행을 확인하세요. 사본과 작업 범위를 승인하면 에이전트가 검토판을 제출합니다. `requirements.md`에는 수락한 결과가 반영됩니다. [도구별 준비 조건과 로그인](manual/ko/pseudonym-copy.md#copy-ready)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-ko-dark.png">
-  <img src="manual/assets/gallery/guide-copy-ko.png" width="960" alt="푸른섬상점을 기관 A로 바꿔 작업하고 선택한 검토판의 이름만 기기에서 복원합니다.">
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-routes-ko-dark.png">
+  <img src="manual/assets/gallery/guide-copy-routes-ko.png" width="960" alt="답변이 필요하면 검토한 사본을 채팅에 붙여 넣고, 결과 파일이 필요하면 승인한 사본으로 문서 작성을 맡깁니다.">
 </picture>
 
-Colvia는 원본과 이름 대응표를 작업 에이전트에 넘기지 않습니다. 에이전트는 승인된 사본으로 문서를 작성합니다. 검토한 판을 고른 뒤 내 기기에서 복원하면 가명은 원래 이름으로 되돌아오고, 가려 둔 연락처는 마스킹된 상태로 남습니다.
-
-**채팅에서는 실제 이름 대신 사본에 표시된 가명을 사용하세요.** 사용자가 채팅에 직접 입력한 정보는 Colvia가 되돌리거나 회수할 수 없습니다. 추가로 질문하거나 수정을 요청할 때도 ‘푸른섬상점’ 대신 ‘기관 A’라고 말씀하세요.
-
-Windows용 Colvia 0.7.1에서는 Claude Code로도 가명 사본을 사용할 수 있습니다. 일반 보호 Work가 준비돼 있어도 연결 화면에서 ‘Claude Code · 가명 사본’ 행을 따로 확인하세요. [도구별 준비 상태와 로그인](manual/ko/pseudonym-copy.md#copy-ready)
-
-Windows에서는 지원되는 도구가 격리된 실행 환경(MXC)에서 승인된 사본을 처리합니다. Mac의 Claude Code는 macOS 샌드박스(Seatbelt) 안에서 MCP 도구로 사본을 받아 작업합니다. [원본·대응표·원복본 보관과 삭제](manual/ko/records.md#pseudonym-retention)
+원본과 이름 대응표는 이 기기에 남습니다. Colvia는 검토판을 만드는 에이전트에게 승인한 사본을 전달합니다. 자동으로 가려지지 않은 이름, 내부 주소나 인증 키가 남을 수 있으니 공유하기 전에 사본을 다시 읽으세요. 채팅과 추가 질문에는 실제 이름 대신 사본에 표시된 가명을 쓰세요. [가명 사본 매뉴얼](manual/ko/pseudonym-copy.md) · [자동 가림과 직접 확인할 항목](manual/ko/pseudonym-copy.md#mask-coverage) · [원본·대응표·원복본 보관과 삭제](manual/ko/records.md#pseudonym-retention)
 
 <a id="git에-반영하기-전-자격증명-검사--v020"></a>
 
@@ -230,7 +236,7 @@ flowchart TD
     F -->|새 Work로 진행| A
 ```
 
-계획서의 **5회는** 처음 제안한 횟수입니다. 결정문에는 고객의 대기 시간을 줄이려고 **3회로 줄인 이유가** 남아 있습니다. 연결된 Work가 있다면 수락 당시의 코드도 열어 보세요. 수락한 코드에는 3회, 지금 파일에는 5회라고 적혀 있다면 그 뒤에 남긴 수정 요청부터 찾아보세요. 수락판과 연결된 근거가 없다면 적용 여부는 아직 모릅니다.
+계획서의 **5회는** 처음 제안한 횟수입니다. 결정문에는 고객의 대기 시간을 줄이려고 **3회로 줄인 이유가** 남아 있습니다. 검색 결과에서 제목과 앞뒤 문장을 읽고 이후에 결정이 달라졌는지 확인하세요. 연결된 Work가 있다면 수락 당시의 코드도 열어 보세요. 수락한 코드에는 3회, 지금 파일에는 5회라고 적혀 있다면 그 뒤에 남긴 수정 요청부터 찾아보세요. 결정문만으로 구현 여부를 판단할 수는 없습니다.
 
 **브라우저에서 직접 검색하고 읽을 때는 AI 토큰을 쓰지 않습니다.** 프로젝트 문서와 외부 회의록 폴더도 검색 범위에 추가할 수 있습니다. 필요한 문장만 출처와 함께 복사하고, 채팅에서 내용을 확인한 뒤 “이 결정과 현재 코드가 어디서 달라졌는지 찾아 줘”라고 요청하세요. 에이전트에게 포털을 열거나 분석을 부탁할 때는 토큰이 들 수 있습니다.
 

@@ -18,6 +18,8 @@ OTHER = {
 MISLEADING = {
     "ko": (
         "보고서 내보내기를 0.7.1에 출시하지 않기로 결정했다.",
+        "“보고서 내보내기를 0.7.1에 출시하기로 함.”",
+        "승인되면 보고서 내보내기를 0.7.1에 출시하기로 함.",
         "0.7.1 후기를 검토하고 보고서 내보내기를 출시하기로 결정했다.",
         "보고서 내보내기를 0.7.1 이후 출시하기로 결정했다.",
         "보고서 내보내기를 [출시](./r/0.7.1)하기로 결정했다.",
@@ -27,6 +29,8 @@ MISLEADING = {
     ),
     "en": (
         "We decided not to include report export in 0.7.1.",
+        "“The team decided to include report export in 0.7.1.”",
+        "The team decided to review whether to include report export in 0.7.1.",
         "After 0.7.1 we decided to release report export.",
         "We decided to release report export in 0.7.1 or later.",
         "We decided to release report export with the [release guide](./r/0.7.1).",

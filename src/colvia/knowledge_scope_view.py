@@ -76,7 +76,7 @@ def operation(action, name, label, query=""):
 
 
 def scope_strip(rows, selected, query, *, manage=False):
-    from .knowledge_portal import link_to, scope_url
+    from .knowledge_portal import english_count, link_to, scope_url
     if not rows and not manage:
         return ""
     suffix = {"q":query} if query else {}
@@ -86,14 +86,32 @@ def scope_strip(rows, selected, query, *, manage=False):
         params={**suffix, "scope":value} if value else suffix
         marker=' aria-current="true"' if value==selected else ""
         label=escape(source_group(entry))
-        if "count" in entry:
-            label+=f' <small>{entry["count"]}{"+" if entry.get("partial") else ""}</small>'
+        if "count" in entry and entry["status"] not in ("paused","unavailable"):
+            n = entry["count"]
+            if selected and value!=selected:
+                size = text("미조회", "Not searched")
+            elif entry.get("partial") and not n:
+                size = text("집계 미완료", "Count incomplete")
+            else:
+                if value=="work":
+                    size = text(f"{n}건",f"{n} listed")
+                elif value=="files":
+                    size = text(f"등록 {n}개",f"{n} registered")
+                else:
+                    size = text(f"문서 {n}개",english_count(n,"document"))
+                if entry.get("partial"):
+                    size = text(size+" 이상","at least "+size)
+            label += f' <small>· {size}</small>'
         if entry["status"] in ("paused","unavailable"):
             label+=' <small>'+record_label(LABELS[entry["status"]])+'</small>'
         result.append(f'<a href="{link_to("/",params)}"{marker}>{label}</a>')
     if manage:
         result.append(text(f'<a class="manage" href="{scope_url(query)}">검색 범위 관리</a>', f'<a class="manage" href="{scope_url(query)}">Manage search scope</a>'))
     result.append("</nav>")
+    if manage:
+        result.append('<p class="secondary">'+text(
+            "검색과 읽기는 이 기기에서만 이루어집니다. 에이전트가 직접 발췌하려면 따로 허용해야 합니다.",
+            "Search and reading stay on this device. Agents need separate permission to retrieve excerpts.")+'</p>')
     return "".join(result)
 
 
@@ -111,7 +129,7 @@ def path_control(label, name, draft, *, placeholder="", maxlength=240, invalid="
             f'value="{escape(draft,quote=True)}" placeholder="{placeholder}"{invalid}>')
 
 
-def manage_page(state, preview=None, *, ticket="", error="", applied=False, cancelled=False, query="", draft=None):
+def manage_page(state, preview=None, *, project_name="", ticket="", error="", applied=False, cancelled=False, query="", draft=None):
     from .knowledge_portal import brand, scope_url, search_url, shell
 
     scope = scope_url(query)
@@ -126,7 +144,8 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, canc
 
     operations = {name: draft if operation_name==name else {} for name in ("add","add-external","exclude")}
     feedback = ""
-    out=['<header><div>' + brand() + text('<h1>검색 범위 관리</h1>'
+    project = '<p>'+escape(project_name)+'</p>' if project_name else ""
+    out=['<header><div>' + brand() + project + text('<h1>검색 범위 관리</h1>'
          '<p class="lead">연결된 프로젝트 기록은 기본으로 검색합니다.</p></div>', "<h1>Manage search scope</h1><p class=\"lead\">Connected project records are searchable by default.</p></div>"),
          text(f'<a class="button" href="{back}">검색으로 돌아가기</a></header>', f'<a class="button" href="{back}">Back to search</a></header>')]
     if error:
@@ -199,7 +218,8 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, canc
         out.append(text(f'채팅 발췌 허용 문서 {state["agent_docs"]}건 · Work {"허용" if state["agent_work"] else "미허용"}.',
                         f'Documents allowed for chat excerpts: {state["agent_docs"]} · Work {"allowed" if state["agent_work"] else "off"}.'))
     else:
-        out.append(text('채팅 발췌 꺼짐.', "Chat excerpts are off."))
+        out.append(text("에이전트의 발췌는 꺼져 있습니다. 직접 고른 구절은 원문과 권한을 확인한 뒤 복사할 수 있습니다.",
+                        "Agent excerpts are off. You can still select and copy passages after source and permission checks."))
     out.append('</p>')
     if preview is not None:
         action=preview["operation"]
@@ -252,38 +272,48 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, canc
                    +'<form method="post" action="/scope/cancel">'+field("ticket",ticket)+q
                    +text('<button>취소</button>', '<button>Cancel</button>')+'</form></div></section>')
         return shell("".join(out), ticket=ticket, query=query)
-    if state["first"] and any(item["suggested"] for item in state["choices"]):
-        out.append(text('<section class="scope-panel"><h2>이 프로젝트에서 어떤 문서를 함께 검색할까요?</h2>'
-                   '<p>후보의 이름을 먼저 확인하세요. 선택한 범위는 확인한 뒤에만 검색에 포함됩니다.</p>', "<section class=\"scope-panel\"><h2>Which documents should be searchable in this project?</h2><p>Review the suggested names. The selected scope is added when you confirm.</p>"))
-        out.append(operation("later","추천 나중에 보기",text("나중에", "Later"),query))
-        out.append('</section>')
-    out.append(text(f'<section class="scope-panel"><h2>현재 출처</h2><p><a href="{scope}">지금 다시 확인</a></p><ul class="scope-list">', f'<section class="scope-panel"><h2>Current sources</h2><p><a href="{scope}">Check now</a></p><ul class="scope-list">'))
+    # Keep suggestions and their preview action together on the first visit.
+    first = state["first"] and any(item["suggested"] for item in state["choices"])
+    listing = []
+    listing.append(text(f'<section class="scope-panel"><h2>현재 출처</h2><p><a href="{scope}">지금 다시 확인</a></p><ul class="scope-list">', f'<section class="scope-panel"><h2>Current sources</h2><p><a href="{scope}">Check now</a></p><ul class="scope-list">'))
     for row in state["sources"]:
         name=escape(source_group(row))
-        suffix='+' if row.get("partial") else ''
+        amount = text(f"{row['count']}건",str(row["count"]))
+        if row.get("partial"):
+            amount = amount+text(" 이상"," or more") if row["count"] else text("집계 미완료","Count incomplete")
         status=record_label(LABELS[row["status"]]) if row["status"] in LABELS else text("현재 프로젝트 기록", "Current project records")
-        out.append(f'<li><strong>{name}</strong> <small>{row["count"]}{suffix}{text("건", "")} · {status}</small>')
+        listing.append(f'<li><strong>{name}</strong> <small>{amount} · {status}</small>')
         if row.get("external"):
-            out.append('<small> · '+text("프로젝트 외부 · 로컬 검색", "Outside project · local search")+'</small>')
-            out.append('<details><summary>'+text("폴더 위치", "Folder location")+'</summary><p>'
+            listing.append('<small> · '+text("프로젝트 외부 · 로컬 검색", "Outside project · local search")+'</small>')
+            listing.append('<details><summary>'+text("폴더 위치", "Folder location")+'</summary><p>'
                        +escape(row["location"])+'</p></details>')
-            out.append(operation("remove-external",row["id"],record_label(OPERATIONS["remove-external"]),query))
+            listing.append(operation("remove-external",row["id"],record_label(OPERATIONS["remove-external"]),query))
         elif row["id"].startswith("folder-"):
             selected="resume" if row["status"]=="paused" else "pause"
-            out.append('<div class="scope-actions">'+operation(selected,row["label"],record_label(OPERATIONS[selected]),query)
+            listing.append('<div class="scope-actions">'+operation(selected,row["label"],record_label(OPERATIONS[selected]),query)
                        +operation("remove",row["label"],text("목록에서 빼기", "Remove from list"),query)+'</div>')
         if row.get("formats"):
-            out.append('<small>'+escape(", ".join(row["formats"]))+'</small>')
-        out.append('</li>')
-    out.append('</ul>')
+            listing.append('<small>'+escape(", ".join(row["formats"]))+'</small>')
+        listing.append('</li>')
+    listing.append('</ul>')
     for notice in state["notices"]:
-        out.append('<p class="secondary">'+escape(notice_text(notice))+'</p>')
+        listing.append('<p class="secondary">'+escape(notice_text(notice))+'</p>')
     if state["direct"]:
-        out.append(text('<details><summary>개별 지정 문서</summary><ul class="scope-list">', "<details><summary>Individually selected documents</summary><ul class=\"scope-list\">"))
+        listing.append(text('<details><summary>개별 지정 문서</summary><ul class="scope-list">', "<details><summary>Individually selected documents</summary><ul class=\"scope-list\">"))
         for row in state["direct"]:
-            out.append('<li>'+escape(row["label"])+operation("remove-file",row["id"],text("목록에서 빼기", "Remove from list"),query)+'</li>')
-        out.append('</ul></details>')
-    out.append(text('</section><section class="scope-panel"><h2>검색에 포함할 자료</h2>', "</section><section class=\"scope-panel\"><h2>Choose what to include</h2>"))
+            listing.append('<li>'+escape(row["label"])+operation("remove-file",row["id"],text("목록에서 빼기", "Remove from list"),query)+'</li>')
+        listing.append('</ul></details>')
+    listing.append("</section>")
+    if not first:
+        out.extend(listing)
+    out.append('<section class="scope-panel">')
+    if first:
+        out.append(text("<h2>이 프로젝트에서 어떤 문서를 함께 검색할까요?</h2>"
+                        "<p>후보의 이름을 먼저 확인하세요. 선택한 범위를 미리 보고 확인한 뒤에만 검색에 포함됩니다.</p>",
+                        "<h2>Which documents should be searchable in this project?</h2>"
+                        "<p>Check the suggested names. Preview and confirm your selection to add it to search.</p>"))
+    else:
+        out.append(text("<h2>검색에 포함할 자료</h2>", "<h2>Choose what to include</h2>"))
     add = operations["add"]
     out.append('<form method="post" action="/scope/preview">'+field("operation","add")+q)
     selected = add.get("choices",state["preferred"])
@@ -312,7 +342,12 @@ def manage_page(state, preview=None, *, ticket="", error="", applied=False, canc
     if add and format_error:
         out.append(feedback)
     out.append(format_choices(add.get("formats",()),invalid=field_focus if add and format_error else "")
-               +'<button class="primary">'+text("선택 범위 미리보기","Preview selection")+'</button></form></section>')
+               +'<button class="primary">'+text("선택 범위 미리보기","Preview selection")+'</button></form>')
+    if first:
+        out.append(operation("later","추천 나중에 보기",text("나중에", "Later"),query))
+    out.append("</section>")
+    if first:
+        out.extend(listing)
     external = operations["add-external"]
     out.append('<section class="scope-panel"><h2>'+text("프로젝트 외부 폴더 추가","Add a folder outside this project")+'</h2><p>'
                +text("파일 관리자에서 필요한 폴더의 전체 경로를 복사해 붙여넣으세요. 이 프로젝트의 로컬 검색에만 포함됩니다.",

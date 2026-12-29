@@ -224,7 +224,7 @@ Choose the original in Colvia. Keep the file, its path and real names out of cha
 | Text-layer PDF | Review readable text and tables with page locations. Check scans and image-only pages in the original. |
 | DOCX | Review readable body text, tables and linked footnotes. Review tracked changes on your device and choose the version you intend to use. |
 | XLSX | Review displayed values and saved formula results. Check hidden ranges in the original. If Colvia cannot read the layout, export the values you need as UTF-8 CSV. |
-| MD, TXT, CSV | Choose UTF-8 files. Markdown supports a basic syntax subset. For CSV, review the column headings and cells. |
+| MD, TXT, CSV | Choose UTF-8 files. Markdown appears as plain text, including link labels, destinations and comments. The preview does not open links or load remote images. For CSV, review the column headings and cells. |
 
 The approved copy and each result can contain up to 512 KiB. Each edit request can contain up to 20 KiB, so use sections for longer edits. If a limit is reached, check the local notice or Work status and split the input or result as needed. Check the installed protected Work preview for your supported setup. See what happens to [mappings and restored files](records.md#pseudonym-retention) when you remove or reinstall Colvia.
 

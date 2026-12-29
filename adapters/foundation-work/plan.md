@@ -64,26 +64,49 @@ eligible direct corrections still follow the startup guide.
 
 ## Use a sensitive source document
 
-Treat a stated sensitivity concern (“민감정보가 있어” or “this file has confidential
-details”) as a reason to offer local review before opening the source. Start
-with the requested result: “Colvia can prepare a copy on this device so you can
-review any names and masks before I use it.” Ask once whether to open local
-review if the person has only flagged sensitivity. If the person already asks
-to hide customer names or work from a guarded copy, run the support check
-below without an extra chat confirmation. A routine document request needs no privacy prompt.
+Offer a local review for sensitive material. Never read the original.
+Follow the requested outcome. No special wording is required. If they want
+text to paste into a chat or want to restore a reply, use the local route.
+If they want the agent to prepare a file from a sensitive document, follow
+the protected Work steps. Do not ask them to choose again when that is clear.
+Only if the outcome is unclear, ask in their language, for example,
+“Would you like text to paste into a chat, or a finished file?” or
+“채팅에 붙여 넣을 글이 필요하세요, 아니면 결과 파일로 만들어 드릴까요?”
+Do not prompt on routine documents. Do not ask for an attachment.
+
+### Copy for ordinary chat
+
+- On an explicit request, use the connected launcher with `pseudonym review`.
+  A plain folder works too. The owner selects the source and edits, approves,
+  copies or saves the text locally. Chat and clipboard sync can share this
+  content outside the device. There is no Work isolation in ordinary chat.
+- For follow-up masking or to restore a reply, use `pseudonym recent` to let
+  the owner choose, or `pseudonym reopen COPY_ID` to reopen a known copy in
+  the same project. The owner checks the document and pastes a reply or
+  selects a text file locally. Return only status and copy ID. Never inspect
+  the clipboard, the local window, paths, originals, mappings or restored text.
+  Never paste or transmit for the person. Approval does not authorize Work.
+  Do not switch to this route to bypass a protected Work requirement.
+
+### Protected Work
 
 - Do not open, upload, search, quote, or ask for the path, private names, or any
   password of the original. The owner chooses the original outside the project,
   enters any real names, and reviews the copy in the Colvia window. If the
   protected setup is unavailable, explain what the user can do from the
   installed preview. Keep the source local while the user decides.
-- Before any new picker or reuse request, run the connected launcher's
+  Never switch routes automatically. If mentioning a separate chat copy,
+  explain that ordinary chat does not prevent the agent from reading other
+  files. Keep originals and restored results outside the project. Wait for
+  an explicit choice. A local copy does not authorize file edits or a change
+  to the protection required for an existing request.
+- Before any protected picker or reuse request, run the connected launcher's
   `--json work preview WORK --kind protected --agent-kind AGENT --pseudonym --target PATH --title TITLE`.
   Replace AGENT with the selected `codex` or `claude-code`. If unclear, ask.
   Use a short, non-sensitive title and one Markdown output at the project
   root, such as `summary.md`. Keep this Work, agent and target throughout.
   Include the requested check, if any. Never supply a private source path.
-- Only `state` = `pseudonym-owner-selection-required` permits a new copy window.
+- Only `state` = `pseudonym-owner-selection-required` permits a new protected copy window.
   Stop for Mac Codex or an unsupported Windows configuration. On missing
   or failed checks, resolve the blocker before previewing again. Never switch
   agents or fall back to ordinary edits. If the person chooses a new agent,

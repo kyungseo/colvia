@@ -91,18 +91,23 @@ class ReviewCardsTests(unittest.TestCase):
         self.assertEqual([p.splitlines()[0] for p in parts],['Slide 1','Slide 3','Slide 5'])
         self.assertNotEqual(parts,_copy_parts(body,{}))
 
-    def test_suggested_numbers_use_the_same_button_as_the_manual(self):
-        for lang,label,words in (('ko','선택 목록에 담기','민감한 번호'),
-                                 ('en','Add selected locations to the list','sensitive numbers')):
+    def test_suggested_number_stays_visible_until_its_location_is_selected(self):
+        for lang,label,title in (('ko','선택 반영','추천 가림 위치 확인'),
+                                 ('en','Apply choices','Review suggested mask locations')):
             with self.subTest(language=lang), patch('colvia.ui_language.ui_language',return_value=lang):
                 frames=[]
                 def ask(frame):
                     frames.append(frame)
                     if len(frames)==1:
-                        self.assertIn(words,frame['hint'])
+                        self.assertIn('suggestions',dict(frame['actions']))
+                        self.assertIn('+1 (202) 555-0100',frame['body'])
                         return {'action':'suggestions'}
                     if len(frames)==2:
+                        self.assertEqual(title,frame['heading'])
                         self.assertEqual(label,dict(frame['actions'])['apply'])
+                        row, = frame['rows']
+                        self.assertIn('⟦+1 (202) 555-0100⟧',row[0])
+                        self.assertEqual(row[1:],(False,True))
                         return {'action':'apply','selected':[True]}
                     return {'action':'accept'}
                 reviewed=Review(b'Account contact +1 (202) 555-0100\n','.txt',{},None,ask,

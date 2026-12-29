@@ -5,28 +5,36 @@ from .knowledge_ui import text
 
 def selection_hint():
     return text(
-        '<p class="continue-hint" data-continue-hint>채팅에서 쓰고 싶은 문장을 골라 복사할 수 있어요. 채팅에는 직접 붙여넣고 보내세요.</p>',
-        '<p class="continue-hint" data-continue-hint>You can copy sentences for a chat. Paste them into your chat and send them yourself.</p>')
+        '<p class="continue-hint" data-continue-hint>인용할 구절을 고르고 복사할 내용을 확인하세요. 한 구절에 여러 문장이 들어갈 수 있어요. 채팅에는 직접 붙여넣고 보내세요.</p>',
+        '<p class="continue-hint" data-continue-hint>Select passages and review the text before copying. A passage can contain several sentences. Paste it into your chat and send it yourself.</p>')
 
 
 def controls(tab_namespace):
     labels = {
-        "select": text("문장 선택","Select sentence"),
-        "selected": text("문장 선택 해제","Deselect sentence"),
+        "select": text("구절 선택","Select passage"),
+        "selected": text("구절 선택 해제","Deselect passage"),
         "selected-opening": text("원문 앞부분 선택 해제","Deselect opening excerpt"),
-        "count": text("문장 {count}개 선택됨","{count} sentences selected"),
-        "count-one": text("문장 1개 선택됨","1 sentence selected"),
+        "count": text("구절 {count}개 선택됨","{count} passages selected"),
+        "count-one": text("구절 1개 선택됨","1 passage selected"),
         "size": text("복사할 내용 · 본문 {used}자","Text to copy · {used} excerpt characters"),
         "remaining": text("나머지 {count}개는 선택에 남습니다. 이 묶음을 먼저 복사하세요.",
                           "{count} more will stay selected. Copy this batch first."),
         "storage": text("이 브라우저에 선택을 저장하지 못했습니다. 다른 페이지로 이동하기 전에 이 화면에서 복사하세요.",
                         "The browser could not save your selection. Copy it from this page before navigating away."),
-        "more": text("남은 문장 확인","Review remaining sentences"),
+        "more": text("남은 구절 확인","Review remaining passages"),
         "opening": text("원문 앞부분 선택","Select the opening passage"),
-        "omitted": text("일부 생략","Some text omitted"),
+        "omitted": text("일부 생략 · 이대로는 복사할 수 없어요. 더 짧은 문장을 선택하거나 앞뒤 문장을 빼세요.",
+                        "Some text is missing. Choose a shorter sentence or leave out the surrounding text before copying."),
+        "range": text("인용 범위", "Quote"),
+        "sentence": text("{number}번째 문장", "Sentence {number}"),
+        "whole": text("이 줄 전체", "Entire line"),
+        "match": text("검색에 일치한 구절", "Matched passage"),
+        "lines": text("{first}~{last}행", "lines {first}–{last}"),
+        "expanded": text("강조한 구절과 함께 표시된 앞뒤 문장도 복사합니다.",
+                         "The surrounding sentences shown with your highlighted selection will also be copied."),
         "capacity": text("열린 근거 미리보기가 많습니다. 쓰지 않는 미리보기를 닫은 뒤 다시 시도하세요.",
                          "Several large evidence previews are open. Close a preview you no longer need and try again."),
-        "access": text("읽을 수 있는 자료가 달라졌어요. 새 검색 결과에서 문장을 다시 골라 주세요.",
+        "access": text("읽을 수 있는 자료가 달라졌어요. 새 검색 결과에서 구절을 다시 골라 주세요.",
                        "The available sources have changed. Search again and select the passages you need."),
         "unavailable": text("원문이나 권한이 달라졌거나 근거를 확인할 수 없습니다. 닫고 이전 선택을 해제한 뒤 원문을 다시 검색해 선택하세요.",
                             "A source or permission may have changed. Close this view, clear the old selection, then search for the source and select the new match."),
@@ -59,11 +67,11 @@ def controls(tab_namespace):
             +'<div id="continue-review-options">'
             +text('<p>복사할 근거를 확인하세요. 복사 직전에 원문과 권한을 다시 확인합니다. 전송한 내용은 포털에서 지울 수 없습니다.</p>',
                   '<p>Review the evidence you want to copy. Colvia rechecks sources and permissions when you copy. The portal cannot remove a message you send in a chat.</p>')
-            +text('<label><input type="checkbox" id="continue-context"> 앞뒤 한 줄 포함</label>',
-                  '<label><input type="checkbox" id="continue-context"> Include the adjacent lines</label>')
+            +text('<label><input type="checkbox" id="continue-context"> 앞뒤 문장 포함</label>',
+                  '<label><input type="checkbox" id="continue-context"> Include adjacent sentences</label>')
             +'</div><p id="continue-size" aria-live="polite"></p><p id="continue-remaining"></p>'
-            +text('<div id="continue-items" tabindex="0" role="region" aria-label="선택한 문장"></div>',
-                  '<div id="continue-items" tabindex="0" role="region" aria-label="Selected sentences"></div>')
+            +text('<div id="continue-items" tabindex="0" role="region" aria-label="선택한 구절"></div>',
+                  '<div id="continue-items" tabindex="0" role="region" aria-label="Selected passages"></div>')
             +'<p id="continue-dialog-status" role="status"></p>'
             +text('<label for="continue-manual" id="continue-manual-label" hidden>복사할 발췌</label>',
                   '<label for="continue-manual" id="continue-manual-label" hidden>Excerpts to copy</label>')
@@ -77,8 +85,8 @@ def controls(tab_namespace):
                   '<button type="button" id="continue-confirm" class="primary">Copy with sources</button> '
                   '<button type="button" id="continue-cancel">Close</button>')
             +'</div>'
-            +text('<p id="continue-help" hidden>선택한 문장은 복사한 뒤 원하는 채팅에 붙여넣고 보낼 수 있어요.</p>',
-                  '<p id="continue-help" hidden>After copying, paste the selected sentences into the chat you choose and send them yourself.</p>')
+            +text('<p id="continue-help" hidden>클립보드는 다른 앱이나 기기와 공유될 수 있어요. 복사해도 채팅에 보내거나 에이전트에 발췌를 허용하지 않습니다.</p>',
+                  '<p id="continue-help" hidden>Other apps or devices may share your clipboard. Copying does not send a chat message or grant agent access to excerpts.</p>')
             +'</dialog>')
 
 
@@ -103,6 +111,9 @@ body { padding-block-end: var(--continue-height, 0px); }
 #continue-help { color: var(--dim); margin-block-start: .65rem; }
 #continue-dialog::backdrop { background: rgb(20 37 35 / 55%); }
 #continue-items { max-height: min(48vh, 30rem); overflow: auto; margin-block-end: .5rem; }
+#continue-items select { font: inherit; color: var(--ink); background: var(--surface);
+  padding: .4rem; max-inline-size: 100%; border: 1px solid var(--line); border-radius: .4rem; }
+#continue-items label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 #continue-items article { border: 1px solid var(--line); border-radius: .65rem; padding: .7rem; margin: .5rem 0; }
 #continue-items h3, #continue-items p { margin: .15rem 0 .35rem; }
 #continue-items blockquote { margin: .6rem 0; border-left: 3px solid var(--line); padding-left: .65rem;
@@ -140,6 +151,7 @@ SCRIPT = r"""
   const manual = document.querySelector('#continue-manual');
   const manualLabel = document.querySelector('#continue-manual-label');
   const storageKey = 'colvia-continue-' + labels.namespace;
+  const spans = new Map();
   let selected = [];
   let ticket = '';
   let prepared = 0;
@@ -244,7 +256,11 @@ SCRIPT = r"""
     const batch = [];
     let bytes = 0;
     for (const key of selected) {
-      const item = key.startsWith('{') ? JSON.parse(key) : key;
+      let item = key.startsWith('{') ? JSON.parse(key) : key;
+      if (spans.has(key)) {
+        item = typeof item === 'string' ? {id:item} : item;
+        item.span = spans.get(key);
+      }
       bytes += encoded.encode(JSON.stringify(item)).length + 1;
       if (bytes > 90000) break;
       batch.push(item);
@@ -255,12 +271,14 @@ SCRIPT = r"""
   function sourceText(item) {
     const revision = item.kind === 'accepted-work' ? labels.revision.replace('{revision}',item.revision)
       : item.version && labels.version + ' ' + item.version;
-    return [labels.location + ' ' + item.source, labels.line.replace('{line}',item.line), revision].filter(Boolean).join(' · ');
+    const line = item.lines[0] === item.lines[1] ? labels.line.replace('{line}',item.line)
+      : labels.lines.replace('{first}',item.lines[0]).replace('{last}',item.lines[1]);
+    return [labels.location + ' ' + item.source, line, revision].filter(Boolean).join(' · ');
   }
 
   function copyText(items) {
     return items.map(item => {
-      const quote = item.excerpt.trimEnd().split('\n').map(line => '> ' + line).join('\n');
+      const quote = item.excerpt.split('\n').map(line => '> ' + line).join('\n');
       return item.title + '\n' + sourceText(item) + '\n' + quote + (item.omitted ? '\n(' + labels.omitted + ')' : '');
     }).join('\n\n');
   }
@@ -271,15 +289,58 @@ SCRIPT = r"""
     return node;
   }
 
+  function rangePicker(item, key, index) {
+    const label = element('label',labels.range);
+    const picker = element('select','');
+    picker.dataset.index = index;
+    const options = item.sentences.map(([number,start,end]) =>
+      [labels.sentence.replace('{number}',number),start,end]);
+    options.push([labels.whole,0,item.width]);
+    if (!options.some(([,a,b]) => a === item.span[0] && b === item.span[1])) {
+      options.unshift([labels.match,...item.span]);
+    }
+    for (const [title,start,end] of options) {
+      const option = element('option',title);
+      option.value = title === labels.match ? '' : JSON.stringify([start,end]);
+      option.selected = start === item.span[0] && end === item.span[1];
+      picker.append(option);
+    }
+    picker.addEventListener('change', () => {
+      if (busy || !ticket) return;
+      if (picker.value === '') spans.delete(key);
+      else spans.set(key,JSON.parse(picker.value));
+      openPreview().then(() => {
+        if (dialog.open) cards.querySelector('select[data-index="' + index + '"]')?.focus();
+      });
+    });
+    label.append(picker);
+    return label;
+  }
+
+  function quoteText(item) {
+    if (!item.highlight) return element('blockquote',item.excerpt);
+    // Highlight the server's Unicode offsets in the *displayed* copy, never
+    // derive a source position from browser selection or Markdown nodes.
+    const [start,end] = item.highlight;
+    const quoted = Array.from(item.excerpt);
+    const block = element('blockquote','');
+    block.append(quoted.slice(0,start).join(''), element('mark',quoted.slice(start,end).join('')),
+                 quoted.slice(end).join(''));
+    return block;
+  }
+
   function showItems(items) {
     cards.scrollTop = 0;
-    cards.replaceChildren(...items.map(item => {
+    cards.replaceChildren(...items.map((item,index) => {
       const card = element('article','');
       const meta = element('details','');
       const proofs = ['SHA-256 ' + item.digest];
       if (item.kind === 'accepted-work') proofs.push('Work ' + item.work, item.submission, item.decision);
       meta.append(element('summary',labels.details),...proofs.map(value => element('p',value)));
-      card.append(element('h3',item.title),element('p',sourceText(item)),element('blockquote',item.excerpt));
+      card.append(element('h3',item.title),element('p',sourceText(item)));
+      if (item.sentences.length > 1) card.append(rangePicker(item,selected[index],index));
+      if (item.highlight) card.append(element('p',labels.expanded));
+      card.append(quoteText(item));
       if (item.omitted) card.append(element('p',labels.omitted));
       card.append(meta);
       return card;
@@ -346,6 +407,7 @@ SCRIPT = r"""
     cancel.classList.remove('primary');
     cancel.textContent = labels.close;
     context.disabled = true;
+    cards.querySelectorAll('select').forEach(picker => { picker.disabled = true; });
     manual.hidden = manualLabel.hidden = manualDone.hidden = true;
     manual.value = '';
     try {
@@ -361,7 +423,7 @@ SCRIPT = r"""
       const left = selected.length - prepared;
       remaining.textContent = left ? labels.remaining.replace('{count}',left) : '';
       confirm.hidden = false;
-      confirm.disabled = false;
+      confirm.disabled = value.items.some(item => item.omitted);
       help.hidden = false;
       if (!dialog.open) dialog.showModal();
     } catch (error) {
@@ -391,6 +453,7 @@ SCRIPT = r"""
     busy = true;
     reflect();
     context.disabled = confirm.disabled = true;
+    cards.querySelectorAll('select').forEach(picker => { picker.disabled = true; });
     help.hidden = true;
     try {
       const value = await post('confirm',{ticket:pending});
@@ -426,6 +489,7 @@ SCRIPT = r"""
   });
 
   function finishBatch() {
+    for (const key of selected.slice(0,prepared)) spans.delete(key);
     selected = selected.slice(prepared);
     save();
     retry.textContent = labels.more;
@@ -441,6 +505,8 @@ SCRIPT = r"""
 
   function clearPreview() {
     generation++;
+    spans.clear();
+    context.checked = false;
     if (ticket) post('cancel',{ticket},true).catch(() => {});
     ticket = '';
     showItems([]);

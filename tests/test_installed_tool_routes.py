@@ -311,8 +311,9 @@ class InstalledToolRouteTests(TestCase):
         self.assertIsInstance(setup_service(entry, 'claude-code', True), InPlaceSetup)
         self.assertEqual(self.manage(entry, 'protected-tools-login', 'claude-code', '--pseudonym')['state'],
                          'uses-existing-claude-login')
-        self.assertEqual(self.manage(entry, 'protected-tools-preview', 'codex', '--pseudonym')['state'],
-                         'verification-required')
+        entry.lease.verified = SimpleNamespace(release='0.7.1')
+        with self.assertRaisesRegex(RecordError, '^scoped-git-release-unqualified$'):
+            self.manage(entry, 'protected-tools-preview', 'codex', '--pseudonym')
 
     def test_windows_parallel_requires_the_matching_installed_runtime(self):
         for architecture in ('x64', 'arm64'):

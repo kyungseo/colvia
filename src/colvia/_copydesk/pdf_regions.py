@@ -5,7 +5,9 @@ import re
 
 from colvia._copydesk.engine.copy_names import PreviewError
 
+from colvia.pseudonym_detection import pdf_line_wraps
 from colvia.pseudonym_limits import MAX_PDF_PAGES
+from colvia.pseudonym_table import table_candidates
 
 _MAX_TEXT_BYTES = 1024**2
 _MAX_REGIONS = 32768
@@ -98,30 +100,109 @@ def paired_field_columns(page, lines):
     return bounds, '\n\n'.join('\n'.join(side) for side in sides)
 
 
-def page_regions(page, number):
-    # Inspect individual extracted glyphs: literal "(cid:12)" in ordinary prose
-    # consists of separate characters and is not pdfminer's unmapped-glyph marker.
-    if any('\ufffd' in c['text'] or re.fullmatch(r'\(cid:\d+\)', c['text']) for c in page.chars):
+def _within(x, y, bounds):
+    left, top, right, bottom = bounds
+    return left <= x < right and top <= y < bottom
+
+
+def _glyph_within(glyph, bounds):
+    x = (glyph['x0'] + glyph['x1']) / 2
+    y = (glyph['top'] + glyph['bottom']) / 2
+    return _within(x, y, bounds)
+
+
+def _unreadable_table(number, bounds):
+    reason = (f'원본 {number}쪽 표에서 셀과 행의 경계를 확인할 수 없습니다.',
+              f'The table cells and rows on original page {number} could not be matched.')
+    return Region(number, 'unreadable', bounds, '', read_issue=reason)
+
+
+def _cell_text(cell, *, preserve=False):
+    if cell is None:
+        return ''
+    # A table row must fit on one output line. Join the same token breaks
+    # as the prose scanner, and keep ordinary wrapped words separated.
+    parts = []
+    start = 0
+    for wrap in pdf_line_wraps(cell, preserve=preserve):
+        parts.append(cell[start:wrap.start()])
+        if not wrap['inside']:
+            parts.append(' ')
+        start = wrap.end()
+    parts.append(cell[start:])
+    return ' '.join(''.join(parts).splitlines())
+
+
+def _recover_cells(table):
+    try:
+        rows = table.extract()
+    except (IndexError, KeyError, TypeError, ValueError):
+        return ()
+    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
+        return ()
+    # A slot without its own cell must be covered by a vertically or horizontally
+    # merged cell. A gap in the detected ruling has no confirmed cell position.
+    if any(cell is None for row in rows for cell in row):
+        left_edges = sorted({cell[0] for cell in table.cells})
+        for layout_row, row in zip(table.rows, rows, strict=True):
+            top = layout_row.bbox[1]
+            if any(cell is None and not any(_within(left, top, box) for box in table.cells)
+                   for left, cell in zip(left_edges, row, strict=True)):
+                return ()
+    current = tuple(tuple(_cell_text(cell) for cell in row) for row in rows)
+    if not any(cell and '\n' in cell for row in rows for cell in row):
+        return current
+    previous = tuple(tuple(_cell_text(cell, preserve=True) for cell in row) for row in rows)
+    if current == previous:
+        return current
+    # Check the old reading for surrounding row or column evidence that
+    # individual cells cannot see, including password and account headings.
+    old_text = '\n'.join(' | '.join(row) for row in previous)
+    values = iter(sorted(table_candidates(old_text, 'pdf').values, key=lambda value: value.start))
+    value = next(values, None)
+    offset, protected_rows = 0, []
+    for old_row, new_row in zip(previous, current, strict=True):
+        cells = []
+        for old_cell, new_cell in zip(old_row, new_row, strict=True):
+            end = offset + len(old_cell)
+            while value and value.end <= offset:
+                value = next(values, None)
+            cells.append(old_cell if value and value.start < end else new_cell)
+            offset = end + 3
+        offset -= 2  # Newline instead of a trailing cell separator.
+        protected_rows.append(tuple(cells))
+    return tuple(protected_rows)
+
+
+def page_regions(page, number, *, legacy=False):
+    # Literal "(cid:12)" in prose is made of separate glyphs. pdfminer emits
+    # that marker as a single glyph when a font mapping is missing.
+    unmapped = [c for c in page.chars
+                if '\ufffd' in c['text'] or re.fullmatch(r'\(cid:\d+\)', c['text'])]
+    if unmapped and legacy:
         return [Region(number, 'unreadable', page.bbox, '')]
     local = []
-    tables = page.find_tables()
-    for table in tables:
-        rows = table.extract()
-        if not rows or any(cell is None or '\n' in cell for row in rows for cell in row):
-            # Keep the known page position, but hold the entire page rather
-            # than exporting a partial table or treating its cells as prose.
-            reason = (f'원본 {number}쪽 표에서 셀과 행의 경계를 확인할 수 없습니다.',
-                      f'The table cells and rows on original page {number} could not be matched.')
-            return [Region(number, 'unreadable', page.bbox, '', read_issue=reason)]
-        cells = tuple(tuple(row) for row in rows)
-        title = ' · '.join(cells[0])
-        local.append(Region(number, 'table', table.bbox, title, rows=cells))
+    tables = [(table, table.bbox) for table in page.find_tables()]
 
     def outside_tables(obj):
-        if obj['object_type'] != 'char':
-            return True
-        x, y = (obj['x0'] + obj['x1']) / 2, (obj['top'] + obj['bottom']) / 2
-        return not any(l <= x < r and t <= y < b for l,t,r,b in (table.bbox for table in tables))
+        return obj['object_type'] != 'char' or not any(
+            _glyph_within(obj, bounds) for _, bounds in tables)
+
+    if any(outside_tables(glyph) for glyph in unmapped):
+        return [Region(number, 'unreadable', page.bbox, '')]
+    for table, bounds in tables:
+        if legacy:
+            rows = table.extract()
+            if not rows or any(cell is None or '\n' in cell for row in rows for cell in row):
+                return [_unreadable_table(number, page.bbox)]
+            cells = tuple(tuple(row) for row in rows)
+        else:
+            cells = () if any(_glyph_within(glyph, bounds) for glyph in unmapped) else _recover_cells(table)
+            if not cells:
+                local.append(_unreadable_table(number, bounds))
+                continue
+        title = ' · '.join(cells[0])
+        local.append(Region(number, 'table', bounds, title, rows=cells))
 
     text_page = page.filter(outside_tables)
     # Only reorder a whole, parallel set of labelled fields. A borderless
@@ -146,7 +227,7 @@ def page_regions(page, number):
     return local
 
 
-def read_regions(raw, cancelled=None, progress=None):
+def read_regions(raw, cancelled=None, progress=None, *, legacy=False):
     import pdfplumber
     from pdfminer.pdftypes import resolve1
     from .pdf_scan_text import extraction_page
@@ -190,8 +271,8 @@ def read_regions(raw, cancelled=None, progress=None):
                 raise PreviewError(f'{number}쪽의 용지 크기가 현재 검토할 수 있는 범위를 벗어납니다.',
                                    f'The dimensions of page {number} are outside the supported range.')
             try:
-                page = extraction_page(source)
-                group = page_regions(page, number)
+                page = extraction_page(source, legacy=legacy)
+                group = page_regions(page, number, legacy=legacy)
             except PreviewError:
                 raise
             except Exception:

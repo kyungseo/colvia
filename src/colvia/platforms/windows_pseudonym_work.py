@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 
 from ..codec import RecordError, canonical_bytes, decode_canonical, require
+from ..pseudonym_approved_copy import CHANGED, read_approved
 from ..scoped_git_records import digest, pseudonym_target
 
 ERROR = 'scoped-git-pseudonym-copy-unproven'
@@ -50,6 +51,7 @@ def inspect_grant(service, commitment, work, target):
     grant = validate_grant_record(raw)
     require(grant['work'] == work and grant['target'] == target and
             grant['registration_sha256'] == current.sha256, ERROR)
+    read_approved(service.authority.files, root, grant)
     return root, grant
 
 
@@ -58,7 +60,15 @@ def validate_grant_record(raw):
     grant = decode_canonical(raw)
     required = set(_IDENTIFIERS) | {'work','target','registration_sha256','source_sha256','names_sha256'}
     require(type(grant) is dict and required <= grant.keys() <=
-            required | {'source_type','source_locator_sha256','manual_review','preview_sha256','csv_headings'}, ERROR)
+            required | {'source_type','source_locator_sha256','manual_review','preview_sha256','csv_headings',
+                        'approved_copy_version','approved_word_sha256'}, ERROR)
+    if 'approved_copy_version' in grant:
+        require(type(grant['approved_copy_version']) is int and grant['approved_copy_version'] == 1
+                and 'preview_sha256' in grant, ERROR)
+    word = 'approved_copy_version' in grant and grant.get('source_type') == '.docx'
+    require(('approved_word_sha256' in grant) == word, ERROR)
+    if word:
+        digest(grant['approved_word_sha256'])
     if 'csv_headings' in grant:
         require(grant['csv_headings'] is True and grant.get('source_type') == '.csv'
                 and 'preview_sha256' in grant,ERROR)
@@ -122,7 +132,7 @@ def open_pseudonym_work(service, plan, checkpoint, read_edit, provider):
     root, grant, source, mapping = owner_inputs(service,plan)
     target = grant['target']
     approved = getattr(service,'pseudonym_owner_review',None)
-    if getattr(service,'requires_pseudonym_owner_review',False):
+    if 'approved_copy_version' in grant or getattr(service,'requires_pseudonym_owner_review',False):
         require(approved is not None and approved[0] == plan.ref and approved[1].ready(), ERROR)
     if approved is not None:
         require(approved[0] == plan.ref and approved[1].ready(), ERROR)
@@ -277,6 +287,9 @@ class PseudonymWork:
             return {'status':'pending_review'}
         self.verify_approval()
         require(self.driver.ready() is True and _sha(self.read_edit()) == self.initial, ERROR)
+        if 'approved_copy_version' in self.grant and self._review_masks is None:
+            # A revision has separate, per-invocation consent for its new masks.
+            require(_sha(candidate.encode('utf-8')) == self.grant['preview_sha256'], CHANGED)
         response = {'status':'ready', 'copy_id':self.grant['copy_id'],
                     'file_id':SINGLE_EDIT_FILE_ID, 'before_sha256':self.initial,
                     'target_empty':self.initial == EMPTY_EDIT_SHA256}

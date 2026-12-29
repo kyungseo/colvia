@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from hashlib import sha256
 
 from .codec import RecordError, require
+from .pseudonym_approved_copy import CHANGED, read_approved
 from .platforms.pptx_pseudonym_driver import ReviewLimit
 from .platforms.windows_pseudonym_work import ERROR, owner_inputs
 from .pseudonym_intake import (SOURCE_CHANGED, encode_review_positions, read_review_positions, review_positions,
@@ -22,6 +23,7 @@ def start_after_owner_review(service, operation, work, *, resume=nullcontext,
         verify_source(service,root,grant)
         files = service.authority.files
         positions = read_review_positions(files,root)
+        approved_text, word = read_approved(files, root, grant)
         approved = None
         previous = None
         revision = chain.get('revision')
@@ -38,11 +40,16 @@ def start_after_owner_review(service, operation, work, *, resume=nullcontext,
             nonlocal approved, consent
             driver.review_positions = review_positions(positions,driver.document.source)
             if 'preview_sha256' in grant and confirm is None and chain.get('revision') is None:
-                require(positions is not None,ERROR)
-                preview=driver.preview(driver.review_positions)
-                require(sha256(preview.encode('utf-8')).hexdigest() == grant['preview_sha256'],
-                        'scoped-git-pseudonym-preview-changed')
-                approved=(driver.review_positions,preview)
+                require(positions is not None and
+                        encode_review_positions(driver.document.source, driver.review_positions) == positions,
+                        CHANGED)
+                preview = driver.preview(driver.review_positions)
+                raw = preview.encode('utf-8')
+                require(sha256(raw).hexdigest() == grant['preview_sha256'], CHANGED)
+                if approved_text is not None:
+                    require(raw == approved_text, CHANGED)
+                    preview = approved_text.decode('utf-8')
+                approved = driver.review_positions, preview
             elif current_review is not None and confirm is None:
                 approved=current_review(driver,target=grant['target'],encoded_positions=positions,
                                         agent=plan.payload.get('admission',{}).get('agent'),
@@ -60,7 +67,7 @@ def start_after_owner_review(service, operation, work, *, resume=nullcontext,
         # This checkpoint belongs to the owner operation, before any protected
         # process or start reservation. The launch installs its normal guard.
         driver = render_review(source,grant.get('source_type','.pptx'),mapping,positions,
-                               preview_sha256=grant.get('preview_sha256'),owner_confirm=apply_review,
+                               preview_sha256=grant.get('preview_sha256'),owner_confirm=apply_review,word=word,
                                csv_headings=grant.get('csv_headings',False),
                                manual_review=current_review is not None or grant.get('manual_review',False))
         if driver.prepare() is None:

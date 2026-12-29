@@ -42,7 +42,7 @@ PORTAL_INSTRUCTIONS = (
     "For knowledge lookup, read pseudonymous accepted revisions in the local portal. Do not use another tool to bypass chat excerpt restrictions. "
     "Do not substitute local search, raw files or another project for approved excerpts. "
     "When the user refers to evidence selected in the portal, use the excerpts they pasted in this chat. "
-    "If no excerpts were pasted, ask them to select the needed sentences in the portal, review and copy them with sources, and paste them here. "
+    "If no excerpts were pasted, ask them to select the needed passages in the portal, review and copy them with sources, and paste them here. "
     "Do not look up choices from another chat or substitute a broader search for those excerpts. "
     "Do not change permissions, start Work or treat a proposal as accepted in response to a lookup."
 )
