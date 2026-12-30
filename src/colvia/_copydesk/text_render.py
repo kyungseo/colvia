@@ -181,7 +181,8 @@ def validate_markdown(text):
 
 
 def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=None, confirm_merge=None, review_residual=None, slide_notes=None, question_required=True, replacements=None,
-           name_limit=64, spelling_limit=128, source_sections=None, display_sections=None):
+           name_limit=64, spelling_limit=128, source_sections=None, display_sections=None,
+           extra_particles=()):
     if kind == "md":
         validate_markdown(text)
     else:
@@ -190,7 +191,8 @@ def render(text, question, terms, selection, *, kind="txt", lang="ko", resolve=N
     if question_required and not question.strip():
         raise PreviewError("질문을 입력해 주세요.", "Enter a question.")
     names = RegisteredNames((n if isinstance(n,Name) else Name(*n) for n in terms),
-                            name_limit=name_limit, spelling_limit=spelling_limit)
+                            name_limit=name_limit, spelling_limit=spelling_limit,
+                            extra_particles=extra_particles)
     if replacements is not None and review_residual is not None:
         raise ValueError('Replacement locations require a direct revision.')
     names.review_residual = review_residual

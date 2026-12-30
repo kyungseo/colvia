@@ -5,7 +5,7 @@ from heapq import merge
 import re
 from secrets import token_hex
 
-from ._copydesk.engine.copy_names import PARTICLES, SUFFIX, WIDTH, compound_edge, validate_text
+from ._copydesk.engine.copy_names import EXTRA_PARTICLES, PARTICLES, SUFFIX, TITLE_END, WIDTH, compound_edge, takes_title, key, validate_text
 from .codec import RecordError, require
 from .platforms.pptx_pseudonym_driver import PptxDriver
 from .pseudonym_detection import contains_private, detect, label_for, private_pattern
@@ -25,7 +25,9 @@ _NUMBERED_LINE = re.compile(r'(?m)^[ \t]*(\d{1,3})[.)][ \t]+[^\n]+')
 # particles in both common Hangul forms without folding the entire document
 # on every selection (different spellings must restore to their own bytes).
 _WORD = r'[\w\u0300-\u036f]'
-_END = r'(?=(?:' + '|'.join((*PARTICLES, SUFFIX)) + r')?(?!' + _WORD + r'))'
+_EXTRA = '|'.join((*EXTRA_PARTICLES, *map(key, EXTRA_PARTICLES)))
+_END = (r'(?=(?:' + '|'.join((*PARTICLES, SUFFIX)) +
+        r'|(?<=[^\W\d_]|[\u0300-\u036f])(?:' + _EXTRA + r'))?(?!' + _WORD + r'))')
 
 _FINANCIAL = ('amount', 'ratio')
 _REVIEW_ALIASES = ('number-alias', 'certificate-alias')
@@ -44,7 +46,10 @@ _JOINED = re.compile(r'(?<=\w[.@+‐‑-])|(?=[.@+‐‑-]\w)')
 
 def _whole_matches(text, value):
     # A lookahead keeps intersecting spellings visible to the caller.
-    pattern = re.compile(r'(?<!' + _WORD + ')(?=' + re.escape(value) + _END + ')')
+    end = _END
+    if takes_title(value):
+        end = '(?:' + end + '|(?=' + TITLE_END.pattern + '))'
+    pattern = re.compile(r'(?<!' + _WORD + ')(?=' + re.escape(value) + end + ')')
     for match in pattern.finditer(text):
         i = match.start()
         j = i + len(value)
@@ -174,9 +179,9 @@ class Document:
         # Source offsets only, for protecting the same context after partial edits.
         self._initial_clues = None
         self.detections = {(d.start, d.end): d
-                           for d in detect(content, language=language, kind=kind)}
-        self._private = private_pattern(self.original[d.start:d.end]
-                                        for d in self.detections.values() if d.locked)
+                           for d in detect(content, language=language, kind=kind, chat_names=True)}
+        self._private = private_pattern((self.original[d.start:d.end]
+                                         for d in self.detections.values() if d.locked), chat_names=True)
         self._policies = tuple(pair for pair, d in self.detections.items() if d.rule == 'policy')
         self.edits = tuple(Edit(d.start, d.end, self._scoped(d.replacement) if d.reversible else d.replacement,
                                 'uncertain' if d.uncertain else 'alias' if d.reversible else 'mask',

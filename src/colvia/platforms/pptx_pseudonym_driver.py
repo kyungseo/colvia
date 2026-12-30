@@ -6,7 +6,7 @@ from zipfile import BadZipFile
 
 from ..ui_language import ui_text as _t
 from .._copydesk.answer_names import LABEL
-from .._copydesk.engine.copy_names import Name, PreviewError, key, validate_text, word_pattern
+from .._copydesk.engine.copy_names import EXTRA_PARTICLES, Name, PreviewError, key, validate_text, word_pattern
 from .._copydesk.engine.copy_office import (
     EXTRACTED_TEXT_LIMIT, READING_NOTES, VISIBLE_OMISSIONS, ExtractedTextLimit, extract_bytes,
 )
@@ -193,6 +193,7 @@ class PptxDriver:
         self._forbidden_pattern = None
         self._extracted = None
         self._legacy_omissions = False
+        self._legacy_particles = False
 
     def _extract_source(self, *, legacy=False):
         slide_notes, omissions, notices, structure = None, False, (), None
@@ -286,7 +287,8 @@ class PptxDriver:
             _, body, _, omitted = render(text, '', replacements, selection, kind=kind, lang=self.language,
                                          slide_notes=slide_notes, question_required=False,replacements=spans,
                                          name_limit=NAMES_COUNT, spelling_limit=NAME_CHARACTERS,
-                                         source_sections=structure,display_sections=display_sections)
+                                         source_sections=structure,display_sections=display_sections,
+                                         extra_particles=() if self._legacy_particles else EXTRA_PARTICLES)
             require(not (any(omitted) if kind == 'csv' else omitted), ERROR)
             require(all(body[first:last] == label for first,last,label,_ in spans), ERROR)
             used = {label:self.mapping[label] for _,_,label,_ in spans}
@@ -384,7 +386,8 @@ class PptxDriver:
         if copy_bytes > COPY_LIMIT:
             raise ReviewLimit(occurrences=len(self.hits),groups=len(self.groups()),
                               reason='copy',copy_bytes=copy_bytes)
-        require(self._safe_text(copy,COPY_LIMIT,kind=self.document.kind), ERROR)
+        require(self._safe_text(copy,COPY_LIMIT,kind=self.document.kind,
+                                delivery=not self._legacy_particles), ERROR)
         return copy
 
     def prepare(self):
@@ -416,6 +419,11 @@ class PptxDriver:
             # As with manual choices, never forbid a fragment still required
             # in visible text (for example a one-letter password in a heading).
             self._forbid_hidden((h.start,h.end) for h in self.hits if h.kind == 'secret')
+        # A prior local rendering may still contain a registered name. Check
+        # the entire copy before making it available, even if sent in parts.
+        if self._legacy_particles:
+            require(self._safe_text(self.masked, COPY_LIMIT, kind=self.document.kind,
+                                    delivery=True), 'scoped-git-pseudonym-preview-changed')
         self.candidate = self.masked
         return self.candidate
 
@@ -442,12 +450,12 @@ class PptxDriver:
         return self.candidate is not None and self.review_status() in ('not-needed', 'confirmed')
 
     def safe_for_agent(self, text):
-        return self._safe_text(text, _MAX_TEXT)
+        return self._safe_text(text, _MAX_TEXT, delivery=True)
 
     def safe_for_result(self, text):
-        return self._safe_text(text, PSEUDONYM_RESULT_LIMIT)
+        return self._safe_text(text, PSEUDONYM_RESULT_LIMIT, delivery=True)
 
-    def _safe_text(self, text, limit, *, kind='md'):
+    def _safe_text(self, text, limit, *, kind='md', delivery=False):
         if type(text) is not str:
             return False
         try:
@@ -461,11 +469,14 @@ class PptxDriver:
                 exact = tuple(value for value in self.forbidden if value not in self._short_names)
                 pattern = (re.compile('|'.join(map(re.escape,exact)))
                            if exact and sum(map(len,exact)) <= COPY_LIMIT else None)
-                forbidden = self.forbidden,pattern,exact,word_pattern(self._short_names)
+                forbidden = (self.forbidden, pattern, exact, word_pattern(self._short_names),
+                             word_pattern(self._short_names, extra_particles=EXTRA_PARTICLES))
                 self._forbidden_pattern = forbidden
-            found = (forbidden[1].search(normalized) is not None if forbidden[1] is not None
-                     else any(value in normalized for value in forbidden[2]))
-            if forbidden[3] and forbidden[3].search(normalized):
+            _, pattern, exact, saved_names, delivery_names = forbidden
+            found = (pattern.search(normalized) is not None if pattern is not None
+                     else any(value in normalized for value in exact))
+            short_names = delivery_names if delivery else saved_names
+            if short_names and short_names.search(normalized):
                 return False
             return (not found
                     and not any(hit.kind == 'secret' for hit in

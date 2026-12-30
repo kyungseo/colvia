@@ -67,14 +67,68 @@ def compound_edge(text, first, last):
     return bool(_INSIDE.match(text, first) or _CONTINUES.match(text, last))
 
 
-def word_pattern(tokens):
+def _extra_particles():
+    # Opt in only where a fresh check is intended. Changing PARTICLES itself
+    # would change the projection and offsets of previously approved copies.
+    bases = ("에게", "에게서", "한테", "한테서", "께", "께서", "에", "에서", "로", "으로",
+             "까지", "부터", "과", "와", "랑", "이랑", "하고", "보다", "처럼", "만큼", "마다",
+             "에게까지", "한테까지", "께까지", "께서까지", "에게로", "한테로", "께로",
+             "에게서부터", "한테서부터", "에서부터", "으로부터", "로부터")
+    endings = set(PARTICLES).union(bases)
+    endings.update(base + tail for base in bases for tail in ("는", "도", "만"))
+    endings.update(("에겐", "한텐", "께선", "한테선", "에게선", "에선",
+                    "라도", "이라도", "께서의", "에게서의", "한테서의",
+                    "만은", "만이", "만을", "만의", "밖에", "뿐", "뿐만", "조차", "마저"))
+    # Names followed by the honorific have the same closed set of endings.
+    endings |= {"님" + ending for ending in endings if ending != "님"}
+    return tuple(sorted(endings.difference(PARTICLES), key=lambda value: (-len(value), value)))
+
+
+EXTRA_PARTICLES = _extra_particles()
+
+# Only fresh name checks opt in. Match the whole ending, without consuming
+# any of it or generating every title/particle combination as a separate word.
+_TITLES = ("팀장 과장 부장 차장 대리 실장 주임 선임 책임 책임자 담당자 대표 대표이사 이사 사장 "
+           "부사장 전무 상무 본부장 박사 교수 원장 연구원 주무관 선생 매니저 수석부장 엔지니어").split()
+
+
+def takes_title(spelling):
+    # Count composed syllables, not the code points in a folded spelling.
+    # Short forms could be the start of an unrelated noun.
+    return bool(re.fullmatch(r"[가-힣]{3,}", unicodedata.normalize("NFC", spelling)))
+
+
+def _title_pattern():
+    positions = "|".join(_TITLES)
+    endings = "|".join(p for p in (*PARTICLES, *EXTRA_PARTICLES) if not p.startswith("님"))
+    return (rf"(?:(?:(?:{positions})(?:님)?|씨|측|등)(?:{endings})?"
+            r"|(?:이)?라(?:고|며|면|서)|라는|란)")
+
+
+TITLE_PATTERN = _title_pattern()
+FOLDED_TITLE_PATTERN = unicodedata.normalize("NFD", TITLE_PATTERN)
+TITLE_END = re.compile("(?:" + TITLE_PATTERN + "|" + FOLDED_TITLE_PATTERN + r")(?![\w\u0300-\u036f])")
+
+
+def word_pattern(tokens, *, extra_particles=()):
     """Match whole spellings and trailing Korean particles in a key() view."""
     word = r"[\w\u0300-\u036f]"
-    choices = "|".join(map(re.escape, sorted(set(tokens) - {""}, key=len, reverse=True)))
-    if not choices:
+    tokens = sorted(set(tokens) - {""}, key=len, reverse=True)
+    if not tokens:
         return None
-    return re.compile(rf"(?<!{word})(?!{_INSIDE.pattern})(?:{choices})(?!{_CONTINUES.pattern})"
-                      rf"(?=(?P<particle>{SUFFIX})?(?!{word}))")
+    suffix = SUFFIX
+    if extra_particles:
+        suffix += "|" + "|".join(re.escape(key(p)) for p in extra_particles)
+    choices = "|".join(map(re.escape, tokens))
+    simple = (rf"(?:{choices})(?!{_CONTINUES.pattern})"
+              rf"(?=(?P<particle>{suffix})?(?!{word}))")
+    # Try the original whole spellings before the title fallback. A registered
+    # full name such as "Example Group" must win over a shorter registered name.
+    titled = [re.escape(t) for t in tokens if takes_title(t)] if extra_particles else []
+    if titled:
+        fallback = rf"(?:{'|'.join(titled)})(?=(?P<title>{FOLDED_TITLE_PATTERN})(?!{word}))"
+        simple = rf"(?:{simple}|{fallback})"
+    return re.compile(rf"(?<!{word})(?!{_INSIDE.pattern}){simple}")
 
 
 def contains_label(view, label):
@@ -128,7 +182,7 @@ KEEP = object()
 
 
 class RegisteredNames:
-    def __init__(self, names, *, name_limit=64, spelling_limit=128):
+    def __init__(self, names, *, name_limit=64, spelling_limit=128, extra_particles=()):
         self.names = tuple(names)
         self.options = defaultdict(list)
         self.primary = {}
@@ -174,7 +228,7 @@ class RegisteredNames:
         self.review_residual = None
         # Residual review must use the same boundaries as replacement. A short
         # spelling inside an unrelated word is not a remaining identity.
-        self.pattern = word_pattern(self.options)
+        self.pattern = word_pattern(self.options, extra_particles=extra_particles)
 
     def check_collisions(self, text, *, allow_literal_labels=False):
         view = key(text)

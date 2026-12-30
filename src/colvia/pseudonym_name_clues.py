@@ -338,7 +338,7 @@ def _english_mail_keys(text):
     return people, organizations
 
 
-def english_name_clues(original, *, kind='txt'):
+def english_name_clues(original, *, kind='txt', chat_names=False):
     """Yield exact text spans and use the cue only to choose an alias category."""
     if kind not in ('txt', 'md'):
         return
@@ -401,7 +401,9 @@ def english_name_clues(original, *, kind='txt'):
     if not names:
         return
     view, offsets = comparison(text)
-    for hit in word_pattern(names).finditer(view):
+    from ._copydesk.engine.copy_names import EXTRA_PARTICLES
+    pattern = word_pattern(names, extra_particles=EXTRA_PARTICLES if chat_names else ())
+    for hit in pattern.finditer(view):
         kinds = names[hit[0]]
         if hit.start() not in offsets or hit.end() not in offsets or len(kinds) != 1:
             continue
@@ -416,6 +418,14 @@ def _ordered(text, found):
                         if not compound_edge(text, first, last)))
 
 
+def full_name_spelling(value):
+    """Use the same spelling constraints for speakers and manually registered names."""
+    korean = (_K_FULL.fullmatch(value) and not _K_DATE_HEADING.search(value)
+              and (len(value) == 3 and value[0] in _K_SURNAMES
+                   or len(value) == 4 and value[:2] in _K_COMPOUND_SURNAMES))
+    return bool(korean or re.fullmatch(_LATIN_FULL, value))
+
+
 def base_name_clues(original: str, *, kind='txt') -> tuple[Clue, ...]:
     """Find clues whose locations do not depend on editing decisions."""
     # Width folding preserves Python positions. Candidate windows are
@@ -428,13 +438,9 @@ def base_name_clues(original: str, *, kind='txt') -> tuple[Clue, ...]:
     found = {(i, j, clue_kind) for i, j, clue_kind in _roles(fields)
              if fields is text or text[i:j] == fields[i:j]}
     found.update(_contacts(text))
-    found.update((i, j, 'possible-name') for i, j, _ in english_name_clues(original, kind=kind))
+    found.update((i, j, 'possible-name') for i, j, _ in english_name_clues(original, kind=kind, chat_names=True))
     for hit in _speaker_names(text, markdown=markdown):
-        value = hit['name']
-        korean_name = (_K_FULL.fullmatch(value) and not _K_DATE_HEADING.search(value)
-                       and (len(value) == 3 and value[0] in _K_SURNAMES
-                            or len(value) == 4 and value[:2] in _K_COMPOUND_SURNAMES))
-        if korean_name or re.fullmatch(_LATIN_FULL, value):
+        if full_name_spelling(hit['name']):
             found.add((*hit.span('name'), 'possible-name'))
     return _ordered(text, found)
 
@@ -533,6 +539,37 @@ def _organization_forms(doc, text):
             yield *hit.span(), 'possible-name'
 
 
+def attached_name_spans(source, originals):
+    """Flag a known prefix before Hangul without treating it as a word boundary."""
+    if not re.search(r'[가-힣ᄀ-ᄒ]', source):
+        return
+    from ._copydesk.engine.copy_names import EXTRA_PARTICLES, SUFFIX, TITLE_END, takes_title
+    names = {key(name) for name in originals if name and name[-1].isalpha()
+             and '\n' not in name and '\r' not in name}
+    if not names:
+        return
+    # Match the longest spelling before testing the next syllable. Otherwise
+    # a known full name could also turn its shorter prefix into a new alert.
+    endings = '|'.join(key(p) for p in EXTRA_PARTICLES)
+    ordinary = re.compile(r'(?:' + SUFFIX + '|' + endings + r')(?![\w\u0300-\u036f])')
+    terms = '|'.join(map(re.escape, sorted(names, key=len, reverse=True)))
+    view, offsets = comparison(source)
+    for hit in re.finditer(r'(?<![\w\u0300-\u036f])(?:' + terms + ')', view):
+        left, right = hit.span()
+        # Known endings already follow the ordinary name and repeat rules.
+        if (not _HANGUL_START.match(view, right) or ordinary.match(view, right)
+                or (takes_title(hit[0]) and TITLE_END.match(view, right))
+                or left not in offsets or right not in offsets or compound_edge(view, left, right)):
+            continue
+        start, end = offsets[left], offsets[right]
+        if '\n' not in source[start:end] and '\r' not in source[start:end]:
+            yield start, end
+
+
+# comparison() decomposes a syllable into a leading consonant and vowel.
+_HANGUL_START = re.compile(r'[\u1100-\u1112][\u1161-\u1175]')
+
+
 def name_clues(doc, *, static: tuple[Clue, ...] | None = None) -> tuple[Clue, ...]:
     """Return unique Python offsets into a Document's original text."""
     if static is None:
@@ -542,10 +579,12 @@ def name_clues(doc, *, static: tuple[Clue, ...] | None = None) -> tuple[Clue, ..
     latin.update(value for value in known if _LATIN_SINGLE.fullmatch(value))
     text = doc.original.translate(WIDTH)
     related = tuple(_organization_forms(doc, text))
-    if not korean and not latin and not related:
+    attached = tuple(attached_name_spans(doc.original, doc.mapping.values()))
+    if not korean and not latin and not related and not attached:
         return static
     found = set(static)
     found.update(related)
+    found.update((i, j, 'possible-name') for i, j in attached)
     if latin:
         speaker_names = {value for value in latin if value.casefold() not in _SINGLE_HEADINGS}
         if speaker_names:

@@ -181,6 +181,29 @@ class NameLookupTests(unittest.TestCase):
         self.assertEqual('', pages[7]['text'])
         self.assertEqual(1, pages[7]['errorLine'])
 
+    def test_manual_mask_keeps_short_names_with_particles_out_of_results_and_drafts(self):
+        for lang in ('ko', 'en'):
+            for name in ('안여름', '단별', 'Eli'):
+                with self.subTest(language=lang, name=name):
+                    doc = Document(name, lang)
+                    doc.change('mask', 0, units(doc.text), False)
+                    terms = [name + ending for ending in ('에게', '에게도', '님께서만', '한테서는')]
+                    if name == '안여름':
+                        terms.extend(name + tail for tail in ('씨가', '팀장님은', '측에서도', '이라고'))
+                    control = name + '매듭'
+                    pages = run(doc, ('review', 'names'),
+                                ('names', 'lookUp', dict(text='\t'.join([*terms, control]))),
+                                ('nameHits', 'names'), ('names', 'cancel'))
+                    rows = pages[2]['text'].splitlines()
+                    self.assertEqual(len(terms)+1, len(rows))
+                    for row_text in rows[:-1]:
+                        self.assertNotIn(name, row_text)
+                        self.assertIn(doc.mask, row_text)
+                    self.assertIn(control, rows[-1])
+                    self.assertEqual('\n'*len(terms)+control, pages[3]['text'])
+                    self.assertEqual((name, doc.mask, {}, (name,)),
+                                     (doc.original, doc.text, doc.mapping, doc.masked_values()))
+
     def test_tabbed_results_are_local_and_never_repeat_locked_values(self):
         for lang in ('ko', 'en'):
             doc = Document('sample@example.invalid · River', lang)

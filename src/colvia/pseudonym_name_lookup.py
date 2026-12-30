@@ -126,8 +126,8 @@ def lookup(doc, display, locations, after):
     ko = doc.language == 'ko'
     # The document cannot change until this dialog returns. Check current
     # manual masks as well as locked values before echoing any search term.
-    manual = private_pattern(doc.original[e.start:e.end] for e in doc.edits
-                             if not e.reversible and not e.locked)
+    manual = private_pattern((doc.original[e.start:e.end] for e in doc.edits
+                              if not e.reversible and not e.locked), chat_names=True)
 
     def private(term):
         return contains_private(term, doc._private) or contains_private(term, manual)

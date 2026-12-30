@@ -864,10 +864,26 @@ class Review:
         next_line = lines[last_line] if last_line<len(lines) else len(body)
         left = max(lines[line-1],item.start-32)
         right = min(next_line,item.end+32)
-        value = body[item.start:min(item.end,item.start+105)]
-        if item.end-item.start>len(value):
-            value += '…'
-        passage = (body[left:item.start] + f'⟦{value}⟧' + body[item.end:right]).rstrip('\r\n')
+        # The location uses source offsets. Show the same masks as the
+        # preview, including those crossing either edge of this excerpt.
+        masks = self.driver.mask_ranges(self.positions)
+        marker = _t('〔가림〕', '〔Masked〕')
+
+        def excerpt(start, end):
+            parts = []
+            pos = bisect_right(masks, start, key=lambda span: span[1])
+            while pos < len(masks) and masks[pos][0] < end:
+                first, last = masks[pos]
+                parts.append(body[start:max(first, start)])
+                parts.append(marker)
+                start = last
+                pos += 1
+            parts.append(body[start:end])
+            return ''.join(parts)
+
+        stop = min(item.end, item.start+105)
+        value = excerpt(item.start, stop) + ('…' if stop < item.end else '')
+        passage = (excerpt(left, item.start) + f'⟦{value}⟧' + excerpt(item.end, right)).rstrip('\r\n')
         where = locations.get(item)
         if where is None:
             sections, starts = self._structure()

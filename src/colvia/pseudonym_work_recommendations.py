@@ -7,7 +7,7 @@ from ._copydesk.engine.copy_names import PreviewError, key
 from ._copydesk.review_masks import csv_records
 from .pseudonym_detection import definite_copy_values, detect, label_for
 from .pseudonym_limits import NAME_CHARACTERS
-from .pseudonym_name_clues import english_name_clues
+from .pseudonym_name_clues import attached_name_spans, english_name_clues
 from .pseudonym_result_names import references
 from .pseudonym_rules import kind_name
 from .ui_language import ui_language, ui_text
@@ -32,6 +32,8 @@ class NameRecommendation:
 
 
 def category(kind):
+    if kind == 'attached-name':
+        return ui_text('등록한 이름과 같은 부분', 'Text matching a registered name')
     if kind == 'possible-secret':
         return ui_text('민감한 번호 또는 코드', 'Potentially sensitive number or code')
     return kind_name(kind, ui_language())
@@ -164,7 +166,7 @@ def recommendations(driver, original, untouched, *, include_names):
     if kind == 'xlsx' and driver._extracted and original.startswith(driver._extracted[0]):
         # A generated omission notice is not a cell in the validated stream.
         evidence = driver._extracted[0]
-    findings = detect(evidence, language=driver.language, kind=kind, limit_aliases=False)
+    findings = tuple(detect(evidence, language=driver.language, kind=kind, limit_aliases=False))
     for found in findings:
         raw = original[found.start:found.end]
         span = untouched((found.start, found.end))
@@ -192,6 +194,25 @@ def recommendations(driver, original, untouched, *, include_names):
             span = untouched((start, end))
             in_copy = span is not None and current[span[0]:span[1]] == raw
             offer_name(raw, kind_hint, span, in_copy)
+
+
+    # A suffix can be part of another word. Offer only an optional location,
+    # never another selected alias or an edit to an approved copy.
+    if include_names and driver.mapping:
+        # Preserve complete fields and secrets, even if the relevant name
+        # suggestion cannot be offered. Use original offsets for both lists.
+        occupied = sorted((found.start, found.end) for found in findings)
+        used = iter(occupied)
+        current_field = next(used, None)
+        for start, end in attached_name_spans(evidence, driver.mapping.values()):
+            while current_field and current_field[1] <= start:
+                current_field = next(used, None)
+            if current_field and current_field[0] < end:
+                continue
+            span = untouched((start, end))
+            if (span and current[span[0]:span[1]] == original[start:end]
+                    and not overlaps(automatic, span) and not overlaps(marked_ranges, span)):
+                candidates.setdefault(span, Recommendation(*span, 'attached-name'))
 
     ordered = tuple(candidates[span] for span in sorted(candidates))
     if (ordered or names) and kind in ('csv', 'xlsx'):

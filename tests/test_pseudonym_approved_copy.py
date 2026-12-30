@@ -166,6 +166,38 @@ class ApprovedWorkCopyTests(unittest.TestCase):
         self.assertEqual(result["previous_result_sha256"], digest(self.previous))
         self.assertIn(b"2 hours", (self.root / snapshot.APPROVED).read_bytes())
 
+    def test_reopen_approved_copy_and_refuse_an_unsafe_previous_result(self):
+        self.source = self.base / "sample.txt"
+        self.source.write_text("담당 솔모람\n측정 7건\n", encoding="utf-8")
+        with patch("colvia.ui_language.ui_language", return_value="ko"):
+            result = request_copy(self.service, self.work, self.target, review=approve,
+                                  select=lambda *_: (str(self.source), {"사람 A": "솔모람"}, True))
+        self.assertEqual(result["status"], "approved")
+        key = commitment_for(self.service, self.work, self.target)
+        self.plan.payload["pseudonym_grant"] = key
+        root, grant = inspect_grant(self.service, key, self.work, self.target)
+        expected = "담당 사람 A\n측정 7건\n".encode()
+        positions = (root / REVIEW_POSITIONS).read_bytes()
+        self.assertEqual(grant["preview_sha256"], digest(expected))
+        self.assertEqual((root / snapshot.APPROVED).read_bytes(), expected)
+        self.service.start.side_effect = lambda *args, **kw: self.service.pseudonym_owner_review[1].candidate
+        self.assertEqual(self.begin().encode(), expected)
+        self.service.start.reset_mock()
+        self.head = SimpleNamespace(ref="revision", payload={"number": 2})
+        self.chain.update(revision=self.head)
+        submitted = SimpleNamespace(ref=SimpleNamespace(version=4, sha256="b"*64))
+        self.service.revision_predecessor = lambda *_: (submitted, None)
+        self.service.reviewed_refs = lambda *_: {self.target: "readable"}
+        self.service.raw = lambda _: self.previous
+        self.previous = "솔모람님에게도 결과를 보냈습니다.".encode()
+        with self.assertRaisesRegex(RecordError, "scoped-git-pseudonym-previous-review-unsafe"):
+            self.begin()
+        self.service.start.assert_not_called()
+        self.previous = "사람 A님에게도 결과를 보냈습니다.".encode()
+        self.assertEqual(self.begin().encode(), expected)
+        self.assertEqual((root / snapshot.APPROVED).read_bytes(), expected)
+        self.assertEqual((root / REVIEW_POSITIONS).read_bytes(), positions)
+
     def test_reuse_requires_fresh_owner_confirmation_but_not_a_fresh_word_parser(self):
         self.make()
         prior = self.plan.payload["pseudonym_grant"]
@@ -269,3 +301,50 @@ class ApprovedWorkCopyTests(unittest.TestCase):
         self.service.start.assert_not_called()
         self.assertFalse((other / snapshot.APPROVED).exists())
         self.assertFalse((other / snapshot.WORD).exists())
+
+
+class ReturnedNameTests(unittest.TestCase):
+    @staticmethod
+    def prepared(original, alias="사람 A"):
+        work = PptxDriver(original.encode(), {alias: original}, lambda: None, source_type=".txt")
+        work.prepare()
+        return work
+
+    def test_short_name_with_korean_particles_in_result(self):
+        from unicodedata import normalize
+
+        driver = self.prepared("솔모람")
+        self.assertEqual(driver.candidate, "사람 A")
+        for tail in ("", "은", "에게는", "에게도", "에게만", "에게서도", "한테는", "한테서만",
+                     "께", "께는", "께서도", "님께도", "님께서는", "과는", "으로만", "까지도",
+                     "님에게", "님에게도", "님과", "님을", "님한테도", "님께선", "에겐", "에게까지",
+                     "에게서부터", "께서까지", "으로부터", "한테까지", "하고", "이라도", "이랑도",
+                     "한테선", "보다도", "처럼만", "님으로부터도", "님에게서부터", "님만의"):
+            with self.subTest(tail=tail):
+                sentence = f"검토한 내역을 솔모람{tail} 확인했습니다."
+                self.assertFalse(driver.safe_for_result(sentence))
+                self.assertFalse(driver.safe_for_result(normalize("NFD", sentence)))
+                self.assertTrue(driver.safe_for_result(sentence.replace("솔모람", "사람 A")))
+        with self.assertRaises(RecordError):
+            driver.restore("솔모람에게도 보냈습니다.")
+        self.assertTrue(driver.safe_for_agent(driver.candidate))
+
+    def test_no_substring_matches_or_partial_particle_matches(self):
+        driver = self.prepared("솔모람")
+        for value in ("새솔모람에게도", "솔모람별에게만", "솔모람에너지", "솔모람에게도착",
+                      "솔모람길", "솔모랑에게도", "솔모람의원", "솔모람나", "해솔모람님에게도",
+                      "솔모람별님에게도", "자료 확인을 모두에게도 요청했다."):
+            with self.subTest(value=value):
+                self.assertTrue(driver.safe_for_result(value))
+        short = self.prepared("눈")
+        self.assertTrue(short.safe_for_result("첫눈이 내리면 눈사람에게도 목도리를 둘러 주세요."))
+
+    def test_mixed_language_keeps_compound_edges_and_case_folding(self):
+        driver = self.prepared("Ann", "Person A")
+        for value in ("ANN에게도", "ann께서도", "Ann님에게도", "Ａｎｎ에게만", "To Ann.", "Ann's report"):
+            with self.subTest(value=value):
+                self.assertFalse(driver.safe_for_result(value))
+        for value in ("Annex", "Joann에게도", "Anne에게도", "Ann-Marie", "Jo-Ann", "Annual planning",
+                      "Person A에게도", "Project announcement"):
+            with self.subTest(value=value):
+                self.assertTrue(driver.safe_for_result(value))

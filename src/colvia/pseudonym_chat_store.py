@@ -137,7 +137,7 @@ class ChatStore:
         verified.code = document.code
         verified._render(document.edits)
         require((verified.text, verified.mapping) == (document.text, document.mapping), ERROR)
-        private = private_pattern(verified.original[i:j] for i,j in locked)
+        private = private_pattern((verified.original[i:j] for i,j in locked), chat_names=True)
         require(not any(contains_private(v, private) for v in verified.mapping.values()), ERROR)
         preview = document.text.encode()
         locator = canonical_bytes(str(path))

@@ -8,7 +8,8 @@ from ipaddress import ip_interface
 from unicodedata import normalize
 import re
 
-from ._copydesk.engine.copy_names import SUFFIX, compound_edge, comparison, folded, key, validate_text, word_pattern
+from ._copydesk.engine.copy_names import (EXTRA_PARTICLES, FOLDED_TITLE_PATTERN, SUFFIX, compound_edge,
+                                          comparison, folded, key, takes_title, validate_text, word_pattern)
 from ._copydesk.quote_candidates import NON_ID_TAIL as _FIELD_NUMBER_TAIL, PHONE as _DELIMITED_KO_PHONE
 from ._copydesk.review_masks import MaskedCopy, value_matches
 from .credentials import _REQUIREMENT, _copy_reference, _description, copy_secret_label, copy_secret_spans
@@ -667,12 +668,17 @@ def pdf_line_wraps(text, *, preserve=False):
     return tuple(wrap for wrap in wraps if wrap.start() not in skipped)
 
 
-def private_pattern(hidden):
+_NORMALIZED_EXTRAS = tuple(map(key, EXTRA_PARTICLES))
+_EXTRA_ENDINGS = frozenset(_NORMALIZED_EXTRAS)
+_CHAT_SUFFIX = '|'.join((SUFFIX, *_NORMALIZED_EXTRAS))
+
+
+def private_pattern(hidden, *, chat_names=False):
     """Compare numeric tokens, short words and longer private values in key() views."""
     if isinstance(hidden, str):
         hidden = (hidden,)
     values = sorted({key(value) for value in hidden if value}, key=lambda s: (-len(s), s))
-    whole, literals, nested, numbers = [], [], [], []
+    whole, short_names, literals, nested, numbers = [], [], [], [], []
     for value in values:
         # Measure composed characters, not the NFD jamo used for comparison.
         token = normalize('NFC', value)
@@ -689,6 +695,8 @@ def private_pattern(hidden):
                 nested.append(re.escape(value))
         elif not token.isalnum() or len(token) > 3:
             literals.append(re.escape(value))
+        elif chat_names and token.isalpha():
+            short_names.append(re.escape(value))
         else:
             whole.append(re.escape(value))
     if nested:
@@ -699,10 +707,14 @@ def private_pattern(hidden):
         choices = '|'.join(numbers)
         literals.append(rf'(?=\d)(?:(?<!{word})(?<!{word}{link})|{_NUMBER_CUES})'
                         rf'(?<!\d[,:/])(?:{choices})(?![,:/]\d|{link}{word}){_NUMBER_END}')
-    if whole:
-        choices = '|'.join(whole)
-        literals.append(rf'(?<!{word})(?<!{word}{link})(?:{choices})(?!{link}{word})'
-                        rf'(?=(?:{SUFFIX})?(?!{word}))')
+    # A manual mask has no alias entry. It still needs the same boundaries
+    # as registered spellings in questions, replies and name search drafts.
+    titled = [v for v in short_names if takes_title(v)]
+    for tokens, suffix in ((whole, SUFFIX), (short_names, _CHAT_SUFFIX), (titled, FOLDED_TITLE_PATTERN)):
+        if tokens:
+            choices = '|'.join(tokens)
+            literals.append(rf'(?<!{word})(?<!{word}{link})(?:{choices})(?!{link}{word})'
+                            rf'(?=(?:{suffix})?(?!{word}))')
     return re.compile('|'.join(literals)) if literals else None
 
 
@@ -750,7 +762,7 @@ def _disjoint(spans):
         yield last
 
 
-def _repeated(text, spans):
+def _repeated(text, spans, *, chat_names=False):
     seeds, confirmed, account_numbers = {}, set(), set()
     whole_words, numbers = set(), {}
     for span in spans:
@@ -782,7 +794,8 @@ def _repeated(text, spans):
         for part in _ACCOUNT_PART.finditer(text):
             if part[0] in account_numbers:
                 yield _Span(*part.span(), 'number', rule='repeated')
-    pattern = word_pattern(seeds)
+    # Only the chat path opts into additional name and private spellings.
+    pattern = word_pattern(seeds, extra_particles=EXTRA_PARTICLES if chat_names else ())
     if not pattern and not numbers:
         return
     view, positions = comparison(text)
@@ -792,7 +805,7 @@ def _repeated(text, spans):
         for match in private_pattern(numbers).finditer(view):
             yield _Span(positions[match.start()], positions[match.end()], numbers[match[0]], rule='repeated')
     if pattern:
-        private_words = private_pattern(whole_words)
+        private_words = private_pattern(whole_words, chat_names=chat_names)
         for match in pattern.finditer(view):
             if match[0] in whole_words and not private_words.match(view, match.start()):
                 continue
@@ -800,6 +813,9 @@ def _repeated(text, spans):
                 start, end = positions[match.start()], positions[match.end()]
                 if not re.search(r'[\r\n\t]', text[start:end]):
                     kind = seeds[match[0]]
+                    if (match.lastgroup == 'title' or match['particle'] in _EXTRA_ENDINGS) and kind not in ('person', 'organization'):
+                        if kind != 'secret' or not normalize('NFC', match[0]).isalpha():
+                            continue
                     uncertain = kind not in ('secret', 'number') and (text[start:end], kind) not in confirmed
                     yield _Span(start, end, kind, uncertain, 'repeated')
 
@@ -893,7 +909,7 @@ def _markdown_candidates(text, tables, original):
     yield from fields
 
 
-def detect(text, *, language='ko', protected=(), reserved=(), kind='md', limit_aliases=True):
+def detect(text, *, language='ko', protected=(), reserved=(), kind='md', limit_aliases=True, chat_names=False):
     """Return one disjoint plan, retaining types for mask-only review when requested."""
     validate_text(text)
     excluded = list(protected)
@@ -922,13 +938,15 @@ def detect(text, *, language='ko', protected=(), reserved=(), kind='md', limit_a
     known = tuple(_disjoint(original))
     # A single spelling cannot be restored in one field and kept private in
     # another. A literal used as a secret takes precedence in the whole copy.
-    hidden = private_pattern(text[h.start:h.end] for source in (original, known) for h in source
-                             if h.kind in _MASKS and h.kind != 'mask')
+    hidden = private_pattern((text[h.start:h.end] for source in (original, known) for h in source
+                              if h.kind in _MASKS and h.kind != 'mask'), chat_names=chat_names)
     # A contact disclosure must not reveal a password, bank number or other
     # restricted value that also occurs in a different field.
-    restricted = private_pattern(text[h.start:h.end] for h in original
-                                 if h.kind in _MASKS and h.kind != 'mask' and not may_disclose(h.kind, h.rule))
-    repeated = (h for h in _repeated(text, known) if not tables.is_header(h.start, h.end))
+    restricted = private_pattern((text[h.start:h.end] for h in original
+                                  if h.kind in _MASKS and h.kind != 'mask' and not may_disclose(h.kind, h.rule)),
+                                 chat_names=chat_names)
+    repeated = (h for h in _repeated(text, known, chat_names=chat_names)
+                if not tables.is_header(h.start, h.end))
     hits = _disjoint((*known, *repeated))
     assigned = {}
     counts = Counter()

@@ -6,7 +6,7 @@ from heapq import merge
 from itertools import islice
 import re
 
-from ._copydesk.engine.copy_names import PARTICLES, WIDTH, compound_edge
+from ._copydesk.engine.copy_names import PARTICLES, TITLE_END, WIDTH, compound_edge, takes_title
 from .pseudonym_document import MAX_MARKS, _WORD, _END
 from .pseudonym_limits import NAME_CHARACTERS
 from .pseudonym_residuals import numbered_fields, residuals
@@ -35,7 +35,8 @@ def _matches(text, values):
                 continue
             for length in ordered.get(text[i:i+n], ()):
                 j = i+length
-                if (j <= len(text) and text[i:j] in values and _STOP.match(text, j)
+                if (j <= len(text) and text[i:j] in values
+                        and (_STOP.match(text, j) or (takes_title(text[i:j]) and TITLE_END.match(text, j)))
                         and not compound_edge(text, i, j)):
                     yield i, j
                     break

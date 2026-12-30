@@ -1,20 +1,22 @@
 """Synthetic ordinary-chat copy journey. No clipboard, model or account access."""
 
 from contextlib import nullcontext, redirect_stdout
+from dataclasses import replace
 from hashlib import sha256
 from io import StringIO
 import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unicodedata import normalize
+from unittest.mock import Mock, patch
 
 from colvia import cli
 from colvia.adapters.git import read_file
 from colvia.codec import RecordError
 from colvia.knowledge_protection import ProtectedSources
-from colvia.pseudonym_chat import prepare_question, restored, review, session
-from colvia.pseudonym_chat_store import APPROVED, ChatStore
+from colvia.pseudonym_chat import prepare_question, restored, review, session, use
+from colvia.pseudonym_chat_store import APPROVED, Approved, ChatStore
 from colvia.pseudonym_chat_window import response
 from colvia.pseudonym_document import Document, indices, units
 from colvia.platforms.pptx_pseudonym_driver import PptxDriver
@@ -153,6 +155,232 @@ class ReviewTests(unittest.TestCase):
         for r in (answer('paste'),answer('approve',value='private'),answer('approve', True),{}):
             with self.assertRaises(RecordError):
                 response(f,r)
+
+
+class AttachedParticleTests(unittest.TestCase):
+    def test_known_name_uses_the_same_label_without_consuming_the_ending(self):
+        for language in ("ko", "en"):
+            for name in ("솔모람", "Ann"):
+                for tail in ("에게도", "님에게도", "님께서는", "님과", "한테서만", "에게서부터", "에겐"):
+                    with self.subTest(language=language, name=name, tail=tail):
+                        source = f"담당자: {name}\n{name}{tail} 전달했습니다."
+                        doc = Document(source, language)
+                        label, = doc.mapping
+                        self.assertEqual(doc.mapping[label], name)
+                        self.assertEqual(doc.text, source.replace(name, label))
+                        question = f"{name}{tail} 알렸나요?"
+                        prepared = prepare_question(question, doc.mapping, language)
+                        self.assertEqual(prepared, question.replace(name, label))
+                        body, _, unknown, warnings = restored(prepared, doc.mapping, language)
+                        self.assertEqual((body, unknown, warnings), (question, 0, 0))
+
+    def test_unmapped_names_do_not_create_new_labels_in_a_question(self):
+        text = "담당 솔모람. 솔모람님에게도 전달"
+        self.assertEqual(prepare_question(text, {}, "ko"), text.replace("솔모람", "〔가림〕"))
+        self.assertEqual(prepare_question(text, {}, "ko", kept=("솔모람",)), text)
+        label = "⟦사람 A·aaaaaaaaaaaa⟧"
+        for name in ("José", "Jose\u0301"):
+            phrase = f"{name}에게도 전달"
+            self.assertEqual(prepare_question(phrase, {label: name}, "ko"), f"{label}에게도 전달")
+            self.assertEqual(restored(phrase, {label: name}, "ko")[3], 1)
+
+    def test_warn_only_for_the_returned_original(self):
+        doc = Document("담당 솔모람. 솔모람에게도 결과를 보냈습니다.", "ko")
+        label, = doc.mapping
+        self.assertEqual(doc.text.count(label), 2)
+        source = f"🌿 {label}에게도 전달. 솔모람님에게도 전달."
+        body, marks, unknown, warnings = restored(source, doc.mapping, "ko")
+        self.assertEqual((unknown, warnings), (0, 1))
+        self.assertEqual(body, source.replace(label, "솔모람"))
+        start = body.rindex("솔모람")
+        self.assertEqual([[units(body[:start]), units(body[:start+3]), "warning"]], marks)
+
+    def test_repeated_name_review_and_explicit_keeps(self):
+        from colvia.pseudonym_review_checks import ReviewChecks
+
+        source = "솔모람 솔모람님에게도 솔모람에게도"
+        doc = Document(source, "ko")
+        doc.change("alias", 0, 3, False)
+        self.assertEqual(ReviewChecks(doc).pending, {(4, 7): "repeat", (12, 15): "repeat"})
+        self.assertEqual(doc.quick_alias_ranges(*doc.focus), ((4, 7), (12, 15)))
+        start = units(doc.text[:doc.text.index("솔모람")])
+        doc.change("keep", start, start+3, False)
+        self.assertEqual(ReviewChecks(doc).pending, {(12, 15): "repeat"})
+        self.assertEqual(doc.kept, {(4, 7)})
+        start = units(doc.text[:doc.text.rindex("솔모람")])
+        doc.change("alias", start, start+3, True)
+        self.assertEqual(doc.text.count("솔모람"), 1)
+        self.assertIn("솔모람님에게도", doc.text)
+        self.assertEqual(doc.kept, {(4, 7)})
+        doc.undo()
+        self.assertEqual(ReviewChecks(doc).pending, {(12, 15): "repeat"})
+
+    def test_bilingual_clues_keep_the_original_spans(self):
+        from colvia.pseudonym_name_clues import english_name_clues
+        from colvia.pseudonym_review_checks import ReviewChecks
+
+        text = "Pavo Fernmoon, Recording Coordinator, opened the meeting.\nPavo Fernmoon님에게도 전달"
+        pending = ReviewChecks(Document(text, "en")).pending
+        self.assertEqual(pending, {(0, 13): "possible-name", (58, 71): "possible-name"})
+        # The shared Work discovery call has its own default projection.
+        self.assertEqual(list(english_name_clues(text)), [(0, 13, "person")])
+
+    def test_longer_words_compounds_and_plain_numbers_do_not_become_names(self):
+        doc = Document("담당 솔모람. 새솔모람님에게도 솔모람별에게도 솔모람의원 솔모람에게도착", "ko")
+        self.assertEqual(len(doc.edits), 1)
+        plain = "새솔모람님에게도 솔모람별에게도 솔모람의원 솔모람에게도착"
+        self.assertEqual(prepare_question(plain, doc.mapping, "ko"), plain)
+        self.assertEqual(restored(plain, doc.mapping, "ko")[3], 0)
+        for value, control in (("Ann", "Jo-Ann님에게도 Ann-Marie에게도 Annette에게도"), ("1357", "1357까지도")):
+            with self.subTest(value=value):
+                mapping = {"⟦이름 A·aaaaaaaaaaaa⟧": value}
+                self.assertEqual(prepare_question(control, mapping, "ko"), control)
+                self.assertEqual(restored(control, mapping, "ko")[3], 0)
+
+    def test_explicitly_masked_short_names_do_not_require_a_mapping(self):
+        for language in ('ko', 'en'):
+            for name in ('은다빈', '단비', 'Ann'):
+                doc = Document(f'담당자: {name}', language)
+                start, end, _ = doc.spans[0]
+                doc.change('mask', units(doc.text[:start]), units(doc.text[:end]), False)
+                hidden = doc.masked_values()
+                self.assertEqual((doc.mapping, hidden, doc.kept), ({}, (name,), set()))
+                for tail in ('에게도', '님께만', '한테서는'):
+                    with self.subTest(language=language, name=name, tail=tail):
+                        word = name + tail
+                        question = prepare_question(word, {}, language, hidden=hidden)
+                        self.assertEqual(question, doc.mask + tail)
+                        body, marks, unknown, warnings = restored(word, {}, language, hidden=hidden)
+                        self.assertEqual((body, unknown, warnings), (word, 0, 1))
+                        self.assertEqual(marks, [[0, units(name), 'warning']])
+                control = f'{name}매듭 새{name}님께도 {name}님께도착'
+                self.assertEqual(prepare_question(control, {}, language, hidden=hidden), control)
+                self.assertEqual(restored(control, {}, language, hidden=hidden)[3], 0)
+
+    def test_private_spelling_wins_in_both_field_orders(self):
+        from colvia.pseudonym_detection import contains_private, private_pattern
+
+        for name in ('은다빈', '단비', 'Ann'):
+            private, person = f'Password: {name}', f'담당자: {name}'
+            for a, b in ((private, person), (person, private)):
+                text = f'{a}\n{b}\n{name}님께만'
+                doc = Document(text, 'ko')
+                self.assertEqual(doc.text, text.replace(name, doc.mask))
+                self.assertFalse(doc.mapping)
+                self.assertTrue(all(d.locked for d in doc.detections.values()))
+                self.assertEqual(restored(text, {}, 'ko')[3], 3)
+            # The existing protected Work call does not opt into chat boundaries.
+            self.assertFalse(contains_private(name + '님께만', private_pattern([name])))
+        for number in ('31', '708', '1357'):
+            word = number + '까지도'
+            self.assertEqual(prepare_question(word, {}, 'ko', hidden=(number,)), word)
+            self.assertEqual(restored(word, {}, 'ko', hidden=(number,))[3], 0)
+
+    def test_previous_spelling_and_unrelated_work_are_not_reprojected(self):
+        from colvia.pseudonym_detection import detect
+
+        text = "담당 솔모람. 솔모람에게도 전달"
+        self.assertEqual([(d.start, d.end) for d in detect(text, kind="txt")], [(3, 6)])
+        marker = "⟦사람 A·aaaaaaaaaaaa⟧"
+        old = {marker: "솔모람"}
+        body = f"담당 {marker}. 솔모람에게도 전달"
+        restored_text, marks, _, warnings = restored(body, old, "ko")
+        self.assertEqual((restored_text, warnings), (text, 1))
+        self.assertEqual(marks, [[8, 11, "warning"]])
+        self.assertEqual(old, {marker: "솔모람"})
+        self.assertEqual(body, f"담당 {marker}. 솔모람에게도 전달")
+
+
+class ReopenedNameNoticeTests(unittest.TestCase):
+    def confirm(self, copy, language, *, match, draft=None):
+        before = copy.text.encode(), dict(copy.mapping)
+        store = Mock()
+        store.load.return_value = copy
+        steps = iter([('approved', 'copy'), ('clipboard', 'cancel'), ('approved', 'reviewSave'),
+                      ('confirmSave', 'back'), ('approved', 'cancel')])
+        warnings = []
+        phrase = '등록한 이름과 같은 표현' if language == 'ko' else 'matches a registered name'
+
+        def send(page):
+            mode, action = next(steps)
+            self.assertEqual(mode, page['mode'])
+            self.assertIn(action, dict(page['actions']))
+            self.assertEqual(page['text'].encode(), before[0])
+            if mode == 'approved':
+                self.assertNotIn(phrase, page['hint'])
+            else:
+                self.assertIn('copyNow' if mode == 'clipboard' else 'save', dict(page['actions']))
+                self.assertEqual(page['hint'].count(phrase), int(match))
+                warnings.append(page['hint'])
+            return answer(action)
+
+        with patch('colvia.ui_language.language_status', return_value={'language': language}):
+            self.assertEqual('approved', use(copy, store, send, draft=draft)['status'])
+        self.assertEqual(list(steps), [])
+        self.assertEqual(2, len(warnings))
+        self.assertEqual(warnings[0], warnings[1])
+        self.assertEqual(before, (copy.text.encode(), copy.mapping))
+        return warnings[0]
+
+    def test_both_confirmations_only_for_matching_originals(self):
+        for language, kind in (('ko', '사람'), ('en', 'Organization')):
+            marker = f'⟦{kind} A·abc999ddd123⟧'
+            for raw, tail, match in (
+                    ('서한솔', '서한솔님에게도 전달합니다.', True),
+                    ('서한솔', normalize('NFD', '서한솔에게도'), True),
+                    ('Pale Willow', 'PALE WILLOW', True),
+                    ('Pale Willow', 'A-Pale Willow and Pale Willows', False),
+                    ('서한솔', '서한솔빛', False),
+                    ('서한솔', '⟦메모: 서한솔⟧', True),
+                    ('서한솔', '⟦미완료\n서한솔', True),
+                    ('서한솔', marker, False),
+                    (kind, f'⟦{kind} B·000111222aaa⟧', False),
+                    (kind, f'⟦미완료 ⟦{kind} B·000111222aaa⟧', False),
+                    ('Masked', '〔Masked〕 〔가림〕', False),
+                    ('Masked', '〔Masked〕 Masked', True)):
+                with self.subTest(language=language, raw=raw, tail=tail):
+                    text = 'Do not share externally.\n' + marker + ' ' + tail
+                    copy = Approved('id', Path('.'), Path('memo.md'), 'abc999ddd123', text, {marker:raw})
+                    hint = self.confirm(copy, language, match=match)
+                    self.assertIn('외부에 배포' if language == 'ko' else 'Do not distribute', hint)
+                    self.assertNotIn(marker, hint)
+                    if raw == '서한솔':
+                        self.assertNotIn(raw, hint)
+
+    def test_manual_names_and_unrelated_markers(self):
+        for language in ('ko', 'en'):
+            for kind, raw, match in (('Name', 'Eira Dalen', True), ('이름', '서다윤', True),
+                                     ('Name', '17', False), ('이름', '나무', False),
+                                     ('이름', '신시각', False), ('Name', 'Meeting Minutes', False),
+                                     ('이름', normalize('NFD', '서다윤'), True),
+                                     ('Name', 'Ｅｉｒａ Ｄａｌｅｎ', True),
+                                     ('Name', 'Note', False), ('System', 'Eira Dalen', False),
+                                     ('번호', '53122', False)):
+                with self.subTest(language=language, value=raw, kind=kind):
+                    marker = f'⟦{kind} A·000111222aaa⟧'
+                    copy = Approved('id', Path('.'), Path('memo.txt'), '000111222aaa',
+                                    marker + '\n' + raw, {marker:raw})
+                    self.confirm(copy, language, match=match)
+            unregistered = Approved('id', Path('.'), Path('memo.txt'), '000111222aaa', '서다윤', {})
+            self.confirm(unregistered, language, match=False)
+
+    def test_fresh_edits_and_unavailable_sources(self):
+        for language in ('ko', 'en'):
+            doc = Document('서다윤. 서다윤에게도 전달했습니다.', language)
+            doc.change('alias', *doc._focus(0, 3), every=False)
+            copy = Approved('id', Path('.'), Path('memo.txt'), doc.code, doc.text, doc.mapping)
+            self.confirm(copy, language, match=False, draft=doc)
+            self.confirm(copy, language, match=True)
+            store = Mock()
+            store.load.return_value = replace(copy, source_current=False)
+
+            def send(page):
+                self.assertEqual('approved', page['mode'])
+                self.assertTrue({'copy', 'reviewSave', 'question'}.isdisjoint(dict(page['actions'])))
+                return answer('cancel')
+
+            with patch('colvia.ui_language.language_status', return_value={'language': language}):
+                self.assertEqual('approved', use(copy, store, send)['status'])
 
 
 @unittest.skipUnless(os.name=='posix','POSIX fixture')

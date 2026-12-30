@@ -74,9 +74,26 @@ def render_review(source, source_type, names, stored, *, manual_review, csv_head
     from .ui_language import ui_language
 
     def rendered(language, extracted=None, *, legacy=False):
-        driver = PptxDriver(source,names,lambda:None,source_type=source_type,language=language,
-                            manual_review=manual_review,csv_headings=csv_headings,owner_confirm=owner_confirm)
+        def reader():
+            return PptxDriver(source,names,lambda:None,source_type=source_type,language=language,
+                              manual_review=manual_review,csv_headings=csv_headings,owner_confirm=owner_confirm)
+
+        driver = reader()
         driver._extracted = driver._extract_source(legacy=True) if legacy else extracted
+        if stored is not None and names:
+            # Only reuse the earlier spelling rules for the exact reviewed
+            # source. Its offsets must never move onto a different projection.
+            prior = reader()
+            prior._extracted = driver._extracted
+            prior._legacy_particles = True
+            try:
+                prior._render()
+            except MissingOriginalNames:
+                pass
+            else:
+                if stored[:32] == encode_review_positions(prior.document.source, ()):
+                    return prior
+            driver._extracted = prior._extracted
         driver._render()
         return driver
 

@@ -3,16 +3,20 @@
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
+import re
 import subprocess
+from unicodedata import normalize
 
 from . import pseudonym_export as exports, pseudonym_reply as replies
 from . import pseudonym_copy_editor as editor
 
-from ._copydesk.engine.copy_names import comparison, key, word_pattern
+from ._copydesk.engine.copy_names import EXTRA_PARTICLES, WIDTH, comparison, key, word_pattern
 from .codec import RecordError, require
 from .pseudonym_chat_store import ERROR, ChatStore, ProjectSource, SourceUnavailable
 from .pseudonym_chat_window import window
-from .pseudonym_detection import detect, private_pattern
+from .pseudonym_detection import _EXTRA_ENDINGS, _MARKER, detect, private_pattern
+from .pseudonym_name_clues import _person, full_name_spelling
+from .pseudonym_rules import NAMES
 from .pseudonym_review_checks import external_distribution_warning, has_distribution_restriction
 from .pseudonym_document import Document, TOO_LARGE, indices, lines, marks_for
 from .pseudonym_limits import COPY_LIMIT
@@ -65,10 +69,13 @@ def _known(text, mapping, hidden=()):
     for label, original in mapping.items():
         spellings = values.setdefault(key(original), {})
         spellings[original] = None if original in spellings else label
-    pattern = word_pattern(set(values))
+    pattern = word_pattern(set(values), extra_particles=EXTRA_PARTICLES)
     if pattern:
         view, boundaries = comparison(text)
         for m in pattern.finditer(view):
+            last = m[0][-1]
+            if m['particle'] in _EXTRA_ENDINGS and not (last.isalpha() or '\u0300' <= last <= '\u036f'):
+                continue
             try:
                 i, j = boundaries[m.start()], boundaries[m.end()]
             except (KeyError, IndexError):
@@ -79,7 +86,7 @@ def _known(text, mapping, hidden=()):
                 label = next(iter(choices.values()))
             yield i, j, None if m[0] in masked else label
     if hidden:
-        private = private_pattern(masked)
+        private = private_pattern(masked, chat_names=True)
         if private:
             view, boundaries = comparison(text)
             for m in private.finditer(view):
@@ -91,6 +98,40 @@ def _known(text, mapping, hidden=()):
                     while j not in boundaries:
                         j += 1
                 yield boundaries[i], boundaries[j], None
+
+
+_COPY_MARK = re.compile(_MARKER.pattern + r'|〔(?:가림|Masked)〕')
+
+
+def _registered_name(label, value):
+    if not _MARKER.fullmatch(label):
+        return False
+    kind = label[1:].split(' ', 1)[0]
+    if kind in NAMES['person'] or kind in NAMES['organization']:
+        return True
+    # The manual Name action also accepts arbitrary words. Only use
+    # spellings that independently look like a person's full name.
+    if kind not in NAMES['name']:
+        return False
+    value = normalize('NFC', value.translate(WIDTH))
+    return full_name_spelling(value) and _person(value)
+
+
+def _has_visible_name(copy):
+    """Check only registered spellings outside complete labels and mask tokens."""
+    names = {label: value for label, value in copy.mapping.items() if _registered_name(label, value)}
+    if not names:
+        return False
+    marks = _COPY_MARK.finditer(copy.text)
+    mark = None
+    for left, right, _ in _known(copy.text, names):
+        while not mark or mark.end() <= left:
+            mark = next(marks, None)
+            if not mark:
+                return True
+        if right <= mark.start():
+            return True
+    return False
 
 
 def prepare_question(text, mapping, language, *, hidden=(), kept=()):
@@ -106,7 +147,7 @@ def prepare_question(text, mapping, language, *, hidden=(), kept=()):
             changes.append((i, j, label or mask))
     mapped = {(a,b) for a,b,_ in changes}
     kept = set(kept)
-    for hit in detect(text, language=language, protected=known):
+    for hit in detect(text, language=language, protected=known, chat_names=True):
         # Never generate a new reversible reference outside the approved mapping.
         if hit.locked:
             changes.append((hit.start, hit.end, mask))
@@ -142,7 +183,7 @@ def restored(text, mapping, language, *, hidden=(), short=()):
     # Classify the local reply before restoring it. Mark a pasted original,
     # never flag a deliberate restoration as a provider disclosure.
     flags = [(i,j) for i,j,_ in _known(text,mapping,hidden)]
-    flags.extend((d.start,d.end) for d in detect(text, language=language) if d.locked)
+    flags.extend((d.start,d.end) for d in detect(text, language=language, chat_names=True) if d.locked)
     flags.extend((m.start,m.end) for m in (*unknown, *short))
     # Exclude only the local substitutions. An input warning can straddle
     # a valid reference (for example a quoted password with a literal suffix).
@@ -469,6 +510,9 @@ def use(copy, store, send, *, draft=None, source=None):
         if not current.source_current and action not in ('pasteResult', 'recent'):
             notice = _source_notice()
             continue
+        if draft is None and action in ('copy', 'reviewSave') and _has_visible_name(copy):
+            sharing += '\n' + t('등록한 이름과 같은 표현이 남아 있습니다. 그대로 공유해도 되는지 확인하세요.',
+                               'Some text matches a registered name. Check that you meant to leave it visible.')
         if action == 'reviewSave':
             prompt = frame('confirmSave', t('저장할 글', 'Text to save'),
                            sharing,
