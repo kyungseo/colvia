@@ -19,7 +19,7 @@ Start a task in Codex today and pick it up in Claude Code tomorrow. Even if the 
 
 **You decide what the agent may change and which revision to accept.**
 
-Use [pseudonymized copies](#privacy) for sensitive documents and find past decisions and their sources in the [local knowledge portal](#portal).
+Give your agent a [pseudonymized copy](#privacy) of a sensitive document, then restore real names in the result and save it on your device. Find past decisions and their sources in the [local knowledge portal](#portal).
 
 **You don’t need to memorize commands.** Once you’ve connected a project, ask for what you need in your usual chat.
 
@@ -178,6 +178,10 @@ You can work without Git or a separate database server. The records use local di
 ## Sensitive documents and credentials
 
 <a id="work-with-a-request-for-proposals-without-attaching-the-original-to-chat"></a>
+
+- **Get a finished document.** Your agent writes from the copy you approve. Compare revisions, restore names in the one you want, and save it separately.
+- **Keep Korean particles and titles.** Once Colvia identifies 한나래 as a name, it replaces just the name in 한나래에게도, 한나래씨가, and 한나래팀장님은. When restoring names, it also adjusts particles. For example, 기관 A는 becomes 푸른섬상점은.
+- **Review ambiguous matches.** When a name might be part of another word, Colvia may leave it visible and flag it for review. Choose which occurrences to replace together. You can undo the whole change in one step.
 
 ### What do you need?
 

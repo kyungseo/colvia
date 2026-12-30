@@ -129,6 +129,10 @@ Select all the digits of an amount or percentage. Include the currency or percen
 
 Colvia uses field labels and value formats to find organizations, people, hostnames, domains, IP addresses, accounts and repositories. It may hide common words or miss spellings and text split across lines in Korean, English and mixed-language documents. Check accounts, keys, passwords and the full paths to servers and repositories. Decide separately what else to hide, such as a budget.
 
+If Colvia has already identified 한나래 as a name, it replaces just the name in 한나래에게도, 한나래씨가, and 한나래팀장님은. It may leave 한나래길 visible and flag it for review because it could be a different word.
+
+For a two-syllable Korean name such as 한결, what follows matters. Once Colvia recognizes the name, it replaces it in 한결에게도. The name may remain visible before 씨 or a job title, as in 한결씨가 and 한결팀장님은. Before sharing, use `Next to check` to review flagged passages and `Find in copy` to search for real names.
+
 A date next to a name or a building after an address can identify someone. These clues remain visible in the copy. Check whether the date is a birthday or a deadline before deciding what to mask. Different spellings of an organization keep separate aliases so you can restore the exact wording.
 
 Use `Find in original` to check organization names, people’s names and job titles in the text and tables. If `Check related organizations (optional)` appears, expand it and choose a location. Check the selection and choose `Change this…`, or select the name directly in the text.
