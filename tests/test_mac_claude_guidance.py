@@ -1,0 +1,83 @@
+"""Mac Claude startup guidance in command failures and later status views."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from colvia.cli import work_error
+from colvia.failure_guidance import MAC_CLAUDE_LOGIN_REQUIRED, specific
+from colvia.presentation import human
+
+
+WORK = 'mac-claude-test'
+GROUP_MISMATCH = 'scoped-git-process-group-mismatch'
+CLOSURE_UNPROVEN = 'scoped-git-session-closure-unproven'
+
+
+def interruption(code, **values):
+    return dict(dict(work=WORK, stage='start', action='start', work_state='start',
+                     project_application='check-required', new_review='none', work_copy='unknown',
+                     execution_status='unknown', next_action='check-work-status',
+                     command='scoped-git view ' + WORK, first_failure=code,
+                     first_failure_step='darwin-active', cleanup_failure=GROUP_MISMATCH), **values)
+
+
+class MacClaudeGuidanceTests(unittest.TestCase):
+    def test_cli_and_status_show_authentication_before_unconfirmed_shutdown(self):
+        stopped = interruption(MAC_CLAUDE_LOGIN_REQUIRED,
+                               first_failure_diagnostic={'frame_kind': 'system-api-retry', 'check_kind': 'retry-notice'})
+        saved = deepcopy(stopped)
+        args = SimpleNamespace(group='scoped-git', action='start', work=WORK,
+                               scoped_service=SimpleNamespace(failure_status=Mock(return_value=stopped)))
+        for language, cause, guard, login, cleanup, expired, restart in (
+            ('ko', '인증을 거절했습니다', '아래 조회 명령', '평소 사용하던 Claude Code에서 다시 로그인', '정리 실패', '만료', '새 Work를 시작'),
+            ('en', 'rejected authentication', 'Use the status command', 'Sign in again in your usual Claude Code', 'Cleanup failed', 'expired', 'start a new Work'),
+        ):
+            with self.subTest(language=language), patch('colvia.ui_language.ui_language', return_value=language):
+                value = {'error': GROUP_MISMATCH}
+                work_error(args, value)
+                self.assertEqual(value['interruption'], saved)
+                self.assertEqual(value['error'], GROUP_MISMATCH)
+                status = dict(kind='scoped-git-work', work=WORK, state='start', interruption=stopped)
+                for display in (human(value), human(status)):
+                    self.assertLess(display.index(cause), display.index(login))
+                    self.assertLess(display.index(login), display.index(guard))
+                    self.assertLess(display.index(guard), display.index(cleanup))
+                    self.assertIn('같은 프로젝트' if language=='ko' else 'same project', display)
+                    self.assertNotIn(expired, display)
+                    self.assertNotIn(restart, display)
+                    self.assertIn('scoped-git view ' + WORK, display)
+                    self.assertIn('system-api-retry / retry-notice', display)
+
+    def test_mac_causes_remain_visible_with_unconfirmed_cleanup(self):
+        cases = (
+            ('scoped-git-claude-usage-limited', '사용량 한도', 'usage limit'),
+            ('scoped-git-claude-connection-failed', '연결하지 못했거나', 'connection failed'),
+            ('scoped-git-claude-read-boundary-unproven', '승인된 범위 안에서만', 'within the approved scope'),
+        )
+        for code, ko, en in cases:
+            stopped = interruption(code, cleanup_failure=CLOSURE_UNPROVEN,
+                                   next_action='start-new-work', action_command='scoped-git start ' + WORK)
+            for language, cause, guard in (('ko', ko, '같은 요청을 다시 실행하지'),
+                                           ('en', en, 'Do not repeat the same request')):
+                with self.subTest(language=language, code=code), patch('colvia.ui_language.ui_language', return_value=language):
+                    display = human(dict(kind='scoped-git-work', work=WORK, state='start', interruption=stopped))
+                    self.assertLess(display.index(cause), display.index(guard))
+                    self.assertIn(CLOSURE_UNPROVEN, display)
+                    self.assertNotIn(stopped['action_command'], display)
+
+    def test_unlaunched_mac_and_windows_keep_distinct_sign_in_guidance(self):
+        stopped = interruption(MAC_CLAUDE_LOGIN_REQUIRED, first_failure_step='claude-managed-policy',
+                               execution_status='not-launched', cleanup_failure=None, next_action='resolve-start')
+        windows = interruption('scoped-git-claude-usage-limited', first_failure_step='windows-claude-startup',
+                               cleanup_failure=CLOSURE_UNPROVEN)
+        for language, check, login, refused, windows_closure in (
+            ('ko', '로그인을 확인하지 못했습니다', '평소 Claude Code에서 로그인 상태를 확인', '인증을 거절했습니다', '종료 여부를 확인할 수 없습니다'),
+            ('en', 'could not verify the Claude Code sign-in', 'Check your usual Claude Code sign-in', 'rejected authentication', 'could not verify shutdown'),
+        ):
+            with self.subTest(language=language), patch('colvia.ui_language.ui_language', return_value=language):
+                display = human(dict(kind='scoped-git-work', work=WORK, state='start', interruption=stopped))
+                self.assertLess(display.index(check), display.index(login))
+                self.assertNotIn(refused, display)
+                self.assertIn(windows_closure, specific(windows['first_failure'], stopped=windows))

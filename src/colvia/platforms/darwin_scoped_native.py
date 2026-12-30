@@ -133,7 +133,7 @@ class DarwinNativePort:
         self.backend.inspect(tools)
 
     @contextmanager
-    def _bound(self, kind, request, pin, tools, deadline):
+    def _bound(self, kind, request, pin, tools, deadline, *, classify=None):
         expected = ProcessPolicy(request.digest(), pin.policy_sha256, tools[kind]['sha256'],
                                  pin.boundary_sha256, os.getpid())
         provider_launch = request.launch if type(request) is BoundGoal else request
@@ -204,7 +204,9 @@ class DarwinNativePort:
             first = note_native_failure(refusal, step)
             raise refusal from None
         except Exception as error:
-            first = note_native_failure(error, step)
+            # Use the same provider classification even when finish() later raises.
+            code = classify(error) if step == 'darwin-active' and classify is not None else None
+            first = note_native_failure(error, step, classified=code)
             raise
         finally:
             try:

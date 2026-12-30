@@ -323,6 +323,47 @@ if ($ok -ne {expected}) {{throw 'preview {index}'}}
                 self.assertIn('IsWow64Process2',probe)
                 self.assertNotIn('RuntimeInformation',probe)
 
+    def test_arm64_bootstrap_scopes_legacy_provider_setting_to_binding_import(self):
+        import builtins
+        import os
+        import sys
+        from unittest.mock import patch
+        from colvia.updates.installation import _initialize_bootstrap_verifier
+
+        name = 'CRYPTOGRAPHY_OPENSSL_NO_LEGACY'
+        option = 'colvia-install-verifier'
+        original_import = builtins.__import__
+        for architecture, enabled, previous, missing in (
+            ('arm64', True, None, False),
+            ('arm64', True, '0', True),
+            ('arm64', False, None, False),
+            ('x64', True, None, False),
+        ):
+            with self.subTest(architecture=architecture, enabled=enabled, previous=previous, missing=missing):
+                observed = []
+
+                def import_binding(module, *args, **kwargs):
+                    if module != 'cryptography.hazmat.bindings.openssl':
+                        return original_import(module, *args, **kwargs)
+                    observed.append(os.environ.get(name))
+                    if missing:
+                        raise ImportError('missing fixture binding')
+                    return type('Bindings', (), {'binding': object()})
+
+                with (patch.dict(sys._xoptions, {option: enabled}),
+                      patch.dict(os.environ), patch('builtins.__import__', side_effect=import_binding)):
+                    if previous is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = previous
+                    if missing:
+                        with self.assertRaisesRegex(RecordError, 'update-verifier-unavailable'):
+                            _initialize_bootstrap_verifier('windows', architecture)
+                    else:
+                        _initialize_bootstrap_verifier('windows', architecture)
+                    self.assertEqual(os.environ.get(name), previous)
+                    self.assertEqual(observed, ['1'] if architecture == 'arm64' and enabled else [])
+
     def test_windows_template_preserves_failure_and_passes_management_identity(self):
         self.manifest['os']='windows';self.manifest['architecture']='arm64';out,_=self.archive();bundle=inspect_bundle(out)
         script=render(bundle,'https://downloads.example.invalid/colvia/arm64.zip')
@@ -350,7 +391,12 @@ if ($ok -ne {expected}) {{throw 'preview {index}'}}
         self.assertIn("$confirmed = $status -eq 0 -and $reported",script)
         self.assertIn("$completed = $confirmed -and $managerArgs[0] -cne 'bootstrap-install-status'",script)
         self.assertIn("--windows-result-token $resultToken",script)
-        utf8 = script.index("& $python -X utf8 -I -B $manager")
+        verifier_option = '-X colvia-install-verifier'
+        utf8 = script.index(f'& $python -X utf8 -I -B {verifier_option} $manager')
+        self.assertEqual(script.count(verifier_option), 1)
+        x64 = render(replace(bundle, architecture='x64'), 'https://downloads.example.invalid/colvia/x64.zip')
+        self.assertNotIn(verifier_option, x64)
+        self.assertIn('& $python -X utf8 -I -B $manager', x64)
         self.assertLess(script.index("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)"), utf8)
         self.assertLess(utf8, script.index("[Console]::OutputEncoding = $previousOutputEncoding"))
         self.assertLess(script.index("[Console]::OutputEncoding = $previousOutputEncoding"),

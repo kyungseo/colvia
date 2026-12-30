@@ -271,7 +271,8 @@ class DarwinClaudeInstalledPort(DarwinNativePort):
 
         try:
             check_cancel()
-            with self._bound('agent', bound, self.editor_policy, tools, startup_deadline) as (
+            with self._bound('agent', bound, self.editor_policy, tools, startup_deadline,
+                             classify=_refusal_code) as (
                     process, observe, closure, applied):
                 check_cancel()
                 progress('claude-native-policy')

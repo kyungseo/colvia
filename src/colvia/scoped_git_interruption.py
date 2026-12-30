@@ -102,6 +102,18 @@ _NATIVE_FAILURE_CODES = CODEX_COPY_FAILURES | frozenset({
     'scoped-git-launch-policy-unproven', 'scoped-git-native-deadline',
     'scoped-git-process-group-mismatch', 'scoped-git-process-identity-unavailable',
     'scoped-git-process-observation-unavailable', 'scoped-git-session-closure-unproven',
+    'scoped-git-mac-claude-login-required', 'scoped-git-claude-usage-limited',
+    'scoped-git-claude-usage-unproven', 'scoped-git-claude-read-boundary-unproven',
+    'scoped-git-claude-connection-failed', 'scoped-git-claude-transport-timeout',
+    'scoped-git-claude-transport-eof', 'scoped-git-claude-transport-refused',
+    'scoped-git-claude-transport-truncated', 'scoped-git-claude-transport-diagnostic',
+    'scoped-git-claude-transport-diagnostic-limit', 'scoped-git-claude-transport-json',
+    'scoped-git-claude-transport-shape', 'scoped-git-claude-transport-limit',
+    'scoped-git-claude-transport-write-incomplete', 'scoped-git-claude-transport-after-terminal',
+    'scoped-git-claude-transport-io', 'scoped-git-claude-provider-exit',
+    'scoped-git-claude-file-access', 'scoped-git-claude-shutdown-incomplete',
+    'scoped-git-claude-cancelled', 'scoped-git-claude-host-tool-unproven',
+    'scoped-git-claude-terminal-unproven',
     'darwin-os-error', 'darwin-runtime-refused',
 })
 
@@ -126,11 +138,13 @@ def _native_code(error):
     return 'darwin-os-error' if isinstance(error, OSError) else 'darwin-runtime-refused'
 
 
-def note_native_failure(error, step):
+def note_native_failure(error, step, *, classified=None):
     previous = getattr(error, '_colvia_native_failure', None)
     if previous is not None:
         return previous
-    result = (_native_code(error), step)
+    # Never record exception text or an unrecognised provider value.
+    code = classified if type(classified) is str and classified in _NATIVE_FAILURE_CODES else _native_code(error)
+    result = (code, step)
     error._colvia_native_failure = result
     return result
 
@@ -197,6 +211,7 @@ class Interruption:
         self.first = None
         self.step = None
         self.cleanup = None
+        self.registered_reaped = False
         self.frame_failure = None
         self.claude_diagnostics = {}
         self.codex_diagnostics = {}
@@ -216,6 +231,8 @@ class Interruption:
             cleanup = getattr(error, '_colvia_native_cleanup', None)
             if type(cleanup) is str and cleanup in _NATIVE_FAILURE_CODES:
                 self.cleanup = cleanup
+            self.registered_reaped = (getattr(error, '_colvia_registered_reaped', None) is True
+                                      and 'scoped-git-process-group-mismatch' in (self.first, self.cleanup))
 
     def details(self, service, chain, code):
         edit, wire_error, wire_step, copy_edited = (_wire_failure(service,chain)
@@ -229,6 +246,8 @@ class Interruption:
             result['first_failure_step'] = wire_step or self.step
         if self.cleanup in _NATIVE_FAILURE_CODES:
             result['cleanup_failure'] = self.cleanup
+        if self.registered_reaped:
+            result['registered_reaped'] = True
         if self.frame_failure is not None:
             result['first_failure_diagnostic'] = self.frame_failure
         return result
@@ -311,6 +330,9 @@ def observation(service, head, chain, work, *, fallback=None):
         cleanup = details.get('cleanup_failure')
         if type(cleanup) is str and cleanup in _NATIVE_FAILURE_CODES:
             result['cleanup_failure'] = cleanup
+        if (details.get('registered_reaped') is True
+                and 'scoped-git-process-group-mismatch' in (result['first_failure'], result.get('cleanup_failure'))):
+            result['registered_reaped'] = True
     frame = claude_frame_failure(details.get('first_failure_diagnostic'))
     if frame is not None:
         result['first_failure_diagnostic'] = frame
