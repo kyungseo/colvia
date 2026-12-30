@@ -768,7 +768,6 @@ exec "$stage/runtime/{bundle.python}" -I -B "$stage/runtime/{bundle.manager}" "$
     require(bundle.os_name=='windows','bootstrap-platform-unavailable')
     machine = {'arm64': '0xAA64', 'x64': '0x8664'}[bundle.architecture]
     local_parameters, local_dispatch = _windows_local_removal(bundle)
-    verifier_options = ' -X colvia-install-verifier' if bundle.architecture == 'arm64' else ''
     return f'''\ufeff#requires -Version 5.1
 param([string]$ResumeInstall = '', [string]$RepairRuntime = '', [string]$ResumeRepair = '', [string]$RetryInstall = '', [string]$RefreshInstall = '', [string]$RollbackPreview = '', [string]$RollbackUpdate = '', [string]$Receipt = '', [string]$Renewal = '', [string]$RollbackReceipt = '', [string]$QuarantinePreview = '', [string]$ReplaceInstall = '', [switch]$InstallStatus, [string]$UninstallPreview = '', [string]$Uninstall = '', [string]$ResumeUninstall = '', [string]$RestoreUninstall = '', [switch]$ResumeReinstall, [string]$PurgePreview = '', [string]$Purge = '', [string]$ResumePurge = '', [switch]$ExcludeUnavailable, [switch]$NoAgentSkillsPrompt{local_parameters})
 $managerArgs = @('bootstrap-install-or-update')
@@ -973,7 +972,7 @@ $reported = $false
 $previousOutputEncoding = [Console]::OutputEncoding
 try {{
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    & $python -X utf8 -I -B{verifier_options} $manager @managerArgs --management-root (Join-Path $parent 'Colvia') --bootstrap-stage $runtime --bootstrap-manifest-sha256 '{bundle.manifest_sha256}' --windows-result-token $resultToken | ForEach-Object {{
+    & $python -X utf8 -I -B $manager @managerArgs --management-root (Join-Path $parent 'Colvia') --bootstrap-stage $runtime --bootstrap-manifest-sha256 '{bundle.manifest_sha256}' --windows-result-token $resultToken | ForEach-Object {{
         if ([string]$_ -ceq $resultLine) {{ $reported = $true }} else {{ Write-Output $_ }}
     }}
     $status = $LASTEXITCODE

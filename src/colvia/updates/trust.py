@@ -5,17 +5,22 @@ an externally pinned root. Existing installations never fall back to bootstrap.
 Fixed test clocks belong to the test updater factory, not a user option.
 """
 import hashlib,os,stat,sys,time,datetime
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path,PurePosixPath
+from threading import Lock
 from urllib.parse import urlsplit
 from ..codec import require,RecordError,canonical_bytes,decode_canonical
+from ..platforms.windows_architecture import native_windows_architecture
 from ..storage.files import platform_files
 from .space import require_space, write_space
 from .package import descriptor
 
 PINNED_TUF='7.0.1'
 ROLES=('root','timestamp','snapshot','targets')
+_TUF_IMPORT_LOCK = Lock()
+_CRYPTO_BINDING = 'cryptography.hazmat.bindings._rust'
+_NO_LEGACY_PROVIDER = 'CRYPTOGRAPHY_OPENSSL_NO_LEGACY'
 
 def _url(value):
     p=urlsplit(value)
@@ -29,10 +34,35 @@ def _target(value):
             all(c.isalnum() or c in '-_./' for c in value),'invalid-update-target')
     return value
 
+@contextmanager
+def tuf_import():
+    """Initialize the verifier's pinned crypto provider on native Windows ARM64."""
+    if native_windows_architecture() != 'arm64':
+        yield
+        return
+    with _TUF_IMPORT_LOCK:
+        if _CRYPTO_BINDING in sys.modules:
+            yield
+            return
+        # TUF imports its signing implementation before the first verification.
+        # The ARM64 verifier uses the default provider. Limit the option to
+        # that import and restore the environment before any other work.
+        previous = os.environ.get(_NO_LEGACY_PROVIDER)
+        os.environ[_NO_LEGACY_PROVIDER] = '1'
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(_NO_LEGACY_PROVIDER, None)
+            else:
+                os.environ[_NO_LEGACY_PROVIDER] = previous
+
+
 def updater_factory(*, transient=False, **kwargs):
     try:
-        import tuf
-        from tuf.ngclient import Updater
+        with tuf_import():
+            import tuf
+            from tuf.ngclient import Updater
     except ImportError:raise RecordError('update-verifier-unavailable') from None
     require(tuf.__version__==PINNED_TUF,'update-verifier-version')
     if not transient:
@@ -282,9 +312,10 @@ class Trust:
         This uses the pinned TUF verifier, never local cryptographic code, and
         cannot fetch, refresh, advance counters or initialize another root.
         """
-        import tuf
-        from tuf.ngclient._internal.trusted_metadata_set import TrustedMetadataSet
-        from tuf.ngclient.config import EnvelopeType
+        with tuf_import():
+            import tuf
+            from tuf.ngclient._internal.trusted_metadata_set import TrustedMetadataSet
+            from tuf.ngclient.config import EnvelopeType
         require(tuf.__version__==PINNED_TUF,'update-verifier-version')
         _target(target);folder=self.root/'metadata/root_history';candidates=[]
         for path in folder.iterdir():

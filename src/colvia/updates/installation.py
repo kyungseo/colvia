@@ -7,7 +7,7 @@ until signature, inventory, native entry and trust-expiry checks all succeed.
 """
 from ..platforms.owned_install_files import present
 from pathlib import Path
-import hashlib,os,sys,uuid
+import hashlib,os,uuid
 from ..codec import RecordError,canonical_bytes,decode_canonical,require
 from ..management import ManagerHome
 from ..managed_entry import current_platform,process_runtime
@@ -304,26 +304,6 @@ def _retire_install_archive(home, operation, result):
     return result
 
 
-def _initialize_bootstrap_verifier(os_name, architecture):
-    if (os_name, architecture) != ('windows', 'arm64') or sys._xoptions.get('colvia-install-verifier') is not True:
-        return
-
-    # This staged installer child only needs the default provider for signed
-    # update verification. Limit the setting to the binding initialization.
-    name = 'CRYPTOGRAPHY_OPENSSL_NO_LEGACY'
-    previous = os.environ.get(name)
-    try:
-        os.environ[name] = '1'
-        from cryptography.hazmat.bindings.openssl import binding
-    except ImportError as exc:
-        raise RecordError('update-verifier-unavailable') from exc
-    finally:
-        if previous is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = previous
-
-
 def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_operation=None,repair_resume=False,renewal=None,refresh_operation=None,refresh_receipt=None,retry_operation=None,rollback_operation=None,rollback_receipt=None,release_receipt=None,inspect_initial=False,quarantine_operation=None,quarantine_receipt=None,maintenance=None,exclude_unavailable=False,trust_type=Trust,reuse_bootstrap_archive=True):
     files=platform_files();os_name,architecture=current_platform();root=Path(root);stage=Path(stage)
     require(root.is_absolute() and stage.is_absolute(),'installation-absolute-path-required')
@@ -352,8 +332,6 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
     slot=verify_payload(stage,'bootstrap',digest,os_name=os_name,architecture=architecture,files=files)
     manifest=decode_canonical(files.read(stage/'manifest.json',4*1024*1024))
     require(process_runtime()==(slot.python,manifest['python_version'],manifest['sqlite_version']),'dedicated-runtime-mismatch')
-    if rollback_operation is None and (maintenance is None or maintenance[0] == 'reinstall-resume'):
-        _initialize_bootstrap_verifier(os_name, architecture)
     config=configuration(files,stage);anchor=files.read(stage/config['anchor'],512*1024)
     archive=None
     if reuse_bootstrap_archive:

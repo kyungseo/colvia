@@ -58,8 +58,9 @@ def effective(home,trust,*,operation,original,download,renewal=None):
 def metadata_only(fetcher,metadata_url):
     """Pinned verifier metadata names only; no target download through this port."""
     import re
-    from tuf.ngclient.fetcher import FetcherInterface
-    from .trust import _url
+    from .trust import _url, tuf_import
+    with tuf_import():
+        from tuf.ngclient.fetcher import FetcherInterface
     prefix=_url(metadata_url)
     class MetadataOnly(FetcherInterface):
         def _fetch(self,url):

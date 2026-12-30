@@ -3,15 +3,16 @@ from contextlib import contextmanager
 import time
 
 from ..codec import RecordError, require
-from .trust import _url
+from .trust import _url, tuf_import
 
 BUNDLE_MIN_BYTES_PER_SECOND = 64 * 1024
 BUNDLE_STARTUP_SECONDS = 30
 
 
 def https_fetcher(*,metadata_url,target_url,seconds=120,requests=128,bytes_limit=1024**3):
-    from tuf.ngclient.fetcher import FetcherInterface
-    from tuf.api.exceptions import DownloadError, DownloadHTTPError
+    with tuf_import():
+        from tuf.ngclient.fetcher import FetcherInterface
+        from tuf.api.exceptions import DownloadError, DownloadHTTPError
     import urllib3
     require(type(seconds) in (int,float) and 0<seconds<=300 and type(requests) is int and 0<requests<=256 and
             type(bytes_limit) is int and 0<bytes_limit<=2*1024**3,'invalid-update-fetch-budget')

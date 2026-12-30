@@ -320,6 +320,25 @@ def _codex_interruption_lines(stopped):
     return lines
 
 
+def _separate_work_after_sign_in(stopped):
+    # A generic darwin-active failure can occur after the goal was sent.
+    # Only advise a new approval when startup evidence precedes the send.
+    status = stopped.get('pseudonym')
+    return (stopped.get('first_failure') == MAC_CLAUDE_LOGIN_REQUIRED
+            and stopped.get('registered_reaped') is True
+            and stopped.get('cleanup_failure') == 'scoped-git-process-group-mismatch'
+            and stopped.get('action') == stopped.get('stage') == stopped.get('work_state') == 'start'
+            and stopped.get('first_failure_step') in ('darwin-active', 'claude-startup')
+            and stopped.get('last_passed_step') in ('claude-startup-request-sent', 'claude-startup-queued',
+                                                    'claude-startup-started', 'claude-provider-initialized')
+            and 'previous_review' in stopped and stopped['previous_review'] is None
+            and stopped.get('new_review') == 'none' and stopped.get('work_copy') == 'unknown'
+            and stopped.get('project_application') == 'check-required'
+            and stopped.get('next_action') == 'check-work-status' and not stopped.get('active_wait')
+            and isinstance(status, dict) and status.get('copy') == 'unknown'
+            and status.get('local_restoration') == 'unknown' and status.get('v4_review') == 'none')
+
+
 def protected_interruption_message(stopped):
     status = stopped.get('pseudonym')
     if 'pseudonym' in stopped and (not isinstance(status, dict) or
@@ -362,11 +381,17 @@ def protected_interruption_message(stopped):
     elif guidance:
         lines.append(guidance[0] if ui_language() == 'ko' else failure(reason))
     if mac_exit_unconfirmed:
-        lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 아래 조회 명령으로 작업 상태를 확인하세요. 같은 요청을 다시 실행하지 마세요.',
-                             'Colvia could not confirm that this Work ended. Use the status command below to check the Work. Do not repeat the same request.'))
-        if stopped.get('work_state') == 'start' and review == 'none':
-            lines.append(ui_text('이 Work와 작업 사본은 그대로 두세요. 같은 프로젝트에서 다른 작업은 별도 Work로 시작할 수 있습니다.',
-                                 'Keep this Work and its copy. You can start a separate Work for a different task in the same project.'))
+        if _separate_work_after_sign_in(stopped):
+            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. 사본은 그대로 두고 아래 조회 명령으로 상태를 확인하세요.',
+                                 'Colvia could not confirm that this Work ended. Do not restart this Work. Keep its copy and check the status with the command below.'))
+            lines.append(ui_text('이전 요청이 더 이상 실행 중이 아니고 프로젝트의 결과 파일도 바뀌지 않았을 때만, 다시 로그인한 뒤 같은 일을 새 Work로 맡기세요. 사본과 작업 범위를 다시 확인하고 승인하세요.',
+                                 'Only after you confirm the previous request has stopped and the output file is unchanged, sign in again and start a new Work for the same task. Review and approve the copy and scope again.'))
+        else:
+            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 아래 조회 명령으로 작업 상태를 확인하세요. 같은 요청을 다시 실행하지 마세요.',
+                                 'Colvia could not confirm that this Work ended. Use the status command below to check the Work. Do not repeat the same request.'))
+            if stopped.get('work_state') == 'start' and review == 'none':
+                lines.append(ui_text('이 Work와 작업 사본은 그대로 두세요. 같은 프로젝트에서 다른 작업은 별도 Work로 시작할 수 있습니다.',
+                                     'Keep this Work and its copy. You can start a separate Work for a different task in the same project.'))
     if not mac_exit_unconfirmed and applied=='not-applied' and review=='none' and action=='start-new-work':
         lines.append(ui_text('보호 Work가 검토판 생성 전에 중단됐습니다. 이번 실행의 변경은 원래 프로젝트에 반영하지 않았고, 새 검토판도 생성되지 않았습니다. 이 Work는 종료됐습니다.', 'This protected Work stopped before review and is closed. The project files were preserved and no new review was created.'))
     else:
@@ -389,7 +414,7 @@ def protected_interruption_message(stopped):
     if policy_stop:
         restart = ui_text(*CODEX_MODERATION_STOP)
     elif reason == MAC_CLAUDE_LOGIN_REQUIRED:
-        restart = ui_text('로그인한 뒤 새 Work를 시작하세요.', 'After signing in, start a new Work.')
+        restart = ui_text('로그인한 뒤 같은 일을 다시 맡기려면 새 Work를 시작하세요.', 'After signing in, start a new Work to repeat the same task.')
     elif reason == 'scoped-git-windows-claude-login-expired':
         restart = ui_text(
             '같은 Windows 계정에서 연결한 폴더를 일반 PowerShell로 열고 .\\colvia.cmd manage protected-tools-login claude-code 명령을 실행하세요. '

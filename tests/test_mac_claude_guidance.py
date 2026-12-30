@@ -50,6 +50,34 @@ class MacClaudeGuidanceTests(unittest.TestCase):
                     self.assertIn('scoped-git view ' + WORK, display)
                     self.assertIn('system-api-retry / retry-notice', display)
 
+    def test_new_work_requires_an_independent_approval_after_early_authentication_failure(self):
+        copy = dict(copy='unknown', masking='closed', local_restoration='unknown', v4_review='none')
+        stopped = interruption(MAC_CLAUDE_LOGIN_REQUIRED, registered_reaped=True,
+                               previous_review=None, pseudonym=copy, last_passed_step='claude-provider-initialized')
+        for lang, retry, condition, approval in (
+            ('ko', '같은 일을 새 Work로', '결과 파일도 바뀌지 않았을 때만', '사본과 작업 범위를 다시'),
+            ('en', 'new Work for the same task', 'output file is unchanged', 'approve the copy and scope again'),
+        ):
+            with self.subTest(lang=lang), patch('colvia.ui_language.ui_language', return_value=lang):
+                def render(**changes):
+                    return human(dict(kind='scoped-git-work', work=WORK, state='start',
+                                      interruption=dict(stopped, **changes)))
+                message=render()
+                self.assertLess(message.index(condition),message.index(retry))
+                self.assertIn(approval,message)
+                self.assertIn(stopped['command'],message)
+                for delta in (dict(registered_reaped=False), dict(stage='edit'), dict(new_review='available'),
+                              dict(last_passed_step=None), dict(last_passed_step='claude-goal-sent'),
+                              dict(last_passed_step='claude-startup-read-verified'),
+                              dict(last_passed_step='claude-terminal-verified'),
+                              dict(previous_review=dict(revision=1,command='view')), dict(work_copy='edited'),
+                              dict(first_failure_step='claude-turn'), dict(cleanup_failure=CLOSURE_UNPROVEN),
+                              dict(pseudonym=dict(copy,copy='delivered')),dict(pseudonym=None), dict(pseudonym='unknown'),
+                              dict(pseudonym=dict(copy,local_restoration='saved')),
+                              dict(first_failure='scoped-git-claude-connection-failed')):
+                    with self.subTest(delta=delta):
+                        self.assertNotIn(retry,render(**delta))
+
     def test_mac_causes_remain_visible_with_unconfirmed_cleanup(self):
         cases = (
             ('scoped-git-claude-usage-limited', '사용량 한도', 'usage limit'),
