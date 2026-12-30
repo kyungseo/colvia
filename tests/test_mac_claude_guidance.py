@@ -54,18 +54,30 @@ class MacClaudeGuidanceTests(unittest.TestCase):
         copy = dict(copy='unknown', masking='closed', local_restoration='unknown', v4_review='none')
         stopped = interruption(MAC_CLAUDE_LOGIN_REQUIRED, registered_reaped=True,
                                previous_review=None, pseudonym=copy, last_passed_step='claude-provider-initialized')
-        for lang, retry, condition, approval in (
-            ('ko', '같은 일을 새 Work로', '결과 파일도 바뀌지 않았을 때만', '사본과 작업 범위를 다시'),
-            ('en', 'new Work for the same task', 'output file is unchanged', 'approve the copy and scope again'),
+        for lang, guard, guidance, retry, restart in (
+            ('ko', '이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. '
+                   '사본은 그대로 두고 아래 조회 명령으로 상태를 확인하세요.',
+             '승인한 작업 지시를 보내기 전에 멈췄습니다. 다시 로그인한 뒤 같은 일을 새 Work로 맡기세요. '
+             '사본과 작업 범위는 다시 확인하고 승인해야 합니다.',
+             '같은 일을 새 Work로', 'Mac을 재시동'),
+            ('en', 'Colvia could not confirm that this Work ended. Do not restart this Work. '
+                   'Keep its copy and check the status with the command below.',
+             'Colvia stopped before sending the approved task. Sign in again, then start a new Work for the same task. '
+             'You will need to review and approve the copy and scope again.',
+             'new Work for the same task', 'restart your Mac'),
         ):
             with self.subTest(lang=lang), patch('colvia.ui_language.ui_language', return_value=lang):
                 def render(**changes):
                     return human(dict(kind='scoped-git-work', work=WORK, state='start',
                                       interruption=dict(stopped, **changes)))
-                message=render()
-                self.assertLess(message.index(condition),message.index(retry))
-                self.assertIn(approval,message)
-                self.assertIn(stopped['command'],message)
+                args = SimpleNamespace(group='scoped-git', action='start', work=WORK,
+                                       scoped_service=SimpleNamespace(failure_status=Mock(return_value=stopped)))
+                value = {'error': GROUP_MISMATCH}
+                work_error(args, value)
+                for message in (human(value), render()):
+                    self.assertIn(guard + '\n' + guidance, message)
+                    self.assertNotIn(restart, message)
+                    self.assertIn(stopped['command'], message)
                 for delta in (dict(registered_reaped=False), dict(stage='edit'), dict(new_review='available'),
                               dict(last_passed_step=None), dict(last_passed_step='claude-goal-sent'),
                               dict(last_passed_step='claude-startup-read-verified'),
@@ -76,7 +88,9 @@ class MacClaudeGuidanceTests(unittest.TestCase):
                               dict(pseudonym=dict(copy,local_restoration='saved')),
                               dict(first_failure='scoped-git-claude-connection-failed')):
                     with self.subTest(delta=delta):
-                        self.assertNotIn(retry,render(**delta))
+                        message = render(**delta)
+                        self.assertNotIn(retry, message)
+                        self.assertNotIn(restart, message)
 
     def test_mac_causes_remain_visible_with_unconfirmed_cleanup(self):
         cases = (

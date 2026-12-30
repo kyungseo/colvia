@@ -384,8 +384,8 @@ def protected_interruption_message(stopped):
         if _separate_work_after_sign_in(stopped):
             lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. 사본은 그대로 두고 아래 조회 명령으로 상태를 확인하세요.',
                                  'Colvia could not confirm that this Work ended. Do not restart this Work. Keep its copy and check the status with the command below.'))
-            lines.append(ui_text('이전 요청이 더 이상 실행 중이 아니고 프로젝트의 결과 파일도 바뀌지 않았을 때만, 다시 로그인한 뒤 같은 일을 새 Work로 맡기세요. 사본과 작업 범위를 다시 확인하고 승인하세요.',
-                                 'Only after you confirm the previous request has stopped and the output file is unchanged, sign in again and start a new Work for the same task. Review and approve the copy and scope again.'))
+            lines.append(ui_text('승인한 작업 지시를 보내기 전에 멈췄습니다. 다시 로그인한 뒤 같은 일을 새 Work로 맡기세요. 사본과 작업 범위는 다시 확인하고 승인해야 합니다.',
+                                 'Colvia stopped before sending the approved task. Sign in again, then start a new Work for the same task. You will need to review and approve the copy and scope again.'))
         else:
             lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 아래 조회 명령으로 작업 상태를 확인하세요. 같은 요청을 다시 실행하지 마세요.',
                                  'Colvia could not confirm that this Work ended. Use the status command below to check the Work. Do not repeat the same request.'))
