@@ -4,7 +4,7 @@ Colvia 0.7.1
 
 ## 한국어
 
-운영 주체는 Colvia 프로젝트(GitHub: kyungseo)입니다. 이 안내는 Colvia 0.7.1 공개일부터 적용합니다.
+운영 주체는 Colvia 프로젝트(GitHub: kyungseo)입니다. 시행일은 2027년 1월 1일입니다.
 
 Colvia에는 작업 내용이나 사용 통계를 모아 프로젝트 운영자에게 보내는 기능이 없습니다.
 
@@ -37,7 +37,7 @@ Colvia에는 작업 내용이나 사용 통계를 모아 프로젝트 운영자�
 
 ## English
 
-The Colvia project (GitHub: kyungseo) is responsible for Colvia and this notice. This notice takes effect on the day Colvia 0.7.1 is released.
+The Colvia project (GitHub: kyungseo) is responsible for Colvia and this notice. Effective date: January 1, 2027.
 
 Colvia has no feature that collects your work or usage statistics and sends them to the project.
 
