@@ -20,7 +20,8 @@ from .space import windows_write_space
 from .package import stage_archive,_portable,descriptor
 from .staging import StagingAttempt
 from .reauthentication import forward_allowed,effective,renew,metadata_only
-from .initial_home import initialize_home,retry_claim,initial_intent,initial_head
+from .initial_home import (initialize_home, retry_claim, initial_intent, initial_head,
+                           initial_target, check_initial_download, recovery_trust_type)
 
 
 def configuration(files,location):
@@ -114,9 +115,19 @@ class FirstInstall:
 
     Tests explicitly supply a verifier double; production supplies pinned Trust.
     """
-    def __init__(self,home,trust,config,*,bootstrap_archive=None):
+    def __init__(self,home,trust,config,*,bootstrap_archive=None, recovery_anchor=None):
         self.home=home;self.trust=trust;self.config=config
         self.bootstrap_archive=bootstrap_archive
+        self.target = initial_target(trust, config)
+        self.recovery_anchor = recovery_anchor
+
+    def _verify_recovery(self, operation, download):
+        if getattr(self.trust, 'initial_pin', None) is not None:
+            require(self.recovery_anchor is not None and
+                    initial_head(self.home, self.trust, self.config, self.recovery_anchor) == operation,
+                    'initial-attempt-not-current')
+        check_initial_download(self.trust, self.config, download)
+
     def perform(self,*,operation,claimed=False,retry_of=None,anchor=None,cancelled=lambda:False,checkpoint=lambda _:None):
         _token(operation);home=self.home
         with home.files.exclusion(home.root/'management.lock'):
@@ -128,8 +139,8 @@ class FirstInstall:
                 retry_claim(home,self.trust,self.config,anchor,previous=retry_of,operation=operation)
             elif not claimed:
                 home.files.create_directory(area)
-                home.files.create(area/'install-intent.json',canonical_bytes(initial_intent(operation,self.config['target'])))
-            require(decode_canonical(home.files.read(area/'install-intent.json'))==initial_intent(operation,self.config['target']),
+                home.files.create(area/'install-intent.json',canonical_bytes(initial_intent(operation,self.target)))
+            require(decode_canonical(home.files.read(area/'install-intent.json'))==initial_intent(operation,self.target),
                     'installation-intent-changed')
             if home.files.exists(home.root/'initial-install.json'):
                 require(anchor is not None,'initial-claim-anchor-required')
@@ -145,7 +156,7 @@ class FirstInstall:
             staging=StagingAttempt(home,area)
             try:
                 options = {'bootstrap': self.bootstrap_archive} if self.bootstrap_archive is not None else {}
-                download=self.trust.stage(self.config['target'],destination=area/'release.zip',
+                download=self.trust.stage(self.target,destination=area/'release.zip',
                                           cancelled=cancelled,staging=staging,**options)
                 slot=stage_archive(area/'release.zip',root=home.slots.root,slot=operation,target=download,channel=self.config['channel'],
                     os_name=home.os_name,architecture=home.architecture,files=home.files,cancelled=cancelled,staging=staging)
@@ -231,6 +242,7 @@ class FirstInstall:
             raw=files.read(area/'prepared.json',4*1024*1024)
             require(hashlib.sha256(raw).hexdigest()==receipt,'installation-review-changed')
             prepared=decode_canonical(raw)
+            self._verify_recovery(operation, prepared['download'])
             return renew(home,self.trust,operation=operation,original=receipt,download=prepared['download'],
                          renewal=renewal,cancelled=cancelled)
 
@@ -244,14 +256,15 @@ class FirstInstall:
         with files.exclusion(home.root/'management.lock'):
             area=home.root/'operations'/operation;files.private_directory(area)
             intent=decode_canonical(files.read(area/'install-intent.json'))
-            require(intent==dict(version=1,operation=operation,target=self.config['target']),'installation-intent-changed')
+            require(intent==initial_intent(operation,self.target),'installation-intent-changed')
             prepared_raw=files.read(area/'prepared.json',4*1024*1024)
             prepared=decode_canonical(prepared_raw)
             require(type(prepared) is dict and set(prepared)=={'version','target','download','native_sha256'} and
                     type(prepared['version']) is int and prepared['version']==1,'installation-preparation-invalid')
             forward_allowed(home,operation)
             d=descriptor(prepared['download'].get('custom'),channel=self.config['channel'],os_name=home.os_name,architecture=home.architecture)
-            require(prepared['download'].get('path')==self.config['target'] and prepared['target']['manifest_sha256']==d['manifest_sha256'],
+            self._verify_recovery(operation, prepared['download'])
+            require(prepared['target']['manifest_sha256']==d['manifest_sha256'],
                     'installation-release-description-changed')
             slot=home.slots.verify(prepared['target'])
             require(slot.release==d['release'] and slot.sequence==d['sequence'],'installation-release-description-changed')
@@ -379,11 +392,13 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
         home=ManagerHome(root,os_name=os_name,architecture=architecture,files=files)
         own=update_configuration(home)
         require(all(own[k]==config[k] for k in ('channel','metadata_url','target_url','target')),'installation-channel-changed')
+        if repair_operation is None and rollback_operation is None:
+            initial_trust = recovery_trust_type(home, own, default=Trust)
         if quarantine_operation is not None:
             from .initial_quarantine import InitialQuarantine
             class NoNetwork:
                 def fetch(self,*a,**kw):raise RuntimeError('initial-quarantine-network-forbidden')
-            offline=Trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=NoNetwork(),files=files)
+            offline=initial_trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=NoNetwork(),files=files)
             recovery=InitialQuarantine(home,offline,own,anchor)
             if quarantine_receipt is None:return recovery.preview(operation=quarantine_operation)
             recovery.apply(operation=quarantine_operation,receipt=quarantine_receipt)
@@ -393,7 +408,7 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
             # the unique successor edge are durable. No failed download loops.
             fetcher=https_fetcher(metadata_url=own['metadata_url'],target_url=own['target_url'])
             try:
-                trust=Trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=fetcher,files=files)
+                trust=initial_trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=fetcher,files=files)
                 result=FirstInstall(home,trust,own,bootstrap_archive=archive).perform(operation=claimed['operation'],claimed=True,anchor=anchor)
                 return _retire_install_archive(home,claimed['operation'],result)
             except Exception as exc:
@@ -408,7 +423,7 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
             fetcher=https_fetcher(metadata_url=own['metadata_url'],target_url=own['target_url'])
             operation='install-'+uuid.uuid4().hex
             try:
-                trust=Trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=fetcher,files=files)
+                trust=initial_trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=fetcher,files=files)
                 result=FirstInstall(home,trust,own,bootstrap_archive=archive).perform(operation=operation,retry_of=retry_operation,anchor=anchor)
                 return _retire_install_archive(home,operation,result)
             except Exception as exc:
@@ -432,13 +447,13 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
         if refresh_operation is not None:
             fetcher=https_fetcher(metadata_url=own['metadata_url'],target_url=own['target_url'])
             try:
-                trust=Trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=metadata_only(fetcher,own['metadata_url']),files=files)
-                return FirstInstall(home,trust,own).refresh(operation=refresh_operation,receipt=refresh_receipt,renewal=renewal)
+                trust=initial_trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=metadata_only(fetcher,own['metadata_url']),files=files)
+                return FirstInstall(home,trust,own,recovery_anchor=anchor).refresh(operation=refresh_operation,receipt=refresh_receipt,renewal=renewal)
             finally:fetcher.close()
         class OfflineFetcher:
             def fetch(self,*args,**kwargs):raise RuntimeError('installation-resume-network-forbidden')
-        trust=Trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=OfflineFetcher(),files=files)
-        service=FirstInstall(home,trust,own)
+        trust=initial_trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=OfflineFetcher(),files=files)
+        service=FirstInstall(home,trust,own,recovery_anchor=anchor)
         if inspect_initial:return service.status(anchor=anchor)
         result=service.resume(operation=resume_operation,renewal=renewal)
         return _retire_install_archive(home,resume_operation,result)

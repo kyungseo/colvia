@@ -998,7 +998,12 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                 self.assertEqual(shown['provider_policy_status'], 'unconfirmed')
                 self.assertEqual(shown['reviewed'], {'value.ts': after.decode()})
                 self.assertIn('Codex 최종 판정 미확인', human(shown))
+                self.assertIn('안전 정책 승인은 확인되지 않았습니다', human(shown))
                 self.assertIn('수락 여부를 결정', human(shown))
+                with patch('colvia.ui_language.language_status', return_value={'language':'en'}):
+                    self.assertIn('could not confirm safety approval', human(shown))
+                    self.assertNotIn('could not confirm safety approval',
+                                     human(dict(shown, provider_policy_status='confirmed')))
             with self.assertRaisesRegex(RecordError, 'scoped-git-receipt-changed'):
                 service.apply('arm-wrong', self.work_name, 'wrong', 'Accept exact review')
             self.assertEqual(self.target.read_bytes(), before)
@@ -1382,6 +1387,38 @@ class ScopedGitTests(GitFixture, MoveFixture, unittest.TestCase):
                     for check in checks:
                         self.assertIn(check, message)
         self.original_and_index()
+
+    def test_authentication_and_cleanup_survive_status_read_without_authorizing_restart(self):
+        from colvia.scoped_git_interruption import note_native_cleanup
+        from colvia.updates.uninstall import removal_work
+
+        plan = self.plan()
+        self.cli('approve','--receipt',plan['receipt'],'--statement','Owner approved')
+        cleanup = 'scoped-git-process-group-mismatch'
+        cause = 'scoped-git-mac-claude-login-required'
+        error = RecordError(cleanup)
+        error._colvia_registered_reaped = True
+        note_native_cleanup(error, (cause, 'darwin-active'))
+        with patch.object(self.runner,'start',side_effect=error):
+            stopped = self.cli('start',error=cleanup)['interruption']
+        for detail in (stopped, self.cli('view')['interruption']):
+            self.assertEqual(detail['first_failure'],cause)
+            self.assertEqual(detail['cleanup_failure'],cleanup)
+            self.assertIs(detail['registered_reaped'],True)
+            self.assertEqual(detail['execution_status'],'unknown')
+            self.assertEqual(detail['next_action'],'check-work-status')
+        self.cli('resolve-start',error='scoped-git-session-closure-unproven')
+        self.cli('start',error='scoped-git-start-already-reserved')
+        self.cli('submit',error='scoped-git-closed-session-required')
+        with closing(self.authority.store(readonly=True)) as store:
+            self.assertTrue(removal_work(store)[1])
+
+        original = self.work_name
+        self.work_name = 'separate-request'
+        self.ready()
+        self.assertEqual(self.cli('view')['state'], 'session')
+        self.work_name = original
+        self.assertEqual(self.cli('view')['state'], 'start')
 
     def test_unknown_closure_preserves_the_start_reservation(self):
         plan=self.plan()

@@ -27,6 +27,16 @@ from .storage.sqlite import SnapshotBudget, ValidationView, _token, fresh_view_r
 from .tree import read_tree, submission_tree_delta
 
 
+def _review_location(value):
+    if value.get('state') == 'review' and value.get('current_unavailable') == 'wrong-workspace':
+        value.pop('question', None)
+        value['review_guidance'] = ui_text(
+            '다른 작업 폴더에서 만든 검토판입니다. 여기서는 기록과 본문을 볼 수 있습니다. '
+            '수락하거나 수정을 요청하려면 원래 폴더에서 검토판을 여세요. 그 폴더가 없으면 여기서 새 Work를 시작하세요.',
+            'This revision came from a different workspace. You can read its history and contents here. '
+            'Open it in the original workspace to accept it or request changes. If that workspace is gone, start a new Work here.')
+
+
 _CARRY_CONTEXT=object()
 
 
@@ -97,9 +107,15 @@ class WorkService:
                       'before':('integrity',before)},version=version)
 
     def _baseline(self,plan,load=None):
+        from .storage.sqlite import GenerationStore
+        # Publication views and caller-owned loaders keep their own read scope.
+        direct = load is None and type(self.store) is GenerationStore
         load=load or self.store.load
         obj=self._object(link(plan,'baseline'),load)
-        entries = read_tree(link(obj,'tree'),load)
+        if direct:
+            entries = read_tree(link(obj,'tree'), load, read_scope=self.store.immutable_reads(tree=True))
+        else:
+            entries = read_tree(link(obj,'tree'),load)
         require('target_ids' not in obj.payload, 'invalid-observation')
         if obj.payload.get('changing'):
             from .outside_observation import ReadBoundary
@@ -757,6 +773,7 @@ class WorkService:
             value['excluded_changes'] = outside.summary(self, plan, result)
             value['question'] = ui_text('출처가 확인되지 않은 변경을 제외하고 승인 범위의 결과만 수락할까요?',
                                         'Accept only the approved files and leave out the changes of unknown origin?')
+        _review_location(value)
         return value
 
     def _verify_prior_git(self, plan, tool):
@@ -838,6 +855,7 @@ class WorkService:
                 self._confirm_view(work, current, watched, lifecycle)
         except SnapshotBudget:
             self._confirm_view(work, self.store, watched, lifecycle)
+        _review_location(value)
         return value
 
     def _confirm_view(self, work, records, watched, lifecycle):

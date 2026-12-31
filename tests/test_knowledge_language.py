@@ -90,7 +90,15 @@ class KnowledgeLanguageTests(TestCase):
         link="/source?"+urlencode({"q":query,"id":source,"scope":"work","back":anchor})
         rendered=self.request(link)[2]
         self.assertIn('lang="ko"',rendered)
+        self.assertIn('data-select="구절 선택"',rendered)
+        self.assertIn('data-count-one="구절 1개 선택됨"',rendered)
+        self.assertIn('data-count="구절 {count}개 선택됨"',rendered)
+        self.assertIn('data-sentence="{number}번째 문장"',rendered)
         english=self.switch(link+"#passage","en")
+        self.assertIn('data-select="Select passage"',english)
+        self.assertIn('data-count-one="1 passage selected"',english)
+        self.assertIn('data-count="{count} passages selected"',english)
+        self.assertIn('data-sentence="Sentence {number}"',english)
         self.assertIn('lang="en"',english)
         self.assertIn("Accepted revision 1",english)
         self.assertIn("고객 재시도는 세 번으로 정했습니다.",english)
@@ -104,6 +112,14 @@ class KnowledgeLanguageTests(TestCase):
         self.preference("en")
         self.open()
         fixture=self.fixture
+        home = self.request("/")[2]
+        self.assertLess(home.index("Choose documents for this project"),home.index('id="query"'))
+        self.assertNotIn("Start with Work records",home)
+        self.assertIn('href="/scope?q=retry"',self.request("/?q=retry")[2])
+        korean = self.switch("/","ko")
+        self.assertIn("이 프로젝트에서 문서 선택",korean)
+        self.assertNotIn("Work 기록부터 찾으세요",korean)
+        self.switch("/","en")
         (fixture.docs/"Memo.md").write_text("# 보고서\n\n합성 증거\n",encoding="utf-8")
         query="지켜야 할 검색어"
         preview=self.request("/scope/preview",{"operation":"add","choice":"docs","q":query})
@@ -129,6 +145,9 @@ class KnowledgeLanguageTests(TestCase):
 
     def test_browser_and_document_language_do_not_pick_the_display_language(self):
         fixture=self.fixture
+        (fixture.docs/"Notes.md").write_text("기록\n",encoding="utf-8")
+        preview = fixture.cli("select","--folder","docs")
+        fixture.cli("select","--folder","docs","--receipt",preview["receipt"])
         for name, expected in (("ko-KR","ko"),("fr-FR","en"),(None,"en")):
             with self.subTest(name=name), patch("colvia.ui_language._system_name",return_value=name):
                 self.chat.close()

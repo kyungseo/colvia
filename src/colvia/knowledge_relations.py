@@ -72,7 +72,7 @@ def display_work_references(value):
 
 
 def work_declarations(content):
-    if ":" not in content and "：" not in content:
+    if not any(prefix in content for prefix in ("적용 Work","연결 Work","Colvia Work","Work ID")):
         return []
     declarations = declared_markdown(content)
     result = []

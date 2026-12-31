@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 582" width="960" height="582" role="img" aria-labelledby="guide-copy-routes-en-dark-title guide-copy-routes-en-dark-desc">
+<title id="guide-copy-routes-en-dark-title">Two ways to use a pseudonymized copy</title><desc id="guide-copy-routes-en-dark-desc">Paste a pseudonymized copy into chat for an answer or approve a copy for the agent to draft a file, then restore names locally.</desc>
+<defs><marker id="guide-copy-routes-en-dark-tip" markerUnits="userSpaceOnUse" viewBox="0 0 8 8" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#88D8C6"/></marker></defs>
+<rect width="960" height="582" fill="#101D20"/>
+<g font-family="Pretendard, -apple-system, 'Segoe UI', sans-serif">
+<text x="26" y="52" font-size="30" fill="#F7FBF9" font-weight="700" text-anchor="start">Two ways to use a pseudonymized copy</text>
+<rect x="26" y="72" width="908" height="76" rx="16" fill="#183F40" stroke="#183F40"/>
+<g transform="translate(50 92)">
+<path d="M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="86" y="104" font-size="22" fill="#88D8C6" font-weight="700" text-anchor="start">The original and name mapping stay on your device.</text>
+<text x="86" y="131" font-size="18" fill="#CEE2DF" font-weight="400" text-anchor="start">Restore names locally. Before sharing, check for real names still visible in the copy.</text>
+<rect x="26" y="165" width="436" height="391" rx="20" fill="#1C3033" stroke="#435F60"/>
+<text x="46" y="197" font-size="24" fill="#F7FBF9" font-weight="700" text-anchor="start">When you only need an answer</text>
+<rect x="44" y="211" width="400" height="94" rx="13" fill="#183F40" stroke="#183F40"/>
+<g transform="translate(58 222)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="94" y="242" font-size="17" fill="#88D8C6" font-weight="700" text-anchor="start">On your device</text>
+<text x="62" y="268" font-size="19" fill="#F7FBF9" font-weight="400" text-anchor="start">Choose a document and assign aliases</text>
+<text x="62" y="292" font-size="19" fill="#F7FBF9" font-weight="700" text-anchor="start">Review and copy</text>
+<path d="M244 309L244 322" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-en-dark-tip)"/>
+<rect x="44" y="325" width="400" height="94" rx="13" fill="#40321B" stroke="#40321B"/>
+<g transform="translate(58 336)">
+<path d="M4 3h16q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 1-2 M8 9h9 M8 13h5" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="94" y="356" font-size="17" fill="#FFDB9D" font-weight="700" text-anchor="start">Your chat</text>
+<text x="62" y="382" font-size="19" fill="#F7FBF9" font-weight="400" text-anchor="start">Paste the copy into chat yourself</text>
+<text x="62" y="406" font-size="19" fill="#F7FBF9" font-weight="700" text-anchor="start">Get an answer</text>
+<path d="M244 423L244 436" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-en-dark-tip)"/>
+<rect x="44" y="439" width="400" height="94" rx="13" fill="#183F40" stroke="#183F40"/>
+<g transform="translate(58 450)">
+<path d="M2 5h8l2 3h10v12H2z M2 11h20" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="94" y="470" font-size="17" fill="#88D8C6" font-weight="700" text-anchor="start">On your device</text>
+<text x="62" y="496" font-size="19" fill="#F7FBF9" font-weight="400" text-anchor="start">Bring the answer into Colvia</text>
+<text x="62" y="520" font-size="19" fill="#F7FBF9" font-weight="700" text-anchor="start">Restore the real names</text>
+<rect x="498" y="165" width="436" height="391" rx="20" fill="#1C3033" stroke="#435F60"/>
+<text x="518" y="197" font-size="24" fill="#F7FBF9" font-weight="700" text-anchor="start">When you need a result file</text>
+<rect x="516" y="211" width="400" height="94" rx="13" fill="#183F40" stroke="#183F40"/>
+<g transform="translate(530 222)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="566" y="242" font-size="17" fill="#88D8C6" font-weight="700" text-anchor="start">On your device</text>
+<text x="534" y="268" font-size="19" fill="#F7FBF9" font-weight="400" text-anchor="start">Choose a document and assign aliases</text>
+<text x="534" y="292" font-size="19" fill="#F7FBF9" font-weight="700" text-anchor="start">Review and approve the copy</text>
+<path d="M716 309L716 322" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-en-dark-tip)"/>
+<rect x="516" y="325" width="400" height="94" rx="13" fill="#40321B" stroke="#40321B"/>
+<g transform="translate(530 336)">
+<path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="566" y="356" font-size="17" fill="#FFDB9D" font-weight="700" text-anchor="start">Agent</text>
+<text x="534" y="382" font-size="19" fill="#F7FBF9" font-weight="400" text-anchor="start">Draft a file from the approved copy</text>
+<text x="534" y="406" font-size="19" fill="#F7FBF9" font-weight="700" text-anchor="start">Submit a revision for review</text>
+<path d="M716 423L716 436" stroke="#88D8C6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#guide-copy-routes-en-dark-tip)"/>
+<rect x="516" y="439" width="400" height="94" rx="13" fill="#183F40" stroke="#183F40"/>
+<g transform="translate(530 450)">
+<path d="M2 5h8l2 3h10v12H2z M2 11h20" stroke="#88D8C6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</g>
+<text x="566" y="470" font-size="17" fill="#88D8C6" font-weight="700" text-anchor="start">On your device</text>
+<text x="534" y="496" font-size="19" fill="#F7FBF9" font-weight="400" text-anchor="start">Review and request changes if needed</text>
+<text x="534" y="520" font-size="19" fill="#F7FBF9" font-weight="700" text-anchor="start">Restore names and save the revision</text></g></svg>

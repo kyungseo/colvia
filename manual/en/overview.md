@@ -6,7 +6,7 @@ Colvia is a local workflow tool for working with AI agents. Approve the scope pr
 
 [Who does what](#roles) · [Three decisions](#decisions) · [The flow of one Work](#work) · [What is kept where](#where) · [What Colvia does not do](#not)
 
-For file tasks on Windows, Colvia checks whether protected Git Work is available first. You may need a separate sign-in. [Setup requirements](work.md#protected-tool-preparation)
+On both Mac and Windows, ordinary Work is the default for new edits. The agent edits the project directly, and changes remain if you decline the result. On Windows, request [protected Git Work](work.md#protected-tool-preparation) to keep the original files unchanged until acceptance.
 
 | Goal | Start here |
 | --- | --- |

@@ -82,7 +82,11 @@ def edit_tool_spec(file_ids=(SINGLE_EDIT_FILE_ID,), *, partial=False, pseudonym=
     }
     description = 'Request a replacement of an approved file ID using its current SHA-256.'
     if pseudonym:
-        description += f' Maximum {limit} UTF-8 bytes.'
+        description += (f' Keep old_text within {EDIT_ANCHOR_BYTES} UTF-8 bytes and '
+                        f'old_text plus new_text within {limit} UTF-8 bytes. '
+                        'Await each result. Parse the JSON text. On success, use after_sha256 as '
+                        'sha256 for read_result or before_sha256 for the next edit. '
+                        'If the edit was rejected, follow the guidance and retry with the returned before_sha256.')
     if partial or pseudonym:
         properties['old_text'] = {'type':'string',
                                   'minLength':0 if pseudonym and empty_pseudonym_target else 1,

@@ -5,6 +5,39 @@ from colvia.updates.release import ReleaseUpdate
 from test_foundation_installation import InstallationTests
 from test_foundation_release_update import DownloadDouble
 
+class UpdateSummaryTests(unittest.TestCase):
+    def test_071_bilingual_highlights_stay_with_the_selected_platform(self):
+        from colvia.codec import canonical_bytes
+        from colvia.updates.completion import package_highlights
+        for system, arch in (('macos', 'arm64'), ('windows', 'arm64'), ('windows', 'x64')):
+            with self.subTest(system=system, architecture=arch):
+                result = package_highlights('0.7.1', system, arch)
+                self.assertEqual((result['release'], result['os'], result['architecture']), ('0.7.1', system, arch))
+                self.assertLessEqual(len(canonical_bytes(result)), 8192)
+                messages = result['highlights']
+                self.assertEqual(set(messages), {'ko', 'en'})
+                for language, label in [('ko', '가림 추천'), ('en', 'Suggested masks')]:
+                    lines = messages[language]
+                    self.assertEqual(len(lines), 3)
+                    self.assertTrue(all(0 < len(line) <= 240 for line in lines))
+                    self.assertIn(label, lines[1])
+                    self.assertEqual(any('Mac' in line for line in lines), system == 'macos')
+                    self.assertEqual(any('Windows' in line for line in lines), system == 'windows')
+                    self.assertIn('Claude Code', lines[2])
+                    if system == 'windows':
+                        change = {
+                            'ko': ('0.7.0', '일반 Work', '수락 전에', '직접 편집', '원본', '편집 전에 보호 Work'),
+                            'en': ('0.7.0', 'ordinary Work', 'directly before you accept',
+                                   'originals', 'protected Work before editing'),
+                        }
+                        for part in change[language]:
+                            self.assertIn(part, lines[0])
+                        self.assertIn('가명 사본' if language == 'ko' else 'pseudonymized copies', lines[2])
+                        self.assertIn('Pro', lines[2])
+                        self.assertIn('Max', lines[2])
+        self.assertIsNone(package_highlights('0.7.2', 'windows', 'arm64'))
+
+
 class NativeEntryTests(unittest.TestCase):
     setUp=InstallationTests.setUp
     tearDown=InstallationTests.tearDown

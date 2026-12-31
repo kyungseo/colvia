@@ -15,6 +15,20 @@ from colvia.pseudonym_intake import request_copy
 
 
 class PseudonymIngressTests(unittest.TestCase):
+    def test_project_original_reopens_work_picker_with_fixed_hint_and_no_file_access(self):
+        from colvia.pseudonym_owner_selection import choose_work_source, project_source_hint
+        root = Path.cwd()
+        inside = [str(root / 'private.txt'), {}, True]
+        outside = [str(root.parent / 'original.txt'), {}, True]
+        for outcome in (None, outside):
+            with patch('colvia.pseudonym_owner_selection.choose_source', side_effect=[inside, inside, outcome]) as pick:
+                result = choose_work_source(root, 'example', 'result.md', None, initial_directory=str(root))
+                self.assertIs(result, outcome)
+                self.assertEqual(len(pick.call_args_list), 3)
+                self.assertEqual(pick.call_args.args[1], project_source_hint())
+                self.assertIsNone(pick.call_args.kwargs['initial_directory'])
+                self.assertNotIn('private.txt', str(pick.call_args_list))
+
     def test_csv_header_context_checks_contacts_and_preserves_business_values(self):
         source=(
             '담당자,견적 번호,금액,납기\r\n'

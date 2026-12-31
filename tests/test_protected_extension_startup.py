@@ -167,8 +167,25 @@ class ClosureTests(unittest.TestCase):
             return dict(group_absent=True,final_scan_confirmed=True,returncode=0,
                         children=[dict(pid=91,birth='child',absent=True)])
         control.stop=stop
-        with self.assertRaisesRegex(RecordError,'process-group-mismatch'):
+        with self.assertRaisesRegex(RecordError,'process-group-mismatch') as failure:
             gate.finish()
+        self.assertIs(failure.exception._colvia_registered_reaped, True)
+
+    def test_bad_receipt_cannot_report_cleanup_as_observed(self):
+        for field, value in (('group_absent',False), ('final_scan_confirmed',False),
+                             ('returncode',1), ('children',[])):
+            with self.subTest(field=field):
+                gate,control=self.subject()
+                def stop(proc,known,seconds):
+                    known[91]=dict(pgid=91,birth='child')
+                    receipt=dict(group_absent=True,final_scan_confirmed=True,returncode=0,
+                                 children=[dict(pid=91,birth='child',absent=True)])
+                    receipt[field]=value
+                    return receipt
+                control.stop=stop
+                with self.assertRaisesRegex(RecordError,'session-closure-unproven') as failure:
+                    gate.finish()
+                self.assertFalse(hasattr(failure.exception,'_colvia_registered_reaped'))
 
     def test_unproved_process_row_stays_unproved(self):
         gate,_=self.subject()

@@ -157,7 +157,7 @@ class RuntimeSlots:
                 'runtime-capability-unavailable')
         # No updater lock or network request is used to run a verified slot.
         return [slot.python,'-I','-B',slot.manager if manager else slot.product]
-    def activate(self,target,*,expected_selection,read_requirements,write_requirements=(),recovery=False,replacement=False,before_activate=None):
+    def activate(self,target,*,expected_selection,read_requirements,write_requirements=(),recovery=False,replacement=False,before_activate=None,reinstall=None):
         with self.files.exclusion(self.root/'runtime.lock'):
             raw,state=self.selection();require(raw==expected_selection,'runtime-selection-changed')
             require(type(recovery) is bool and type(replacement) is bool and not (recovery and replacement),'runtime-repair-mode-conflict')
@@ -165,6 +165,8 @@ class RuntimeSlots:
             require(set(read_requirements)<=candidate.read_capabilities and set(write_requirements)<=candidate.write_capabilities,
                     'runtime-capability-unavailable')
             require(target!=state['selected'],'runtime-already-selected')
+            require(reinstall is None or replacement,'runtime-repair-mode-conflict')
+            recovered_reinstall = False
             if recovery:
                 require(target==state['recovery'],'runtime-recovery-target-mismatch')
                 # The selected slot may be broken. Never promote its unverified
@@ -181,9 +183,13 @@ class RuntimeSlots:
                 try:self.verify(state['selected'])
                 except (RecordError,FileNotFoundError):pass
                 else:raise RecordError('runtime-replacement-not-required')
-                require(candidate.sequence>state['high_sequence'] or
-                        (candidate.sequence==state['high_sequence'] and target['manifest_sha256']==state['selected']['manifest_sha256']),
-                        'runtime-release-rollback')
+                require(candidate.sequence>=state['high_sequence'],'runtime-release-rollback')
+                recovered_reinstall = (candidate.sequence==state['high_sequence'] and
+                                       target['manifest_sha256']!=state['selected']['manifest_sha256'])
+                if recovered_reinstall:
+                    require(reinstall is not None and before_activate is not None,'runtime-release-rollback')
+                    from .recovered_reinstall import check_pending
+                    check_pending(self,state,candidate,reinstall)
                 history=canonical_bytes(dict(version=1,before=state,target=target,kind='authenticated-replacement'))
                 name='repair-'+hashlib.sha256(history).hexdigest()+'.json'
                 try:self.files.create(self.root/name,history)
@@ -198,6 +204,8 @@ class RuntimeSlots:
                 read_requirements=set(read_requirements)|set(additional_read)
                 write_requirements=set(write_requirements)|set(additional_write)
                 require(self.selection()[0]==raw,'runtime-selection-changed')
+            if recovered_reinstall:
+                check_pending(self,state,candidate,reinstall)
             require(set(read_requirements)<=candidate.read_capabilities and set(write_requirements)<=candidate.write_capabilities,
                     'runtime-capability-unavailable')
             next_state=dict(version=1,selected=target,recovery=next_recovery,

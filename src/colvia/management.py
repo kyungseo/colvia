@@ -84,7 +84,7 @@ class ManagerHome:
             return False
         return True
 
-    def update(self,*,operation,target,expected_selection,recovery=False,replacement=False,checkpoint=lambda _:None,activation_guard=lambda:None,expected_states=None,entry_activation=None,prepared_attempt=None):
+    def update(self,*,operation,target,expected_selection,recovery=False,replacement=False,checkpoint=lambda _:None,activation_guard=lambda:None,expected_states=None,entry_activation=None,prepared_attempt=None,reinstall=None):
         _token(operation)
         with self.files.exclusion(self.root/'management.lock'):
             if self.files.exists(self.root/'native-update.json'):
@@ -136,8 +136,11 @@ class ManagerHome:
                 activation_guard();return read,write
             with windows_write_space(self, self.slots.root, 'runtime-activation'):
                 result=self.slots.activate(target,expected_selection=expected_selection,read_requirements=(),write_requirements=(),
-                                           recovery=recovery,replacement=replacement,before_activate=preflight)
+                                           recovery=recovery,replacement=replacement,before_activate=preflight,
+                                           reinstall=reinstall)
             checkpoint('activated')
+            if reinstall is not None:
+                require(self.slots.selection()[0]==canonical_bytes(result),'runtime-selection-changed')
             with windows_write_space(self, area, 'activation-record'):
                 self.files.create(area/'completed.json',canonical_bytes(dict(version=1,selection=result)))
             return dict(state='updated',records_preserved=True,settings_preserved=True,recovery_available=result['recovery'] is not None)

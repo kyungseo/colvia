@@ -11,9 +11,19 @@ from pathlib import Path
 import re
 
 from ..codec import RecordError, canonical_bytes, decode_canonical, require
+from ..pseudonym_approved_copy import CHANGED, read_approved
 from ..scoped_git_records import digest, pseudonym_target
 
 ERROR = 'scoped-git-pseudonym-copy-unproven'
+
+
+class ReadPartUnavailable(RecordError):
+    """A page outside the verified document is a correctable request."""
+
+    def __init__(self):
+        super().__init__(ERROR)
+
+
 SINGLE_EDIT_FILE_ID = 'approved-file'
 EMPTY_EDIT_SHA256 = sha256(b'').hexdigest()
 EDIT_SIZE_ERROR = 'scoped-git-pseudonym-edit-too-large'
@@ -32,6 +42,7 @@ COPY_PART_MAXIMUM = (max(COPY_LIMIT, PSEUDONYM_RESULT_LIMIT) + _COPY_PART_MIN_FI
 READ_RESULT = 'read_result'
 _COPY_PAYLOAD_LIMIT = 12288
 _COPY_FRAME_HEADROOM = 320
+_ENGLISH_SLIDE = re.compile(r'^Slide [1-9][0-9]*$')
 _LOCATION = re.compile(r'^(?:슬라이드 [1-9][0-9]*|## 원본 [1-9][0-9]*쪽)$')
 
 
@@ -49,6 +60,7 @@ def inspect_grant(service, commitment, work, target):
     grant = validate_grant_record(raw)
     require(grant['work'] == work and grant['target'] == target and
             grant['registration_sha256'] == current.sha256, ERROR)
+    read_approved(service.authority.files, root, grant)
     return root, grant
 
 
@@ -57,7 +69,15 @@ def validate_grant_record(raw):
     grant = decode_canonical(raw)
     required = set(_IDENTIFIERS) | {'work','target','registration_sha256','source_sha256','names_sha256'}
     require(type(grant) is dict and required <= grant.keys() <=
-            required | {'source_type','source_locator_sha256','manual_review','preview_sha256','csv_headings'}, ERROR)
+            required | {'source_type','source_locator_sha256','manual_review','preview_sha256','csv_headings',
+                        'approved_copy_version','approved_word_sha256'}, ERROR)
+    if 'approved_copy_version' in grant:
+        require(type(grant['approved_copy_version']) is int and grant['approved_copy_version'] == 1
+                and 'preview_sha256' in grant, ERROR)
+    word = 'approved_copy_version' in grant and grant.get('source_type') == '.docx'
+    require(('approved_word_sha256' in grant) == word, ERROR)
+    if word:
+        digest(grant['approved_word_sha256'])
     if 'csv_headings' in grant:
         require(grant['csv_headings'] is True and grant.get('source_type') == '.csv'
                 and 'preview_sha256' in grant,ERROR)
@@ -121,7 +141,7 @@ def open_pseudonym_work(service, plan, checkpoint, read_edit, provider):
     root, grant, source, mapping = owner_inputs(service,plan)
     target = grant['target']
     approved = getattr(service,'pseudonym_owner_review',None)
-    if getattr(service,'requires_pseudonym_owner_review',False):
+    if 'approved_copy_version' in grant or getattr(service,'requires_pseudonym_owner_review',False):
         require(approved is not None and approved[0] == plan.ref and approved[1].ready(), ERROR)
     if approved is not None:
         require(approved[0] == plan.ref and approved[1].ready(), ERROR)
@@ -166,12 +186,13 @@ def _wire_safe(response):
             and len(json.dumps(inner, ensure_ascii=False).encode('utf-8')) + _COPY_FRAME_HEADROOM <= 16384)
 
 
-def _copy_parts(candidate, reply, *, limit=COPY_LIMIT):
+def _copy_parts(candidate, reply, *, limit=COPY_LIMIT, english_slides=False):
     require(0 < len(candidate.encode('utf-8')) <= limit, ERROR)
     # Prefer original locations, falling back to packed UTF-8 for a dense copy.
+    location = _ENGLISH_SLIDE if english_slides else _LOCATION
     slides = []
     for line in candidate.splitlines(keepends=True):
-        if _LOCATION.fullmatch(line.rstrip('\r\n')) or not slides:
+        if location.fullmatch(line.rstrip('\r\n')) or not slides:
             slides.append([])
         slides[-1].append(line)
     parts = _pack_copy(slides)
@@ -249,9 +270,15 @@ class PseudonymWork:
                 pass
 
     def check_text(self, text):
+        require(self.result_is_safe(text), ERROR)
+
+    def result_is_safe(self, text):
+        # Only an explicit False can be handled as a correctable draft.
         require(type(text) is str and bool(text), ERROR)
         require(len(text.encode('utf-8')) <= PSEUDONYM_RESULT_LIMIT, RESULT_SIZE_ERROR)
-        require(self.driver.safe_for_result(text) is True, ERROR)
+        safe = self.driver.safe_for_result(text)
+        require(type(safe) is bool, ERROR)
+        return safe
 
     def copy_response(self, thread, turn, part=1):
         if self.delivered is None:
@@ -269,6 +296,9 @@ class PseudonymWork:
             return {'status':'pending_review'}
         self.verify_approval()
         require(self.driver.ready() is True and _sha(self.read_edit()) == self.initial, ERROR)
+        if 'approved_copy_version' in self.grant and self._review_masks is None:
+            # A revision has separate, per-invocation consent for its new masks.
+            require(_sha(candidate.encode('utf-8')) == self.grant['preview_sha256'], CHANGED)
         response = {'status':'ready', 'copy_id':self.grant['copy_id'],
                     'file_id':SINGLE_EDIT_FILE_ID, 'before_sha256':self.initial,
                     'target_empty':self.initial == EMPTY_EDIT_SHA256}
@@ -280,7 +310,9 @@ class PseudonymWork:
             self.parts = (candidate,)
             response = inline
         else:
-            self.parts = _copy_parts(candidate,response)
+            english_slides = (getattr(self.driver,'source_type',None) == '.pptx'
+                              and getattr(self.driver,'language',None) == 'en')
+            self.parts = _copy_parts(candidate,response,english_slides=english_slides)
             count = len(self.parts)
             for part, section in enumerate(self.parts, 1):
                 require(self.driver.safe_for_agent(section) is True, ERROR)
@@ -319,7 +351,8 @@ class PseudonymWork:
 
     def read_part(self, thread, turn, part):
         self.verify_delivery(thread,turn)
-        require(type(part) is int and 1 <= part <= len(self.parts), ERROR)
+        if type(part) is not int or not 1 <= part <= len(self.parts):
+            raise ReadPartUnavailable()
         response = {'status':'section', 'copy_id':self.grant['copy_id'], 'part':part,
                     'parts':len(self.parts), 'markdown':self.parts[part-1]}
         require(_wire_safe(response), ERROR)
@@ -337,7 +370,8 @@ class PseudonymWork:
         self.check_text(text)
         response = {'status':'result', 'copy_id':self.grant['copy_id'], 'sha256':latest}
         parts = _copy_parts(text,response,limit=PSEUDONYM_RESULT_LIMIT)
-        require(type(part) is int and 1 <= part <= len(parts), ERROR)
+        if type(part) is not int or not 1 <= part <= len(parts):
+            raise ReadPartUnavailable()
         response.update(markdown=parts[part-1],part=part,parts=len(parts))
         if self._review_masks is not None:
             self.verify_delivery(thread,turn)

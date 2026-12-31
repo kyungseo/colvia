@@ -18,7 +18,7 @@ Procedures you need after installation. Each one has a different reach, so check
 
 ## Update
 
-Updating keeps your Work. When you stop using Colvia, choose whether to [keep your records](#uninstall) or [remove them permanently](#remove-all).
+Updating preserves your Work records. If a protected Work has finished running, submit its result for review before updating. Changes to verification rules can prevent you from submitting that earlier result later. When you stop using Colvia, choose whether to [keep your records](#uninstall) or [remove them permanently](#remove-all).
 
 The first time you use Colvia in an agent session, the agent runs `manage update-check` once. The check reads only the metadata for the signed release channel configured at installation. If Colvia is up to date, the agent continues without prompting you. If a new version is available, the agent shows your installed version and the available version. After you approve, it runs `manage update --expected TARGET` through the same installed manager and account, using the signed target shown by the check. If the app requests permission, review the command and approve it there. You can also ask your agent to check for an update. If it cannot run the manager in that account, use your terminal.
 
@@ -26,7 +26,7 @@ After the update, the manager shows the previous and installed versions first, f
 
 For your first update from 0.6.4, follow [the official installer procedure](#update-from-064) first.
 
-To update it yourself, rerun the command you originally used from the [official installation page](https://colvia.github.io/downloads/#en). If `colvia-manage` is on your `PATH`, you can also run `colvia-manage update`. For a default installation, use the full path below without changing your `PATH`.
+To update it yourself, use the same account that installed Colvia and run the current command for your system from the [official installation page](https://colvia.github.io/downloads/#en). If `colvia-manage` is on your `PATH`, you can also run `colvia-manage update`. For a default installation, use the full path below without changing your `PATH`.
 
 macOS Terminal
 
@@ -56,6 +56,8 @@ After an update, Colvia gives priority to cleaning up the ZIP it just downloaded
 2. If you decide to proceed, run the displayed command with the receipt exactly as shown. If prompted to resume cleanup, use the same cleanup receipt. If the state changed before you could apply the cleanup, review a fresh preview.
 3. If nothing is eligible or you cannot run the preview, free space elsewhere. Leave the files in Colvia’s management folder in place.
 
+On Mac, finish any cleanup you started in 0.7.1 before switching back to a 0.7.0 recovery installation. Version 0.7.0 cannot read the new cleanup records. A pending cleanup can block a regular uninstall. Even after cleanup finishes, 0.7.0 may block complete removal. If you have already switched back and removal stops, leave the management folder intact and contact support.
+
 The installer cleanup command keeps the current and recovery installations, files needed to resume unfinished updates and your Work backups. Allow space for one new backup in addition to the download and unpacked installation.
 
 After a regular update on Mac or Windows, Colvia keeps the two most recent verified automatic backups per project and removes older automatic backups. It keeps copies needed for unfinished operations or recovery, files you exported yourself, backups from a previous project instance after a restore, and files whose origin or integrity is uncertain. You may see more than two copies in these cases. If cleanup is deferred, the update still succeeds. Colvia checks again on the next update. Leave files in the management folder in place.
@@ -66,7 +68,7 @@ After a regular update on Mac or Windows, Colvia keeps the two most recent verif
 
 We recommend at least 1 GB of free disk space before you install or update Colvia. Unpacking files requires temporary space. When you update from 0.6.4, you may get a low disk space warning partway through the update. Colvia keeps the previous installation for recovery, so it continues to take up disk space. If the update stops, [check its status and recovery options](#update-recovery) before retrying.
 
-Start the first update from 0.6.4 yourself. When 0.7.0 is available, run the official installation command in your terminal using the account where Colvia is installed. Then open the same project folder to continue an ordinary Work already in progress. The project connection, approvals and prior submissions stay with the project. [Official installation page](https://colvia.github.io/downloads/#en)
+Start the first update from 0.6.4 yourself. Run the official installation command in your terminal using the account where Colvia is installed. Then open the same project folder to continue an ordinary Work already in progress. The project connection, approvals and prior submissions stay with the project. [Official installation page](https://colvia.github.io/downloads/#en)
 
 Choose protected Work when you start a new Work in a [supported Git environment](work.md#protected-git-work). Once the project contains a protected Work record, Colvia 0.6.4 and earlier cannot write to that project’s Work records.
 
@@ -74,14 +76,14 @@ If the project does not appear after the update, check the installed version and
 
 #### If the Mac update from 0.6.4 stops
 
-If the installed 0.6.4 manager reports an error, keep the installation and project files in place. Save the new Mac installer from the [official installation page](https://colvia.github.io/downloads/#en) to your Downloads folder as `install.sh`. In Terminal, under the same account, run these two lines.
+If the installed 0.6.4 manager reports an error, keep the installation and project files in place. Save the [official Mac installer](https://colvia.github.io/downloads/preview/macos-arm64/install.sh) in Downloads as `install.sh`. In Terminal, under the same account, run these two lines.
 
 ```sh
 cd "$HOME/Downloads"
 /bin/sh ./install.sh
 ```
 
-For a Homebrew helper installed in the default Apple Silicon location, run `/opt/homebrew/bin/colvia-setup` instead.
+If you already have the Homebrew helper at its default location, you can run `/opt/homebrew/bin/colvia-setup` instead of the two lines above. Choose one method.
 
 The new installer shows the update operation ID before preparing the update and displays a receipt when preparation is complete. Keep both before closing Terminal or restarting your Mac. Replace `OPERATION_ID` below with the displayed value to check the update status.
 
@@ -95,13 +97,13 @@ When `prepared` is `true`, copy only the characters inside the quotes after `"re
 /bin/sh ./install.sh --resume-legacy-update OPERATION_ID RECEIPT
 ```
 
-For a Homebrew helper in the default location, use this command with the same two values. If the helper is elsewhere or has already been upgraded, use the original official script with the command above.
+If you started with the Homebrew helper, use the same two values in the command below. If the helper has changed, use the original version of the official installer script with the command above.
 
 ```sh
 /opt/homebrew/bin/colvia-setup --resume-legacy-update OPERATION_ID RECEIPT
 ```
 
- Colvia verifies and reuses the prepared ZIP when available. If the status is `download-incomplete` and there is no receipt, run the same installer without arguments. If you cannot read the status, leave the installation and project in place and use the operation ID and receipt printed before the update stopped.
+Colvia verifies and reuses the prepared ZIP when available. If the status is `download-incomplete` and there is no receipt, run the same installer without arguments. If you cannot read the status, leave the installation and project in place and use the operation ID and receipt printed before the update stopped.
 
 <a id="update-recovery" name="update-recovery"></a>
 
@@ -187,7 +189,9 @@ Windows desktop apps may see a different installation folder. Open Windows Power
 
 With a healthy 0.7 installation, your agent first uses the local removal tool. Preview and removal require no package download. After approval, removal needs space for temporary files. If Colvia cannot verify the installation, removal stops. Recovery with the official installer script below may require internet access and additional downloads. If your app asks to access Colvia storage outside the project, check the location. Granting access does not approve erasing records.
 
-For app-only removal after a WinGet installation, use `winget uninstall --id Colvia.Colvia --exact`. If WinGet cannot find the registration, start with the official script preview below. To delete Work records and connections too, read the complete removal steps first. On a Mac using Homebrew, remove Colvia first using the steps below. `brew uninstall colvia/tap/colvia-setup` removes only the setup helper.
+For app-only removal after a WinGet installation, use `winget uninstall --id Colvia.Colvia --exact`. If WinGet cannot find the registration, start with the official script preview below. To delete Work records and connections too, read the complete removal steps first.
+
+If your Mac already has the Homebrew helper, follow the steps below to remove Colvia first. `brew uninstall colvia/tap/colvia-setup` removes only the helper.
 
 Check what the preview will remove and keep before you approve. To run the commands yourself, use the same installer script file for preview and removal. On Mac, if a preparation warning appears with exit code 4, check the command result. A preview does not remove anything. Do not repeat a completed removal to clear the warning.
 
@@ -237,6 +241,8 @@ If Colvia reports that it cannot verify the local installation or resume proof, 
 Colvia moves the removed installation files to `operations/<operation ID>/retired/` in the [management folder](reference.md#locations). It uses these files to undo an interrupted removal. They continue to occupy disk space while they are retained.
 
 **3. Reinstall when needed.** Run the usual install command in the same account. Open the same project to review its existing Work and submissions. If the installer reports that a reinstall is pending, use `--resume-reinstall` on macOS or `-ResumeReinstall` on Windows with the saved script. Keep your records and the entire management folder for recovery.
+
+If you removed the app after recovering an earlier version, reinstall the exact signed package you had before recovery or a newer release. Colvia checks the installation, update and recovery records to identify the original package. Once reinstallation has started, use the resume option above. You can no longer undo the removal.
 
 To undo an interrupted removal before starting a reinstall, use `-RestoreUninstall <operation ID> -Receipt <receipt>` on Windows or `--restore-uninstall <operation ID> <receipt>` on macOS. After a restore or reinstall, the Windows installer registers the receiver according to your saved preference. If prompted, [check notification registration](#notifications).
 

@@ -350,6 +350,40 @@ def search_form(query, selected_scope="", *, focus=False, problem=""):
             + f'<button class="primary">{text("검색", "Search")}</button></div></form>')
 
 
+def pickable_sources(hit):
+    if hit.get("segmented") or hit["work"].get("pseudonym") or hit["work"]["state"]=="previously-accepted":
+        return set()
+    return {source["id"] for row in hit["rows"] for source in row.get("sources",())
+            if source["id"].startswith(("passage-","work-body-"))}
+
+
+def english_count(number, noun):
+    return f"{number} {noun}" + ("" if number==1 else "s")
+
+
+def counts(result, *, selectable):
+    hits = result["results"]
+    documents = sum(hit["match"] in ("keyword","document-context") for hit in hits)
+    works = sum(hit["match"] in ("work-evidence","accepted-work") for hit in hits)
+    phrases = len({source for hit in hits for source in pickable_sources(hit)})
+    partial = result.get("incomplete") or result.get("accepted_partial")
+    label = "현재 확인한 결과" if partial else "검색 결과"
+    entries = english_count(len(hits),"result") + (" so far" if partial else "")
+    portions = [text(f"이 화면의 {label} {len(hits)}건",entries+" on this page"),
+                text(f"문서 {documents}개",english_count(documents,"document")),
+                text(f"Work {works}건",english_count(works,"Work record"))]
+    if other := len(hits)-documents-works:
+        portions.append(text(f"기타 기록 {other}건",english_count(other,"other record")))
+    if selectable:
+        portions.append(text(f"결과 목록에서 선택할 수 있는 구절 {phrases}개",
+                             english_count(phrases,"selectable passage")))
+    if (checked := result.get("searched_documents")) is not None:
+        group = result["registered"]
+        portions.append(text(f"이번 범위의 문서 {group}개 중 본문 검색 {checked}개",
+                             f"Searched {checked} of {english_count(group,'document')} in scope"))
+    return '<p class="count">'+" · ".join(portions)+'</p>'
+
+
 def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_scope="", back_anchor=None,
          continuation="", route_query=None, access=""):
     from .knowledge_scope_view import notice_text, scope_strip
@@ -365,21 +399,39 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
         selection["from"] = result["scan_from"]
     if result.get("accepted_cursor"):
         selection["accepted_after"] = result["accepted_cursor"]
+    has_work = any(row["id"]=="work" and row.get("count") for row in scope_rows)
+    empty = (not result["registered"] and not selected_scope and not result["results"]
+             and not result.get("incomplete") and not result.get("accepted_partial"))
+    choose_first = scope_manager and empty and not has_work
     content = [
         '<header><div>' + brand() + '<h1>' + escape(project_name) + '</h1></div>',
         text('<form method="post" action="/stop"><button>포털 종료</button></form></header>', '<form method="post" action="/stop"><button>Close portal</button></form></header>'),
-        text('<p class="lead">프로젝트 문서와 그동안의 작업 기록을 검색해 보세요.<br>'
-             '여기서 검색하고 읽을 때는 AI 토큰이 들지 않아요.</p>',
-             '<p class="lead">Search your project documents and Work records.<br>'
-             'Searching and reading here uses no AI tokens.</p>'),
-        search_form(result["query"], selected_scope, focus=not query and not back_anchor),
-        scope_strip(scope_rows,selected_scope,route_query,manage=scope_manager),
     ]
+    if choose_first:
+        content.append(text(
+            '<section><h2>이 프로젝트에서 문서 선택</h2>'
+            '<p>검색할 폴더를 고르고 어떤 파일이 포함되는지 확인한 뒤 등록하세요. 검색과 읽기에는 AI 토큰이 들지 않아요.</p>'
+            f'<p><a class="button" href="{scope_url(route_query)}">검색할 문서 선택</a></p></section>',
+            '<section><h2>Choose documents for this project</h2>'
+            '<p>Choose a folder and preview which files to include before adding it. Searching and reading use no AI tokens.</p>'
+            f'<p><a class="button" href="{scope_url(route_query)}">Choose documents to search</a></p></section>'))
+    else:
+        content.append(text('<p class="lead">프로젝트 문서와 그동안의 작업 기록을 검색해 보세요.<br>'
+                            '여기서 검색하고 읽을 때는 AI 토큰이 들지 않아요.</p>',
+                            '<p class="lead">Search your project documents and Work records.<br>'
+                            'Searching and reading here use no AI tokens.</p>'))
+    content.append(search_form(result["query"],selected_scope,focus=not query and not back_anchor and not choose_first))
+    content.append(scope_strip(scope_rows,selected_scope,route_query,manage=scope_manager))
     content.append('<div class="search-progress" aria-live="polite">')
-    if query:
-        count_label = text("현재 확인한 결과", "Results checked") if result.get("incomplete") or result.get("accepted_partial") else text("검색 결과", "Search results")
-        content.append(f'<p class="count">{count_label} {len(result["results"])}{text("건", "")}</p>')
-    content.append(search_guidance(result,scope_manager=scope_manager,selected_scope=selected_scope,has_work=any(row["id"]=="work" for row in scope_rows),route_query=route_query))
+    if query and not choose_first:
+        content.append(counts(result,selectable=bool(continuation)))
+        if result["results"] and not knowledge_decisions.needs_decision_comparison(result.get("decision_view")):
+            content.append('<p class="secondary">'+text(
+                "이후에 내용이 바뀌었을 수 있어요. 다른 표현으로도 찾아보세요.",
+                "These results may not include later changes. Try a different search term.")+'</p>')
+    if not choose_first:
+        content.append(search_guidance(result,scope_manager=scope_manager,selected_scope=selected_scope,
+                                       has_work=has_work,route_query=route_query))
     if result["results"] and result.get("scan_next") is not None:
         remaining = {key:value for key,value in selection.items() if key != "page"}
         remaining["from"] = result["scan_next"]
@@ -387,16 +439,15 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
         content.append(text(f'<p><a class="button" href="{href}">남은 문서 계속 검색</a></p>',
                             f'<p><a class="button" href="{href}">Continue through the remaining documents</a></p>'))
     content.append("</div>")
-    if scope_manager and not result["registered"] and not selected_scope and not result.get("incomplete"):
-        if not query:
-            content.append(text('<section><h2>Work 기록부터 찾으세요</h2><p>문서를 등록하기 전에도 Work 제목, 계획, 수락판과 미착수 후보를 검색할 수 있습니다.</p>'
-                           f'<p><a href="{scope_url(route_query)}">문서도 검색 범위에 추가</a></p></section>',
-                           '<section><h2>Start with Work records</h2><p>Search Work titles, plans, accepted revisions, and unstarted candidates before adding documents.</p>'
-                           f'<p><a href="{scope_url(route_query)}">Add documents to search scope</a></p></section>'))
-    elif not query and not result["registered"] and not result.get("incomplete") and not selected_scope:
+    if scope_manager and not query and has_work and not result["registered"] and not selected_scope and not result.get("incomplete"):
+        content.append(text('<section><h2>Work 기록부터 찾으세요</h2><p>문서를 등록하기 전에도 Work 제목, 계획, 수락판과 미착수 후보를 검색할 수 있습니다.</p>'
+                            f'<p><a class="button" href="{scope_url(route_query)}">검색할 문서 선택</a></p></section>',
+                            '<section><h2>Start with Work records</h2><p>Search Work titles, plans, accepted revisions, and unstarted candidates before adding documents.</p>'
+                            f'<p><a class="button" href="{scope_url(route_query)}">Choose documents to search</a></p></section>'))
+    elif not scope_manager and not query and empty:
         launcher = ".\\colvia.cmd" if sys.platform == "win32" else "./colvia"
-        content.append(text('<section><h2>Work 기록부터 찾으세요</h2>'
-                       '<p>문서는 선택 사항입니다. 문서도 검색하려면 프로젝트 폴더에서 터미널을 열고 '
+        content.append(text('<section><h2>이 프로젝트에서 문서 선택</h2>'
+                       '<p>문서도 검색하려면 프로젝트 폴더에서 터미널을 열고 '
                        '검색할 폴더를 지정해 포함·제외 범위를 확인하세요.</p>'
                        f'<pre><code>{launcher} knowledge select --folder docs</code></pre>'
                        '<p><code>docs</code>는 예시 폴더입니다. 표시된 확인값으로 등록한 뒤 여기서 검색하세요. '
@@ -420,8 +471,7 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
     if result.get("decision_view"):
         content.append(text('<h2 id="knowledge-results">검색 결과의 문서와 Work</h2>',
                             '<h2 id="knowledge-results">Documents and Work in search results</h2>'))
-    if continuation and query and any(not hit["work"].get("pseudonym") and not hit.get("segmented")
-                                        and hit["work"]["state"] != "previously-accepted" for hit in result["results"]):
+    if continuation and query and any(pickable_sources(hit) for hit in result["results"]):
         content.append(knowledge_continue_view.selection_hint())
     for hit in result["results"]:
         anchor = result_anchor(hit)
@@ -460,7 +510,10 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
             content.append(text('<p class="secondary">문서 종류로 찾은 참고 자료입니다. 답은 원문을 읽고 확인하세요.</p>',
                                 '<p class="secondary">Suggested by document type. Read the source to check the answer.</p>'))
         if hit["match"] == "keyword":
-            label = text("검색어 일치 · 문서에 연결 기록 있음", "Search match · a link is recorded in the document") if hit.get("document_links") else text("검색어 일치 · 주제 연결 미확인", "Search match · relationship unverified")
+            label = (text("원문에서 다른 문서를 참조합니다. 아래에서 연결된 문서를 확인하세요.",
+                          "The source references another document. Check the links below.") if hit.get("document_links")
+                     else text("검색어와 관련된 자료입니다. 채택 여부는 원문에서 확인하세요.",
+                               "This source matches your search. Read it to check what was adopted."))
             content.append('<p class="secondary">' + label + '</p>')
         content.append("<ol>")
         for row in hit["rows"]:
@@ -547,6 +600,15 @@ def page(result, project_name, *, scope_rows=(), scope_manager=False, selected_s
                      "active":text("진행","In progress"),
                      "revision":text("수정 요청", "Changes requested")}.get(hit["work_state"],text("확인 필요", "Needs confirmation"))
             content.append(text('<p class="secondary">현재 Work 상태 · ', "<p class=\"secondary\">Current Work status · ") + state + "</p>")
+        if (state := hit.get("work_state")) and state not in ("completed","acceptance","discarded"):
+            if state in ("review","submission"):
+                action = text("작업을 맡긴 채팅에서 검토판을 열어 달라고 요청하세요. 이 화면에서는 제출한 본문을 복사할 수 없습니다.",
+                              "Ask to open the revision in the chat where you started this Work. Submitted text cannot be copied from this view.")
+            else:
+                action = text("작업을 맡긴 채팅에서 현재 상태와 이어서 할 일을 확인하세요.",
+                              "Check the current status and next step in the chat where you started this Work.")
+            target = link_to("/",selection)+"#"+anchor
+            content.append('<p class="secondary">'+action+' <a href="'+target+'">'+text("다시 확인","Check again")+'</a></p>')
         if (action := hit.get("work_next_action")) and not hit.get("journey"):
             content.append('<p class="state-note">'+text("현재 다음 행동 · ","Current next action · ")
                            +escape(record_label(action))+'</p>')
@@ -742,7 +804,6 @@ class Portal(ThreadingHTTPServer):
         self.search_query_bytes = 0
         self.continuation = knowledge_continue.Confirmation()
         self.continuation_namespace = secrets.token_hex(12) if scope_manager is not None else ""
-        self.scope_prompted = scope_hints is not None
         self.name = name
         self.idle = idle
         self.lifetime = lifetime
@@ -1063,25 +1124,19 @@ class Handler(BaseHTTPRequestHandler):
                     scope_rows = []
                     first_acceptance_page = None
                     show_scope = server.scope_manager and url.path == "/"
-                    redirect = (show_scope and not server.scope_prompted and not selected_scope
-                                and not query and server.scope_manager.suggest(lookup=snapshot.service))
-                    if show_scope and not redirect:
+                    if show_scope:
                         if not query and cursor is None and selected_scope in ("", "work"):
                             scope_rows, first_acceptance_page = snapshot.scope_rows_and_acceptance()
                         else:
                             scope_rows = snapshot.scope_rows()
                     if opening_source:
                         value = snapshot.open(identifier, document=True) if url.path == "/source" else snapshot.open(identifier)
-                    elif not redirect:
+                    else:
                         if selected_scope and snapshot.selected_scope != selected_scope:
                             snapshot.filter_scope(selected_scope)
                         value = snapshot.lookup(query, accepted_cursor=cursor, page=document_page,
                                                 _first_acceptance_page=first_acceptance_page,decision_view=url.path=="/")
                     read_checkpoint()
-                if redirect:
-                    server.scope_prompted = True
-            if redirect:
-                return self.respond(303, **{"Location":"/scope"})
             if url.path.startswith("/api/"):
                 return self.respond(200, json.dumps(value, ensure_ascii=True), "application/json")
             fragment = ("#passage" if url.path=="/source" and value.get("location") else
@@ -1191,7 +1246,7 @@ class Handler(BaseHTTPRequestHandler):
             preferred = server.scope_hints or ()
         self.display_route("/scope?" + urlencode({"q":state["query"]}) if state.get("query") else "/scope")
         try:
-            content = manage_page(server.scope_manager.view(preferred),**state)
+            content = manage_page(server.scope_manager.view(preferred),project_name=server.name,**state)
             return self.respond(200,content,"text/html",**{"Referrer-Policy":"same-origin"})
         except (OSError,RecordError) as error:
             back = search_url(state.get("query",""))
@@ -1345,8 +1400,11 @@ class Handler(BaseHTTPRequestHandler):
                 body["message"] = protection_message(text)
             elif isinstance(error,RecordError) and error.code == "knowledge-pseudonym-local-only":
                 body["message"] = pseudonym_local_only()
+            elif isinstance(error,RecordError) and error.code == "knowledge-continue-excerpt-too-large":
+                body["message"] = text("선택한 내용이 너무 깁니다. 한 문장씩 선택하거나 앞뒤 문장을 빼고 다시 확인하세요.",
+                                       "The selection is too long. Select one sentence or leave out the surrounding text.")
             elif isinstance(error,RecordError) and error.code == "knowledge-continue-selection-invalid":
-                body["message"] = text("복사할 문장 선택을 확인할 수 없습니다. 선택 목록에서 같은 문장을 한 번씩만 골라 다시 확인하세요.",
+                body["message"] = text("복사할 구절을 확인할 수 없습니다. 같은 구절은 한 번만 고르고 다시 확인하세요.",
                                        "This selection could not be checked. Select each passage once and review it again.")
             elif isinstance(error,RecordError) and error.code == "knowledge-large-local-only":
                 body["message"] = text("이 파일은 채팅 발췌 검사 범위를 넘습니다. 포털에서 전체를 읽고 공유할 수 있는 요지만 정리하세요.",

@@ -102,6 +102,13 @@ class MacEditContractTests(unittest.TestCase):
         self.assertEqual(_refusal_code(caught.exception), caught.exception.code)
         self.assertEqual(before, (self.path.read_bytes(), self.host.edited))
 
+    def correctable(self, args):
+        before = self.path.read_bytes(), self.host.edited
+        reply = self.host.invoke('edit_copy', args)
+        self.assertEqual(reply['status'], 'denied')
+        self.assertTrue(self.host.retry_pending)
+        self.assertEqual(before, (self.path.read_bytes(), self.host.edited))
+
     def test_declared_edit_keys_before_and_after_each_initial_edit(self):
         schema = next(t for t in self.host.tools() if t['name']=='edit_copy')['inputSchema']
         self.assertEqual(set(schema['required']), set(IDS) | {'markdown'})
@@ -159,7 +166,7 @@ class MacEditContractTests(unittest.TestCase):
         self.refused('overwrite', dict(self.args, before_sha256=current))
         self.refused('missing-version', dict(self.args, old_text='NEXT'))
         self.refused('version', dict(self.args, old_text='NEXT', before_sha256=self.initial))
-        self.refused('anchor', dict(self.args, old_text='absent', before_sha256=current))
+        self.correctable(dict(self.args, old_text='absent', before_sha256=current))
         self.refused('result-version', dict(IDS, sha256=self.initial), READ_RESULT)
         self.refused('result-check', dict(IDS, sha256=current, part=2), READ_RESULT)
         receipt = self.host.invoke('edit_copy', dict(IDS, old_text='NEXT', before_sha256=current, markdown='Done'))
@@ -177,9 +184,11 @@ class MacEditContractTests(unittest.TestCase):
                 self.refused('arguments', dict(base, markdown=None))
                 self.refused('arguments', dict(base, markdown=''))
                 self.refused('unchanged', dict(base, markdown=INITIAL.decode()))
-                self.refused('safety', dict(base, markdown='FORBIDDEN FIXTURE'))
+                self.correctable(dict(base, markdown='FORBIDDEN FIXTURE'))
                 self.refused('edit-too-large', dict(base, markdown='가'*7000))
         result = self.host.invoke('edit_copy', dict(IDS, markdown='again again'))
+        self.assertFalse(self.host.retry_pending)
+        # Successful edits never replenish the turn's two correction opportunities.
         self.refused('anchor', dict(self.args, old_text='again', before_sha256=result['after_sha256']))
 
     def test_initial_anchor_and_empty_replacement(self):
@@ -233,6 +242,43 @@ class MacEditContractTests(unittest.TestCase):
                     self.assertNotIn('열어' if language=='ko' else 'open the local', neutral)
                     self.assertNotIn('전달한 뒤' if language=='ko' else 'after the copy was delivered', neutral)
 
+
+
+class PseudonymInterruptionMessageTests(unittest.TestCase):
+    def test_changed_preview_separates_the_attempt_from_existing_copy_status(self):
+        stopped = dict(title='가명 사본 Work', work='fixture', action='start', stage='start',
+                       work_state='approval', execution_status='not-launched', project_application='not-applied',
+                       new_review='none', work_copy='not-edited', next_action='check-work-status',
+                       first_failure='scoped-git-pseudonym-preview-changed',
+                       pseudonym=dict(masking='unknown', copy='unknown', local_restoration='unknown', v4_review='none'))
+        cases = (
+            ('ko', '가명 사본 Work', '전송하지 않았습니다.', '기존 기록의 사본 상태', '가명 사본 전달 · 확인 필요'),
+            ('en', 'Pseudonym copy Work', 'Nothing was sent.', 'Copy status from existing records',
+             'Pseudonym copy delivery · Unconfirmed'),
+        )
+        for language, title, refused, saved, delivery in cases:
+            with self.subTest(language=language), patch(
+                    'colvia.ui_language.language_status', return_value={'language': language}):
+                before = canonical_bytes(stopped)
+                text = protected_interruption_message(stopped)
+                self.assertEqual(text.splitlines()[0], title)
+                self.assertIn(refused, text)
+                self.assertIn(saved, text)
+                self.assertIn(delivery, text)
+                self.assertLess(text.index(refused), text.index(saved))
+                self.assertLess(text.index(saved), text.index(delivery))
+                self.assertEqual(canonical_bytes(stopped), before)
+                for change in (dict(execution_status='unknown'), dict(action='submit'), dict(stage='edit'),
+                               dict(first_failure='scoped-git-pseudonym-copy-unproven')):
+                    with self.subTest(change=change):
+                        other = protected_interruption_message(dict(stopped, **change))
+                        self.assertNotIn(saved, other)
+                        self.assertIn(delivery, other)
+                custom = protected_interruption_message(dict(stopped, title='User-authored title'))
+                self.assertEqual(custom.splitlines()[0], 'User-authored title')
+                without_copy = dict(stopped)
+                without_copy.pop('pseudonym')
+                self.assertEqual(protected_interruption_message(without_copy).splitlines()[0], stopped['title'])
 
 
 class PseudonymReadTests(unittest.TestCase):
@@ -302,7 +348,8 @@ class PseudonymReadTests(unittest.TestCase):
             calls.request(frame,TURN)
 
         def end(tool, ident, args):
-            item = notification(tool,ident,args,done=True,result=wire[-1]['result']['contentItems'])
+            response, = (row for row in wire if row['id'] == ident+'-request')
+            item = notification(tool,ident,args,done=True,result=response['result']['contentItems'])
             calls.notification('item/completed',dict(item,namespace='colvia'))
 
         start('prepare_copy','prepare',IDS)
@@ -315,9 +362,17 @@ class PseudonymReadTests(unittest.TestCase):
         edit_args={'file_id':'approved-file','before_sha256':digest(INITIAL),'new_text':RESULT}
         start(EDIT_TOOL,'write',edit_args)
         call(EDIT_TOOL,'write',edit_args)
-        with self.assertRaises(RecordError):
-            start(READ_RESULT,'unfinished-write',dict(IDS,sha256=digest(RESULT.encode())))
+        overlap = dict(IDS,sha256=digest(RESULT.encode()))
+        start(READ_RESULT,'unfinished-write',overlap)
+        call(READ_RESULT,'unfinished-write',overlap)
+        self.assertFalse(wire[-1]['result']['success'])
+        items = wire[-1]['result']['contentItems']
+        refusal = json.loads(items[0]['text'])
+        self.assertEqual(refusal['reason'],'edit_pending')
+        self.assertNotIn('markdown',refusal)
         end(EDIT_TOOL,'write',edit_args)
+        done = notification(READ_RESULT,'unfinished-write',overlap,done=True,result=items)
+        calls.notification('item/completed',dict(done,namespace='colvia',status='failed',success=False))
         with self.assertRaises(RecordError):
             start(EDIT_TOOL,'write',edit_args)
         args=dict(IDS,sha256=digest(RESULT.encode()))
@@ -336,7 +391,7 @@ class PseudonymReadTests(unittest.TestCase):
         start(READ_RESULT,'tampered',args)
         with self.assertRaises(RecordError):
             call(READ_RESULT,'tampered',args)
-        self.assertEqual(len(wire),3)
+        self.assertEqual(len(wire),4)
 
     @unittest.skipUnless(os.name=='posix','Mac host fixture uses the POSIX file adapter')
     def test_mac_host_result_requires_completed_edit_latest_hash_and_same_file(self):

@@ -199,6 +199,22 @@ def _windows_claude_supply(arch):
 _ARM64_CODEX_SUPPLY = _windows_codex_supply('arm64')
 _X64_CODEX_SUPPLY = _windows_codex_supply('x64')
 
+MAC_CODEX_PROFILE = 'colvia-mac-codex-pseudonym-v1'
+MAC_CODEX_VERSION = '0.179.0'
+MAC_CODEX_IMAGES = {
+    name:dict(sha256=digest,cdhash=cdhash,requirement='anchor apple generic and identifier "'
+              +name+'" and certificate leaf[subject.OU] = "2DC432GLL2"')
+    for name,digest,cdhash in (
+        ('codex','dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf',
+         '71b26ff7757f04bdc045b552592d742da9d86aed'),
+        ('codex-code-mode-host','688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf',
+         '1638c5eae216c1c7571e7fba9867480ffff09460'),
+    )
+}
+
+# The trial profile remains a record identity. It has no shipping supply.
+MAC_CODEX_COPY_KEY = ('macos','arm64','codex',True)
+
 SUPPLIES = {
     ('windows','arm64','codex',False): _ARM64_CODEX_SUPPLY,
     ('windows','arm64','codex',True): _ARM64_CODEX_SUPPLY,
@@ -215,6 +231,52 @@ SUPPLIES = {
         (('agent','claude','claude'),('checker','node','node')),
         system_mxc='10cf4a46a575e4747d2419cf343800db0d11ae6e6e9b8415998d3d8f336b2a92'),
 }
+
+
+# Capability evidence is independent of the byte-exact physical inventory.
+# Never derive eligibility from a caller, environment variable, CLI path, or
+# availability of the same executables for ordinary Work.
+# Native controller receipts for this candidate (status, policy, SDK and Job
+# closure). Each Work still needs its own login, tool checks and sealed review.
+WINDOWS_CLAUDE_COPY_EVIDENCE = {
+    ('windows','x64','claude-code'): 'edf3d2526c18b81fab8e32b868105628e8327fa9b2a3fe1d093da15c686ee17c',
+    ('windows','arm64','claude-code'): 'e057bd50beb7cfa894d444cfeba41aaec12ccc837da2fc20da03f771e08a3742',
+}
+
+
+# Qualify a new runtime and its review reader together. Never infer trust
+# from a higher version number or from ordinary Work's installed tools.
+WINDOWS_COPY_RELEASES = ('0.7.1',)
+
+
+def qualified_windows_copy_release(release):
+    return type(release) is str and release in WINDOWS_COPY_RELEASES
+
+
+def windows_claude_copy_supported(key):
+    if key not in (('windows','x64','claude-code'), ('windows','arm64','claude-code')):
+        return False
+    proof = WINDOWS_CLAUDE_COPY_EVIDENCE.get(key)
+    return (type(proof) is str and len(proof) == 64 and
+            all(c in '0123456789abcdef' for c in proof))
+
+
+def mac_codex_copy_registered():
+    return MAC_CODEX_COPY_KEY in SUPPLIES
+
+
+def supply_for(key, *, entry):
+    if key == MAC_CODEX_COPY_KEY:
+        verified = getattr(getattr(entry, 'lease', None), 'verified', None)
+        if getattr(verified, 'release', None) != '0.7.1':
+            return None
+    if key[0] == 'windows' and key[2:] == ('claude-code', True):
+        verified = getattr(getattr(entry, 'lease', None), 'verified', None)
+        if not (qualified_windows_copy_release(getattr(verified, 'release', None))
+                and windows_claude_copy_supported(key[:3])):
+            return None
+        return SUPPLIES[(*key[:3], False)]
+    return SUPPLIES.get(key)
 
 
 def package_record(package):
@@ -237,6 +299,10 @@ def release_inventory(os_name, architecture):
         if (system,arch)!=(os_name,architecture):
             continue
         row = dict(agent=agent,pseudonym=pseudonym,**supply_record(supply))
+        if key == MAC_CODEX_COPY_KEY:
+            row['explicit_in_place'] = dict(profile=MAC_CODEX_PROFILE,version=MAC_CODEX_VERSION,
+                images={k:dict(v) for k,v in MAC_CODEX_IMAGES.items()},checker_sha256=MAC_PPTX_INSTALLED_NODE,
+                sandbox=APPLE_SANDBOX_PATH,requirement=APPLE_SANDBOX_REQUIREMENT)
         if (system, arch, agent, pseudonym) == ('macos','arm64','claude-code',True):
             row['explicit_in_place'] = {
                 'agent_minimum_version':'.'.join(map(str,MAC_PPTX_CLAUDE_MINIMUM)),

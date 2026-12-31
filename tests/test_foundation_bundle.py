@@ -48,6 +48,71 @@ class BundleTests(unittest.TestCase):
             bundle.assemble(**dict(self.kw, release='0.7.999'))
         self.assertFalse(self.kw['output'].exists())
 
+    def test_windows_release_cannot_silently_drop_copy_support(self):
+        from colvia import release_protected_tools as supply
+
+        for arch in ('x64', 'arm64'):
+            args = dict(self.kw, os_name='windows', architecture=arch, release='0.7.1',
+                        native_entry=self.windows_launcher(arch), windows_notice_entry=self.windows_receiver(arch))
+            for field, empty in (('WINDOWS_COPY_RELEASES', ()), ('WINDOWS_CLAUDE_COPY_EVIDENCE', {})):
+                args['output'] = self.root / f'{arch}-{field}.zip'
+                with self.subTest(arch=arch, missing=field), patch.object(supply, field, empty):
+                    with self.assertRaisesRegex(RecordError, 'scoped-git-release-unqualified'):
+                        bundle.assemble(**args)
+                    self.assertFalse(args['output'].exists())
+
+    def test_071_ships_matching_guides_copy_tools_and_platform_highlights(self):
+        from colvia.updates.completion import HIGHLIGHTS_PATH, package_highlights
+
+        source = self.kw['source']
+        guides = bundle.guide_sources(source)
+        paths = dict(guides)
+        for language in ('ko','en'):
+            base = f'manual/{language}/'
+            self.assertEqual(guides[base + 'support.md'], source/base/'support.md')
+            self.assertIn('](support.md)', guides[base + 'README.md'].read_text(encoding='utf-8'))
+        for filename in GUIDE_FILES.values():
+            paths['adapters/colvia-work/'+filename] = source/'adapters/foundation-work'/filename
+        for name in ('connect_readiness.py', 'credentials.py', 'presentation.py', 'failure_guidance.py',
+                     'support_diagnostics.py', 'support_report.py', 'manager_entry.py',
+                     'knowledge_match.py', 'knowledge_continue.py', 'work.py', 'cli.py',
+                     'pseudonym_review_restore.py', 'pseudonym_review_window.py',
+                     'pseudonym_chat.py', 'pseudonym_chat_store.py', 'pseudonym_chat_window.py',
+                     'pseudonym_prose.py', 'pseudonym_table.py', 'pseudonym_rules.py',
+                     'pseudonym_copy_editor.py', 'pseudonym_name_lookup.py', 'pseudonym_export.py', 'pseudonym_reply.py',
+                     'pseudonym_detection.py', 'pseudonym_document.py', 'pseudonym_approved_copy.py',
+                     'platforms/windows_copy_review.py', 'platforms/darwin_copy_review.py',
+                     '_copydesk/engine/copy_docx_structure.py', 'knowledge_protection.py',
+                     'knowledge_decisions.py', 'knowledge_continue_view.py', 'knowledge_portal.py',
+                     'platforms/claude_copy_tools.py',
+                     'platforms/pptx_pseudonym_driver.py', '_copydesk/review_masks.py', 'recorded_review.py',
+                     'managed_scoped_git.py', 'release_protected_tools.py', 'protected_tools.py',
+                     'platforms/windows_claude_copy.py', 'platforms/windows_claude_copy_mxc.py',
+                     'platforms/windows_claude_copy_mxc_policy.py', 'platforms/windows_claude_copy_mxc_wire.py',
+                     'platforms/windows_claude_copy_sdk.py', 'platforms/darwin_claude_pptx.py'):
+            paths['lib/colvia/'+name] = source/'src/colvia'/name
+        for system, arch in (('macos','arm64'), ('windows','arm64'), ('windows','x64')):
+            with self.subTest(system=system, arch=arch):
+                args = dict(self.kw, release='0.7.1', os_name=system, architecture=arch, guides=guides,
+                            output=self.root/f'{system}-{arch}.zip')
+                if system == 'windows':
+                    args.update(native_entry=self.windows_launcher(arch),
+                                windows_notice_entry=self.windows_receiver(arch))
+                bundle.assemble(**args)
+                with zipfile.ZipFile(args['output']) as archive:
+                    manifest = decode_canonical(archive.read('manifest.json'))
+                    members = {row['path']:row for row in manifest['inventory']}
+                    self.assertEqual(decode_canonical(archive.read(HIGHLIGHTS_PATH)),
+                                     package_highlights('0.7.1', system, arch))
+                    for destination, original in paths.items():
+                        if system == 'windows' and destination == 'lib/colvia/platforms/darwin_claude_pptx.py':
+                            self.assertNotIn(destination, members)
+                            self.assertNotIn(destination, archive.namelist())
+                            continue
+                        raw = archive.read(destination)
+                        self.assertEqual(hashlib.sha256(raw).hexdigest(), members[destination]['sha256'], destination)
+                        self.assertEqual(raw, original.read_bytes(), destination)
+
     def test_macos_bundle_rejects_missing_node_and_wrong_modes(self):
         for kwargs, error in (
             (dict(macos_protected_node=None), 'bundle-macos-node-required'),
@@ -350,6 +415,18 @@ class BundleTests(unittest.TestCase):
             self.assertLess(git.index('new explicit approval'), git.index('git-integration apply'))
             self.assertIn('initial baseline', git)
             self.assertIn('A partial or failed lookup cannot establish that no Work exists.', short)
+            self.assertIn('`--pseudonym` and the chosen agent before the picker', short)
+            plan = entry.guide('plan')
+            for phrase in ('pseudonym review','pseudonym recent','pseudonym reopen COPY_ID','Never paste or transmit',
+                           'no Work isolation','does not authorize Work'):
+                self.assertIn(phrase, plan)
+            check = plan.index('work preview WORK --kind protected --agent-kind AGENT --pseudonym --target PATH')
+            gate = plan.index('Only `state` = `pseudonym-owner-selection-required`')
+            self.assertLess(check, gate)
+            self.assertLess(gate, plan.index('scoped-git request-copy WORK'))
+            self.assertLess(gate, plan.index('scoped-git request-copy NEW_WORK'))
+            self.assertIn('Stop for Mac Codex or an unsupported Windows configuration', plan)
+            self.assertIn('without reopening the picker', plan)
             self.assertLessEqual(len(short.encode()), 5000)
             self.assertLessEqual(len(short.splitlines()), 75)
             for topic in TOPIC_NAMES:

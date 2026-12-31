@@ -19,7 +19,7 @@ Start a task in Codex today and pick it up in Claude Code tomorrow. Even if the 
 
 **You decide what the agent may change and which revision to accept.**
 
-Use [pseudonymized copies](#privacy) for sensitive documents and find past decisions and their sources in the [local knowledge portal](#portal).
+Give your agent a [pseudonymized copy](#privacy) of a sensitive document, then restore real names in the result and save it on your device. Find past decisions and their sources in the [local knowledge portal](#portal).
 
 **You don’t need to memorize commands.** Once you’ve connected a project, ask for what you need in your usual chat.
 
@@ -109,9 +109,9 @@ If setup on Windows didn’t offer to register the Skill, run this once in Power
 & (Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Colvia\bin\colvia-manage.exe") agent-skills offer
 ~~~
 
-Check the folder and the files Colvia will add, then approve the connection.
+You can make a copy for ordinary chat without Git. Protected Work with a pseudonymized copy requires a Git project with at least one commit. You can [start Git when you connect](manual/en/install.md#first-git). Check the `Pseudonymous copy` row for your tool under `Protected Work readiness` in the connection preview. Requirements differ from those for `Standard protected Work`. Check the folder and the files Colvia will add, then approve the connection.
 
-Colvia calls each assignment a Work. On Mac, Colvia uses ordinary Work. On Windows, Colvia suggests protected Git Work first for file edits.
+Colvia calls each assignment a Work. On Mac and Windows, the agent first suggests ordinary Work for new file edits. Project files change before acceptance, and edits remain if you decline the result.
 
 [Create your first report](manual/en/tutorial.md) · [Supported environments and accounts](manual/en/reference.md#environments) · [Troubleshoot installation](manual/en/install.md#windows-install-security)
 
@@ -120,10 +120,12 @@ Colvia calls each assignment a Work. On Mac, Colvia uses ordinary Work. On Windo
 
 Colvia includes its own Python runtime. Use the Codex or Claude Code installation you already have. You don’t need both agents.
 
-| Environment | Project work | To use pseudonymized copies |
+You can [make a copy for ordinary chat](manual/en/pseudonym-copy.md#local-copy) in a connected plain folder. Creating a copy and restoring a reply require no AI sign-in.
+
+| Environment | Project work | Protected Work with a pseudonymized copy |
 | --- | --- | --- |
 | Apple silicon Mac · local APFS | Ordinary Work with Codex or Claude Code | Use Claude Code 2.1.340 or later. Colvia includes Node.js for checking pseudonymized copies. |
-| Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | Use the official standalone Codex CLI 0.172.0 or later on build 26300 or later. |
+| Windows 11 x64 or ARM64 · local NTFS | Ordinary Work with Codex or Claude Code. Protected Git Work requires Git, build 26300 or later and Codex CLI or Claude Code. | On build 26300 or later, check [copy readiness for your agent](manual/en/pseudonym-copy.md#copy-ready). Use the official standalone Codex CLI 0.172.0 or later, or native Claude Code for Windows 2.1.333 or later. |
 
 We have not verified folders synced by services such as OneDrive or iCloud. Desktop and Documents may also be synced. For your first project, choose a local folder outside these locations.
 
@@ -159,7 +161,7 @@ Compare the new revision with the previous one. Ask for further changes as neede
 
 **What if I save a file again after submission?** Before you accept an ordinary Work, Colvia compares the current file with the revision you reviewed. It blocks acceptance if it detects that a file moved into or out of the approved scope. Colvia cannot trace a file that existed only between checks. If a previously unseen file takes its place, as when an editor saves through a temporary file, Colvia must verify that the contents and recorded executable mode match the reviewed revision and that the Work still meets the approved conditions.
 
-On Windows, if the folder has no Git repository, review whether to initialize one and what the first commit should contain. [Prepare protected Work](manual/en/work.md#protected-git-work) · [Request a revision](manual/en/work.md#revise)
+On Windows, ask for protected Git Work to keep original files unchanged until acceptance. If the folder has no repository, decide whether to initialize Git and what to include in the first commit. [Prepare protected Work](manual/en/work.md#protected-git-work) · [Request a revision](manual/en/work.md#revise)
 
 ### What do Git and Colvia each record?
 
@@ -175,26 +177,36 @@ You can work without Git or a separate database server. The records use local di
 
 ## Sensitive documents and credentials
 
-### Work with a request for proposals without attaching the original to chat
+<a id="work-with-a-request-for-proposals-without-attaching-the-original-to-chat"></a>
 
-[→ Manual](manual/en/pseudonym-copy.md) · [What gets masked](manual/en/pseudonym-copy.md#mask-coverage) · [Check requirements](manual/en/pseudonym-copy.md#copy-ready)
+- **Get a finished document.** Your agent writes from the copy you approve. Compare revisions, restore names in the one you want, and save it separately.
+- **Keep Korean particles and titles.** Once Colvia identifies 한나래 as a name, it replaces just the name in 한나래에게도, 한나래씨가, and 한나래팀장님은. When restoring names, it also adjusts particles. For example, 기관 A는 becomes 푸른섬상점은.
+- **Review ambiguous matches.** When a name might be part of another word, Colvia may leave it visible and flag it for review. Choose which occurrences to replace together. You can undo the whole change in one step.
 
-> Use a pseudonymized copy of this RFP to write the requirements in requirements.md.
+### What do you need?
 
-Keep the original out of chat. Select the file in Colvia. Colvia masks information it detects, such as email addresses, and shows you a preview.
+Use your own words. If you ask to hide information and the result you want is unclear, the agent asks whether you need an answer in chat or a file in your project.
 
-**Review what the agent will receive.** For example, assign the alias “Organization A” to “Blue Island Store” and Colvia replaces the name in the copy. Mask any remaining names or internal addresses, then approve the copy and the scope of work.
+Keep the original and its path out of chat. Save the original outside your project and choose it in the Colvia window. If you leave out the request to hide information, the agent may read the original directly using your account permissions.
+
+#### I only need an answer → Paste into chat
+
+> Hide the names in this contract and give me text I can paste into a chat.
+
+You can create a copy in a plain folder connected to Colvia. Creating a copy and restoring a reply require neither Git nor an AI sign-in. Review the copy, paste it into the chat you want to use, and ask your question. [Create a chat copy and restore a reply](manual/en/pseudonym-copy.md#local-copy)
+
+#### I need a result file → Ask an agent to write the document
+
+> This contract is sensitive. Hide the names and summarize the requirements in requirements.md.
+
+This route uses protected Work. Connect a Git project with at least one commit and sign in to a supported tool with a personal subscription. Use Claude Code on Apple silicon Macs. On Windows 11 x64 or ARM64 with build 26300 or later, use the official standalone Codex CLI or native Claude Code for Windows. Check your tool’s “Pseudonymous copy” row in the connection preview. Once you approve the copy and scope, the agent submits a revision for review. Accept the revision to apply it to `requirements.md`. [Check tools and sign-in requirements](manual/en/pseudonym-copy.md#copy-ready)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-en-dark.png">
-  <img src="manual/assets/gallery/guide-copy-en.png" width="960" alt="Replace Blue Island Store with Organization A and restore the name locally in the revision you choose.">
+  <source media="(prefers-color-scheme: dark)" srcset="manual/assets/gallery/guide-copy-routes-en-dark.png">
+  <img src="manual/assets/gallery/guide-copy-routes-en.png" width="960" alt="For an answer, paste the reviewed copy into chat. For a result file, have an agent write it from the approved copy.">
 </picture>
 
-Colvia keeps the original and the name mapping out of the working agent’s inputs. The agent writes the document using the approved copy. When you restore a reviewed revision on your device, aliases revert to the original names and masked contact details still appear as 〔가림〕.
-
-**Use the alias in chat, including in follow-up questions and revision requests.** Say “Organization A” instead of “Blue Island Store.” Colvia can’t take back information you type directly into chat.
-
-On Windows, Codex uses dedicated tools in Microsoft Execution Containers (MXC). On Mac, Claude Code uses MCP tools to obtain the copy inside the macOS sandbox (Seatbelt). [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
+The original and name mapping stay on your device. Colvia supplies the approved copy to the agent preparing the revision. Review the copy before sharing, since names, internal addresses or credentials can remain visible. Use the aliases shown in the copy in chat and follow-up questions. [User guide](manual/en/pseudonym-copy.md) · [What gets masked](manual/en/pseudonym-copy.md#mask-coverage) · [Storage and removal of originals, mappings and restored files](manual/en/records.md#pseudonym-retention)
 
 <a id="check-for-credentials-before-a-git-commit--v020"></a>
 
@@ -229,7 +241,7 @@ flowchart TD
     F -->|Start a new Work| A
 ```
 
-The plan proposed **five retries**. The decision records why the team chose **three** to reduce customer wait times. Follow a linked Work to read the code you accepted. If the current file says five again, you have a starting point for investigating when it changed. Without a link to an accepted revision, the documents alone leave implementation unconfirmed.
+The plan proposed **five retries**. The decision records why the team chose **three** to reduce customer wait times. Check the heading, nearby sentences and any later changes. Follow a linked Work to read the code you accepted. If the current file says five again, look at revision requests made after acceptance. The decision alone cannot establish implementation.
 
 **Searching and reading directly in the browser uses no AI tokens.** You can include project documents and folders of meeting notes outside the project. Copy just the passages you need with their sources, review them in chat and ask “Where does the current code differ from this decision?” Asking an agent to open the portal or analyze the evidence can use tokens.
 

@@ -128,10 +128,22 @@ class ProtectedSources:
         self.digests.add(_fingerprint(grant.get("source_sha256")))
         if "names_sha256" in grant:
             self.digests.add(_fingerprint(grant["names_sha256"]))
-        self.digests.update(_restore_fingerprints(files,grant_dir))
+        if 'masks_sha256' in grant:
+            self.digests.add(_fingerprint(grant['masks_sha256']))
+        if 'approved_word_sha256' in grant:
+            self.digests.add(_fingerprint(grant['approved_word_sha256']))
+        restores = _restore_fingerprints(files,grant_dir)
+        self.digests.update(restores)
+        if grant.get('format') == 'local-chat-v1':
+            # Approval for manual chat is not permission to add the private
+            # document, its receipt or a restoration proof to knowledge.
+            self.digests.add(grant_dir.name.lower())
+            self.digests.add(_fingerprint(grant.get('preview_sha256')))
+            self.digests.update(sha256(item.encode('ascii')).hexdigest() for item in restores)
         if "source_locator_sha256" in grant:
             locator = files.read(grant_dir/"source-locator.json",16384)
             require(sha256(locator).hexdigest()==grant["source_locator_sha256"],PROTECTION_UNAVAILABLE)
+            self.digests.add(_fingerprint(grant["source_locator_sha256"]))
             path = decode_canonical(locator)
             require(isinstance(path,str) and Path(path).is_absolute(),PROTECTION_UNAVAILABLE)
             self.paths.add(self.path_key(path))

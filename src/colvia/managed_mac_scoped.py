@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from .codec import require
 from .platforms.darwin_scoped_git import DarwinScopedRunner
 from .records import link
+from .release_protected_tools import MAC_CODEX_PROFILE, mac_codex_copy_registered
 
 
 # A signed qualification row does not confer native support without a port.
@@ -32,6 +33,11 @@ def require_start_reservation(service, directory, reservation, plan, goal, *, ex
 
 
 def native_port_factory(agent, profile):
+    if (agent, profile) == ('codex', MAC_CODEX_PROFILE):
+        require(mac_codex_copy_registered(), 'scoped-git-release-unqualified')
+        from .platforms.darwin_codex_copy import port
+
+        return port
     if (agent, profile) == ('claude-code', PPTX_PROFILE):
         from .platforms.darwin_claude_pptx import port
 
@@ -47,8 +53,8 @@ def create_runner(entry, authority, *, scope, admit, service=None, submit_plan=N
     provider = scope['agent']
     port_key = (provider, scope['profile'])
     factory = native_port_factory(*port_key)
-    pptx = scope['profile'] == PPTX_PROFILE
-    require(not pptx or service is not None, 'scoped-git-mac-native-port-unavailable')
+    copy = scope['profile'] in (PPTX_PROFILE, MAC_CODEX_PROFILE)
+    require(not copy or service is not None, 'scoped-git-mac-native-port-unavailable')
     entry.lease.check()
     scope = dict(scope)
 
@@ -64,10 +70,10 @@ def create_runner(entry, authority, *, scope, admit, service=None, submit_plan=N
         entry.lease.check()
 
     # Keep the admitted release scope independent of backend preparation.
-    port = factory(entry, service if pptx else authority, dict(scope))
+    port = factory(entry, service if copy else authority, dict(scope))
     require(native_port_factory(*port_key) is factory,'scoped-git-release-approval-changed')
     if submit_plan is not None:
-        require(pptx and submit_plan.get('admission')==scope,'scoped-git-release-approval-changed')
+        require(scope['profile']==PPTX_PROFILE and submit_plan.get('admission')==scope,'scoped-git-release-approval-changed')
     if entry.pointer['manifest_sha256'] != scope['runtime_manifest_sha256']:
         from .recorded_review import require_submit_release
 

@@ -42,7 +42,11 @@ ROLES = {
         managed_scoped_git.QUALIFIED_ARM64_FILE managed_scoped_git.QUALIFIED_ARM64_PSEUDONYM
         managed_scoped_git.QUALIFIED_MAC_PPTX:2 windows_claude_qualification._A_TRIAL_TOOLS:6
         windows_codex_native_inputs._RECEIPT windows_codex_x64_qualification._NATIVE_EVIDENCE
+        release_protected_tools.WINDOWS_CLAUDE_COPY_EVIDENCE:2
     """,
+    # The isolated Mac trial verifies the CLI and its code host as a pair.
+    # Neither digest grants an installed release permission to run this profile.
+    'private Mac copy trial images': 'release_protected_tools.MAC_CODEX_IMAGES:2',
     'supply archives, reference images and verification packages': """
         release_protected_tools._MAC_NODE release_protected_tools.CLAUDE_STREAM_IMAGE_SHA256
         release_protected_tools._WINDOWS_CLAUDE:2 release_protected_tools._WINDOWS_CODEX_ARCHIVES:2

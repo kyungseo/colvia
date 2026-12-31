@@ -16,6 +16,13 @@ current Work. First determine whether it is ordinary or protected and whether
 the referenced submission still awaits review or was accepted. Follow the
 decision statement guidance in `guide work` before recording the request.
 
+Before recording a revision of a Mac Claude Code pseudonym Work, include one
+short sign-in request and its personal subscription usage in the revision
+approval. Explain that the check sends no document, mapping or project path.
+After recording the revision and confirming permission to execute, follow the
+Mac sign-in check in `guide work` with the **new** approval ID before starting.
+A previous check or the original approval does not cover a revision.
+
 For a protected submission still awaiting review, verify that the submitted
 revision and hash match the request. Use that current view's `revise_receipt`
 with `scoped-git revise WORK --receipt RECEIPT --statement DECISION`. Once

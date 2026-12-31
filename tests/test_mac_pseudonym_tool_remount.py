@@ -392,9 +392,18 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
         self.assertFalse(refused['protected'])
         self.assertEqual(refused['first_failure'],'scoped-git-tool-changed')
 
-    def recorded_acceptance(self, mode, *, changed_preimage=False, builtin=False,
+    def test_agent_sign_in_pause_before_start_keeps_the_same_approval(self):
+        self.recorded_acceptance('new', builtin=True, sign_in_pause=True)
+
+    def test_separate_approval_after_login_refusal_preserves_the_reserved_work(self):
+        self.recorded_acceptance('new', builtin=True, login_refused=True)
+
+    def test_same_tracked_file_requires_a_fresh_approval_after_login_refusal(self):
+        self.recorded_acceptance('tracked', builtin=True, login_refused=True)
+
+    def recorded_acceptance(self, mode, *, changed_preimage=False, builtin=False, login_refused=False,
                             continuity=False, legacy_first=False, fixed=False, cross_release=False,
-                            same_legacy_image=False, fixed_closed=False):
+                            same_legacy_image=False, fixed_closed=False, sign_in_pause=False):
         from colvia.platforms.darwin_claude_pptx_backend import HostTools
         from functools import partial
         from colvia import recorded_review
@@ -467,11 +476,6 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 service.installed_selection=lambda tools:True
             service.admit=self.f.admit
             service.tool_inspector=inspect_darwin_tool
-            result=request_copy(service,work,target,select=lambda *_:(str(source),names,True),review=local_first)
-            self.assertEqual(result['status'],'approved')
-            grant=commitment_for(service,work,target)
-            private=project.authority.root/'pseudonym-work'/grant
-            approved_names=(private/'names.json').read_bytes()
             test=self
             launched_agents=[]
 
@@ -564,6 +568,54 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
             configure_runner()
             with patch.dict(recorded_review._MAC_070,checker=self.tools['checker']['sha256']):
                 selected=[] if builtin else ['check.cjs']
+                if login_refused:
+                    from colvia.failure_guidance import MAC_CLAUDE_LOGIN_REQUIRED
+                    from colvia.scoped_git_interruption import note_native_cleanup
+
+                    old='login-refused'
+                    request_copy(service,old,target,select=lambda *_:(str(source),names,True),review=local_first)
+                    old_grant=commitment_for(service,old,target)
+                    old_private=project.authority.root/'pseudonym-work'/old_grant
+                    rejected=service.plan('plan-old',old,[target],'Synthetic pseudonym Work',selected,selected,
+                        mxc=str(self.f.sandbox),agent=str(self.f.agent),checker=str(self.f.node),
+                        pseudonym_grant=old_grant,automatic_agent=True)
+                    service.approve('approve-old',old,rejected['receipt'],'Approve original attempt')
+                    code='scoped-git-process-group-mismatch'
+                    failure=RecordError(code)
+                    failure._colvia_registered_reaped=True
+                    failure._colvia_claude_diagnostics={'last_passed_step':'claude-provider-initialized'}
+                    note_native_cleanup(failure,(MAC_CLAUDE_LOGIN_REQUIRED,'darwin-active'))
+                    with patch.object(SyntheticPort,'start_approved',side_effect=failure), self.assertRaises(RecordError) as caught:
+                        start_after_owner_review(service,'start-old',old,current_review=local_repeat)
+                    stopped=service.failure_status(old,'start',code,error=caught.exception)
+                    self.assertEqual(stopped['first_failure'],MAC_CLAUDE_LOGIN_REQUIRED)
+                    self.assertIs(stopped['registered_reaped'],True)
+                    self.assertEqual(stopped['execution_status'],'unknown')
+                    self.assertEqual(stopped['new_review'],'none')
+                    self.assertEqual(stopped['work_state'],'start')
+                    self.assertEqual(stopped['stage'],'start')
+                    self.assertIsNone(stopped['previous_review'])
+                    self.assertEqual(stopped['work_copy'],'unknown')
+                    self.assertEqual(stopped['pseudonym']['copy'],'unknown')
+                    self.assertEqual(stopped['project_application'],'check-required')
+                    from colvia.presentation import protected_interruption_message
+                    with patch('colvia.ui_language.ui_language',return_value='ko'):
+                        self.assertIn('같은 일을 새 Work로',protected_interruption_message(stopped))
+                        self.assertIn('같은 일을 새 Work로',protected_interruption_message(service.view(old)['interruption']))
+                    self.assertEqual(current_target(),original)
+                    self.assertEqual(calls,[])
+                    old_ref=service.get(old)[0].ref
+                    old_names=(old_private/'names.json').read_bytes()
+                    with self.assertRaisesRegex(RecordError,'scoped-git-start-already-reserved'):
+                        service.start('repeat-old',old)
+                    configure_runner()
+                result=request_copy(service,work,target,select=lambda *_:(str(source),names,True),review=local_first)
+                self.assertEqual(result['status'],'approved')
+                grant=commitment_for(service,work,target)
+                private=project.authority.root/'pseudonym-work'/grant
+                approved_names=(private/'names.json').read_bytes()
+                if login_refused:
+                    self.assertNotEqual(old_grant,grant)
                 planned=service.plan('plan',work,[target],'Synthetic pseudonym Work',selected,selected,
                                      mxc=str(self.f.sandbox),agent=str(self.f.agent),checker=str(self.f.node),
                                      pseudonym_grant=grant,automatic_agent=not fixed)
@@ -584,6 +636,20 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 expected='# 기관 A 요구사항\\n연락처 〔가림〕\\n'
                 with phase_remount(101):
                     self.assertEqual(service.approve('approve',work,planned['receipt'],'Approved')['state'],'approval')
+                if sign_in_pause:
+                    # The agent did not start Colvia after an inconclusive check.
+                    # Reopen the same approval after the person signs in.
+                    pending=service.view(work)
+                    self.assertEqual(pending['state'],'approval')
+                    check=pending['sign_in_check']
+                    self.assertEqual(len(check['approval_id']),64)
+                    self.assertEqual(check['subscription_requests'],1)
+                    configure_runner()
+                    self.assertEqual(service.view(work)['sign_in_check'],check)
+                    self.assertEqual(canonical_bytes(service.get(work)[1]['plan'].payload),saved)
+                    self.assertEqual((private/'names.json').read_bytes(),approved_names)
+                    self.assertEqual(current_target(),original)
+                    self.assertEqual(calls,[])
                 if fixed and not fixed_closed:
                     self.f.agent=self.f.install('2.1.351')
                     with self.assertRaisesRegex(RecordError,inplace.ERROR):
@@ -598,6 +664,8 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 configure_runner(None if legacy_first and not same_legacy_image else 'start')
                 with phase_remount(102):
                     self.assertEqual(start_after_owner_review(service,'start1',work,current_review=local_repeat)['state'],'session')
+                if sign_in_pause:
+                    self.assertNotIn('sign_in_check',service.view(work))
                 if continuity:
                     _,first_session=service.get(work)
                     old_start=legacy_first and not same_legacy_image or fixed_closed
@@ -695,6 +763,8 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 with phase_remount(104):
                     revision=service.revise('revise',work,first['revise_receipt'],'Refine synthetic requirement')
                     self.assertEqual(revision['state'],'revision')
+                    if sign_in_pause:
+                        self.assertNotEqual(service.view(work)['sign_in_check']['approval_id'],check['approval_id'])
                 expected+='# 개정 2\\n검수 증빙 제출\\n'
                 if legacy_first:
                     # An old plan has no evidence that the original tool was
@@ -898,6 +968,19 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 self.assertEqual(canonical_bytes(service.get(work)[1]['plan'].payload),saved)
                 self.assertEqual((private/'names.json').read_bytes(),approved_names)
                 self.assertEqual(source.read_bytes(),input_bytes)
+                if login_refused:
+                    from colvia.pseudonym_review_restore import restore_review
+                    restored=restore_review(service,work,2,final['submission'],confirm=lambda *_: True,
+                                            review_names=lambda *_a,**_kw:True)
+                    self.assertEqual(restored['status'],'saved')
+                    self.assertEqual([f.read_text() for f in private.glob('v4-*.md')],
+                                     [expected.replace('기관 A','가상기관 겨울')])
+                    self.assertEqual(service.get(old)[0].ref,old_ref)
+                    self.assertNotIn('submission',service.get(old)[1])
+                    self.assertEqual((old_private/'names.json').read_bytes(),old_names)
+                    self.assertFalse(list(old_private.glob('v4-*.md')))
+                    self.assertEqual(source.read_bytes(),input_bytes)
+                    self.assertEqual(current_target(),expected.encode())
                 self.assertEqual(service.view(work,1)['submission'],first['submission'])
 
     def test_bundle_binding_and_cli_update_cannot_reuse_old_approval(self):

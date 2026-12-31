@@ -6,6 +6,7 @@ qualification on ARM64 and x64 is separate from import/static and fake-API tests
 """
 from contextlib import contextmanager,ExitStack
 from pathlib import Path,PureWindowsPath
+from threading import get_ident
 import ctypes as C
 import ntpath,os,re,sys,time,uuid
 from ..codec import RecordError,require
@@ -56,6 +57,26 @@ class _PathSpellings:
     def __init__(self):
         self._known = {}
         self._utf16_bytes = 0
+        self._walk = None
+
+    @contextmanager
+    def pinned(self, api):
+        """Only nested opens in this synchronous snapshot can borrow live parents."""
+        require(self._walk is None, 'directory-observation-changed')
+        self._walk = (api, get_ident(), [])
+        try:
+            yield
+        finally:
+            self._walk = None
+
+    def parents(self, api, names):
+        walk = self._walk
+        if walk is None or walk[0] is not api or walk[1] != get_ident():
+            return None
+        active = walk[2]
+        if names[:len(active)] != tuple(active):
+            return None
+        return active
 
     def __call__(self, value):
         raw = os.fspath(value)
@@ -227,14 +248,38 @@ class API:
         spell = local_path if spellings is None else spellings
         path=PureWindowsPath(spell(path))
         options = {} if spellings is None else {'path_spelling': spellings}
+        names = tuple(str(p) for p in reversed(path.parents))
+        active = (spellings.parents(self, names)
+                  if type(spellings) is _PathSpellings and not extended else None)
+        depth = len(active) if active is not None else 0
+        opening = dict(options, extended=True) if extended else options
         with ExitStack() as stack:
-            for parent in reversed(path.parents):
-                name = str(parent)
-                opening = dict(options, extended=True) if extended else options
+            held = []
+            for name in names[depth:]:
+                # READ_CONTROL | FILE_READ_ATTRIBUTES. Never share delete.
                 handle = stack.enter_context(self.opened(name, **opening))
                 info = self.state(handle, name, **options)
                 require(info['directory'],'windows-parent-not-directory')
-            yield
+                if active is not None:
+                    held.append((name, handle, info['identity']))
+            if active is None:
+                yield
+                return
+            active.extend(names[depth:])
+            try:
+                yield
+                for name, handle, identity in reversed(held):
+                    # Recheck the pinned object and reopen with the original access.
+                    # A retained handle by itself cannot attest to current permission.
+                    final = self.state(handle, name, **options)
+                    require(final['directory'] and final['identity'] == identity,
+                            'directory-observation-changed')
+                    with self.opened(name, **opening) as fresh:
+                        current = self.state(fresh, name, **options)
+                        require(current['directory'] and current['identity'] == identity,
+                                'directory-observation-changed')
+            finally:
+                del active[depth:]
 
 
 class WindowsFiles:

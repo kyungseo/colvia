@@ -29,11 +29,40 @@ KNOWLEDGE_070 = (
 )
 
 
+READINESS_071 = (
+    '폴더를 연결하기 전에 각 도구가 일반 보호 Work와 가명 사본을 지원하는지 미리보기에서 따로 확인할 수 있습니다.',
+    'Before connecting a folder, check which tools support standard protected Work and which support pseudonymized copies.',
+)
+MASKS_071 = (
+    '사본에서 일부 비밀번호와 토큰을 자동으로 가립니다. 값의 범위가 모호하면 ‘가림 추천’에서 가릴 곳을 선택하세요.',
+    'Colvia masks some passwords and tokens in copies. When a value is unclear, choose what to hide under “Suggested masks”.',
+)
+WINDOWS_WORK_071 = (
+    'Windows에서 새 작업의 기본 방식이 0.7.0의 보호 Work에서 일반 Work로 바뀌었습니다. 일반 Work는 수락 전에 프로젝트 파일을 직접 편집합니다. 원본을 유지하려면 편집 전에 보호 Work를 요청하세요.',
+    'On Windows, the default for new edits has changed from protected Work in 0.7.0 to ordinary Work. Ordinary Work edits project files directly before you accept. To keep originals unchanged, request protected Work before editing starts.',
+)
+WINDOWS_COPY_071 = (
+    '이제 Claude Code에도 가명 사본을 맡길 수 있습니다. 연결 미리보기에서 도구별로 일반 보호 Work와 가명 사본의 준비 상태를 각각 확인하세요. Claude Code 로그인이 필요하면 Claude Pro 또는 Max 개인 계정을 사용하세요.',
+    'Claude Code now supports pseudonymized copies. In the connection preview, check each tool’s readiness for standard protected Work and copies separately. If prompted, sign in to Claude Code with a personal Claude Pro or Max account.',
+)
+MAC_STARTUP_071 = (
+    'Mac에서 재시동 후에도 가명 Work를 시작할 수 있도록 Claude Code가 각 Work의 전용 임시 폴더를 사용합니다.',
+    'On Mac, Claude Code now uses a separate temporary folder for each pseudonymized Work so it can start after a restart.',
+)
+
+
 def package_highlights(release, os_name, architecture):
     """Short bilingual excerpts of the release notes for this package."""
-    if release != '0.7.0':
+    if release == '0.7.0':
+        rows = (WORK_070[os_name], PSEUDONYM_070[os_name], KNOWLEDGE_070)
+    elif release == '0.7.1':
+        rows = (WINDOWS_WORK_071 if os_name == 'windows' else READINESS_071, MASKS_071)
+        if os_name == 'macos':
+            rows += (MAC_STARTUP_071,)
+        elif os_name == 'windows':
+            rows += (WINDOWS_COPY_071,)
+    else:
         return None
-    rows = (WORK_070[os_name], PSEUDONYM_070[os_name], KNOWLEDGE_070)
     return dict(release=release, os=os_name, architecture=architecture,
                 highlights={tag: [row[i] for row in rows] for i, tag in enumerate(('ko', 'en'))})
 

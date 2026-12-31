@@ -31,6 +31,59 @@ def fixed_factory(year):
         return u
     return factory
 
+
+class VerifierImportTests(unittest.TestCase):
+    def test_tuf_first_import_is_scoped_on_native_arm64(self):
+        import builtins
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from colvia.updates import trust
+        from colvia.updates.fetch import https_fetcher
+        from colvia.updates.reauthentication import metadata_only
+
+        option = 'CRYPTOGRAPHY_OPENSSL_NO_LEGACY'
+        binding = 'cryptography.hazmat.bindings._rust'
+        original_import = builtins.__import__
+        entry_points = (
+            ('tuf.ngclient.fetcher', lambda: https_fetcher(metadata_url=META, target_url=TARGET)),
+            ('tuf.ngclient.fetcher', lambda: metadata_only(None, META)),
+            ('tuf.ngclient', lambda: updater_factory()),
+            ('tuf.ngclient._internal.trusted_metadata_set', lambda: Trust.verified_cached_target(Mock(), '', {}, 0)),
+        )
+        for first_import, enter in entry_points:
+            for arch, loaded, previous, expected in (
+                ('arm64', False, None, '1'),
+                ('arm64', False, '0', '1'),
+                ('arm64', True, '0', '0'),
+                ('x64', False, '0', '0'),
+                (None, False, None, None),
+            ):
+                with self.subTest(entry=first_import, arch=arch, loaded=loaded, previous=previous):
+                    modules = {binding: object()} if loaded else {}
+                    observations = []
+
+                    def refuse_import(module, *args, **kwargs):
+                        if module != first_import:
+                            return original_import(module, *args, **kwargs)
+                        observations.append(os.environ.get(option))
+                        raise ImportError('synthetic verifier import failure')
+
+                    with (patch.object(trust, 'native_windows_architecture', return_value=arch),
+                          patch.object(trust, 'sys', SimpleNamespace(modules=modules)),
+                          patch.dict(os.environ),
+                          patch('builtins.__import__', side_effect=refuse_import)):
+                        if previous is None:
+                            os.environ.pop(option, None)
+                        else:
+                            os.environ[option] = previous
+                        expected_error = RecordError if first_import == 'tuf.ngclient' else ImportError
+                        with self.assertRaises(expected_error):
+                            enter()
+                        self.assertEqual(observations, [expected])
+                        self.assertEqual(os.environ.get(option), previous)
+
+
 class TrustTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='trust-');self.base=Path(self.tmp.name)

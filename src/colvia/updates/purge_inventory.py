@@ -311,12 +311,40 @@ def _private_project_data(home, authority, project, claim):
             require(claim(item)['kind'] == 'directory', error)
             raw = checked(item/'grant.json', 16384)
             require(hashlib.sha256(raw).hexdigest() == item.name, error)
+            from ..pseudonym_chat_store import APPROVED, FORMAT, validate_mapping, validate_record
+
+            record = decode_canonical(raw)
+            if isinstance(record, dict) and record.get('format') == FORMAT:
+                grant = validate_record(record)
+                names = checked(item/'names.json', NAMES_LIMIT)
+                require(hashlib.sha256(names).hexdigest() == grant['names_sha256'], error)
+                validate_mapping(names, grant['code'])
+                locator = checked(item/'source-locator.json', 16384)
+                require(hashlib.sha256(locator).hexdigest() == grant['source_locator_sha256']
+                        and type(decode_canonical(locator)) is str
+                        and Path(decode_canonical(locator)).is_absolute(), error)
+                from ..pseudonym_chat_store import MASKS, MASK_LIMIT, validate_masks
+                masks = checked(item / MASKS, MASK_LIMIT)
+                require(hashlib.sha256(masks).hexdigest() == grant['masks_sha256'], error)
+                validate_masks(masks)
+                regular(item / APPROVED, grant['preview_sha256'])
+                for proof in item.iterdir():
+                    if re.fullmatch(r'v4-[0-9a-f]{32}\.sha', proof.name):
+                        value = checked(proof, 64)
+                        require(re.fullmatch(rb'[0-9a-f]{64}', value), error)
+                        if present(proof.with_suffix('.md')):
+                            regular(proof.with_suffix('.md'), value.decode('ascii'))
+                continue
             grant = validate_grant_record(raw)
             _token(grant['work'])
             pseudonym_target([grant['target']])
             key = hashlib.sha256(canonical_bytes([grant['registration_sha256'],grant['work'],grant['target']])).hexdigest()
             require(key not in grants, error)
             grants[key] = item.name
+            if 'approved_copy_version' in grant:
+                regular(item / APPROVED, grant['preview_sha256'])
+            if 'approved_word_sha256' in grant:
+                regular(item / 'approved-word.json', grant['approved_word_sha256'])
             regular(item/'source.pptx', grant['source_sha256'])
             regular(item/'names.json', grant['names_sha256'])
             if 'source_locator_sha256' in grant:

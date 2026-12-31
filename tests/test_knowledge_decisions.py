@@ -74,6 +74,7 @@ Colvia Work: follow-up
             service=Lookup(project="p",instance="i",authority=None,workspace=None,source_catalog=catalog)
             first=service.snapshot().lookup("retries",decision_view=True)["decision_view"]
             self.assertEqual(["Retry change"],[row["title"] for row in first["claims"] if row["role"]=="current"])
+            self.assertEqual(["Retry guidance"],[row["title"] for row in first["claims"] if row["role"]=="superseded"])
             self.assertFalse(any(edge["conflict"] for edge in first["replacements"]))
             draft.write_text(draft.read_text().replace("## Earlier proposal","## Current decision"))
             second=service.snapshot().lookup("retries",decision_view=True)["decision_view"]

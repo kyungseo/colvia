@@ -35,7 +35,9 @@ The space and processing time needed for records and backups depend on the numbe
 
 When planning protected Git Work, allow up to 4 MiB per file and 32 MiB in total, including check inputs. Basic edits can cover up to 8 paths and expanded plans up to 64. A rename counts as two. Split larger changes across Works and keep the inputs needed for each check. An editing tool may accept smaller changes per step.
 
-Use the combination shown in your installed build’s support table. A personal subscription sign-in to the official CLI is required. If Colvia asks for dedicated sign-in, use the official sign-in command shown for that combination. Organization-managed accounts and API-key authentication are outside the protected Work scope of this Preview.
+Use the combination shown in your installed build’s support table. Sign in to the official CLI with a personal subscription. Protected Work with Claude Code requires an individual Claude Pro or Max subscription. If Colvia asks for dedicated sign-in, use the official sign-in command shown for that combination. Organization-managed accounts and API-key authentication are outside the protected Work scope of this Preview.
+
+On an Apple silicon Mac, use Codex or Claude Code for ordinary Work. Only Claude Code supports protected Work with a pseudonymized copy on Mac. If you use Codex on Mac, see [how to paste a reviewed copy into chat and what to keep outside the project](pseudonym-copy.md#chat-file). Neither agent supports protected Git Work for general document or code edits on Mac.
 
 On Windows, ordinary Work edits project files directly. In protected Git Work on Windows, Colvia runs the agent in a separate copy and applies only accepted changes to your project. You need Git and Windows 11 build 26300 or later. Check Settings → System → About. Use official standalone Codex 0.172.0 or later with its companion files, or Claude Code 2.1.333 or later. The installation must also pass [tool and protection checks](work.md#protected-tool-preparation). If preparation stops, follow the preview to check the required tools and sign-in.
 
@@ -54,6 +56,7 @@ On Windows, ordinary Work edits project files directly. In protected Git Work on
 | Windows 11 ARM64 | Codex CLI | Pseudonymized copies. Check availability in the protected Work preview. [Document formats](work.md#pseudonym-copy) | Official standalone Codex CLI 0.172.0 or later with its companion files and a dedicated ChatGPT sign-in |
 | Windows 11 x64 | Claude Code | Protected Git Work | Claude Code 2.1.333 or later and a dedicated sign-in with a personal Claude subscription |
 | Windows 11 ARM64 | Claude Code | Protected Git Work | Claude Code 2.1.333 or later and a dedicated sign-in with a personal Claude subscription |
+| Windows 11 x64 and ARM64 | Claude Code | [Pseudonymized copies](pseudonym-copy.md#copy-ready) · Colvia 0.7.1 | Native Claude Code for Windows 2.1.333 or later, a dedicated sign-in with a personal Claude Pro or Max account, and a direct connection without a proxy |
 | macOS Apple Silicon | Claude Code | Pseudonymized copies. Check availability in the protected Work preview. [Document formats](work.md#pseudonym-copy) | Claude Code 2.1.340 or later, a personal Claude subscription. [Check readiness](pseudonym-copy.md#copy-ready) |
 
 See [start a protected Work](work.md#protected-git-work) for preparation and recovery. Check the plan for available file operations, resubmission, Prettier reuse and Work-local `localhost` connections before approving. When Colvia shows support for explicit line endings, the submitted files must match the configured `eol=lf` or `eol=crlf` setting. Colvia applies the bytes you reviewed. If a different Git attribute blocks the plan, check the attribute in the message.

@@ -257,7 +257,7 @@ def bootstrap_connection_repair(root,stage,digest_value,*,connection,release_ope
     from .trust import Trust
     from .release import ReleaseUpdate
     from .fetch import https_fetcher
-    from .initial_home import initial_head
+    from .initial_home import initial_head, recovery_trust_type
     files=platform_files();os_name,architecture=current_platform();root=Path(root);stage=Path(stage)
     require(root.is_absolute() and stage.is_absolute(),'installation-absolute-path-required')
     require(not (prepare and (operation is not None or receipt is not None or resume or renewal is not None)) and (not resume or receipt is not None),'installation-repair-mode-conflict')
@@ -275,7 +275,10 @@ def bootstrap_connection_repair(root,stage,digest_value,*,connection,release_ope
     try:
         trust=Trust(home.root/'trust',metadata_url=own['metadata_url'],target_url=own['target_url'],fetcher=fetcher,files=files)
         if files.exists(home.root/'initial-install.json'):
-            first=initial_head(home,trust,config,files.read(stage/config['anchor'],512*1024))
+            initial = recovery_trust_type(home, own)
+            history = trust if initial is Trust else initial(home.root/'trust', metadata_url=own['metadata_url'],
+                        target_url=own['target_url'], fetcher=fetcher, files=files)
+            first=initial_head(home,history,config,files.read(stage/config['anchor'],512*1024))
             complete=decode_canonical(files.read(home.root/'operations'/first/'completed.json'))
             require(complete['version']==1 and complete['selection']['selected'] is not None,'connect-repair-initial-install-incomplete')
         release=ReleaseUpdate(home,trust,channel=own['channel'])

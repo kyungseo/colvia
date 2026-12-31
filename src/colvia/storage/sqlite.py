@@ -42,6 +42,7 @@ _IMMUTABLE_PAGES = ContextVar("colvia_immutable_pages", default=None)
 _PAGE_BYTES = 4 * 1024 * 1024
 _PAGE_READS = 64
 _PAGE_SECONDS = .15
+_TREE_PAGE_SECONDS = .05
 _METADATA_REUSE_BYTES = 2 * 1024 * 1024
 _METADATA_REUSE_ENTRIES = 2048
 _PROOF_REUSE_ENTRIES = 8192
@@ -49,7 +50,9 @@ _PROOF_REUSE_ENTRIES = 8192
 
 class _ImmutablePages:
     """Short read-only transactions during an explicitly pure record walk."""
-    def __init__(self, store, stack):
+    def __init__(self, store, stack, *, tree=False):
+        self.tree = tree
+        self.seconds = _TREE_PAGE_SECONDS if tree else _PAGE_SECONDS
         self.store = store
         self.stack = stack
         self.thread = threading.get_ident()
@@ -69,14 +72,18 @@ class _ImmutablePages:
             with self.store._transaction():
                 return query()
         if self.reads == _PAGE_READS or self.size + size > _PAGE_BYTES or (
-                self.reads and time.monotonic() - self.started >= _PAGE_SECONDS):
+                self.reads and time.monotonic() - self.started >= self.seconds):
             self.flush()
         if not self.reads:
-            self.stack.enter_context(self.store._transaction(_page=True))
+            # Include lock acquisition and the opening guard in the tree budget.
             self.started = time.monotonic()
+            self.stack.enter_context(self.store._transaction(_page=True))
         self.reads += 1
         self.size += size
-        return query()
+        result = query()
+        if self.tree and (self.reads >= _PAGE_READS or time.monotonic() - self.started >= self.seconds):
+            self.flush()
+        return result
 
 
 def _active_page():
@@ -643,7 +650,7 @@ class GenerationStore:
         return page if page is not None and page.store is self else None
 
     @contextmanager
-    def immutable_reads(self):
+    def immutable_reads(self, *, tree=False):
         previous = _active_page()
         if previous is not None:
             if previous.store is self:
@@ -651,7 +658,7 @@ class GenerationStore:
                 return
             previous.flush()
         with ExitStack() as stack:
-            page = _ImmutablePages(self, stack)
+            page = _ImmutablePages(self, stack, tree=tree)
             token = _IMMUTABLE_PAGES.set(page)
             try:
                 yield

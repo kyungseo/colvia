@@ -47,6 +47,50 @@ def _recorder(home):
     return None
 
 
+def _check_first_install(home, config, slot, record, native):
+    """Check a Windows setup receipt offline, even after its ZIP has been retired."""
+    from .initial_home import (check_initial_download, initial_head, initial_intent,
+                               recovery_trust_type)
+    from .installation import configuration
+    from .reauthentication import forward_allowed
+    from .slots import pointer
+
+    files = home.files
+    area = home.root / 'operations' / slot.slot
+    require(not files.exists(area / 'download-intent.json'), 'uninstall-release-receipt-changed')
+    kind = recovery_trust_type(home, config)
+    check_initial_download(kind, config, record['download'])
+    if getattr(kind, 'initial_pin', None) is None:
+        # Older ordinary installs can predate the first-install journal.
+        intent = area / 'install-intent.json'
+        if files.exists(intent):
+            require(decode_canonical(files.read(intent)) == initial_intent(slot.slot, config['target']),
+                    'uninstall-release-receipt-changed')
+        return
+
+    # Removal verifies the saved installation, not today's catalog or expiry.
+    location = home.slots.root / 'slots' / slot.slot
+    installed = configuration(files, location)
+    require(all(installed[key] == value for key, value in config.items()),
+            'uninstall-release-receipt-changed')
+    require(set(record) == {'version', 'target', 'download', 'native_sha256'} and
+            type(record['version']) is int and record['version'] == 1,
+            'installation-preparation-invalid')
+    if native is None:
+        native = files.read(location / installed['native_entry'], 64 * 1024 * 1024)
+    require(_sha(native) == record['native_sha256'], 'native-entry-changed')
+    anchor = files.read(location / installed['anchor'], 512 * 1024)
+    trust = kind(home.root / 'trust', metadata_url=config['metadata_url'],
+                 target_url=config['target_url'], files=files, fetcher=object())
+    require(initial_head(home, trust, config, anchor) == slot.slot,
+            'uninstall-release-receipt-changed')
+    forward_allowed(home, slot.slot)
+    # A later recovery can keep a higher sequence in the live selection.
+    original = dict(version=1, selected=pointer(slot), recovery=None, high_sequence=slot.sequence)
+    require(files.read(area / 'completed.json') == canonical_bytes(dict(version=1, selection=original)),
+            'uninstall-release-receipt-changed')
+
+
 class Uninstall:
     def __init__(self, home):
         require_default_home(home)
@@ -60,14 +104,23 @@ class Uninstall:
         require(len(operation) <= 110, 'uninstall-operation-limit')
         return self.root / 'operations' / operation
 
-    def _installed_target(self, pointer):
+    def _installed_target(self, pointer, *, native=None):
         from .package import descriptor
         from ..manager_entry import update_configuration
         slot = self.home.slots.verify(pointer)
         require('managed-uninstall' in slot.features, 'uninstall-runtime-not-supported')
         area = self.root / 'operations' / slot.slot
-        if self.f.exists(area / 'release.json'):
+        release = self.f.exists(area / 'release.json')
+        if release:
+            require(not self.f.exists(area / 'prepared.json'), 'uninstall-release-receipt-changed')
             record = decode_canonical(self.f.read(area / 'release.json', LIMIT))
+            if self.home.os_name == 'windows':
+                from .release import require_release_completion
+                require(not self.f.exists(area / 'install-intent.json') and
+                        self.f.exists(area / 'download-intent.json') and
+                        record.get('operation') == slot.slot and record.get('unchanged') is False,
+                        'uninstall-release-receipt-changed')
+                require_release_completion(self.home, pointer)
         else:
             record = decode_canonical(self.f.read(area / 'prepared.json', LIMIT))
         require(record['target'] == pointer, 'uninstall-release-receipt-changed')
@@ -75,7 +128,11 @@ class Uninstall:
         config = update_configuration(self.home)
         info = descriptor(download['custom'], channel=config['channel'], os_name=self.home.os_name,
                           architecture=self.home.architecture)
-        require(download['path'] == config['target'] and info['manifest_sha256'] == slot.manifest_sha256
+        if self.home.os_name == 'windows' and not release:
+            _check_first_install(self.home, config, slot, record, native)
+        else:
+            require(download['path'] == config['target'], 'uninstall-release-receipt-changed')
+        require(info['manifest_sha256'] == slot.manifest_sha256
                 and info['sequence'] == slot.sequence and info['release'] == slot.release,
                 'uninstall-release-receipt-changed')
         return download['sha256']
@@ -99,7 +156,6 @@ class Uninstall:
         require(not any(present(self.root / name) for name in OTHER_PENDING), 'uninstall-other-operation-pending')
         selection = h.slots.selection()[1]
         selected = selection['selected']
-        target_hash = self._installed_target(selected)
         _, _, states = h.requirements()
         for state in states:
             with closing(h.authority(state['project']).store(readonly=True)) as store:
@@ -110,6 +166,7 @@ class Uninstall:
         location = h.slots.root / 'slots' / slot.slot
         config = configuration(f, location)
         native = f.read(location / config['native_entry'], 64 * 1024 * 1024)
+        target_hash = self._installed_target(selected, native=native)
         dirs, files = InitialFiles(h, operation, selected, native).expected()
         require(self._bin_inventory(self.root) == (dirs | set(files)) - {'bin', 'entry.json', 'receiver.json'},
                 'uninstall-extra-installed-file')
@@ -384,12 +441,27 @@ class Uninstall:
                 'uninstall-reinstall-intent-changed')
         return marker, area, plan
 
-    def verify_reinstall_download(self, binding, operation, download, verified):
+    def retired_entry_identity(self, binding, operation):
+        """Use only the entry retired by this completed removal."""
+        _, area, plan = self.reinstall_guard(binding, operation)
+        # The removal plan's validated order differs from publication order.
+        index, node = next((i, n) for i, n in enumerate(plan['nodes']) if n['path'] == 'entry.json')
+        old = checked_capture(self.f, area/'retired'/str(index), node['snapshot'],
+                              'uninstall-owned-file-changed')
+        return old['identity']
+
+    def verify_reinstall_download(self, binding, operation, download, verified, *, before=None):
         _, _, plan = self.reinstall_guard(binding, operation)
-        high = plan['selected']['high_sequence']
-        require(verified.sequence > high or (verified.sequence == high and
-                verified.manifest_sha256 == plan['selected']['selected']['manifest_sha256'] and
-                download['sha256'] == plan['target_sha256']), 'uninstall-reinstall-target-changed')
+        selected = plan['selected']
+        require(before is None or canonical_bytes(before) == canonical_bytes(selected), 'uninstall-state-changed')
+        high = selected['high_sequence']
+        require(verified.sequence >= high, 'uninstall-reinstall-target-changed')
+        if verified.sequence == high:
+            if verified.manifest_sha256 == selected['selected']['manifest_sha256']:
+                require(download['sha256'] == plan['target_sha256'], 'uninstall-reinstall-target-changed')
+            else:
+                from .recovered_reinstall import require_recovered_download
+                require_recovered_download(self.home, selected, download, verified)
         require(all(download['versions'][role] >= version for role, version in plan['trust']['versions'].items()),
                 'uninstall-reinstall-trust-regressed')
 

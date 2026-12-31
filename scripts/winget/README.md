@@ -25,6 +25,20 @@ Use your release version in the manifest path. The validator checks the native P
 
 The field `host_python_import_only` covers the extracted entry and product modules on the build host. The probe checks the argument shapes for the entry points and the trust, update and uninstall methods they use. It does not start Windows, execute the bundled interpreter, or perform any operation against a live channel.
 
+## Publishing while catalog review is pending
+
+Publish a separate installer URL and digest for each Windows architecture and version. A catalog submission covers one version. If another release ships while the submission is pending, check for an existing submission and propose the latest qualified release when ready. There is no need to queue every intermediate build. Keep the standard PowerShell command available. Check the [submission checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md) and [installer URL policy](https://github.com/microsoft/winget-pkgs/blob/master/doc/Policies.md).
+
+Starting with 0.7.1, test a fresh setup against a channel that already has a newer release.
+
+1. Publish the ordinary signed target and the versioned name, for example `winget-0.7.1-colvia-windows-x64.zip`. Both describe the same ZIP at `<sha256>.colvia-windows-x64.zip`. Keep the previously approved names and bytes available. Reject a missing name, a changed descriptor, a second archive for a logical name or an unapproved addition.
+2. Confirm the setup selects the exact version, architecture, sequence, length, ZIP digest and manifest digest it embeds. Interrupt the initial installation. Check its status, retry or resume through the official entry point and verify the original version again. A missing or changed target must stop installation.
+3. Check that an ordinary update after installation uses the current signed target. Upgrading an existing installation through WinGet and reinstalling over preserved records still require the packaged build to match the current channel. Never replace a newer installation with an older one.
+4. With a newer release on the channel, confirm the older setup stops an upgrade or a reinstall with exit code 1603, before downloading the wrong package. Check the English and Korean instructions on standard error. An upgrade points to the official PowerShell install command. If setup has already started a reinstall, run the official script with `-ResumeReinstall` in the same account. Verify that the reinstall completes, the app registration returns and the same project records open. For an interrupted first install, check `-InstallStatus` first.
+5. On an installation with a version 2 `initial-install.json`, preview complete removal. Confirm the list includes the installation record and the verified WinGet helper and its digest. Leave the files in place.
+
+The original 0.7.0 setup checks the current target against 0.7.0. Once the channel advances, that setup cannot start a new install. Check catalog availability and the standard-account installation before the first transition. Keep the old release assets intact. Track Pages and staging sizes independently. A new logical name adds metadata, but each retained release still needs its physical ZIP.
+
 ## Lifecycle qualification
 
 Start the exact EXE in native Windows under a standard account. Check the package identity query against the [two-argument API](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-getcurrentpackagefullname). Only a process with no package identity may proceed. Verify that the installer reaches the bundled interpreter. Before any install or update is applied, exercise a different valid signed target and confirm that it is refused and the selected installation is unchanged. Check the installed manifest again after success.

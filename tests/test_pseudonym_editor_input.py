@@ -96,17 +96,18 @@ class NameAndMaskEntryTests(unittest.TestCase):
                 approved=current.driver.preview(current.positions)
                 self.assertNotIn('운영팀',approved)
                 self.assertEqual(approved.count('sample.invalid'),1)
-                self.assertIn('〔가림〕',approved)
+                label = '〔가림〕' if lang=='ko' else '〔Masked〕'
+                self.assertIn(label,approved)
                 # The source contains two unrelated literal aliases. A result
                 # must refer only to assigned names to authorize restoration.
                 with self.assertRaises(UnresolvedReferences):
                     restore_names(approved,current.names,input_size=len(approved.encode()),max_bytes=4096)
-                result=(f'Edited team: {expected}\nMasked location: 〔가림〕\n'
+                result=(f'Edited team: {expected}\nMasked location: {label}\n'
                         'Public example: sample.invalid\n')
                 restored,_,_=restore_names(result,current.names,input_size=len(result.encode()),max_bytes=4096)
                 self.assertIn('운영팀',restored.decode())
                 self.assertEqual(restored.decode().count('sample.invalid'),1)
-                self.assertIn('〔가림〕',restored.decode())
+                self.assertIn(label,restored.decode())
 
     def test_original_absent_can_be_corrected_in_one_draft(self):
         for lang in ('ko','en'):
@@ -403,7 +404,7 @@ class NameAndMaskEntryTests(unittest.TestCase):
                 self.assertEqual(state.positions,{private})
                 self.assertNotIn(public,state.positions)
                 preview=state.driver.preview(state.positions)
-                self.assertIn('Private location: 〔가림〕',preview)
+                self.assertIn('Private location: '+('〔가림〕' if lang=='ko' else '〔Masked〕'),preview)
                 self.assertIn('Public example: sample.invalid',preview)
 
     def test_changing_search_text_cannot_select_an_earlier_result_by_accident(self):

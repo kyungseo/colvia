@@ -47,12 +47,88 @@ def comparison(value):
     return "".join(parts), boundaries
 
 
-PARTICLES = "와의 과의 에서의 까지 부터 께서 처럼 보다 한테 에게는 에는 으로는 로서 로써 만큼 마다 이나 이랑 이란 이라는 이다 입니다 이며 이고 였다 이었다 에게서 에서는 으로 에서 에게 은 는 이 가 을 를 의 과 와 도 만 로 게".split()
+PARTICLES = "와의 과의 에서의 까지 부터 께서 처럼 보다 한테 에게는 에는 으로는 로서 로써 만큼 마다 이나 이랑 이란 이라는 이다 입니다 이며 이고 였다 이었다 에게서 에서는 으로 에서 에게 은 는 이 가 을 를 의 과 와 도 만 로 게 에 님".split()
 SUFFIX = "|".join(key(p) for p in sorted(PARTICLES, key=len, reverse=True))
 # Paired forms among the supported particles. For 로/으로, a final ㄹ
 # takes the same form as a vowel. Other scripts have no inferred ending.
 AFTER_CONSONANT = {"은", "이", "을", "과", "과의", "이나", "이랑", "이란", "이라는", "이었다"}
 AFTER_VOWEL = {"는", "가", "를", "와", "와의", "였다"}
+
+
+# An apostrophe can be a possessive or an internal name connector. Keep
+# both ends of a compound intact on the folded and the literal editing paths.
+_LETTER = r"(?:[^\W\d_]|[\u0300-\u036f])"
+_JOINER = r"[-‐‑－'’ʼ＇]"
+_INSIDE = re.compile(rf"(?<={_LETTER}{_JOINER})(?={_LETTER})")
+_CONTINUES = re.compile(rf"(?<={_LETTER})(?!['’ʼ＇][sSｓＳ](?!\w)){_JOINER}{_LETTER}")
+
+
+def compound_edge(text, first, last):
+    return bool(_INSIDE.match(text, first) or _CONTINUES.match(text, last))
+
+
+def _extra_particles():
+    # Opt in only where a fresh check is intended. Changing PARTICLES itself
+    # would change the projection and offsets of previously approved copies.
+    bases = ("에게", "에게서", "한테", "한테서", "께", "께서", "에", "에서", "로", "으로",
+             "까지", "부터", "과", "와", "랑", "이랑", "하고", "보다", "처럼", "만큼", "마다",
+             "에게까지", "한테까지", "께까지", "께서까지", "에게로", "한테로", "께로",
+             "에게서부터", "한테서부터", "에서부터", "으로부터", "로부터")
+    endings = set(PARTICLES).union(bases)
+    endings.update(base + tail for base in bases for tail in ("는", "도", "만"))
+    endings.update(("에겐", "한텐", "께선", "한테선", "에게선", "에선",
+                    "라도", "이라도", "께서의", "에게서의", "한테서의",
+                    "만은", "만이", "만을", "만의", "밖에", "뿐", "뿐만", "조차", "마저"))
+    # Names followed by the honorific have the same closed set of endings.
+    endings |= {"님" + ending for ending in endings if ending != "님"}
+    return tuple(sorted(endings.difference(PARTICLES), key=lambda value: (-len(value), value)))
+
+
+EXTRA_PARTICLES = _extra_particles()
+
+# Only fresh name checks opt in. Match the whole ending, without consuming
+# any of it or generating every title/particle combination as a separate word.
+_TITLES = ("팀장 과장 부장 차장 대리 실장 주임 선임 책임 책임자 담당자 대표 대표이사 이사 사장 "
+           "부사장 전무 상무 본부장 박사 교수 원장 연구원 주무관 선생 매니저 수석부장 엔지니어").split()
+
+
+def takes_title(spelling):
+    # Count composed syllables, not the code points in a folded spelling.
+    # Short forms could be the start of an unrelated noun.
+    return bool(re.fullmatch(r"[가-힣]{3,}", unicodedata.normalize("NFC", spelling)))
+
+
+def _title_pattern():
+    positions = "|".join(_TITLES)
+    endings = "|".join(p for p in (*PARTICLES, *EXTRA_PARTICLES) if not p.startswith("님"))
+    return (rf"(?:(?:(?:{positions})(?:님)?|씨|측|등)(?:{endings})?"
+            r"|(?:이)?라(?:고|며|면|서)|라는|란)")
+
+
+TITLE_PATTERN = _title_pattern()
+FOLDED_TITLE_PATTERN = unicodedata.normalize("NFD", TITLE_PATTERN)
+TITLE_END = re.compile("(?:" + TITLE_PATTERN + "|" + FOLDED_TITLE_PATTERN + r")(?![\w\u0300-\u036f])")
+
+
+def word_pattern(tokens, *, extra_particles=()):
+    """Match whole spellings and trailing Korean particles in a key() view."""
+    word = r"[\w\u0300-\u036f]"
+    tokens = sorted(set(tokens) - {""}, key=len, reverse=True)
+    if not tokens:
+        return None
+    suffix = SUFFIX
+    if extra_particles:
+        suffix += "|" + "|".join(re.escape(key(p)) for p in extra_particles)
+    choices = "|".join(map(re.escape, tokens))
+    simple = (rf"(?:{choices})(?!{_CONTINUES.pattern})"
+              rf"(?=(?P<particle>{suffix})?(?!{word}))")
+    # Try the original whole spellings before the title fallback. A registered
+    # full name such as "Example Group" must win over a shorter registered name.
+    titled = [re.escape(t) for t in tokens if takes_title(t)] if extra_particles else []
+    if titled:
+        fallback = rf"(?:{'|'.join(titled)})(?=(?P<title>{FOLDED_TITLE_PATTERN})(?!{word}))"
+        simple = rf"(?:{simple}|{fallback})"
+    return re.compile(rf"(?<!{word})(?!{_INSIDE.pattern}){simple}")
 
 
 def contains_label(view, label):
@@ -106,7 +182,7 @@ KEEP = object()
 
 
 class RegisteredNames:
-    def __init__(self, names, *, name_limit=64, spelling_limit=128):
+    def __init__(self, names, *, name_limit=64, spelling_limit=128, extra_particles=()):
         self.names = tuple(names)
         self.options = defaultdict(list)
         self.primary = {}
@@ -149,11 +225,10 @@ class RegisteredNames:
                 continue
             options = self.options[spelling]
             options.extend(name for name in candidates if name not in options)
-        word = r"[\w\u0300-\u036f]"
-        choices = "|".join(re.escape(t) for t in sorted(self.options, key=len, reverse=True))
-        self.residual_pattern = re.compile(choices) if choices else None
         self.review_residual = None
-        self.pattern = re.compile(r"(?<!"+word+r")(?:"+choices+r")(?=(?P<particle>"+SUFFIX+r")?(?!"+word+r"))") if choices else None
+        # Residual review must use the same boundaries as replacement. A short
+        # spelling inside an unrelated word is not a remaining identity.
+        self.pattern = word_pattern(self.options, extra_particles=extra_particles)
 
     def check_collisions(self, text, *, allow_literal_labels=False):
         view = key(text)
@@ -180,14 +255,6 @@ class RegisteredNames:
                 continue
             if not particle_fits(m.group(), m.group("particle")):
                 continue  # The residual review will ask before altering this span.
-            # Check compound names and possessives in the same normalized view.
-            if "a" <= m.group()[0] <= "z":
-                left, right = m.span()
-                if left >= 2 and view[left-1] in "-'" and view[left-2].isalpha():
-                    continue
-                if right+1 < len(view) and view[right] in "-'" and view[right+1].isalpha():
-                    if not re.match(r"'s(?!\w)", view[right:]):
-                        continue
             options = self.options[m.group()]
             if len(options)==1:
                 chosen = options[0]
@@ -264,7 +331,7 @@ class RegisteredNames:
             folded, offsets = comparison(text)
             edits = []
             pos = 0
-            while match := self.residual_pattern.search(folded,pos):
+            while match := self.pattern.search(folded,pos):
                 if match.start() not in offsets or match.end() not in offsets:
                     raise PreviewError("글자 경계를 확인할 수 없습니다.", "Could not resolve the original character boundaries.")
                 first,last = offsets[match.start()],offsets[match.end()]

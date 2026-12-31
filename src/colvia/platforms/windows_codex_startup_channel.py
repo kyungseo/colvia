@@ -9,6 +9,7 @@ from ..adapters.bounded_rpc import JsonLines
 from ..codec import RecordError, require
 from .codex_protected_features import METHOD as FEATURE_LIST, feature_page, unavailable
 from .codex_managed_policy import METHOD as REQUIREMENTS_READ
+from .codex_moderation import has_moderation_restriction
 from .windows_codex_notice import informational_notice, observe_information_fields
 from .windows_architecture import native_windows_architecture
 from .windows_codex_job_monitor import STARTUP_JOB_CHECKS, StartupMemberExitError
@@ -22,9 +23,12 @@ _CLOSURE = 'scoped-git-codex-startup-closure-unknown'
 
 _ROUTING_READY = 'account/updated'
 _PIPE_SEND_SECONDS = 15
+_APP_SERVER_STDERR_LIMIT = 65536
+_STDERR_LIMIT_EXCEEDED = 'stderr-limit-exceeded'
 _APPROVED_OPERATION_MAX_SECONDS = 60
 _OPERATION_TIMEOUT = 'scoped-git-codex-approved-operation-timeout'
 _CONNECTION_CLOSED = 'scoped-git-codex-connection-closed'
+MODERATION_RESTRICTED = 'scoped-git-codex-moderation-restricted'
 
 
 def _routing_ready_notice(frame):
@@ -46,7 +50,9 @@ _HOST_FAILURE_CHECKS = frozenset(('host.accept', 'host.peer', 'host.response',
                                  'host.stderr', 'host.pending-peers'))
 
 _SAFE_REFUSAL_CODES = frozenset((
-    _ERROR, _CLOSURE, _OPERATION_TIMEOUT, _CONNECTION_CLOSED, 'scoped-git-codex-work-unproven',
+    'scoped-git-pseudonym-copy-unproven',
+    _ERROR, _CLOSURE, _OPERATION_TIMEOUT, _CONNECTION_CLOSED, MODERATION_RESTRICTED,
+    'scoped-git-codex-work-unproven',
     'scoped-git-codex-owned-check-unproven', 'scoped-git-codex-file-callback-unproven',
     'scoped-git-codex-file-edit-unproven', 'scoped-git-codex-job-coverage-unproven',
     'scoped-git-codex-native-inputs-unproven', 'scoped-git-codex-managed-start-unproven',
@@ -90,6 +96,12 @@ def watch_work(channel, stage):
         channel.work_check = stage
 
 
+def check_moderation_fields(channel, *records, error, unclassified_notice=False):
+    if has_moderation_restriction(*records, error=error, unclassified_notice=unclassified_notice):
+        watch_work(channel, 'turn-moderation-restricted')
+        raise RecordError(MODERATION_RESTRICTED)
+
+
 def record_channel_refusal(channel, error):
     record_work_refusal(getattr(channel, 'work_progress', None),
                         getattr(channel, 'work_check', 'managed-start'), error)
@@ -103,6 +115,7 @@ class StartupChannel:
         self.frames=Queue(maxsize=32)
         self.failed=threading.Event()
         self.stdout_eof=threading.Event()
+        self._stderr_seen = False
         self._wait = None
         self.readers=[]
         self.writer=None
@@ -131,34 +144,47 @@ class StartupChannel:
             self.unstarted.pop()
 
     def _read(self,pipe,diagnostic):
-        lines=JsonLines(limit=65536,queue_limit=32)
+        lines = None if diagnostic else JsonLines(limit=65536,queue_limit=32)
+        stderr_bytes = 0
         try:
             while raw:=self.api.read_pipe(pipe,65536):
-                require(not diagnostic,_ERROR)
+                if diagnostic:
+                    # The diagnostic pipe cannot answer RPCs or satisfy a policy check.
+                    self._stderr_seen = True
+                    stderr_bytes += len(raw)
+                    require(stderr_bytes <= _APP_SERVER_STDERR_LIMIT, _STDERR_LIMIT_EXCEEDED)
+                    continue
                 lines.feed(raw)
                 while (frame:=lines.pop()) is not None:
                     self.frames.put_nowait(frame)
-            lines.finish()
-            if not diagnostic:
+            if lines is not None:
+                lines.finish()
                 self.stdout_eof.set()
         except (Full,OSError,RecordError) as error:
-            if not self.finished:
-                progress = getattr(self, 'work_progress', None)
-                if progress is not None:
-                    if isinstance(error, Full):
-                        code = 'frame-queue-full'
-                    elif isinstance(error, OSError):
-                        code = 'pipe-read-os-error'
-                    else:
-                        code = 'unexpected-stderr' if diagnostic else 'invalid-rpc-frame'
-                    progress.setdefault('first_refusal', {'stage': 'receive-transport', 'code': code})
-            self.failed.set()
+            if not self.finished or diagnostic:
+                if isinstance(error, Full):
+                    code = 'frame-queue-full'
+                elif isinstance(error, OSError):
+                    code = 'pipe-read-os-error'
+                elif diagnostic:
+                    code = _STDERR_LIMIT_EXCEEDED if error.code == _STDERR_LIMIT_EXCEEDED else 'pipe-read-refused'
+                else:
+                    code = 'invalid-rpc-frame'
+                self._transport_refusal('receive-transport', code)
+            else:
+                self.failed.set()
         finally:
             try:
                 self.api.close(pipe)
             except (OSError,RecordError) as error:
                 self.close_errors.append(error)
                 self.failed.set()
+
+    def _transport_refusal(self, stage, code):
+        progress = getattr(self, 'work_progress', None)
+        if progress is not None:
+            progress.setdefault('first_refusal', {'stage': stage, 'code': code})
+        self.failed.set()
 
     @property
     def deadline(self):
@@ -267,6 +293,9 @@ class StartupChannel:
 
     def _notification(self,frame):
         method = frame.get('method')
+        params = frame.get('params')
+        if type(params) is dict:
+            check_moderation_fields(self, frame, params, params.get('status'), params.get('thread'), error=_ERROR)
         if informational_notice(self,frame,thread=self.thread_id,turn=getattr(self,'notice_turn_id',None),
                                 error=_ERROR):
             return
@@ -373,7 +402,8 @@ class StartupChannel:
         if not worker_active:
             self._close(self.stdin)
             self.stdin=None
-        if not self.child.exited() or self.child.active()!=0:
+        exited_before_stop = self.child.exited()
+        if not exited_before_stop or self.child.active()!=0:
             self.child.stop()
         until=time.monotonic()+5
         while not (self.child.exited() and self.child.active()==0):
@@ -387,7 +417,19 @@ class StartupChannel:
         if self.stdin is not None and (self.writer is None or not self.writer.is_alive()):
             self._close(self.stdin)
             self.stdin=None
+        if self._stderr_seen:
+            mark_work(self, app_server_diagnostic='stderr-present')
         require(not self.close_errors,_CLOSURE)
+        try:
+            exit_code = self.child.code()
+        except (OSError, RecordError):
+            self._transport_refusal('app-server-closure', 'app-server-exit-status-unavailable')
+        else:
+            # TerminateJobObject sets status 1 for a root that was still running.
+            # A different nonzero status may have raced the stop request.
+            stopped_status = not exited_before_stop and exit_code == 1
+            if exit_code != 0 and not stopped_status:
+                self._transport_refusal('app-server-closure', 'app-server-nonzero-exit')
 
     def _close(self,pipe):
         try:
@@ -409,6 +451,7 @@ def open_windows_startup_job(argv,cwd,environment,*,seconds=30,api=None,before_r
     engine=api if api is not None else JobAPI()
     handles=set()
     child=channel=None
+    completed = False
 
     def pair():
         endpoints=engine.pipe()
@@ -441,6 +484,7 @@ def open_windows_startup_job(argv,cwd,environment,*,seconds=30,api=None,before_r
         channel.protected_host=protected_host
         channel.start_readers()
         yield channel
+        completed = True
     finally:
         error=None
         if protected_host is not None:
@@ -479,3 +523,5 @@ def open_windows_startup_job(argv,cwd,environment,*,seconds=30,api=None,before_r
             raise RecordError(_CLOSURE) from error
         if channel is not None:
             channel.owned_closure_proven=True
+            if completed:
+                require(not channel.failed.is_set(), _ERROR)

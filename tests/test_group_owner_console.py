@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 import io
 from pathlib import Path
+import shutil  # Load argparse's lazy dependency before simulating sys.platform on another OS.
 import unittest
 from unittest.mock import Mock, patch
 

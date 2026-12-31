@@ -114,18 +114,20 @@ class ReleaseCleanupTests(TestCase):
                 (area/(name+'.json')).write_bytes(data)
             return area.rename(area.with_name('release-cleanup-'+receipt))
 
-        def remount(plan):
+        def legacy_plan(plan):
+            # Old releases saved only device numbers, even on APFS.
+            plan['home'] = self.home.files.directory_identity(self.home.root)
             plan['home'][0] += 1
             for row in plan['targets']:
                 nodes = (row['slot'] or {}).get('nodes', {})
                 for node in [row['archive'], *nodes.values()]:
                     if node:
-                        node['identity'][0] += 1
+                        node['identity'][0] = plan['home'][0]
 
         receipt = self.cleanup.preview()['receipt']
         self.cleanup.apply(receipt)
         old = self.home.root/'operations'/('release-cleanup-'+receipt)
-        area = reseal(old, remount)
+        area = reseal(old, legacy_plan)
         released = {p.name:p.read_bytes() for p in area.iterdir()}
         self.assertEqual('nothing-to-clean', self.cleanup.preview()['state'])
         with self.assertRaisesRegex(RecordError, 'release-cleanup-unverified'):
@@ -152,6 +154,15 @@ class ReleaseCleanupTests(TestCase):
         (area/'completed.json').unlink()
         with self.assertRaisesRegex(RecordError, 'release-cleanup-home-changed'):
             self.cleanup.preview()
+
+    def test_windows_cleanup_keeps_live_device_ids(self):
+        with self.cleanup._locked() as (completed, protected), patch.object(
+                self.home, 'os_name', 'windows'), patch(
+                'colvia.updates.release_cleanup.directory_pin', side_effect=AssertionError('Darwin pin')):
+            plan = self.cleanup._make_plan(completed, protected, set(), {}, archive_operation='third')
+        self.assertEqual(self.home.files.directory_identity(self.home.root), plan['home'])
+        archive, = plan['targets']
+        self.assertEqual(plan['home'][0], archive['archive']['identity'][0])
 
     def test_ordinary_update_automatically_cleans_with_durable_receipt(self):
         _, before = self.home.slots.selection()

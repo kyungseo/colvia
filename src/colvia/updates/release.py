@@ -227,7 +227,7 @@ class ReleaseUpdate:
                     target=selection['selected'] if unchanged else pointer(verified),download=download,unchanged=unchanged,replacement=self.replacement)
                 if self.reinstall is not None:
                     transition,binding=self.reinstall
-                    transition.verify_reinstall_download(binding,operation,download,verified)
+                    transition.verify_reinstall_download(binding,operation,download,verified,before=selection)
                     plan['uninstall']=binding
                 with windows_write_space(self.home, area, 'preparation-record'):
                     self.home.files.create(area/'release.json',canonical_bytes(plan))
@@ -273,7 +273,7 @@ class ReleaseUpdate:
         entries=NativeEntryUpdate(self.home,plan['target'],plan['operation'])
         raw=entries.candidate()
         require(raw is not None,'uninstall-native-entry-required')
-        return InitialFiles(self.home,plan['operation'],plan['target'],raw)
+        return InitialFiles(self.home,plan['operation'],plan['target'],raw,reinstall=self.reinstall)
 
     def _finish_entries(self, plan):
         if self.reinstall is None:
@@ -283,6 +283,8 @@ class ReleaseUpdate:
             self._reinstall_guard(plan['operation'],plan)
             self._reinstall_publication(plan).verify_final(sync=True)
             transition,binding=self.reinstall
+            from .recovered_reinstall import check_selected
+            check_selected(self.home,plan,self.home.slots.selection()[1])
             transition.finish_reinstall(binding,plan['operation'])
         from .windows_package import synchronize_after_activation
         return synchronize_after_activation(self.home, restore=self.reinstall is not None)
@@ -305,7 +307,8 @@ class ReleaseUpdate:
                 notices.prepare();notices.apply(guard=guard,checkpoint=checkpoint)
         result=self.home.update(operation=activation_operation,target=plan['target'],expected_selection=canonical_bytes(plan['before']),
             checkpoint=checkpoint,replacement=plan.get('replacement',False),activation_guard=guard,
-            entry_activation=change_entries,prepared_attempt=prepared_attempt)
+            entry_activation=change_entries,prepared_attempt=prepared_attempt,
+            reinstall=(*self.reinstall,plan) if self.reinstall is not None else None)
         with self.home.files.exclusion(self.home.root/'management.lock'):
             with self.home.files.exclusion(self.home.slots.root/'runtime.lock'):
                 forward_allowed(self.home,plan['operation'])
@@ -352,7 +355,11 @@ class ReleaseUpdate:
             with self.home.files.exclusion(self.home.slots.root/'runtime.lock'):
                 raw,state=self.home.slots.selection()
                 if state['selected']==plan['target']:
-                    self.home.slots.verify(plan['target'])
+                    candidate=self.home.slots.verify(plan['target'])
+                    if self.reinstall is not None:
+                        from .recovered_reinstall import check_pending, check_selected
+                        check_selected(self.home,plan,state)
+                        check_pending(self.home.slots,plan['before'],candidate,(*self.reinstall,plan))
                     self._confirm_selected(plan, state)
                     result = dict(state='updated',records_preserved=True,settings_preserved=True,recovery_available=state['recovery'] is not None)
                     if status := self._finish_entries(plan):

@@ -104,8 +104,16 @@ class InstalledToolRouteTests(TestCase):
                     self.assertEqual(sources[name], ('installed', expected))
                     self.assertEqual([sources[tool][0] for tool in ('mxc', 'node')], ['bundled', 'bundled'])
                 self.assertEqual([call.args[3] for call in held.call_args_list], [architecture] * 6)
-                refused = self.manage(entry, 'protected-tools-preview', 'claude-code', '--pseudonym')
-                self.assertEqual(refused['state'], 'source-verification-required')
+                flags = ('claude-code', '--pseudonym')
+                for version in (None, '0.7.0'):
+                    entry.lease.verified.release = version
+                    refused = self.manage(entry, 'protected-tools-preview', *flags)
+                    self.assertEqual(refused['state'], 'source-verification-required')
+                entry.lease.verified.release = '0.7.1'
+                shown = self.manage(entry, 'protected-tools-preview', *flags)
+                self.assertEqual((shown['state'], shown['download_bytes'], shown['local_copy_bytes']),
+                                 ('ready', 0, 0))
+                self.assertEqual(shown['login_command'], 'manage protected-tools-login claude-code --pseudonym')
                 with (patch.object(ProtectedTools, 'current_verified_codex', return_value=None),
                       patch.object(ProtectedTools, '_find_live_claude', return_value=None),
                       patch.object(ProtectedTools, '_installed_source', return_value=None)):
@@ -113,6 +121,36 @@ class InstalledToolRouteTests(TestCase):
                         self.assertEqual(self.manage(entry, 'protected-tools-preview', agent)['state'],
                                          'agent-choice-required')
                 cached.assert_not_called()
+
+    def test_windows_copy_login_uses_the_verified_release_and_dedicated_personal_profile(self):
+        for architecture in ('x64', 'arm64'):
+            entry = self.windows_entry(architecture)
+            entry.lease.verified.release = '0.7.1'
+            fixed = SUPPLIES[('windows', architecture, 'claude-code', False)].packages[0]
+            installed = replace(fixed, version='2.1.353' if architecture == 'x64' else '2.1.345', url='')
+            location = entry.home.root / 'current-claude'
+            config = entry.home.root / 'claude-home'
+            with (self.subTest(architecture=architecture),
+                  patch('sys.stdin.isatty', return_value=True),
+                  patch('sys.stdout.isatty', return_value=True),
+                  patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
+                  patch.object(ProtectedTools, '_home_ready', return_value=True),
+                  patch.object(ProtectedTools, '_find_live_claude', return_value=(installed, location)),
+                  patch('colvia.platforms.windows_protected_tool_sources.open_image',
+                        return_value=nullcontext()) as held,
+                  patch('colvia.platforms.windows_scoped_git._agent_env', return_value={}),
+                  patch('colvia.protected_tools.run', return_value=SimpleNamespace(returncode=0)) as run):
+                flags = ('claude-code', '--pseudonym')
+                result = self.manage(entry, 'protected-tools-login', *flags)
+                self.assertEqual(result['state'], 'login-command-completed')
+                held.assert_called_once()
+                run.assert_called_once_with([str(location/'claude.exe'), 'auth', 'login', '--claudeai'],
+                                            cwd=config, env={'CLAUDE_CONFIG_DIR':str(config)}, timeout=300)
+                for version in ('0.7.0', '0.7.2', None):
+                    entry.lease.verified.release = version
+                    with self.assertRaises(RecordError):
+                        self.manage(entry, 'protected-tools-login', *flags)
+                run.assert_called_once()
 
     def test_changed_search_member_requires_one_preparation_before_reuse(self):
         from io import BytesIO
@@ -233,14 +271,25 @@ class InstalledToolRouteTests(TestCase):
                     result = preview_connection_readiness(
                         entry, {'plan': {'topology': {'kind': git_kind}}}, None)
                 self.assertEqual([(row['agent'], row['pseudonym']) for row in result['profiles']],
-                                 [('codex', False), ('codex', True), ('claude-code', False)])
-                self.assertTrue(all(row['reason']['code'] == reason for row in result['profiles']))
+                                 [('codex', False), ('codex', True), ('claude-code', False), ('claude-code', True)])
+                for row in result['profiles']:
+                    expected = reason if row['supported'] else 'scoped-git-release-unqualified'
+                    self.assertEqual(expected, row['reason']['code'])
                 provider.assert_not_called()
+
+    def test_public_and_installed_guide_explain_the_same_default(self):
+        root = Path(__file__).resolve().parents[1]
+        for language, marker in (('ko','일반 Work를 먼저'),('en','first suggests ordinary Work')):
+            with self.subTest(language=language):
+                public = (root/'manual'/language/'README.md').read_text(encoding='utf-8')
+                installed = (root/'distribution'/'foundation-guides'/(language+'.md')).read_text(encoding='utf-8')
+                expected, = (line for line in public.splitlines() if marker in line)
+                self.assertIn(expected,installed.splitlines())
 
     def test_mac_default_and_explicit_pseudonym_preparation_are_separate(self):
         entry = SimpleNamespace(home=SimpleNamespace(os_name='macos', architecture='arm64',
                                                     files=object(), root=self.root),
-                                lease=SimpleNamespace(check=lambda: None))
+                                lease=SimpleNamespace(check=lambda: None, hold=nullcontext))
         store = SimpleNamespace(readonly=True, root=lambda: SimpleNamespace(ref='unchanged'),
                                 head=lambda _: None)
         request = project_parser(managed=True).parse_args(['work', 'preview', 'example'])
@@ -253,17 +302,18 @@ class InstalledToolRouteTests(TestCase):
                 self.assertEqual(preview,preview_work_start(entry, object(), store, workspace, request))
                 workspace.verify = Mock(side_effect=PermissionError())
                 blocked = preview_work_start(entry, object(), store, workspace, request)
-                self.assertEqual(blocked['state'],'protected-unavailable')
+                self.assertEqual(blocked['state'],'ordinary-unavailable')
                 self.assertNotIn('ordinary_command',blocked)
         self.assertEqual((preview['state'], preview['ordinary_command'], preview['writes_records']),
-                         ('ordinary-choice-required', 'ordinary plan', False))
+                         ('ordinary-proposed', 'ordinary plan', False))
         from colvia.platforms.darwin_pptx_in_place import InPlaceSetup
 
         self.assertIsInstance(setup_service(entry, 'claude-code', True), InPlaceSetup)
         self.assertEqual(self.manage(entry, 'protected-tools-login', 'claude-code', '--pseudonym')['state'],
                          'uses-existing-claude-login')
-        self.assertEqual(self.manage(entry, 'protected-tools-preview', 'codex', '--pseudonym')['state'],
-                         'source-verification-required')
+        entry.lease.verified = SimpleNamespace(release='0.7.1')
+        with self.assertRaisesRegex(RecordError, '^scoped-git-release-unqualified$'):
+            self.manage(entry, 'protected-tools-preview', 'codex', '--pseudonym')
 
     def test_windows_parallel_requires_the_matching_installed_runtime(self):
         for architecture in ('x64', 'arm64'):

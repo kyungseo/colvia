@@ -7,6 +7,26 @@ add a duplicate confirmation when the concrete receiver and action are already
 covered. Use the managed Colvia receiver only, never a terminal notification as
 substitute evidence. A displayed event is not a successful click or result acceptance.
 
+## Check status and save a local report
+
+In 0.7.1 use the verified installed manager's `--json doctor` for a
+read-only check. Add `--project-root ABS` for a connection, optionally
+followed by `--work WORK` for a protected Work. For a specific update use
+`--update OPERATION` instead. Use absolute folder paths and existing IDs.
+Keep unknown results unknown. Do not infer success from the exit code,
+repair the installation or repeat the operation. See the installed support.md.
+
+Only for a requested local file, preview `--json failure-report` with the
+same selectors and `--output-dir ABS` for a private empty local folder
+outside projects and the managed home. Have the person review the report
+and destination locally. Only after explicit approval, append `--save RECEIPT`
+from this preview to the same command. If the observation or destination
+changes, stop for a new preview and approval. Confirm `colvia-support.json`
+only when `saved` is true. If the save is uncertain, check for a remaining
+file without retrying. Never attach or upload the file, request raw logs or
+disclose local paths, names or credentials. For a Work issue draft instead,
+see `work report-draft` in `guide recovery`.
+
 ## First connection
 
 A fresh installation prepares automatic alerts once, after the first successful
@@ -17,11 +37,11 @@ A missing hint needs no setup. If `notice_setup` is `unconfirmed`, preserve
 the successful connection and continue. Do not retry registration or submit
 a test Work. On updates, keep existing preferences, including no registration.
 
-In a connection preview, group the folder, file changes, storage and Git effects. Separate optional features from blockers. Explain that existing project instructions are preserved. Keep team edits outside the Colvia markers in `AGENTS.md` and `CLAUDE.md`, including the boundary lines. Do not rewrite these files to fix a connection. Ask about the specific preview before applying it. Explain any reused team guidance and launcher warning. Never stage a local launcher or a connection marker. If a user explicitly discards a saved preview, use `connect-discard --receipt RECEIPT` for that preview only. This does not cancel a pending connection. After a successful connection read the connection status, not the consumed preview. A retained preview does not mean connection failed.
+In a connection preview, group the folder, file changes, storage and Git effects. Separate optional features from blockers. Show both standard protected Work and pseudonymous copy availability for each agent. Distinguish unsupported combinations from missing setup. If the person wants protection, a pseudonymous copy or the originals untouched, stop on missing support or setup. Never suggest ordinary Work as a substitute. Explain that existing project instructions are preserved. Keep team edits outside the Colvia markers in `AGENTS.md` and `CLAUDE.md`, including the boundary lines. Do not rewrite these files to fix a connection. Ask about the specific preview before applying it. Explain any reused team guidance and launcher warning. Never stage a local launcher or a connection marker. If a user explicitly discards a saved preview, use `connect-discard --receipt RECEIPT` for that preview only. This does not cancel a pending connection. After a successful connection read the connection status, not the consumed preview. A retained preview does not mean connection failed.
 
 Before connecting a local project, use the verified installed executable with `manage` or the installed `colvia-manage`. Do not run a project executable to establish a first connection. Use text mode for connection and reconnection previews. The private saved plan contains the existing instruction files. Do not open it in chat or return raw JSON, file bodies or encoded content. Keep the exact saved path and receipt for the reviewed operation. Never reconstruct a path from a shortened display. Stop and request a new preview if anything needed to identify it is missing.
 
-Use the installed manager in the account that will use Colvia. For an unconnected folder, run `connect-preview ABSOLUTE_ROOT --save-plan`. The manager saves the exact preview in its private directory and returns `plan_path` and `receipt`. If a Windows request combines first connection and new file work, offer the Git connection for the protected default when the preview can support it. For “just connect” or “Git later,” keep the folder plain unless the person chooses Git. On macOS, offer Git when the person asks for it or the project needs it. To preview a chosen Git setup, add `--init-git`. If Git needs registering, include `--git-executable ABSOLUTE_PATH` for the person's selected executable. Show the account-wide effect, executable identity, project folder, branch and affected files. Apply the approved receipt with `connect --plan PLAN_PATH --receipt RECEIPT --statement STATEMENT --operation OPERATION`. Cancel by leaving the preview unapplied. Use the ordinary Git connection preview for an unconnected repository. For a folder already connected to Colvia, use the conversion below.
+Use the installed manager in the account that will use Colvia. For an unconnected folder, run `connect-preview ABSOLUTE_ROOT --save-plan`. The manager saves the exact preview in its private directory and returns `plan_path` and `receipt`. On Mac and Windows, new file edits default to ordinary Work. A regular folder can stay plain. Offer Git if the person requests it or the chosen workflow needs it. Explain which feature requires Git and get a separate decision before initialization. To preview a chosen Git setup, add `--init-git`. If Git needs registering, include `--git-executable ABSOLUTE_PATH` for the person's selected executable. Show the account-wide effect, executable identity, project folder, branch and affected files. Apply the approved receipt with `connect --plan PLAN_PATH --receipt RECEIPT --statement STATEMENT --operation OPERATION`. Cancel by leaving the preview unapplied. Use the ordinary Git connection preview for an unconnected repository. For a folder already connected to Colvia, use the conversion below.
 
 On Windows, if an initial preview stops at a sync placeholder, a link or an
 unverified filesystem, keep the project files. Suggest an unsynced local NTFS
@@ -39,14 +59,14 @@ For a moved connected project, follow `guide recovery`, verify the project ident
 
 Before restoring an identified private backup, explain local staging and verify the intended destination. Use `--json restore-prepare ARCHIVE --operation OPERATION` with a fresh operation ID only after the person chooses the backup and agrees to prepare a local import. This response is limited to the project, state, operation, receipt and question. Report only what it confirms. Do not imply that a Work inventory has already been inspected. Keep the original operation for status or resume. Only after reviewing the restore and obtaining its receipt and explicit approval use `restore-apply OPERATION --receipt RECEIPT`. Reconnection has its own preview and approval. Do not quote the archive or assume that it contains working files.
 
-On Windows, return to `work preview` after connection. If the repository lacks
-the commit needed for the protected base, show the exact files proposed for
+For new edits, use `guide plan` and `work preview` after connection. If a
+requested protected Work needs an initial commit, show the files proposed for
 the first commit and give the person a separate decision. Check that those
 files do not include credentials, private Colvia records or unrelated changes.
 Keep the existing index intact until the person approves the specific Git
 action. Connection approval covers neither staging nor a commit. If they
-defer it, keep the connection and explain which Work path can continue under
-their existing choices. A connected ordinary Work stays on its recorded route.
+defer it, keep the connection and pause that request. Existing Works keep
+their recorded modes.
 
 ## Disconnect and reconnect
 
@@ -134,7 +154,7 @@ may be inferred from these commands being present.
 
 ## Update the installed release
 
-Use the same launcher with `--json manage update-check` once per user-facing session. The check needs network access to the configured update source. If the host restricts networking, use its normal single-command permission flow on the first attempt where available. Honor a refusal. A failed check never authorizes an update, a trust reset or a second check in this session. Continue the requested Work on the verified active installation. Reuse the result even if the check fails or the person declines. Only `available` calls for approval. Show the installed and candidate versions and sequences, then after approval run `--json manage update --expected VALUE --operation OPERATION` using the returned value exactly and a fresh operation ID. If the approved target changes, stop. When already current, declined or unavailable, continue with the verified installation.
+Use the same launcher with `--json manage update-check` once per user-facing session. The check needs network access to the configured update source. If the host restricts networking, use its normal single-command permission flow on the first attempt where available. Honor a refusal. A failed check never authorizes an update, a trust reset or a second check in this session. Continue the requested Work on the verified active installation. Reuse the result even if the check fails or the person declines. Only `available` calls for approval. If a protected run has finished without a submission, explain that new verification rules may prevent later submission. Offer to submit it within its approved scope before updating. Never treat update approval as authorization to submit. Show the installed and candidate versions and sequences, then after approval run `--json manage update --expected VALUE --operation OPERATION` using the returned value exactly and a fresh operation ID. If the approved target changes, stop. When already current, declined or unavailable, continue with the verified installation.
 
 After activation lead with the previous and installed versions from `completion`, then show its localized highlights and release-notes link. If the response has no `completion`, including a run started with 0.6.4, ask the newly installed manager for `--json manage update-status OPERATION` using the original operation ID. Report the returned state if completion remains unconfirmed. If the update stops, show the manager’s failure reason and use that same status command to check the installed state. Read `guide recovery` and show the next action supported by the result.
 

@@ -113,8 +113,15 @@ class ProtectedFeatures(unittest.TestCase):
         self.assertIn('future_default',display)
         self.assertNotIn('other',display)
 
-    def test_release_qualification_unchanged(self):
+    def test_no_protected_codex_profile_is_publicly_qualified_on_mac(self):
         from colvia.managed_scoped_git import qualified_profile
-        for pseudo in (True,False):
+        from colvia.release_protected_tools import MAC_CODEX_IMAGES, MAC_CODEX_PROFILE, SUPPLIES, ToolSupply
+        from unittest.mock import patch
+        key = ('macos','arm64','codex')
+        for copy in (False, True):
             with self.assertRaisesRegex(RecordError,'release-unqualified'):
-                qualified_profile(('macos','arm64','codex'),pseudonym=pseudo)
+                qualified_profile(key,pseudonym=copy)
+        with patch.dict(SUPPLIES,{(*key,True):ToolSupply((),())}):
+            profile,pins=qualified_profile(key,pseudonym=True)
+            self.assertEqual(profile, MAC_CODEX_PROFILE)
+            self.assertEqual(pins['agent'], MAC_CODEX_IMAGES['codex']['sha256'])

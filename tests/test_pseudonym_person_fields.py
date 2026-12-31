@@ -152,7 +152,7 @@ class PersonReviewTests(unittest.TestCase):
                         self.assertIn('이름' if lang=='ko' else 'names',frame['hint'].casefold())
                         self.assertIn('그대로' if lang=='ko' else 'visible',frame['hint'])
                         self.assertEqual('names' in dict(frame['actions']),editable)
-                        self.assertTrue(frame['requireEnd'])
+                        self.assertFalse(frame['requireEnd'])
                 message=presentation.failure('scoped-git-pseudonym-preview-changed')
                 self.assertIn('새 Work' if lang=='ko' else 'new Work',message)
                 self.assertTrue(presentation.known_failure('scoped-git-pseudonym-preview-changed'))

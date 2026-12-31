@@ -31,12 +31,16 @@ Colvia normally [keeps the two latest automatic pre-update backups](maintenance.
 
 ## What happens to pseudonym-copy files?
 
+When you approve a copy for ordinary chat, Colvia leaves the original in place and stores its path and fingerprint, the positions of masked values and ordinary terms you chose to keep, the alias mapping and the approved text on this device. When you save a restored reply, Colvia first keeps a private local record, then writes a separate editable file where you choose. If saving stops, the private record may already exist. Moving or deleting the editable file leaves the approval and private record intact. These files are outside the project records backup. Manage your clipboard and anything you paste into chat separately.
+
 | Action | Files and records |
 | --- | --- |
 | Export and restore project records | The export contains Work records and submitted review contents. It excludes external originals, private source copies, mappings and local restorations. Before switching devices or removing everything, restore the revisions you need and save them in a private location outside Colvia storage. A records backup alone cannot reverse the old pseudonyms on another device. |
 | Move or disconnect a project | The original stays at the location you selected outside the project. The owner-area copy, mapping, and local restorations stay on the same device. |
 | Discard a Work | The Work ends and its records and owner-area files are retained. Version 0.7 has no dedicated mapping list or individual deletion control. |
 | Remove and reinstall Colvia | Removing and reinstalling under the same account preserves Work records and pseudonym-copy files. [Complete removal](maintenance.md#remove-all) is a separate operation and stops before deletion if the files to remove cannot be verified. |
+
+When you use Claude Code for pseudonymous Work on Windows, Colvia may record the original file path in a private folder to block access to the file. The path can remain there after the run finishes or stops early. Keep this folder private.
 
 Open restored files on your device. In agent chat, use only the Work or review ID needed to find the record.
 
@@ -73,6 +77,8 @@ On a new computer, check [chat setup](install.md#chat-setup) before requesting a
 3. When restoring, check the Works and their retained contents.
 4. Check that you have the intended folder and review the proposed changes, then connect the restored records to it.
 
+
+If an ordinary Work revision came from a different workspace, you can read its history and contents here. Only the original workspace can accept it or request changes, even if the files match. If that workspace is gone, use the retained content as a reference for a new Work.
 
 If the backup includes an unfinished external operation, such as applying files or updating Git, you can’t run it again immediately after restoring. First check which changes the earlier operation completed.
 

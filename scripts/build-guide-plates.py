@@ -1,6 +1,15 @@
-"""Colvia user-guide plates. Generate the bilingual SVG sources with Python 3."""
+"""Build Colvia's bilingual guide plates.
+
+Run with --only copy-routes to rebuild just that figure. Add --png for 2×
+exports with Node.js and Playwright. Set CHROME_PATH for an existing Chromium
+browser, or use Playwright's installed Chromium. NODE_PATH can point to an
+existing Playwright installation outside this checkout.
+"""
+from argparse import ArgumentParser
+import json
 from pathlib import Path
 import re
+import subprocess
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +105,52 @@ def plate(kind,lang):
         arrow(636,293,476,293)
         center(553,118,tr('승인 후 시작','Approve & start'),17,TEAL)
         center(553,273,tr('검토판 선택','Choose revision'),17,TEAL)
+    if kind=='copy-routes':
+        h=582
+        title=tr('가명 사본으로 답변 받기와 결과 파일 만들기',
+                 'Two ways to use a pseudonymized copy')
+        desc=tr('가명 사본을 직접 채팅에 붙여 넣어 답변을 받거나, 승인 사본으로 만든 검토판을 받아 기기에서 이름을 복원합니다.',
+                'Paste a pseudonymized copy into chat for an answer or approve a copy for the agent to draft a file, then restore names locally.')
+        text(26,52,title,30,INK,True)
+        box(26,72,908,76,MINT,MINT)
+        icon(50,92,'lock')
+        text(86,104,tr('원본과 이름 대응표는 내 기기에 남아요.',
+                       'The original and name mapping stay on your device.'),22,TEAL,True)
+        text(86,131,tr('바꾼 이름은 기기에서 복원합니다. 공유 전 사본에 남은 실제 이름을 확인하세요.',
+                       'Restore names locally. Before sharing, check for real names still visible in the copy.'),18,SUB)
+        start=(tr('내 기기','On your device'), 'page',
+               tr('문서를 선택하고 이름을 가명으로 바꾸기','Choose a document and assign aliases'))
+        routes=(
+            (tr('답변만 필요할 때','When you only need an answer'),
+             tr('사본을 확인하고 복사','Review and copy'),
+             (tr('채팅','Your chat'), 'chat',
+              tr('내가 채팅에 사본 붙여 넣기','Paste the copy into chat yourself'),
+              tr('답변 받기','Get an answer')),
+             (tr('내 기기','On your device'), 'folder',
+              tr('답변 가져오기','Bring the answer into Colvia'),
+              tr('가명을 실제 이름으로 복원','Restore the real names'))),
+            (tr('결과 파일이 필요할 때','When you need a result file'),
+             tr('사본을 확인하고 승인','Review and approve the copy'),
+             (tr('에이전트','Agent'), 'page',
+              tr('승인 사본을 바탕으로 문서 작성','Draft a file from the approved copy'),
+              tr('검토판 제출','Submit a revision for review')),
+             (tr('내 기기','On your device'), 'folder',
+              tr('검토하고 필요하면 수정 요청','Review and request changes if needed'),
+              tr('이름을 복원해 검토판을 저장','Restore names and save the revision'))),
+        )
+        for x,(heading,decision,remote,result) in zip((26,498),routes,strict=True):
+            box(x,165,436,391,SNOW,LINE,20)
+            text(x+20,197,heading,24,INK,True)
+            for n,(role,name,action,outcome) in enumerate(((*start,decision),remote,result)):
+                y=211+114*n
+                fill=WARM if n==1 else MINT
+                box(x+18,y,400,94,fill,fill,13)
+                icon(x+32,y+11,name)
+                text(x+68,y+31,role,17,GOLD if n==1 else TEAL,True)
+                text(x+36,y+57,action,19,INK)
+                text(x+36,y+81,outcome,19,INK,True)
+                if n<2:
+                    arrow(x+218,y+98,x+218,y+111)
     if kind=='portal':
         h=390
         title=tr('결정의 근거를 찾아 채팅에서 이어가기','From evidence to a follow-up question')
@@ -160,12 +215,56 @@ def dark(svg):
     colors={PAPER:'#101D20',SNOW:'#1C3033',MINT:'#183F40',INK:'#F7FBF9',SUB:'#CEE2DF',LINE:'#435F60',TEAL:'#88D8C6',WARM:'#40321B',GOLD:'#FFDB9D','#D7EDE7':'#183B38','#74A09B':'#376261'}
     return re.sub('#[A-Fa-f0-9]{6}',lambda m: colors.get(m[0],m[0]),svg)
 
-def build():
-    DEST.mkdir(parents=True,exist_ok=True)
-    for kind in ('work','copy','portal','architecture'):
-        for lang in ('ko','en'):
-            (DEST/f'guide-{kind}-{lang}.svg').write_text(plate(kind,lang),encoding='utf-8')
+KINDS = ('work', 'copy', 'portal', 'architecture', 'copy-routes')
 
-            (DEST/f'guide-{kind}-{lang}-dark.svg').write_text(dark(plate(kind,lang)),encoding='utf-8')
+_RASTERIZE = r"""
+const { chromium } = require('playwright');
+const fs = require('node:fs');
+(async () => {
+    const browser = await chromium.launch({
+        executablePath: process.env.CHROME_PATH || undefined,
+        args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'],
+    });
+    try {
+        const context = await browser.newContext({offline: true, deviceScaleFactor: 2});
+        await context.route('**/*', route => route.abort());
+        const page = await context.newPage();
+        for (const path of JSON.parse(process.argv[1])) {
+            const svg = fs.readFileSync(path, 'utf8');
+            const [, width, height] = svg.match(/viewBox="0 0 (\d+) (\d+)"/);
+            await page.setViewportSize({width: Number(width), height: Number(height)});
+            await page.setContent('<!doctype html><style>body{margin:0}svg{display:block}</style>' + svg);
+            await page.evaluate(() => document.fonts.ready);
+            await page.screenshot({path: path.replace(/\.svg$/, '.png'), animations: 'disabled'});
+        }
+    } finally {
+        await browser.close();
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
 
-if __name__=='__main__':build()
+
+def build(kinds=KINDS, *, png=False):
+    DEST.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for kind in kinds:
+        for lang in ('ko', 'en'):
+            source = plate(kind, lang)
+            for suffix in ('', '-dark'):
+                path = DEST / f'guide-{kind}-{lang}{suffix}.svg'
+                variant = dark(source) if suffix else source
+                if kind == 'copy-routes' and suffix:
+                    stem = f'guide-{kind}-{lang}'
+                    variant = variant.replace(f'{stem}-', f'{stem}{suffix}-')
+                path.write_text(variant, encoding='utf-8')
+                paths.append(str(path))
+    if png:
+        subprocess.run(['node', '-e', _RASTERIZE, json.dumps(paths)], check=True)
+
+
+if __name__ == '__main__':
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--only', choices=KINDS)
+    parser.add_argument('--png', action='store_true', help='also render 2× PNGs')
+    args = parser.parse_args()
+    build((args.only,) if args.only else KINDS, png=args.png)

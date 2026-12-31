@@ -68,7 +68,7 @@ The notification receiver and work window are covered separately under [Notifica
 
 ## Where edits happen
 
-In ordinary Work your usual agent edits the project directly. In protected Git Work on Windows, Colvia starts a verified CLI in a separate working copy. Microsoft Execution Containers (MXC) isolate execution. Applying accepted changes to the repository and committing to Git are separate decisions.
+On Mac and Windows, ordinary Work is the default for new edits. Your usual agent edits project files directly before acceptance. Changes remain if you decline the result. In protected Git Work on Windows, Colvia starts a verified CLI in a separate working copy. Microsoft Execution Containers (MXC) isolate execution. Applying accepted changes to the repository and committing to Git are separate decisions.
 
 On Mac, ordinary Work edits project files directly. On Apple silicon, Colvia uses a separate protected environment when Claude Code works with a pseudonymized copy. [Supported features and requirements](reference.md#protected-git-environments)
 

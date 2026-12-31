@@ -18,7 +18,9 @@
 
 에이전트가 어떤 파일을 만들고 보고서를 어떻게 확인할지 제안합니다. 계획이 맞으면 작업 범위를 승인하세요. 완성된 보고서를 읽고 수정을 요청하거나 원하는 판을 수락하세요. Colvia에서는 이렇게 맡긴 작업 한 건을 Work라고 부릅니다.
 
-Windows에서 파일 편집을 요청하면 Colvia가 Git 보호 Work를 먼저 제안합니다. 필요에 따라 Git 저장소 초기화와 첫 커밋을 각각 승인하거나 보호 Work에 별도로 로그인하라는 안내가 나옵니다. [일반 Work와 보호 Work의 차이](work.md#protected-git-work)
+Mac과 Windows에서 새 파일을 만들거나 고칠 때는 일반 Work를 먼저 제안합니다. 수락 전에 프로젝트 파일이 바뀌고 결과를 거절해도 변경이 남습니다.
+
+원본을 유지하려면 편집 전에 사본 작업을 요청하세요. Windows에서는 [Git 보호 Work](work.md#protected-git-work)를 요청할 수 있습니다. Apple Silicon Mac에서 보호 Work는 Claude Code의 [가명 사본](pseudonym-copy.md#copy-ready)만 지원합니다. 요청한 방식으로 작업할 수 없으면 에이전트가 멈춥니다. 다른 방식으로 진행하려면 직접 다시 선택하세요.
 
 | 하고 싶은 일 | 바로 가기 |
 | --- | --- |
@@ -36,7 +38,7 @@ Windows에서 파일 편집을 요청하면 Colvia가 Git 보호 Work를 먼저 
 
 ## 문제가 생겼다면
 
-[접근 권한](install.md#access) · [제출 중단](work.md#review) · [가명 사본 중단](pseudonym-copy.md#copy-help) · [설치·업데이트 복구](maintenance.md#update-recovery) · [백업과 복원](records.md#backup)
+[접근 권한](install.md#access) · [제출 중단](work.md#review) · [가명 사본 중단](pseudonym-copy.md#copy-help) · [설치·업데이트 복구](maintenance.md#update-recovery) · [백업과 복원](records.md#backup) · [상태 확인과 오류 보고서 저장](support.md)
 
 <details>
 <summary>가명 사본 편집이 멈췄을 때 확인할 화면</summary>

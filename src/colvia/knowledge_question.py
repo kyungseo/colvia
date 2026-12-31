@@ -2,17 +2,14 @@
 import re
 from time import monotonic
 
-from .knowledge_decisions import DECIDED, HEADING, UNRESOLVED
-from .knowledge_match import SENTENCE_END, term_pattern, terms
+from .knowledge_decisions import CONDITION, DECIDED, HEADING, QUOTED, UNRESOLVED
+from .knowledge_match import SENTENCE_END, VERSION, WHY, term_pattern, terms
 from .knowledge_relations import LINK
 
 SPLIT = re.compile(r"분리|떼어|뺐|별도\s*(?:도구|제품|저장소)|\b(?:split|separat\w*|spin[ -]?off|spun off)\b", re.I)
 INTEGRATE = re.compile(r"(?:재\s*)?통합|합쳤|합치|합친|되가져|넣었|넣고|다시.{0,20}(?:넣|묶|합)|"
                        r"\b(?:merg\w*|integrat\w*|bring back|brought back|move back)\b", re.I)
 RELEASE = re.compile(r"포함|편입|출시|배포|\b(?:includ\w*|add(?:s|ed|ing)?|releas\w*|ship\w*)\b", re.I)
-VERSION = re.compile(
-    r"(?<![\w.])v?(\d+\.\d+(?:\.\d+)?)(-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?"
-    r"(\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?![0-9]|\.[0-9])", re.I)
 CONTRAST = re.compile(r";\s*|(?:,\s*|\s+)\b(?:but|whereas|however)\b[,\s]*|(?:했|였|되었)지만\s*", re.I)
 NOT_RELEASE = re.compile(
     r"(?:출시|배포|포함|편입)(?:을|를)?\s*하(?:지\s*않|지\s*못|지\s*말)|넣지\s*않|"
@@ -30,7 +27,6 @@ CANDIDATE_AFTER = re.compile(
     r"(?=\s*(?:[.,;:!?)\]]|$)|\s+(?:because|pending|until|due|while|was|would)\b))", re.I)
 CANDIDATE_BEFORE = re.compile(
     r"\b(?:release\s+)?candidate\s+for\s+(?:version\s+)?\x60?$", re.I)
-WHY = re.compile(r"왜|이유|배경|때문|어쩌다|\b(?:why|reason|rationale)\b", re.I)
 MOTIVE = re.compile(r"근거|이유|때문|중복|쉬워|수록|비용|늘어|줄이|어렵|위해|"
                     r"\b(?:because|since|reason|easier|cost|delay|duplicat\w*|so that|avoid\w*)\b", re.I)
 CHANGE_SECTION = re.compile(r"무엇이 바뀌|달라진 점|변경 (?:이유|근거)|what changed|reason", re.I)
@@ -43,8 +39,17 @@ QUERY_FILLER = frozenset(
     "a an is be originally now set moved move brought bring separate standalone tool product "
     "reason rationale decision considered consider version candidate changed".split()
 )
+
+
+def release_versions(text):
+    # The lexical scan consumes malformed build chains in one pass. Never
+    # attribute a decision to one of their version-like fragments.
+    return (match for match in VERSION.finditer(text) if (match[3] or "").count("+")<=1)
+
+
 def version_key(match):
-    return tuple(match[1].split(".")), match[2] or "", match[3] or ""
+    parts = match[1].lower().removesuffix(".x").split(".")
+    return tuple(parts), (match[2] or "").lower(), (match[3] or "").lower()
 
 
 def release_candidate(line):
@@ -52,7 +57,7 @@ def release_candidate(line):
     prose = LINK.sub(" ",line)
     return any(CANDIDATE_AFTER.match(prose[match.end():]) or
                CANDIDATE_BEFORE.search(prose[:match.start()])
-               for match in VERSION.finditer(prose))
+               for match in release_versions(prose))
 
 
 STAGES = ("separation", "integration", "candidate", "release")
@@ -70,7 +75,7 @@ class DecisionQuestion:
     def parse(cls, question, *, deadline):
         if not WHY.search(question):
             return None
-        specified = {version_key(match) for match in VERSION.finditer(question)}
+        specified = {version_key(match) for match in release_versions(question)}
         exact = {value for value in specified if len(value[0])==3 or value[1] or value[2]}
         exact_families = {parts[:2] for parts, _, _ in exact}
         families = {parts for parts, _, _ in specified-exact if parts not in exact_families}
@@ -93,12 +98,13 @@ class DecisionQuestion:
         return all(anchor.search(text) for anchor in self.anchors)
 
     def has_release_mismatch(self, line):
-        return ("release" in self.entries and RELEASE.search(line) and VERSION.search(line)
+        return ("release" in self.entries and RELEASE.search(line) and next(release_versions(line),None)
                 and not any(self.release_passages(line)))
 
     def release_passages(self, line):
         exact,families = self.versions
-        if UNRESOLVED.search(line):
+        if (UNRESOLVED.search(line) or CONDITION.search(line)
+                or any(DECIDED.search(item[0]) or EXPLICIT_RELEASE.search(item[0]) for item in QUOTED.finditer(line))):
             return
         for sentence in SENTENCE_END.split(line):
             for clause in CONTRAST.split(sentence):
@@ -108,7 +114,7 @@ class DecisionQuestion:
                     continue
                 # A version in a link destination is not a release decision.
                 prose = LINK.sub(lambda link: link[1],clause)
-                versions = {version_key(match):match for match in VERSION.finditer(prose)}
+                versions = {version_key(match):match for match in release_versions(prose)}
                 if len(versions)!=1:
                     continue
                 value,match = next(iter(versions.items()))

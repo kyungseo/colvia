@@ -58,8 +58,8 @@ _register('file-in-use',
           '다른 프로그램이 파일을 사용 중입니다. 현재 상태를 확인하고 편집 내용을 저장한 뒤 해당 파일을 닫아 주세요.',
           'Another app is using the file. Check the Work status, save any edits and close that file.')
 _register('release-cleanup-home-changed',
-          '이전 정리가 끝나기 전에 설치 폴더의 식별 정보가 바뀌었습니다. 남아 있는 파일을 보존하고 원래 설치 위치와 정리 기록을 확인하세요.',
-          'The installation folder identity changed during cleanup. Keep the remaining files and check the original installation and cleanup records.')
+          '현재 설치 폴더의 식별 정보가 정리 기록과 일치하지 않습니다. 남아 있는 파일을 보존하고 원래 설치 위치와 정리 기록을 확인하세요.',
+          'The current installation folder does not match the cleanup record. Keep the remaining files and check the original installation location and cleanup records.')
 _register('managed-git-changed',
           '등록한 Git의 위치, 버전 또는 배포처를 확인할 수 없습니다. 기존 작업을 보존하고 설치 경로와 서명을 확인하세요. 배포처나 경로를 바꿨다면 새 Git을 확인한 뒤 등록하세요.',
           'Colvia could not verify the location, version or publisher of Git. Keep your work and check the path and signature. If you changed publishers or paths, verify and register the new Git installation.')
@@ -132,9 +132,59 @@ _SPECIFIC['nontext or NUL document'] = (
 _CLAUDE_SIGN_IN = (
     '보호 Work에는 Claude 개인 구독이 필요합니다. API 키나 다른 공급자 대신 안내된 Claude Code에서 개인 계정으로 로그인하세요.',
     'Protected Work requires a personal Claude subscription. Sign in to the indicated Claude Code with your personal account. API keys and other providers are unsupported.')
+MAC_CLAUDE_LOGIN_REQUIRED = 'scoped-git-mac-claude-login-required'
+_CLAUDE_USAGE_LIMITED = 'scoped-git-claude-usage-limited'
+_MAC_CLAUDE_FAILURES = frozenset((MAC_CLAUDE_LOGIN_REQUIRED, 'scoped-git-claude-connection-failed',
+                                 'scoped-git-claude-read-boundary-unproven'))
 _SPECIFIC.update({
     'scoped-git-agent-login-required': _CLAUDE_SIGN_IN,
-    'scoped-git-mac-claude-login-required': _CLAUDE_SIGN_IN,
+    'scoped-git-claude-copy-login-required': (
+        'Windows 가명 Work에 사용할 Claude 개인 구독을 확인할 수 없습니다. 연결한 폴더에서 .\\colvia.cmd manage protected-tools-login claude-code --pseudonym 명령을 실행한 뒤 Pro 또는 Max로 로그인하세요.',
+        'Colvia could not verify a personal Claude subscription for this Windows Work. In the connected folder, run .\\colvia.cmd manage protected-tools-login claude-code --pseudonym and sign in with Pro or Max.'),
+    'scoped-git-claude-copy-login-expired': (
+        '가명 Work의 Claude Code 전용 로그인이 만료됐습니다. 연결한 폴더에서 .\\colvia.cmd manage protected-tools-login claude-code --pseudonym 명령으로 다시 로그인하세요.',
+        'Your Claude Code sign-in for pseudonymous Work expired. In the connected folder, sign in again with .\\colvia.cmd manage protected-tools-login claude-code --pseudonym.'),
+    _CLAUDE_USAGE_LIMITED: (
+        'Claude Code 사용량 한도에 도달했습니다. Claude에서 한도가 초기화되는 시간을 확인하고 기존 검토판과 Work 상태를 확인하세요.',
+        'You reached the Claude Code usage limit. Check when your limit resets in Claude and review the existing Work and any submitted revision.'),
+    'scoped-git-claude-mxc-tls-environment': (
+        'SSL_CERT_FILE, SSL_CERT_DIR 또는 SSLKEYLOGFILE이 설정돼 있어 가명 Work의 보안 연결을 확인할 수 없습니다. 설정을 임의로 바꾸지 말고 네트워크 관리자에게 문의하세요.',
+        'Colvia cannot verify the secure connection for pseudonymous Work while SSL_CERT_FILE, SSL_CERT_DIR or SSLKEYLOGFILE is set. Contact your network administrator before changing these settings.'),
+    'scoped-git-claude-mxc-network-unproven': (
+        'Claude Code에 허용할 서버 주소나 보안 연결을 확인할 수 없습니다. 네트워크 상태를 확인하세요. 방화벽과 인증서 설정은 그대로 두세요.',
+        'Colvia could not verify the server address or secure connection for Claude Code. Check your network connection. Keep firewall and certificate settings unchanged.'),
+    'scoped-git-claude-mxc-policy-unproven': (
+        'Claude Code의 실행 환경이 가명 Work의 격리 조건을 충족하는지 확인할 수 없습니다. 권한을 늘리지 마세요. Work 기록과 Colvia 업데이트를 확인하세요.',
+        'Colvia could not verify isolation for this Claude Code Work. Keep permissions unchanged. Check the Work record and look for a Colvia update.'),
+    'scoped-git-claude-mxc-stream-unproven': (
+        'Colvia와 Claude Code 사이의 응답을 확인할 수 없습니다. 새 Work를 시작하기 전에 기존 Work의 실행 상태와 검토판을 확인하세요.',
+        'Colvia could not verify the exchange with Claude Code. Check the current Work and any review before starting a new Work.'),
+    'scoped-git-claude-host-tool-unproven': (
+        '가명 사본에 대한 Claude Code 도구 요청을 확인할 수 없습니다. 원본을 직접 보내지 마세요. Work 기록에서 사본 전달 및 편집 상태를 확인하세요.',
+        'Colvia could not verify a Claude Code tool request for the pseudonymous copy. Do not send the original directly. Check copy delivery and edits in the Work record.'),
+    MAC_CLAUDE_LOGIN_REQUIRED: (
+        'Claude Code의 로그인을 확인하지 못했습니다. 에이전트에게 로그인을 확인해 달라고 요청하세요. 안내가 나오면 평소 Claude Code에서 직접 로그인하세요. 보호 Work에는 개인 구독이 필요하며 API 키는 지원하지 않습니다.',
+        'Colvia could not verify the Claude Code sign-in. Ask your agent to check your usual Claude Code sign-in. Sign in yourself if prompted. Protected Work requires a personal subscription and does not support API keys.'),
+    'scoped-git-claude-connection-failed': (
+        'Claude Code에 연결하지 못했거나 연결이 끊겼습니다. 인터넷 연결과 Claude 서비스 상태를 확인하세요.',
+        'The Claude Code connection failed or was interrupted. Check your internet connection and Claude service status.'),
+    'scoped-git-claude-read-boundary-unproven': (
+        'Claude Code가 승인된 범위 안에서만 파일을 읽는지 확인하지 못했습니다.',
+        'Colvia could not verify that Claude Code could read files only within the approved scope.'),
+    'scoped-git-codex-file-callback-unproven': (
+        'Codex의 사본 도구 요청이나 응답을 확인하지 못했습니다.', 'Colvia could not verify a Codex copy tool request or response.'),
+    'scoped-git-codex-unexpected-notice': (
+        'Codex에서 예상하지 못한 알림을 받았습니다.', 'Colvia received an unexpected notification from Codex.'),
+    'scoped-git-codex-descriptor-limit': (
+        'Codex 작업 중 동시에 열 수 있는 파일 수를 초과했습니다.', 'The Codex session reached the open file limit.'),
+    'scoped-git-codex-protocol-refused': (
+        'Codex 응답이 보호 Work의 통신 규칙과 맞지 않았습니다.', 'The Codex response did not match the protected Work protocol.'),
+    'scoped-git-codex-workspace-routing-failed': (
+        'Codex가 ChatGPT 작업 공간에 연결하지 못했습니다. 인터넷 연결과 서비스 상태를 확인한 뒤 새 Work를 시작하세요.',
+        'Codex could not connect to the ChatGPT workspace. Check the network connection and service status before starting a new Work.'),
+    'scoped-git-codex-account-unverified': (
+        'Codex가 보호 Work용 계정을 확인하지 못했습니다. 전용 Codex에서 ChatGPT 개인 구독을 확인한 뒤 새 Work를 시작하세요.',
+        'Codex could not verify the account for protected Work. Check your personal ChatGPT subscription in the dedicated Codex environment before starting a new Work.'),
     'scoped-git-codex-login-required': (
         '보호 Work에는 ChatGPT 로그인이 필요합니다. API 키 대신 전용 Codex에서 ChatGPT 개인 계정으로 로그인하세요.',
         'Protected Work requires ChatGPT sign-in. Use your personal ChatGPT account in the dedicated Codex environment. API keys are unsupported.'),
@@ -148,6 +198,83 @@ _SPECIFIC.update({
         'Codex 관리 정책과 보호 Work의 실행 조건이 맞지 않습니다. 관리자에게 호환 여부를 확인한 뒤 다시 시작하세요.',
         'The managed Codex policy is incompatible with protected Work. Check with your administrator before restarting.'),
 })
+
+
+CODEX_COPY_OBSERVATIONS = {
+    'scoped-git-codex-moderation-envelope': (
+        'Codex의 안전 정책 알림 형식을 확인하지 못했습니다.', 'Colvia could not verify the safety notification format.'),
+    'scoped-git-codex-moderation-binding': (
+        '안전 정책 알림과 현재 응답이 일치하지 않습니다.', 'The safety notification did not match the current response.'),
+    'scoped-git-codex-moderation-order': (
+        '안전 정책 알림이 예상한 순서로 도착하지 않았습니다.', 'The safety notification arrived out of order.'),
+    'scoped-git-codex-moderation-restricted': (
+        '안전 정책에 따라 응답을 사용할 수 없습니다.', 'The safety policy does not allow this response.'),
+    'scoped-git-codex-moderation-shape': (
+        'Codex의 안전 정책 결정을 확인하지 못했습니다.', 'Colvia could not verify the safety decision.'),
+    'scoped-git-codex-moderation-metadata-limit': (
+        '안전 정책 알림에 검사할 수 있는 수보다 많은 항목이 있습니다.',
+        'The safety notice contains more entries than Colvia can check.'),
+    'scoped-git-codex-moderation-unclassified-notice': (
+        'Colvia가 안전 정책 알림의 종류를 확인하지 못했습니다.',
+        'Colvia could not identify the type of safety notice.'),
+    'scoped-git-codex-moderation-mixed-notice': (
+        '안전 정책 알림에 최종 판정과 함께 예상하지 못한 항목이 있습니다.',
+        'The safety notice includes unexpected fields alongside the final decision.'),
+    'scoped-git-codex-moderation-decision-format': (
+        '안전 정책 알림의 최종 판정 형식을 확인하지 못했습니다.',
+        'Colvia could not verify the format of the final decision in the safety notice.'),
+    'scoped-git-codex-moderation-misplaced': (
+        '예상하지 못한 단계에서 안전 정책 판정이 도착했습니다.',
+        'The safety decision arrived at an unexpected stage.'),
+    'scoped-git-codex-moderation-conflict': (
+        '안전 정책 알림이 서로 일치하지 않습니다.', 'The safety notifications did not agree.'),
+    'scoped-git-codex-moderation-final': (
+        '최종 응답에 대한 안전 정책 승인을 확인하지 못했습니다.', 'Colvia could not verify the safety decision for the final response.'),
+    'scoped-git-codex-helper-missing': (
+        '필요한 Codex 보조 프로세스를 찾지 못했습니다.', 'The required Codex helper was missing.'),
+    'scoped-git-codex-helper-group': (
+        'Codex 보조 프로세스의 그룹을 확인하지 못했습니다.', 'Colvia could not verify the Codex helper process group.'),
+    'scoped-git-codex-helper-parent': (
+        'Codex 보조 프로세스를 시작한 프로그램을 확인하지 못했습니다.', 'Colvia could not verify the parent of the Codex helper.'),
+    'scoped-git-codex-helper-count': (
+        '예상한 수보다 많은 Codex 프로세스가 감지됐습니다.', 'Colvia detected more Codex processes than expected.'),
+    'scoped-git-codex-helper-image': (
+        'Codex 보조 프로그램의 실행 파일을 확인하지 못했습니다.', 'Colvia could not verify the Codex helper executable.'),
+    'scoped-git-codex-helper-birth': (
+        'Codex 보조 프로세스의 시작 시각을 확인하지 못했습니다.', 'Colvia could not verify the Codex helper start time.'),
+    'scoped-git-codex-helper-policy': (
+        'Codex 보조 프로세스의 격리 상태를 확인하지 못했습니다.', 'Colvia could not verify isolation of the Codex helper.'),
+    'scoped-git-codex-helper-starting': (
+        '제한 시간 안에 Codex 보조 프로세스의 시작을 확인하지 못했습니다.', 'The Codex helper did not finish verification in time.'),
+    'scoped-git-codex-root-exited': (
+        'Codex가 작업 도중 종료됐습니다.', 'Codex exited during the task.'),
+    'scoped-git-codex-channel-close-failed': (
+        'Codex 통신을 마치는 중 오류가 발생했습니다.', 'An error occurred while closing the Codex communication channel.'),
+    'scoped-git-codex-result-unverified': (
+        'Codex의 편집 결과를 확인하지 못했습니다.', 'Colvia could not verify the edit made by Codex.'),
+    'scoped-git-codex-ca-changed': (
+        '작업 도중 시스템 인증서 파일이 바뀌었습니다.', 'The system certificate file changed during the task.'),
+    'scoped-git-codex-turn-failed': (
+        'Codex가 작업 실패를 알렸습니다.', 'Codex reported that the turn failed.'),
+    'scoped-git-codex-event-order': (
+        'Codex 응답이 예상한 순서로 도착하지 않았습니다.', 'Codex responses arrived out of order.'),
+    'scoped-git-codex-parallel-call': (
+        'Codex가 사본 도구를 동시에 호출했습니다.', 'Codex requested concurrent copy operations.'),
+    'scoped-git-codex-final-read-required': (
+        'Codex가 마지막 편집 결과를 다시 읽지 않았습니다.', 'Codex did not read back the final edit.'),
+    'scoped-git-codex-subscription-unsupported': (
+        '현재 ChatGPT 구독으로는 가명 Work를 사용할 수 없습니다.', 'This ChatGPT plan does not support pseudonymous Work.'),
+}
+CODEX_MODERATION_STOP = (
+    '이 Work를 다시 실행하지 마세요. Codex의 안전 정책 안내를 확인하세요.',
+    'Do not rerun this Work. Review the Codex safety guidance.')
+CODEX_COPY_SUBSCRIPTION = (
+    '전용 Codex에서 지원되는 ChatGPT 개인 구독을 확인하세요.',
+    'Check that the dedicated Codex account has a supported personal ChatGPT subscription.')
+_SPECIFIC.update(CODEX_COPY_OBSERVATIONS)
+_SPECIFIC['scoped-git-codex-subscription-unsupported'] = tuple(
+    a + ' ' + b for a, b in zip(CODEX_COPY_OBSERVATIONS['scoped-git-codex-subscription-unsupported'],
+                               CODEX_COPY_SUBSCRIPTION))
 
 
 def _report_hint():
@@ -249,7 +376,30 @@ for _suffixes, _ko, _en in (
               _en+' Keep permissions unchanged. Check the Work record and look for a Colvia update.')
 
 
+def is_mac_claude_failure(code, stopped):
+    if code in _MAC_CLAUDE_FAILURES:
+        return True
+    if code != _CLAUDE_USAGE_LIMITED or not stopped:
+        return False
+    from .scoped_git_interruption import claude_failure_step
+
+    step = stopped.get('first_failure_step')
+    return type(step) is str and (step.startswith('darwin-') or claude_failure_step(step) is not None)
+
+
 def specific(code, *, stopped=None):
+    mac_claude = is_mac_claude_failure(code, stopped)
+    if (not mac_claude and stopped and stopped.get('cleanup_failure') == 'scoped-git-session-closure-unproven'
+            and stopped.get('execution_status') not in ('closed', 'not-launched')):
+        return ui_text('종료 여부를 확인할 수 없습니다. 작업 사본을 보존하고 다시 실행하지 마세요.',
+                       'Colvia could not verify shutdown. Keep the Work copy and do not rerun the task.')
+    if code == MAC_CLAUDE_LOGIN_REQUIRED and stopped:
+        if stopped.get('first_failure_step') in ('darwin-active', 'claude-startup', 'claude-goal-send',
+                                                  'claude-turn', 'claude-effects', 'claude-shutdown'):
+            return ui_text('Claude Code가 인증을 거절했습니다. 로그인 안내가 나오면 평소 Claude Code에서 직접 로그인하세요.',
+                           'Claude Code rejected authentication. Sign in yourself in your usual Claude Code if prompted.')
+        return ui_text('Claude Code의 로그인을 확인하지 못했습니다. 에이전트에게 로그인을 확인해 달라고 요청하세요. 안내가 나오면 평소 Claude Code에서 직접 로그인하세요.',
+                       'Colvia could not verify the Claude Code sign-in. Ask your agent to check your usual Claude Code sign-in. Sign in yourself if prompted.')
     if code == 'scoped-git-pseudonym-copy-unproven' and stopped:
         status = stopped.get('pseudonym')
         state = status.get('copy') if isinstance(status, dict) else None

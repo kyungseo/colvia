@@ -26,7 +26,7 @@ Colvia calls each assignment a Work. Granting access to a file or permission to 
 
    If no preview appears, see [Set up chat or connect without a skill](install.md#chat-setup).
 
-4. On supported Windows setups, Colvia suggests a Git connection and protected Work for file edits. If you want a new repository, check the folder and initial branch before approving initialization. If asked to [register Git](git.md#git-register), check which executable Colvia will use.
+4. On Mac and Windows, the agent first suggests ordinary Work for new edits. You can start without Git. To edit a separate copy on Windows, ask for protected Git Work. If you want a new repository, check the folder and initial branch before approving initialization. If asked to [register Git](git.md#git-register), check which executable Colvia will use.
 
    In the connection preview, check which files will be added and where records will go. If a first commit is needed, review the files, exclude secrets and large temporary files, and approve the commit separately. To defer Git, say “Just connect the folder.” You can start protected Git Work once Git is ready. [Check access](install.md#access)
 

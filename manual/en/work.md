@@ -48,9 +48,19 @@ In a folder without project material, the agent can explain what it sees and hel
 
 For a document, ask for an outline and a way to check it. For a new app, ask for a first version, a recommended stack and a way to run and test it. For example, a personal to-do list that runs in one browser can start with a small web page and browser storage. For a team list, review the proposed way to share the data and control access as part of the first version.
 
-If you know what you want, ask directly. On Mac, the agent suggests ordinary Work. For file edits on Windows, it first checks whether protected Git Work is available. If setup stops, read the explanation before deciding whether to use ordinary Work. The agent can still answer questions or inspect files within the access you’ve already allowed.
+On Mac and Windows, **ordinary Work is the default for new edits.** Your agent edits project files directly before you accept the result. Edits remain if submission fails or you decline the result. Existing Works keep their original mode. The agent can answer questions or inspect files within the access you already allowed.
 
-You can discuss project goals and rules later, or include them when you review the proposed scope. Check the file names and changes before approving that scope. Before recording the plan, review [what Colvia keeps](records.md#retained-contents). In a working folder with many files, recording a plan or submitting a result may take longer. If the command is still running, wait for it to return a result. See [how Colvia checks large projects on Windows](#windows-ordinary-checks).
+To keep the originals unchanged, say “Work on a copy and leave the originals untouched” before editing starts. On Windows, you can request [protected Git Work](#protected-git-work). For sensitive documents, use a [pseudonymized copy](pseudonym-copy.md). On Apple silicon Macs, protected Work is available only for pseudonymized copies with Claude Code. If the requested protection is unavailable, the agent stops and explains why. Only you can choose a different way to proceed.
+
+You can discuss project goals and rules later, or include them when you review the proposed scope. Check the file names and changes before approving the scope. Before recording the plan, review [what Colvia keeps](records.md#retained-contents).
+
+**Projects with more than 10,000 files.** Recording an ordinary Work plan can take several minutes or longer. Times vary by project and device. If protected Git Work is ready, you can ask to work on a separate copy before recording the plan. If Colvia is already recording a plan or submitting a result, wait for it to finish. [How Colvia checks large projects on Windows](#windows-ordinary-checks)
+
+In one Windows x64 run with 10,000 small files, five steps took 146.6 seconds in total. This excludes setup and time spent by people or the model.
+
+| Record plan | Approve | Start | Submit | Accept |
+| ---: | ---: | ---: | ---: | ---: |
+| 51.49 s | 2.555 s | 26.184 s | 57.179 s | 9.235 s |
 
 ### Record decisions and reasons where your team can find them
 
@@ -113,7 +123,9 @@ The app or CLI’s permission prompts control which files the agent can read or 
 
   You can edit files accepted by an earlier Work. When two Works edit different files, check the exclusions for each revision. If a pending review blocks submission, review that Work first. Accept it or request changes, then retry the blocked submission.
 
-  Changes to folder names and links appear in the exclusions when Colvia can separate them from the approved files. A link to an approved file or its parent, or an ambiguous destination, can stop a Work. Keep your edits and restore the original layout before retrying. To keep the new layout, plan a new Work with a different name.
+  If the exclusions list a folder or link change, check the path before accepting. Colvia compares recorded paths without following links. On a Mac, different names for the same volume can make a link appear to point outside the project even when it leads to an approved file or its parent folder.
+
+  Check the destination in the file information without opening the link. Hold off on acceptance if the link may affect an approved file or you are unsure where it leads. If submission stops, keep your edits and restore the original layout before retrying. To keep the new layout, plan a new Work with a different name.
 
   The list shows paths and change types at submission. “Unclassified” means Colvia could not identify a file’s purpose. Make sure the list contains nothing you wanted to submit. Acceptance leaves excluded files in place and grants no permission to run their contents. Untracked files ignored by Git may be absent if they are outside the approved scope.
 
@@ -176,7 +188,7 @@ The default network mode limits permitted connections to the Work. If a test nee
 
 If a macOS test picks a free port automatically, check whether your setup supports that option. If your setup supports specific ports, use one if the test lets you set it and the project has approved the connection. A service on the same Mac can also respond on an allowed address and port.
 
-Set up the tools and dependencies your project needs in your usual development environment. Where Prettier reuse is supported, the check uses the Prettier files named in the plan as read-only inputs. Check whether the protected session can use any other tools or dependencies you need. If the session cannot run a tool, check the path shown by the agent. Use an ordinary Work if your project needs tools or connections the protected session cannot use.
+Set up the tools and dependencies your project needs in your usual development environment. Where Prettier reuse is supported, the check uses the Prettier files named in the plan as read-only inputs. Check whether the protected session can use any other tools or dependencies you need. If the session cannot run a tool, check the path shown by the agent. Stop if a required tool or connection is unavailable. The agent will not switch to ordinary Work automatically. Before choosing a different mode, check which files will change and what protection it offers.
 For a supported protected PowerShell npm check, install Node.js and npm in the standard Windows location. Colvia checks that local Node before the command and runs its own sealed check with the bundled Node.
 
 <a id="protected-tool-preparation" name="protected-tool-preparation"></a>
@@ -192,7 +204,7 @@ For a new run or revision, Colvia verifies the signature and isolation within th
 - **Dedicated sign-in.** When Colvia asks you to sign in, use the displayed command in your own terminal. Use the official personal subscription sign-in. The protected session uses its dedicated configuration.
 - **A Work stopped.** Reopen the same Work by title or use the status command it showed. Check work-copy edits, original-project application and any review still available. If application stopped, the recovery preview shows each affected file. Use a recovery command only when the Work view offers it. On macOS, a system-tool verification message means the installed `sandbox-exec` must be checked for this combination.
 
-If Colvia reports a Git attribute error, check the named attribute and the [line-ending requirements](reference.md#protected-git-environments). For a path error, check the connected project and [where Colvia is installed](reference.md#locations). When your current environment can run ordinary Work and Colvia offers that option, you can explicitly choose a new ordinary Work. If Windows blocks installation, see [Windows security software](install.md#windows-install-security). If an update stops, see [update recovery](maintenance.md#update-recovery).
+If Colvia reports a Git attribute error, check the named attribute and the [line-ending requirements](reference.md#protected-git-environments). For a path error, check the connected project and [where Colvia is installed](reference.md#locations). If you requested protection or a pseudonymized copy, pause editing until setup is complete and preview the same protected request again. If Windows blocks installation, see [Windows security software](install.md#windows-install-security). If an update stops, see [update recovery](maintenance.md#update-recovery).
 
 On Windows, blocking has not been verified for actions carried out through WMI, Windows Task Scheduler, or Windows Shell COM.
 
@@ -212,7 +224,7 @@ Choose the original in Colvia. Keep the file, its path and real names out of cha
 | Text-layer PDF | Review readable text and tables with page locations. Check scans and image-only pages in the original. |
 | DOCX | Review readable body text, tables and linked footnotes. Review tracked changes on your device and choose the version you intend to use. |
 | XLSX | Review displayed values and saved formula results. Check hidden ranges in the original. If Colvia cannot read the layout, export the values you need as UTF-8 CSV. |
-| MD, TXT, CSV | Choose UTF-8 files. Markdown supports a basic syntax subset. For CSV, review the column headings and cells. |
+| MD, TXT, CSV | Choose UTF-8 files. Markdown appears as plain text, including link labels, destinations and comments. The preview does not open links or load remote images. For CSV, review the column headings and cells. |
 
 The approved copy and each result can contain up to 512 KiB. Each edit request can contain up to 20 KiB, so use sections for longer edits. If a limit is reached, check the local notice or Work status and split the input or result as needed. Check the installed protected Work preview for your supported setup. See what happens to [mappings and restored files](records.md#pseudonym-retention) when you remove or reinstall Colvia.
 

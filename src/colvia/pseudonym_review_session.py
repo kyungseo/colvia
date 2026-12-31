@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import re
 from string import ascii_uppercase
@@ -10,17 +10,20 @@ from unicodedata import normalize
 
 from ._copydesk.review_masks import MaskedCopy, Match, selected_phrase
 from .pseudonym_review_cards import card_pages, display_cards, location, source_sections
+from .pseudonym_approved_copy import encode_word
 from ._copydesk.answer_names import LABEL
 from ._copydesk.engine.copy_names import PreviewError, key, validate_text
 from ._copydesk.engine.copy_office import LABELS, PRESENCE_ONLY, READING_NOTES, VISIBLE_OMISSIONS
 from .ui_language import ui_text as _t
 from .codec import RecordError, require
-from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver, ReviewLimit
-from .pseudonym_intake import INTAKE_ERROR, MappingLimit, _mapping, encode_review_positions, review_positions
+from .platforms.pptx_pseudonym_driver import MissingOriginalNames, ReviewLimit
+from .pseudonym_intake import INTAKE_ERROR, MappingLimit, _mapping, encode_review_positions, render_review, review_positions
 from .pseudonym_owner_selection import display_review_location, mask_kind
 from .pseudonym_review_window import local_window
 from .pseudonym_limits import COPY_LIMIT, NAME_CHARACTERS, NAME_LABEL_CHARACTERS, NAMES_COUNT, NAMES_LIMIT
 from .pseudonym_result_names import references
+from .pseudonym_work_recommendations import (category, covered, default_private_positions, overlaps,
+                                             recommendations, suggested_names)
 
 _PREVIEW_CHARACTERS = 12000
 _ROWS = 14
@@ -33,6 +36,7 @@ class ApprovedCopy:
     offsets: tuple
     document: str
     preview: str | None
+    word: bytes | None = field(default=None, repr=False)
 
 
 def screen(heading, hint, body='', *, actions=(), inputs=(), rows=(), require_end=False,
@@ -55,8 +59,9 @@ def pages(text):
 
 
 def _missing(text):
-    unread = [line for line in text.splitlines() if _UNREAD.fullmatch(line)]
-    if not unread and '〔원본 확인 필요' in text:
+    unread = [line for line in text.splitlines() if _UNREAD.fullmatch(line)
+              or re.fullmatch(r'\[Check original slide [0-9]+\. .+\]',line)]
+    if not unread and ('〔원본 확인 필요' in text or '[Check the original. Some tables,' in text):
         unread = [_t(
             '원본에서 읽지 못한 그림·표 또는 다른 요소를 확인하세요.',
             'Check the original for unreadable images, tables or other elements.')]
@@ -172,6 +177,17 @@ def _name_input_error(fields):
     return None, ''
 
 
+def _name_list_limit():
+    return _t('등록 목록의 한도인 {0:,}개 또는 {1:,} KiB를 넘어요. 쓰지 않는 이름을 목록에서 빼고 다시 추가하세요.',
+              'The list exceeds {0:,} names or {1:,} KiB. Remove unused names from the list and try again.').format(
+                  NAMES_COUNT,NAMES_LIMIT//1024)
+
+
+def _unconfirmed_suggested_name(label):
+    return _t('‘{0}’의 이름을 추천한 위치에만 적용할 수 없어요. 목록에서 이 이름을 빼고 다시 반영하세요.',
+              'Could not apply “{0}” only at the suggested locations. Remove it from the list before applying.').format(label)
+
+
 def _suggested_name(used):
     kind = _t('기관','Organization')
     for index in range(len(used)+1):
@@ -191,31 +207,28 @@ class Review:
         self.reused = reused
         self.agent = agent
         self.previous = previous
-        self.driver=self._prepare(self.names) if driver is None else driver
+        self.driver = driver if driver is not None else render_review(
+            source,source_type,self.names,stored,manual_review=True,csv_headings=source_type=='.csv')
         body = self.driver.document.source
         self.positions=set(review_positions(stored,body))
+        self.preselected_private = False
         self.saved_unproven = (stored is not None and not self.positions and
                                stored != encode_review_positions(body,()))
         self.page=0
         self.preview_sections=()
         self._card_contents={}
         self._changed_card_labels=set()
-        self.reviewed_sections=set()
-        self.changed_sections=set()
         self.message = (_t('이전에 고른 가림 위치를 적용했습니다. ', 'Your earlier mask choices are applied. ') if self.positions else '')
         self.mask_undo = None
         self.mask_changes = ()
+        self.kept_recommendations = frozenset()
+        self._unchecked_name_suggestions = set()
+        self._recommendations_cache = None
         self._preview_cache = None
         self._notes_cache = None
         self._location_cache = None
         self._queries = OrderedDict()
         self._frame_number = 0
-
-    def _prepare(self,names):
-        driver=PptxDriver(self.source,names,lambda:None,source_type=self.source_type,manual_review=True,
-                          csv_headings=self.source_type=='.csv')
-        driver._render()
-        return driver
 
     def source_review_notes(self):
         if self._notes_cache is not None and self._notes_cache[0] is self.driver:
@@ -273,16 +286,23 @@ class Review:
         error_field=None
         fields=('', '')
         missing=set()
+        suggested={}
         repair=None
         repair_hint=_t('원본에서 이 실제 이름을 찾지 못했어요. 원문 표기로 고쳐 ‘추가 →’를 누르거나 목록에서 이 항목의 ×를 누르세요.',
                        'This real name was not found in the original. Correct its spelling and select “Add →”, or select × on this entry in the list.')
-        literal={ref.label for ref in references(self.driver.document.source,())}
+        _, _, _, marked = self._recommendation_data()
+        literal={ref.label for ref in marked}
         while True:
             self._frame_number+=1
             suggestion=_suggested_name(literal | names.keys())
             rows=[(_t('추천 가명 · {0}','Suggested alias · {0}').format(suggestion),
                    'suggest-name',_t('입력란에 넣기','Use suggestion'),
                    _t('{0} 입력란에 넣기','Use {0} as the replacement').format(suggestion))]
+            available=self._available_name_suggestions(names)
+            if available:
+                offer=_t('이름 추천 {0:,}개','Suggested names ({0:,})').format(len(available))
+                rows.append(('', 'suggest-names', offer,
+                             _t('사람과 기관의 이름 추천을 확인합니다.','Review suggested people and organizations.')))
             for index,(label,original) in enumerate(names.items()):
                 text=f'{original} → {label}'
                 if label in missing:
@@ -303,6 +323,22 @@ class Review:
             fields=tuple(value['values'])
             hint=''
             error_field=None
+            if action=='suggest-names':
+                additions=self.review_name_suggestions(available)
+                if additions is None:
+                    return 'cancel'
+                if additions:
+                    proposal=names | {item.label:item.original for item in additions}
+                    try:
+                        _mapping(proposal)
+                    except MappingLimit:
+                        hint=_name_list_limit()
+                        continue
+                    names=proposal
+                    suggested.update((item.label,item) for item in additions)
+                    hint=_t('선택한 이름을 목록에 추가했어요. ‘반영’을 누르면 사본에 적용됩니다.',
+                            'Selected names were added to the list. Select “Apply” to update the copy.')
+                continue
             if action=='suggest-name':
                 fields=(fields[0],suggestion)
                 hint=_t('추천 가명을 입력했어요. ‘추가 →’를 누르면 목록에 들어갑니다.',
@@ -314,7 +350,10 @@ class Review:
                     if fields==(names[label],label):
                         fields=('', '')
                     repair=None
+                # Taking a name out of the draft is also an explicit opt-out.
+                self._unchecked_name_suggestions.add(key(names[label]))
                 del names[label]
+                suggested.pop(label,None)
                 missing.discard(label)
                 continue
             if action=='add' or (action=='apply' and any(fields)):
@@ -340,7 +379,8 @@ class Review:
                         hint=_t('목록에 추가하지 않은 이름이에요. ‘추가 →’를 누른 뒤 반영하세요. 쓰지 않을 이름이면 두 칸을 비워 주세요.',
                                 'Select “Add →” before applying this name. To leave it out, clear both fields.')
                     continue
-                previous=next((entry for entry in pending.values() if key(entry)==original_key),None)
+                previous_label=next((name for name,entry in pending.items() if key(entry)==original_key),None)
+                previous=pending.get(previous_label)
                 if repair is not None and previous is not None:
                     error_field=0
                     hint=_t('이 실제 이름은 이미 목록에 있어요. 원문 표기를 확인하거나 찾지 못한 항목을 목록에서 빼세요.',
@@ -351,11 +391,13 @@ class Review:
                 try:
                     _mapping(proposal)
                 except MappingLimit:
-                    hint=_t('등록 목록의 한도인 {0:,}개 또는 {1:,} KiB를 넘어요. 쓰지 않는 이름을 목록에서 빼고 다시 추가하세요.',
-                            'The list exceeds {0:,} names or {1:,} KiB. Remove unused names from the list and try again.').format(
-                                NAMES_COUNT,NAMES_LIMIT//1024)
+                    hint=_name_list_limit()
                     continue
                 names=proposal
+                if previous_label in suggested:
+                    suggested[label]=suggested.pop(previous_label)
+                if repair is not None:
+                    suggested.pop(repair,None)
                 fields=('', '')
                 missing.intersection_update(pending.keys() & names.keys())
                 repair=None
@@ -377,6 +419,17 @@ class Review:
                 hint=_t('이름을 바꾼 사본이 크기 한도를 넘어요. 일부 이름을 목록에서 빼거나 문서를 나눠 다시 준비하세요.',
                         'The copy with these names is too large. Remove some names from the list or prepare a smaller part of the document.')
                 continue
+            except RecordError:
+                if not suggested:
+                    raise
+                hint=_unconfirmed_suggested_name(next(iter(suggested)))
+                continue
+            blocked=next((label for label in suggested if label in missing),None)
+            if suggested and not missing:
+                blocked=self._unconfirmed_suggestions(driver,suggested)
+            if blocked is not None:
+                hint=_unconfirmed_suggested_name(blocked)
+                continue
             if missing:
                 repair=next(label for label in names if label in missing)
                 fields=(names[repair],repair)
@@ -392,6 +445,7 @@ class Review:
             kept=selection
         changed=sum(self.names.get(label)!=name for label,name in names.items())
         removed=len(self.names.keys()-names.keys())
+        self.kept_recommendations = frozenset(_rebase(self.driver, driver, self.kept_recommendations)[0])
         self.driver,self.names,self.positions=driver,names,kept
         self._queries.clear()
         self.mask_undo,self.mask_changes=None,()
@@ -712,9 +766,12 @@ class Review:
             return 'back'
         return self.apply_masks(chosen,matches)
 
-    def apply_masks(self, chosen, matches):
+    def apply_masks(self, chosen, matches, *, kept=None):
         added,removed=chosen-self.positions,self.positions-chosen
-        if not (added or removed):
+        if kept is None:
+            kept = self.kept_recommendations
+        newly_kept = kept - self.kept_recommendations
+        if not (added or removed or newly_kept):
             self.message=(_t('가릴 위치를 선택하지 않았습니다.', 'No locations selected.') if not self.positions else
                           _t('가림 위치가 바뀌지 않았습니다. 이전 선택과 같습니다.', 'No changes. The selection matches the previous one.'))
             return 'back'
@@ -734,18 +791,25 @@ class Review:
                     'Selection cleared · Text is visible')
             else:
                 title=_t('가림 추가', 'Masks added')
-            left=max(body.rfind('\n',0,hit.start)+1,hit.start-55)
-            end=body.find('\n',hit.end)
-            right=min(end if end>=0 else len(body),hit.end+55)
+            left=max(0,hit.start-55)
+            left=max(left,body.rfind('\n',left,hit.start)+1)
+            right=min(len(body),hit.end+55)
+            end=body.find('\n',hit.end,right)
+            if end>=0:
+                right=end
             start = max(0,bisect_right(starts,left)-1)
             stop = bisect_left(starts,right)
             nearby = [(max(left,a)-left,min(right,b)-left) for a,b in ranges[start:stop] if b>left]
-            sentence=MaskedCopy(body[left:right],'question','ko').preview(nearby)
+            sentence=MaskedCopy(body[left:right],'question',self.driver.language).preview(nearby)
             changes.append((display_review_location(hit.location),title,sentence[:180]))
         self.mask_changes=tuple(changes)
-        self.mask_undo=self.positions
+        self.mask_undo=self.positions,self.kept_recommendations
         self.positions=chosen
+        self.kept_recommendations=kept
         self.message=self.describe_changes(len(added),len(removed))
+        if newly_kept:
+            count=_t('원문 유지 {0:,}곳', 'Kept as original: {0:,}').format(len(newly_kept))
+            self.message=' · '.join(filter(None,(self.message,count)))
         return 'back'
 
     def describe_changes(self, added, removed):
@@ -773,11 +837,229 @@ class Review:
                 return action
             first+=_ROWS if action=='next' else -_ROWS
 
-    def edit_actions(self):
+    def _recommendation_data(self):
+        if self._recommendations_cache is None or self._recommendations_cache[0] is not self.driver:
+            original, parts = _unchanged_parts(self.driver)
+            parts = [(start + shift, end + shift, -shift) for start, end, shift in parts]
+            starts = [part[0] for part in parts]
+            catalogue = recommendations(self.driver, original, lambda span: _translate(span, parts, starts),
+                                        include_names=self.editable_names)
+            lines = (0, *(match.end() for match in re.finditer('\r\n|\r|\n', self.driver.document.source)))
+            self._recommendations_cache = self.driver, catalogue, lines
+        return self._recommendations_cache[1]
+
+    def _recommendation_catalogue(self):
+        return self._recommendation_data()[:2]
+
+    def _visible_recommendations(self):
+        recommendations, _ = self._recommendation_catalogue()
+        ranges = self.driver.mask_ranges(self.positions)
+        return tuple(item for item in recommendations if not covered(ranges, item.span))
+
+    def _recommendation_location(self, item, locations):
+        body = self.driver.document.source
+        lines = self._recommendations_cache[2]
+        line = bisect_right(lines,item.start)
+        last_line = bisect_right(lines,item.end-1)
+        next_line = lines[last_line] if last_line<len(lines) else len(body)
+        left = max(lines[line-1],item.start-32)
+        right = min(next_line,item.end+32)
+        # The location uses source offsets. Show the same masks as the
+        # preview, including those crossing either edge of this excerpt.
+        masks = self.driver.mask_ranges(self.positions)
+        marker = _t('〔가림〕', '〔Masked〕')
+
+        def excerpt(start, end):
+            parts = []
+            pos = bisect_right(masks, start, key=lambda span: span[1])
+            while pos < len(masks) and masks[pos][0] < end:
+                first, last = masks[pos]
+                parts.append(body[start:max(first, start)])
+                parts.append(marker)
+                start = last
+                pos += 1
+            parts.append(body[start:end])
+            return ''.join(parts)
+
+        stop = min(item.end, item.start+105)
+        value = excerpt(item.start, stop) + ('…' if stop < item.end else '')
+        passage = (excerpt(left, item.start) + f'⟦{value}⟧' + excerpt(item.end, right)).rstrip('\r\n')
+        where = locations.get(item)
+        if where is None:
+            sections, starts = self._structure()
+            point = _t('사본 {0:,}줄 {1:,}열', 'Copy line {0:,}, column {1:,}').format(
+                line,item.start-lines[line-1]+1)
+            where = f'{location(sections,starts,item.start)} · {point}'
+        return Match(item.start,item.end,item.kind,where,passage)
+
+    def _available_name_suggestions(self, names):
+        _, _, groups, marked = self._recommendation_data()
+        reserved = {ref.label.removeprefix('⟦').removesuffix('⟧') for ref in marked}
+        protected = self.driver.mask_ranges(self.positions | self.kept_recommendations)
+        return tuple(suggested_names(names, groups, protected, reserved))
+
+    def review_name_suggestions(self, items):
+        _, locations = self._recommendation_catalogue()
+        first = 0
+        # Draft edits can reassign aliases to different originals. Remember
+        # deselections by source spelling within this review only.
+        choices = tuple((key(item.original), item) for item in items)
+        unchecked = self._unchecked_name_suggestions
+        hint = _t('처음에는 모든 페이지의 이름이 선택됩니다. 이름이 아니거나 바꾸지 않을 항목은 빼세요.',
+                  'All names on all pages start selected. Uncheck false matches and any names you want to keep.')
+        while True:
+            visible = choices[first:first+_ROWS]
+            rows = []
+            for spelling, item in visible:
+                hit = self._recommendation_location(item.occurrences[0],locations)
+                amount = len(item.occurrences)
+                count = (_t('1곳','1 location') if amount==1 else
+                         _t('{0:,}곳', '{0:,} locations').format(amount))
+                where = (_t('첫 위치 {0}','First location {0}').format(hit.location)
+                         if amount>1 else hit.location)
+                rows.append((f'{item.original} → {item.label} · {count} · {where}',
+                             spelling not in unchecked,True))
+            total = sum(spelling not in unchecked for spelling, _ in choices)
+            add_label = _t('선택한 이름 {0:,}개 추가',
+                           'Add 1 selected name' if total == 1 else 'Add {0:,} selected names')
+            actions = (('apply',add_label.format(total)),
+                       ('none',_t('모두 해제','Clear all')),
+                       *self.list_navigation(first,len(visible),len(choices)))
+            frame = screen(_t('이름 추천 확인','Review suggested names'),hint,
+                           rows=tuple(rows),actions=actions,selection=True,
+                           dismiss=_t('이름 바꾸기로','Back to Change names'))
+            reply = self.ask(dict(frame, selectedCount=total))
+            action = reply['action']
+            picked = reply['selected']
+            if len(picked) == len(visible):
+                unchecked.difference_update(spelling for spelling, _ in visible)
+                unchecked.update(spelling for (spelling, _), selected in zip(visible,picked) if not selected)
+            if action=='cancel':
+                return None
+            if action=='discard':
+                return ()
+            if action=='apply':
+                return tuple(item for spelling, item in choices if spelling not in unchecked)
+            if action=='none':
+                unchecked.update(spelling for spelling, _ in choices)
+            else:
+                first += _ROWS if action=='next' else -_ROWS
+
+    def _unconfirmed_suggestions(self, driver, suggested):
+        # Whole-spelling registration must not widen an approved suggestion.
+        original, parts = _unchanged_parts(self.driver)
+        if _unchanged_parts(driver)[0] != original:
+            return next(iter(suggested))
+        previous = [(first+delta,last+delta,-delta) for first,last,delta in parts]
+        starts = [first for first,_,_ in previous]
+        masks = driver.mask_ranges(())
+        actual = {label: set() for label in suggested}
+        adjustment = 0
+        for (first,last,label),(_,_,spelling) in zip(driver.replacements,driver.replacement_origins,strict=True):
+            if label in suggested:
+                span = _translate((first+adjustment,first+adjustment+len(spelling)),previous,starts)
+                if span is None or overlaps(masks,(first,last)):
+                    return label
+                actual[label].add(span)
+            adjustment += len(spelling)-(last-first)
+        return next((label for label,item in suggested.items()
+                     if actual[label]!={hit.span for hit in item.occurrences}),None)
+
+    def review_suggestions(self):
+        _, locations = self._recommendation_catalogue()
+        candidates = self._visible_recommendations()
+        groups = {}
+        for item in candidates:
+            groups.setdefault(item.kind, []).append(item)
+        names = tuple(groups)
+        if not names:
+            return 'back'
+        if len(names) == 1:
+            return self._suggestion_locations(groups[names[0]], locations)
+        first = 0
+        selected = set()
+        hint = _t('가릴 유형을 고르고 문서에서 실제 위치를 확인하세요.',
+                  'Choose the types to mask, then confirm their locations in the document.')
+        while True:
+            visible = names[first:first+_ROWS]
+            rows = tuple((_t('{0} · {1:,}곳', '{0} · {1:,} locations').format(
+                category(kind),len(groups[kind])),kind in selected,True) for kind in visible)
+            actions = (('apply',_t('선택한 유형의 위치 확인','Review selected types')),
+                       ('all-types',_t('모든 유형의 위치 확인','Review every type')),
+                       *self.list_navigation(first,len(visible),len(names)))
+            reply = self.ask(screen(_t('가림 추천 유형','Suggested mask types'),hint,
+                                    rows=rows,actions=actions,selection=True,
+                                    dismiss=_t('미리보기로','Back to preview')))
+            action = reply['action']
+            if action in ('cancel','discard'):
+                return action
+            selected.difference_update(visible)
+            selected.update(kind for kind, picked in zip(visible, reply['selected']) if picked)
+            if action in ('prev','next'):
+                first += _ROWS if action == 'next' else -_ROWS
+                continue
+            if action == 'all-types':
+                selected = set(names)
+            if selected:
+                items = tuple(item for item in candidates if item.kind in selected)
+                return self._suggestion_locations(items, locations)
+            hint = _t('하나 이상의 유형을 고르세요.', 'Select at least one type.')
+
+    def _suggestion_locations(self, items, locations):
+        first = 0
+        selected = set()
+        reviewed = set()
+        eligible = {item.span for item in items}
+        while True:
+            visible = items[first:first+_ROWS]
+            matches = tuple(self._recommendation_location(item,locations) for item in visible)
+            rows = tuple((f'{category(item.kind)} · {hit.location} · {hit.passage}',
+                          item.span in selected,True) for item,hit in zip(visible,matches))
+            actions = (('apply',_t('선택 반영','Apply choices')),
+                       ('all',_t('이 목록 전체 선택','Select all listed locations')),
+                       ('none',_t('이 목록 전체 제외','Exclude all listed locations')),
+                       *self.list_navigation(first,len(visible),len(items)))
+            hint = _t('{0:,}–{1:,} / {2:,}곳 · 선택한 곳을 가립니다. 목록에서 확인하고 선택하지 않은 곳의 원문은 사본에 남습니다.',
+                      '{0:,}–{1:,} of {2:,} locations · Checked locations are masked. Locations reviewed here and left unchecked remain as original text.').format(
+                          first+1,first+len(visible),len(items))
+            reply = self.ask(screen(_t('추천 가림 위치 확인','Review suggested mask locations'),hint,
+                                    rows=rows,actions=actions,selection=True,
+                                    dismiss=_t('이 선택 취소','Cancel these choices')))
+            action = reply['action']
+            if action in ('discard','cancel'):
+                return self.discard_batch(action)
+            page = {item.span for item in visible}
+            reviewed.update(page)
+            selected.difference_update(page)
+            selected.update(item.span for item, picked in zip(visible, reply['selected']) if picked)
+            if action in ('all','none'):
+                selected = set(eligible) if action == 'all' else set()
+                reviewed.update(eligible)
+            elif action=='apply':
+                matches = tuple(self._recommendation_location(item,locations)
+                                for item in items if item.span in selected)
+                kept = (self.kept_recommendations | (reviewed - selected)) - selected
+                return self.apply_masks(self.positions | selected,matches,kept=frozenset(kept))
+            else:
+                first += _ROWS if action == 'next' else -_ROWS
+
+    def edit_actions(self, visible=None):
         direct=(('find',_t('직접 가리기','Mask text')),)
-        return (('names',_t('이름 바꾸기','Change names')),*direct) if self.editable_names else direct
+        if visible is None:
+            visible = self._visible_recommendations()
+        if visible:
+            direct+=(('suggestions', _t('가림 추천 {0:,}곳','Suggested masks ({0:,})').format(
+                len(visible))),)
+        if not self.editable_names:
+            return direct
+        count = len(self._available_name_suggestions(self.names))
+        name_action = (_t('이름 바꾸기 · 추천 {0:,}개','Change names · {0:,} suggested').format(count)
+                       if count else _t('이름 바꾸기','Change names'))
+        return (('names',name_action),*direct)
 
     def perform_edit(self, action):
+        if action=='suggestions':
+            return self.review_suggestions()
         return {'names':self.rename,'find':self.find,'auto':self.automatic,'missing':self.review_sources}[action]()
 
     def _preview(self):
@@ -786,7 +1068,8 @@ class Review:
         if cached is None or (cached[0],cached[1])!=(self.driver,selection):
             preview=self.driver.preview(selection)
             sections,_=self._structure()
-            cards=tuple(card_pages(preview,sections,self.driver.mask_ranges(selection),budget=_PREVIEW_CHARACTERS))
+            cards=tuple(card_pages(preview,sections,self.driver.mask_ranges(selection),
+                                   marker=self.driver.marker,budget=_PREVIEW_CHARACTERS))
             chunks=tuple(''.join(body for _,body in group) for group in cards)
             require(''.join(chunks)==preview,INTAKE_ERROR)
             omissions=tuple(_display_omission(note) for note in _missing(preview))
@@ -799,19 +1082,13 @@ class Review:
         if before==sections:
             return
         if before:
-            mappings={}
             selected=self.page
-            for operation,start,end,next_start,next_end in SequenceMatcher(None,before,sections,autojunk=False).get_opcodes():
-                if operation=='equal':
-                    mappings.update((position, next_start+position-start) for position in range(start,end))
+            for _,start,end,next_start,next_end in SequenceMatcher(None,before,sections,autojunk=False).get_opcodes():
                 if start<=self.page<end:
                     offset=min(self.page-start,max(0,next_end-next_start-1))
                     selected=next_start+offset
+                    break
             self.page=min(selected,len(sections)-1)
-            self.reviewed_sections={mappings[index] for index in self.reviewed_sections if index in mappings}
-            unchanged=set(mappings.values())
-            self.changed_sections=({mappings[index] for index in self.changed_sections if index in mappings}
-                                   | (set(range(len(sections)))-unchanged))
         self.preview_sections=sections
 
     def finish(self):
@@ -856,7 +1133,11 @@ class Review:
                      if self.editable_names else
                      _t('화면에 보이는 이름은 그대로 전달돼요. 필요하면 ‘직접 가리기’를 사용하세요.',
                         'Names still visible here will be sent as shown. Use “Mask text” if needed.'))
-            if not self.driver.hits:
+            visible = self._visible_recommendations()
+            if visible:
+                intro=_t('‘가림 추천’에서 유형과 위치를 확인해 골라 가릴 수 있어요. ',
+                         'Use “Suggested masks” to choose the types and locations to mask. ') + intro
+            if not self.driver.hits and not self.preselected_private:
                 intro = _t('자동으로 가린 내용이 없어요. ', 'No automatic masks. ') + intro
             privacy=_t('Colvia는 원본을 AI에 전달하지 않으며, 사용자가 승인한 최종 사본만 전달합니다.',
                        'Colvia keeps the original on this device and sends the AI only the final copy you approve.')
@@ -868,12 +1149,7 @@ class Review:
             if not warning and self.source_review_notes():
                 warning=_t('원본 확인 사항에서 빠진 내용과 추출 방식을 확인하세요.',
                            'See Source review notes for excluded content and extraction details.')
-            last=self.page==len(chunks)-1
-            pending=set(range(len(chunks)))-self.reviewed_sections
-            changed_pending=pending & self.changed_sections
-            current_pending=self.page in pending
-            can_accept=last and not (pending-{self.page})
-            actions=self.edit_actions()
+            actions=self.edit_actions(visible)
             if self.driver.hits:
                 actions+=(('auto',_t('자동 가림 내역','Automatic masks')),)
             if warning or self.driver.office_notices:
@@ -886,30 +1162,19 @@ class Review:
                 actions+=(('prev',_t('이전 구간', 'Previous section')),)
             accept = (_t('작업 범위 확인', 'Review Work scope') if self.editable_names else
                       _t('에이전트에게 사본 보내기', 'Send the copy to the agent'))
-            next_label = (_t('다음 확인할 구간', 'Next section to review') if pending else
-                          _t('마지막 구간으로', 'Go to final section'))
-            actions+= (('accept',accept),) if can_accept else (('next',next_label),)
-            progress=[]
-            if len(chunks)>1:
-                progress.append(_t('전체 {0:,}개 중 {1:,}번째', 'Section {1:,} of {0:,}').format(
-                    len(chunks),self.page+1))
-            if self.page in changed_pending:
-                progress.append(_t('이 부분의 변경 내용을 다시 확인해 주세요.',
-                                   'Review the changes in this section.'))
-            elif changed_pending:
-                progress.append(_t('바뀐 부분 {0:,}개를 다시 확인해 주세요.',
-                                   'Review the sections marked “Changed” ({0:,} left).').format(len(changed_pending)))
-            primary = accept if can_accept else next_label
-            ready = _t('‘{0}’ 버튼을 누르세요.', 'Select “{0}”.').format(primary)
-            scroll = _t('끝까지 스크롤한 뒤 ‘{0}’ 버튼을 누르세요.',
-                        'Scroll to the end, then select “{0}”.').format(primary)
-            if not can_accept:
-                final = _t(' 마지막 구간에서 ‘{0}’ 버튼을 누르세요.',
-                           ' In the final section, select “{0}”.').format(accept)
-                ready += final
-                scroll += final
-                next_step = ''
-            elif self.editable_names:
+            if self.page+1<len(chunks):
+                actions+=(('next',_t('다음 구간', 'Next section')),)
+            actions+=(('accept',accept),)
+            progress=(_t('전체 {0:,}개 중 {1:,}번째', 'Section {1:,} of {0:,}').format(
+                len(chunks),self.page+1) if len(chunks)>1 else '')
+            ready=_t('‘{0}’ 버튼으로 사본 전체를 확정합니다.',
+                     'Select “{0}” to confirm the entire copy.').format(accept)
+            kept = sum(item.span in self.kept_recommendations for item in visible)
+            remaining = len(visible) - kept
+            review_status = _t('아직 확인하지 않은 가림 추천 {0:,}곳 · 원문 유지로 고른 곳 {1:,}곳',
+                               'Unreviewed mask suggestions: {0:,} · Locations kept as original: {1:,}').format(
+                                   remaining,kept)
+            if self.editable_names:
                 next_step = _t(
                     '이 창이 닫히면 채팅이나 터미널에서 결과 파일과 작업 범위를 확인하세요. 아직 사본을 보내지 않습니다.',
                     'When this window closes, review the output file and Work scope in chat or the terminal. This step does not send the copy.')
@@ -920,7 +1185,7 @@ class Review:
                 next_step = _t(
                     '‘에이전트에게 사본 보내기’를 누르면 {0}에게 보낼 사본을 확정합니다. 작업이 시작되면 {1} 작업에 사본을 전달합니다.',
                     '“Send the copy to the agent” confirms the copy for {0}. Colvia sends it when the Work on {1} starts.').format(agent,self.scope)
-            if self.previous and can_accept and not self.editable_names:
+            if self.previous and not self.editable_names:
                 number, submission, _ = self.previous
                 next_step = _t(
                     '보내면 {0}에서 이 사본과 {3}의 직전 가명 검토 {1}판({2})을 읽을 수 있습니다. '
@@ -929,26 +1194,31 @@ class Review:
                     '(revision {1}, {2}). Colvia blocks delivery if this review fails the current masking check.'
                 ).format(agent, number, submission[:12], self.scope)
             restore_note = _t(
-                '결과의 가명은 실제 이름으로 되돌릴 수 있어요. 〔가림〕은 그대로 남아요.',
-                'In the result, you can restore pseudonyms to the original names. 〔가림〕 marks masked text and stays in place.')
+                '결과의 가명은 실제 이름으로 되돌릴 수 있어요. {0} 표시는 그대로 남아요.',
+                'You can restore original names in the result. Masked text stays marked {0}.').format(self.driver.marker)
             origin = (_t(
                 '이전 작업의 사본 설정을 확인하고 있습니다. 여기서 바꾼 내용은 이 작업에만 적용됩니다.',
                 'You are reviewing settings from an earlier Work. Changes here apply only to this Work.')
                 if self.reused else '')
             hint='\n'.join(line for line in (intro,privacy,warning,self.message.strip()) if line)
             frame=screen(_t('가명 사본 미리보기','Pseudonym copy preview'),hint,chunks[self.page],
-                         actions=actions,require_end=current_pending,cancel_label=_t('요청 종료','End request'))
+                         actions=actions,cancel_label=_t('요청 종료','End request'))
             group=cards[self.page]
-            changed=tuple(label in self._changed_card_labels and current_pending for label,_ in group)
+            changed=tuple(label in self._changed_card_labels for label,_ in group)
             sections, _ = self._structure()
-            frame.update(cards=display_cards(group, sections), changedCards=changed, progress='\n'.join(progress),
-                         below='\n'.join(filter(None,(next_step,restore_note,origin if can_accept else ''))),
-                         scrollHint=scroll, readyHint=ready)
+            frame.update(cards=display_cards(group, sections), changedCards=changed, progress=progress,
+                         below='\n'.join(filter(None,(review_status,next_step,restore_note,origin))),
+                         readyHint=ready)
+            # Navigating changes the viewport only. Acceptance always binds
+            # the complete projection and the choices that produced it.
+            driver, selection = self._preview_cache[:2]
+            names, document = dict(self.names), driver.document.source
             selected=self.ask(frame)['action']
+            require(type(selected) is str and (selected=='cancel' or selected in dict(actions)), INTAKE_ERROR)
             self.message=''
             if selected=='cancel':
                 return None
-            if selected in ('names','find','auto','missing'):
+            if selected in ('names','find','auto','missing','suggestions'):
                 if self.perform_edit(selected)=='cancel':
                     return None
             elif selected=='changes':
@@ -956,26 +1226,34 @@ class Review:
                     return None
             elif selected=='undo':
                 require(self.mask_undo is not None,INTAKE_ERROR)
-                self.positions,self.mask_undo=self.mask_undo,None
+                self.positions,self.kept_recommendations=self.mask_undo
+                self.mask_undo=None
                 self.mask_changes=()
                 self.message=_t('마지막 가림 변경을 취소했습니다.', 'Last mask change canceled.')
             elif selected=='prev':
                 self.page-=1
             elif selected=='next':
-                self._changed_card_labels.difference_update(label for label,_ in group)
-                self.reviewed_sections.add(self.page)
-                remaining=sorted(pending-{self.page})
-                after=bisect_right(remaining,self.page)
-                self.page=remaining[after % len(remaining)] if remaining else len(chunks)-1
+                self.page+=1
             else:
-                require(selected=='accept' and can_accept,INTAKE_ERROR)
-                return ApprovedCopy(dict(self.names),tuple(sorted(self.positions)),
-                                    self.driver.document.source,preview)
+                require(selected=='accept' and self.driver is driver and self.positions == selection
+                        and self.names == names and driver.document.source == document, INTAKE_ERROR)
+                return ApprovedCopy(names, tuple(sorted(selection)), document, preview,
+                                    encode_word(driver) if self.editable_names else None)
 
 
-def review_new_copy(work,target,source,source_type,names,positions,*,window=local_window,reused=False):
+def review_new_copy(work,target,source,source_type,names,positions,word=None,*,window=local_window,reused=False):
     with window() as ask:
-        review=Review(source,source_type,names,positions,ask,scope=target,editable_names=True,reused=reused)
+        driver = (render_review(source, source_type, names, positions, manual_review=True, word=word)
+                  if word is not None else None)
+        review=Review(source,source_type,names,positions,ask,scope=target,editable_names=True,
+                      reused=reused,driver=driver)
+        if positions is None and not reused:
+            original, _ = _unchanged_parts(review.driver)
+            review.positions.update(default_private_positions(review.driver, original))
+            if review.positions:
+                review.preselected_private = True
+                review.message = _t('확인된 계좌번호·신분증 번호·인증값을 미리 가렸어요.',
+                                    'Detected account numbers, IDs and credentials were masked in advance.')
         approved=review.finish()
         if approved is None and not review.saved_unproven:
             return ApprovedCopy(dict(review.names),tuple(sorted(review.positions)),

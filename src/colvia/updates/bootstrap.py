@@ -487,6 +487,25 @@ function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architect
     }
     return $command
 }
+function Write-ColviaSetupMessage([string]$Message, [switch]$ToError) {
+    # Windows PowerShell 5.1 can lose Korean text on a code-page 437 console.
+    # Keep redirected messages on their original streams and leave the code page alone.
+    try {
+        if ($Host.Name -ceq 'ConsoleHost' -and [Environment]::UserInteractive) {
+            # ConsoleHost can send WriteErrorLine to stdout. Keep pipes separate.
+            if ($ToError -and -not [Console]::IsErrorRedirected -and -not [Console]::IsOutputRedirected) {
+                $Host.UI.WriteErrorLine($Message)
+                return
+            }
+            if (-not $ToError -and -not [Console]::IsOutputRedirected) {
+                $Host.UI.WriteLine($Message)
+                return
+            }
+        }
+    } catch { }
+    if ($ToError) { [Console]::Error.WriteLine($Message) }
+    else { [Console]::Out.WriteLine($Message) }
+}
 function Initialize-ColviaNotifications([string]$Root, [Type]$Native, [string]$Architecture, $Current) {
     $savedExit = $global:LASTEXITCODE
     try {
@@ -500,10 +519,10 @@ function Initialize-ColviaNotifications([string]$Root, [Type]$Native, [string]$A
         if ($null -eq $result -or $result.state -isnot [string] -or $result.state -cnotin @('enabled','skipped') -or
             $result.changed -isnot [bool]) { throw 'notification registration unconfirmed' }
         if ($result.state -ceq 'enabled') {
-            [Console]::Out.WriteLine('Colvia notification registration confirmed. / Colvia 알림 등록을 확인했습니다.')
+            Write-ColviaSetupMessage 'Colvia notification registration confirmed. / Colvia 알림 등록을 확인했습니다.'
         }
     } catch {
-        [Console]::Error.WriteLine('Colvia is installed. Check notification setup from standard PowerShell opened from Start. / Colvia 설치는 끝났습니다. 시작 메뉴에서 일반 PowerShell을 열고 알림 등록을 확인하세요.')
+        Write-ColviaSetupMessage -ToError 'Colvia is installed. Check notification setup from standard PowerShell opened from Start. / Colvia 설치는 끝났습니다. 시작 메뉴에서 일반 PowerShell을 열고 알림 등록을 확인하세요.'
         [Console]::Error.WriteLine('& (Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''Colvia\bin\colvia-manage.exe'') notice-registration-status')
     } finally {
         $global:LASTEXITCODE = $savedExit
@@ -897,7 +916,7 @@ if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
                 & $current[0] @cleanupArgs
                 if ($LASTEXITCODE -ne 0) {{ throw 'Update archive cleanup could not run.' }}
             }} catch {{
-                [Console]::Error.WriteLine('Update complete. Check the cleanup preview from the installed manager. / 업데이트가 끝났습니다. 설치된 관리 도구에서 update-cleanup-preview를 확인하세요.')
+                Write-ColviaSetupMessage -ToError 'Update complete. Check the cleanup preview from the installed manager. / 업데이트가 끝났습니다. 설치된 관리 도구에서 update-cleanup-preview를 확인하세요.'
             }}
         }}
         exit 0

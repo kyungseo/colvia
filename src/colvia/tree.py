@@ -6,6 +6,7 @@ adapters. This module never follows or writes a symlink or a submodule.
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import re
@@ -226,8 +227,17 @@ def submission_tree_delta(root, load, replacements, deletions):
     return TreeObjects(result, tuple(sorted(reachable.items(), key=lambda pair: pair[0].sha256)))
 
 
-def read_tree(root: ObjectRef, load: Callable[[ObjectRef], bytes]) -> list[dict]:
+def read_tree(root: ObjectRef, load: Callable[[ObjectRef], bytes], *, read_scope=None) -> list[dict]:
     """Verify shape, ordering and complete entries, not just the root digest."""
+    with read_scope if read_scope is not None else nullcontext():
+        entries = _walk_tree(root, load)
+    # No private read transaction during the full sort and canonical rebuild.
+    entries = canonical_entries(entries)
+    require(build_tree(entries).root == root, 'noncanonical-tree-shape')
+    return entries
+
+
+def _walk_tree(root, load):
     entries = []
     stack = [(root, ())]
     refs = 0
@@ -267,8 +277,6 @@ def read_tree(root: ObjectRef, load: Callable[[ObjectRef], bytes]) -> list[dict]
                     payload['links']['children'] == list(range(len(keys))), 'invalid-branch')
             require(len(prefix) < TRIE_DEPTH, 'tree-prefix-overflow')
             stack.extend((edge.ref, (*prefix, key)) for key, edge in zip(keys, obj.edges))
-    entries = canonical_entries(entries)
-    require(build_tree(entries).root == root, 'noncanonical-tree-shape')
     return entries
 
 

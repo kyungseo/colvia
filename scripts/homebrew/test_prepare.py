@@ -24,8 +24,9 @@ class PrepareFormulaTests(unittest.TestCase):
         self.formula = root / "colvia-setup.rb"
         self.installer = root / INSTALLER
         self.pin_file = root / "SUPPLY-PINS.json"
+        self.checksums = root / "SHA256SUMS.txt"
         self.pin = {
-            "release": "0.7.0",
+            "release": "0.7.1",
             "channel": "preview",
             "target_url": TARGET_ORIGIN,
             "target": "colvia-macos-arm64.zip",
@@ -47,14 +48,15 @@ class PrepareFormulaTests(unittest.TestCase):
     def prepare(self, *args):
         self.pin_file.write_text(json.dumps({"platforms": {"macos-arm64": self.pin}}))
         return subprocess.run(
-            [sys.executable, PREPARE, "--pins", self.pin_file, "--installer", self.installer, *args],
+            [sys.executable, "-B", PREPARE, "--pins", self.pin_file, "--installer", self.installer, *args],
             capture_output=True,
         )
 
     def test_build_is_reproducible_and_exact_check_is_read_only(self):
+        self.checksums.write_bytes(self.checksums_for_release())
         first = self.prepare()
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn(b'https://github.com/colvia/downloads/releases/download/v0.7.0/install-macos-arm64.sh', first.stdout)
+        self.assertIn(b'https://github.com/colvia/downloads/releases/download/v0.7.1/install-macos-arm64.sh', first.stdout)
         self.assertIn(b'homepage "https://colvia.github.io/"', first.stdout)
         self.assertIn(self.pin["installer_sha256"].encode(), first.stdout)
         self.assertEqual(first.stdout, self.prepare().stdout)
@@ -64,6 +66,58 @@ class PrepareFormulaTests(unittest.TestCase):
         self.formula.write_bytes(first.stdout.replace(b"https://colvia.github.io/", b"https://example.invalid/"))
         self.assertNotEqual(self.prepare("--check", self.formula).returncode, 0)
         self.assertIn(b"example.invalid", self.formula.read_bytes())
+
+    def checksums_for_release(self):
+        return (f"{ARCHIVE_SHA}  colvia-v0.7.1-macos-arm64.zip\n"
+                f"{self.pin['installer_sha256']}  {INSTALLER}\n").encode()
+
+    def test_new_release_requires_exact_installer_and_zip_in_checksums(self):
+        sums = self.checksums_for_release()
+        self.assertNotEqual(self.prepare().returncode, 0)
+        self.checksums.write_bytes(sums)
+        result = self.prepare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"https://github.com/colvia/downloads/releases/download/v0.7.1/install-macos-arm64.sh",
+                      result.stdout)
+        self.assertIn(f'sha256 "{self.pin["installer_sha256"]}"'.encode(), result.stdout)
+        self.formula.write_bytes(result.stdout)
+        self.assertEqual(self.prepare("--checksums", self.checksums, "--check", self.formula).returncode, 0)
+        for changed in (sums.splitlines(keepends=True)[0], sums.replace(b"v0.7.1", b"v0.7.0"),
+                        sums.replace(ARCHIVE_SHA.encode(), b"b" * 64),
+                        sums.replace(self.pin["installer_sha256"].encode(), b"c" * 64),
+                        sums + sums, sums.replace(b"install-macos-arm64.sh", b"install.sh")):
+            with self.subTest(sums=changed):
+                self.checksums.write_bytes(changed)
+                refused = self.prepare("--check", self.formula)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, b"")
+                self.assertEqual(result.stdout, self.formula.read_bytes())
+
+    def test_historical_formula_can_be_checked_but_missing_release_script_prevents_generation(self):
+        self.pin["release"] = "0.7.0"
+        historical = (PREPARE.parent / "colvia-setup.rb.in").read_bytes()
+        historical = historical.replace(b"@SETUP_VERSION@", b"0.7.0").replace(
+            b"@SETUP_SH_URL@", b"https://github.com/colvia/downloads/releases/download/v0.7.0/install-macos-arm64.sh"
+        ).replace(b"@SETUP_SH_SHA256@", self.pin["installer_sha256"].encode())
+        self.formula.write_bytes(historical)
+        self.assertEqual(self.prepare("--check", self.formula).returncode, 0)
+        self.checksums.write_text(f"{ARCHIVE_SHA}  colvia-v0.7.0-macos-arm64.zip\n")
+        refused = self.prepare()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"SHA256SUMS.txt", refused.stderr)
+        self.assertEqual(refused.stdout, b"")
+        self.assertEqual(self.formula.read_bytes(), historical)
+
+    def test_rejects_alternate_channel_and_additional_download(self):
+        self.pin["channel"] = "other"
+        self.pin["target_url"] = TARGET_ORIGIN.replace("preview", "other")
+        self.write_installer(TARGET.replace("preview", "other"))
+        self.checksums.write_bytes(self.checksums_for_release())
+        self.assertNotEqual(self.prepare().returncode, 0)
+        self.pin.update(channel="preview", target_url=TARGET_ORIGIN)
+        self.write_installer(tail="/usr/bin/curl https://example.invalid/other\n")
+        self.checksums.write_bytes(self.checksums_for_release())
+        self.assertNotEqual(self.prepare().returncode, 0)
 
     def test_rejects_wrong_installer_sha(self):
         self.installer.write_bytes(self.installer.read_bytes() + b"# changed\n")
@@ -89,6 +143,7 @@ class PrepareFormulaTests(unittest.TestCase):
 
     def test_rejects_bad_shell_without_running_it(self):
         self.write_installer(tail="if :; then\n")
+        self.checksums.write_bytes(self.checksums_for_release())
         result = self.prepare()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"")

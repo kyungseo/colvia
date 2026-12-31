@@ -8,10 +8,47 @@ from unittest.mock import patch
 from colvia.knowledge import Lookup
 from colvia.knowledge_decisions import decision_panel, document_claims
 from colvia.knowledge_match import Search
+from colvia.knowledge_portal import page
 from colvia.knowledge_ui import _view
 
 
 class DecisionVisibilityTests(TestCase):
+    def test_search_reminder_covers_missing_summary_without_repeating_comparison(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory)
+            docs=[]
+            for name,body in (("plan","Garden opening hours."),("draft","Garden schedule.")):
+                path=root/f"{name}.md"
+                path.write_text(body)
+                docs.append({"id":name,"path":str(path)})
+            catalog=root/"catalog.json"
+            catalog.write_text(json.dumps({"version":1,"documents":docs}))
+            service=Lookup(project="p",instance="i",authority=None,workspace=None,source_catalog=catalog)
+            single=service.snapshot().lookup("opening",decision_view=True)
+            both=service.snapshot().lookup("garden",decision_view=True)
+            self.assertEqual((len(single["results"]),len(both["results"])),(1,2))
+            self.assertIsNone(single.get("decision_view"))
+            for lang,note,compare in (("ko","다른 표현으로도 찾아보세요.","어느 결정이 적용되는지"),
+                                      ("en","Try a different search term.","see which applies")):
+                token=_view.set((None,None,lang))
+                try:
+                    for query in ("","missingword"):
+                        self.assertNotIn(note,page(service.snapshot().lookup(query),"Garden"))
+                    for result in (single,both):
+                        html=page(result,"Garden")
+                        self.assertEqual(html.count(note),1)
+                        self.assertLess(html.index('class="count"'),html.index(note))
+                        self.assertLess(html.index(note),html.index('class="search-results"'))
+                    for roles,comparison in ((["recorded"],False),(["recorded","proposal"],False),
+                                             (["recorded","changed"],True),(["current","unsettled"],True)):
+                        claims=[dict(role=role,title="Garden",source=dict(id=str(i),line=i,excerpt="Hours"))
+                                for i,role in enumerate(roles,1)]
+                        view=dict(claims=claims,replacements=[],work=[])
+                        html=page(dict(both,decision_view=view),"Garden")
+                        self.assertEqual((html.count(note),html.count(compare)),(1,0) if not comparison else (0,1))
+                finally:
+                    _view.reset(token)
+
     def test_fourth_claim_and_conflicting_context_stay_openable(self):
         claims = [dict(role="current",title=f"Policy {i}",source={"id":str(i),"line":i,"excerpt":f"LIMIT-{i}"})
                   for i in range(1,5)]

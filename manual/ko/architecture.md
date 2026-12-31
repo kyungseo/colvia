@@ -68,7 +68,7 @@ flowchart TB
 
 ## 보호 실행과 편집 위치
 
-일반 Work에서는 평소 사용하던 에이전트가 프로젝트를 직접 편집합니다. Windows Git 보호 Work에서는 Colvia가 별도 작업 사본에서 검증한 CLI를 실행합니다. Microsoft Execution Containers(MXC)가 실행 환경을 분리합니다. 수락한 변경을 원래 저장소에 반영하는 단계와 Git 커밋은 각각 따로 확인합니다.
+Mac과 Windows에서 새 편집의 기본 방식은 일반 Work입니다. 평소 사용하는 에이전트가 수락 전부터 프로젝트를 직접 편집하고, 결과를 거절해도 변경이 남습니다. Windows Git 보호 Work에서는 Colvia가 별도 작업 사본에서 검증한 CLI를 실행합니다. Microsoft Execution Containers(MXC)가 실행 환경을 분리합니다. 수락한 변경을 원래 저장소에 반영하는 단계와 Git 커밋은 각각 따로 확인합니다.
 
 Mac에서 일반 Work를 맡기면 에이전트가 프로젝트 파일을 직접 편집합니다. Apple Silicon Mac에서는 Claude Code로 가명 사본을 다룰 때 별도의 보호 환경을 사용합니다. [환경별 지원 기능과 준비 조건](reference.md#protected-git-environments)
 

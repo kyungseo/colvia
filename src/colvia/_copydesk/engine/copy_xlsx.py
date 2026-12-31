@@ -151,7 +151,7 @@ def merged_rows(page):
     return spans
 
 
-def extract(k, lang, grid=False):
+def extract(k, lang, grid=False, *, legacy_omissions=False):
     rows = io.StringIO()
     writer = csv.writer(rows,lineterminator="\n")
     writer.writerow(["시트","셀","내용"] if lang=="ko" else ["Sheet","Cell","Value"])
@@ -190,7 +190,8 @@ def extract(k, lang, grid=False):
             for anchor in drawing_xml:
                 location = drawing_location(anchor, namespace, place)
                 for shape in anchor.iter(shape_tag):
-                    if any(t.text for t in shape.iter(A+"t")):
+                    texts = (node.text or "" for node in shape.iter(A+"t"))
+                    if any(text if legacy_omissions else text.strip() for text in texts):
                         k.omit("text_shape", location)
                     else:
                         k.counts["objects"] += 1

@@ -17,7 +17,7 @@ from colvia.storage.sqlite import runtime_capabilities,_token
 
 
 GUIDE_PAGES=('overview','install','tutorial','work','git','records','maintenance','architecture','reference',
-             'pseudonym-copy','knowledge-portal')
+             'pseudonym-copy','knowledge-portal','support')
 
 
 _PPTX_COMMON = ('platforms/pptx_pseudonym_driver.py',)
@@ -41,7 +41,7 @@ _PPTX_PLATFORM_MODULES = {
 _PPTX_VENDOR = '_copydesk'
 _PPTX_SOURCE = frozenset((
     'answer_names.py', 'quote_candidates.py', 'review_masks.py', 'text_render.py',
-    'engine/__init__.py', 'engine/copy_docx.py', 'engine/copy_names.py',
+    'engine/__init__.py', 'engine/copy_docx.py', 'engine/copy_docx_structure.py', 'engine/copy_names.py',
     'engine/copy_office.py', 'engine/copy_ooxml.py', 'engine/copy_pptx.py',
     'engine/copy_xlsx.py', 'engine/omissions.py',
 ))
@@ -278,6 +278,15 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
         if VERSION.fullmatch(release):
             for provider in (('claude-code', 'codex') if os_name == 'windows' else ('claude-code',)):
                 _policy(release, (os_name, architecture, provider))
+            # A later Windows release must qualify both writing and reading
+            # copies. Ordinary Claude Work alone does not cover this route.
+            if os_name == 'windows' and release != '0.7.0':
+                from colvia.release_protected_tools import qualified_windows_copy_release, windows_claude_copy_supported
+
+                key = (os_name, architecture, 'claude-code')
+                require(qualified_windows_copy_release(release) and windows_claude_copy_supported(key),
+                        'scoped-git-release-unqualified')
+                _policy(release, key, pseudonym=True)
     if (source/'src/colvia/updates/completion.py').is_file():
         from colvia.updates.completion import HIGHLIGHTS_PATH, package_highlights
 

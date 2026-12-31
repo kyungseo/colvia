@@ -242,7 +242,7 @@ class ProtectedStatusTests(unittest.TestCase):
 
         with patch('colvia.updates.purge.standard_account'):
             removal = CompleteRemoval(fixture.home.root, fixture.home.files, 'macos', 'arm64', 'complete-removal-test')
-        plan = {'projects':[row],'nodes':{},'exclude_unavailable':True}
+        plan = {'projects':[row],'nodes':{},'exclude_unavailable':True,'notice':None}
         with patch.object(removal,'_plan',return_value=plan):
             preview = removal.preview(True)
             self.assertEqual(('purge-active-work',None), (preview['state'],preview['receipt']))

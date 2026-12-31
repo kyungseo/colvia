@@ -7,7 +7,7 @@ startup and turn readers see are unchanged; any other control request fails.
 """
 from ..codec import canonical_bytes, require
 from ..execution.guards import wire_bytes
-from .darwin_scoped_git import CLAUDE_SDK_SERVER
+from .claude_copy_tools import CLAUDE_SDK_SERVER
 from .windows_pseudonym_work import READ_RESULT
 
 PSEUDONYM_READS = frozenset(('prepare_copy', READ_RESULT))

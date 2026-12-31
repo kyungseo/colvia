@@ -3,7 +3,8 @@ import json
 
 from .pseudonym_limits import PSEUDONYM_RESULT_LIMIT
 from .guide_topics import TOPIC_NAMES
-from .failure_guidance import specific, fallback
+from .failure_guidance import CODEX_MODERATION_STOP, MAC_CLAUDE_LOGIN_REQUIRED, fallback, is_mac_claude_failure, specific
+from .codex_copy_diagnostics import MODERATION_FAILURES
 from .ui_language import ui_language, ui_text
 
 
@@ -280,6 +281,64 @@ def provider_activity_line(activity):
                    f'Last verified activity · {moment} · {elapsed}s ago · {total}s elapsed')
 
 
+def _codex_interruption_lines(stopped):
+    from .codex_copy_diagnostics import FAILURES, codex_diagnostics
+
+    code = stopped.get('first_failure')
+    if type(code) is not str or code not in FAILURES:
+        return []
+    item = codex_diagnostics(stopped).get('codex_diagnostic')
+    if not item:
+        return []
+    line = {
+        'launch-prepared': ('실행 준비','Launch preparation'),
+        'root-verified': ('본체 검증','Main process verified'),
+        'initialized': ('초기화','Initialization'),
+        'account-verified': ('계정 확인','Account verified'),
+        'config-verified': ('실행 설정 확인','Configuration verified'),
+        'thread-verified': ('작업 대화 확인','Thread verified'),
+        'turn-requested': ('작업 요청 전송','Turn requested'),
+        'turn-started': ('작업 시작 응답','Turn started'),
+        'helper-verified': ('보조 프로세스 확인','Helper verified'),
+        'copy-delivered': ('사본 전달','Copy delivered'),
+        'edit-verified': ('편집 결과 확인','Edit verified'),
+        'result-read': ('편집 결과 다시 읽기','Result read back'),
+        'turn-completed': ('작업 완료 응답','Turn completed'),
+        'provider-exited': ('Codex 종료','Codex exited'),
+        'closure-verified': ('전체 종료 확인','Shutdown verified'),
+    }[item['last_passed_step']]
+    known, live, verified = item['known'], item['live'], item['verified']
+    lines = [ui_text('마지막 확인 단계 · ', 'Last verified step · ') + ui_text(*line),
+             ui_text(f'해당 시점의 프로세스 · 관찰 {known}개 · 실행 중 {live}개 · 검증 {verified}개',
+                     f'Processes at that point · {known} observed · {live} running · {verified} verified')]
+    if 'notice_kind' in item:
+        kind = item['notice_kind']
+        lines.append(ui_text('거절된 알림 종류 · ', 'Rejected notification · ') +
+                     (ui_text('미분류', 'Unclassified') if kind == 'other' else kind))
+    if 'error_kind' in item:
+        lines.append(ui_text('오류 분류 · ', 'Error category · ') + item['error_kind'])
+    return lines
+
+
+def _separate_work_after_sign_in(stopped):
+    # A generic darwin-active failure can occur after the goal was sent.
+    # Only advise a new approval when startup evidence precedes the send.
+    status = stopped.get('pseudonym')
+    return (stopped.get('first_failure') == MAC_CLAUDE_LOGIN_REQUIRED
+            and stopped.get('registered_reaped') is True
+            and stopped.get('cleanup_failure') == 'scoped-git-process-group-mismatch'
+            and stopped.get('action') == stopped.get('stage') == stopped.get('work_state') == 'start'
+            and stopped.get('first_failure_step') in ('darwin-active', 'claude-startup')
+            and stopped.get('last_passed_step') in ('claude-startup-request-sent', 'claude-startup-queued',
+                                                    'claude-startup-started', 'claude-provider-initialized')
+            and 'previous_review' in stopped and stopped['previous_review'] is None
+            and stopped.get('new_review') == 'none' and stopped.get('work_copy') == 'unknown'
+            and stopped.get('project_application') == 'check-required'
+            and stopped.get('next_action') == 'check-work-status' and not stopped.get('active_wait')
+            and isinstance(status, dict) and status.get('copy') == 'unknown'
+            and status.get('local_restoration') == 'unknown' and status.get('v4_review') == 'none')
+
+
 def protected_interruption_message(stopped):
     status = stopped.get('pseudonym')
     if 'pseudonym' in stopped and (not isinstance(status, dict) or
@@ -287,6 +346,8 @@ def protected_interruption_message(stopped):
         # Retain the presence of a private Work without inferring delivery.
         stopped = dict(stopped, pseudonym={})
     title = stopped.get('title')
+    if 'pseudonym' in stopped and title == '가명 사본 Work':
+        title = ui_text('가명 사본 Work', 'Pseudonym copy Work')
     if (stopped.get('work_state') == 'start' and stopped.get('execution_status') == 'unknown'
             and stopped.get('first_failure') is None):
         lines = [ui_text('시작 예약 확인 중 · ', 'Checking the existing start · ')+_printable(stopped['work'])]
@@ -310,51 +371,85 @@ def protected_interruption_message(stopped):
     review = stopped['new_review']
     prior = stopped.get('previous_review')
     action = stopped['next_action']
-    guidance = _FAILURE_GUIDANCE.get(stopped.get('first_failure'))
-    if message := specific(stopped.get('first_failure'), stopped=stopped):
+    reason = stopped.get('first_failure')
+    mac_exit_unconfirmed = is_mac_claude_failure(reason, stopped) and stopped.get('execution_status') == 'unknown'
+    guidance = _FAILURE_GUIDANCE.get(reason)
+    if message := specific(reason, stopped=stopped):
         lines.append(message)
-    elif stopped.get('first_failure') in _LIMIT_GUIDANCE:
-        lines.append(failure(stopped['first_failure']))
+    elif reason in _LIMIT_GUIDANCE:
+        lines.append(failure(reason))
     elif guidance:
-        lines.append(guidance[0] if ui_language() == 'ko' else failure(stopped['first_failure']))
-    if applied=='not-applied' and review=='none' and action=='start-new-work':
+        lines.append(guidance[0] if ui_language() == 'ko' else failure(reason))
+    if mac_exit_unconfirmed:
+        if _separate_work_after_sign_in(stopped):
+            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. 사본은 그대로 두고 에이전트에게 이 Work의 상태를 확인해 달라고 요청하세요.',
+                                 'Colvia could not confirm that this Work ended. Do not restart this Work. Keep its copy and ask your agent to check this Work’s status.'))
+            lines.append(ui_text('승인한 작업 지시를 보내기 전에 멈췄습니다. 상태 확인 후 에이전트에게 “Claude 로그인을 확인하고 같은 일을 새 Work로 진행해 줘”라고 요청하세요. 사본과 작업 범위는 다시 확인하고 승인해야 합니다.',
+                                 'Colvia stopped before sending the approved task. After checking the status, ask your agent to check your Claude sign-in and start a new Work for the same task. You will need to review and approve the copy and scope again.'))
+        else:
+            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 에이전트에게 작업 상태를 확인해 달라고 요청하세요. 같은 요청을 다시 실행하지 마세요.',
+                                 'Colvia could not confirm that this Work ended. Ask your agent to check the Work status. Do not repeat the same request.'))
+            if stopped.get('work_state') == 'start' and review == 'none':
+                lines.append(ui_text('이 Work와 작업 사본은 그대로 두세요. 같은 프로젝트에서 다른 작업은 별도 Work로 시작할 수 있습니다.',
+                                     'Keep this Work and its copy. You can start a separate Work for a different task in the same project.'))
+    if not mac_exit_unconfirmed and applied=='not-applied' and review=='none' and action=='start-new-work':
         lines.append(ui_text('보호 Work가 검토판 생성 전에 중단됐습니다. 이번 실행의 변경은 원래 프로젝트에 반영하지 않았고, 새 검토판도 생성되지 않았습니다. 이 Work는 종료됐습니다.', 'This protected Work stopped before review and is closed. The project files were preserved and no new review was created.'))
     else:
         lines.append(ui_text('원본 반영 · ', 'Project files · ')+{'not-applied':ui_text('미반영', 'Unchanged'),'applied':ui_text('반영 완료', 'Applied'),'partial':ui_text('일부 반영', 'Partially applied'),
                                          'check-required':ui_text('확인 필요', 'Unconfirmed')}[applied])
         lines.append(ui_text('이번 실행의 새 검토판 · ', 'New review in this run · ')+{'none':ui_text('없음', 'None'),'available':ui_text('있음', 'Available'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[review])
-        if stopped['execution_status']=='unknown':
+        if stopped['execution_status']=='unknown' and not mac_exit_unconfirmed:
             lines.append(ui_text('이 Work가 종료됐는지 확인하지 못했습니다.', 'Colvia could not confirm that this Work ended.'))
     lines.append(ui_text('작업 사본 편집 · ', 'Work copy edited · ')+{'edited':ui_text('확인됨', 'Confirmed'),'not-edited':ui_text('없음', 'None'),'unknown':ui_text('확인 필요', 'Unconfirmed')}[
         stopped.get('work_copy','unknown')])
     if stopped.get('pseudonym'):
+        if (stopped.get('first_failure') == 'scoped-git-pseudonym-preview-changed'
+                and stopped.get('action') == stopped['stage'] == 'start'
+                and stopped.get('execution_status') == 'not-launched'):
+            lines.append(ui_text('기존 기록의 사본 상태', 'Copy status from existing records'))
         lines.extend(pseudonym_status_lines(stopped['pseudonym']))
     if prior:
         lines.append(ui_text(f"이전 검토판 {prior['revision']}을 열 수 있습니다 · ", f"Open earlier review {prior['revision']} · ")+prior['command'])
-    lines.append({
-        'start-new-work':(ui_text('평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check your usual Claude Code sign-in, then start a new Work.')
-                          if stopped.get('first_failure') in ('scoped-git-mac-claude-login-required','scoped-git-windows-claude-login-expired')
-                          else ui_text('오류 원인을 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check the reason for the failure before starting a new Work.')),
+    policy_stop = reason in MODERATION_FAILURES
+    if policy_stop:
+        restart = ui_text(*CODEX_MODERATION_STOP)
+    elif reason == MAC_CLAUDE_LOGIN_REQUIRED:
+        restart = ui_text('같은 일을 다시 맡기려면 에이전트에게 Claude 로그인을 확인하고 새 Work로 시작해 달라고 요청하세요.', 'To repeat the task, ask your agent to check your Claude sign-in and start a new Work.')
+    elif reason == 'scoped-git-windows-claude-login-expired':
+        restart = ui_text(
+            '같은 Windows 계정에서 연결한 폴더를 일반 PowerShell로 열고 .\\colvia.cmd manage protected-tools-login claude-code 명령을 실행하세요. '
+            'Claude Pro 또는 Max 개인 계정으로 다시 로그인한 뒤 새 Work를 시작하세요.',
+            'Using the same Windows account, open a regular PowerShell window in the connected folder and run '
+            '.\\colvia.cmd manage protected-tools-login claude-code. Sign in again with your personal Claude Pro or Max account, then start a new Work.')
+    elif reason == 'scoped-git-claude-copy-login-expired':
+        restart = ui_text('전용 로그인을 마친 뒤 새 Work를 시작하세요.', 'After signing in for Colvia, start a new Work.')
+    else:
+        restart = ui_text('오류 원인을 확인한 뒤 새 Work로 다시 시작해 주세요.', 'Check the reason for the failure before starting a new Work.')
+    next_step = {
+        'start-new-work':restart,
         'prepare-codex-search':ui_text('보호 도구 미리보기에서 검색 도구(rg) 확인에 필요한 다운로드를 검토하고 준비를 승인하세요. 준비가 끝나면 같은 Work에서 시작하세요.',
                                        'Review the download for the Codex search tool (rg) in the protected tools preview and approve preparation. Then start the same Work.'),
         'check-codex-and-start':ui_text('보호 도구 미리보기에서 공식 Codex와 동반 파일을 확인한 뒤 시작하세요.', 'Check the official Codex installation and its companion files in the protected tools preview before starting.'),
         'check-records-and-submit':ui_text('같은 Work에서 종료 기록과 검사 도구를 확인한 뒤 제출하세요. 작업을 다시 실행하지 마세요.', 'Check the closed run and checker for this Work before submitting. Do not rerun the edit.'),
-        'check-work-status':ui_text('이 Work의 상태를 먼저 확인해 주세요.', 'Check the Work status first.'),
+        'check-work-status':restart if policy_stop else ui_text('이 Work의 상태를 먼저 확인해 주세요.', 'Check the Work status first.'),
         'resolve-start':ui_text('실행이 시작되지 않았거나 종료된 근거를 확인했습니다. 기존 시작 예약을 정리해 주세요.', 'Colvia verified that execution either did not start or has ended. Resolve the existing start record.'),
         'inspect-application':ui_text('복구 조회에서 파일별 반영 상태를 먼저 확인해 주세요.', 'Open the recovery status and check application for each file.'),
         'open-review':ui_text('이 Work의 검토판을 열어 현재 상태를 확인해 주세요.', 'Open this Work’s review and check its current state.'),
         'check-local-mask':ui_text('사용자 전용 로컬 가림 확인 창을 열어 계속할지 결정해 주세요.', 'Open the local masking review and decide whether to continue.'),
-    }[action])
+    }[action]
+    if not mac_exit_unconfirmed:
+        lines.append(next_step)
     lines.append('Work ID · '+_printable(stopped['work']))
     if stopped.get('command'):
         lines.append(ui_text('조회 명령 · ', 'Status command · ')+stopped['command'])
-    if stopped.get('action_command'):
+    if stopped.get('action_command') and not mac_exit_unconfirmed:
         lines.append(ui_text('실행 명령 · ', 'Action command · ')+stopped['action_command'])
     if stopped.get('first_failure'):
         step = stopped.get('first_failure_step')
         lines.append(ui_text('최초 실패 · ', 'First failure · ')+stopped['first_failure']+(' / '+step if step else ''))
     from .scoped_git_interruption import claude_diagnostics, claude_frame_failure
 
+    lines.extend(_codex_interruption_lines(stopped))
     diagnostics = claude_diagnostics(stopped)
     passed = diagnostics.get('last_passed_step')
     if passed:
@@ -381,9 +476,14 @@ def protected_interruption_message(stopped):
         if frame['check_kind'] in ('provider-plugins','provider-skills'):
             lines.append(ui_text('Claude의 플러그인과 스킬이 모두 꺼졌는지 확인할 수 없어 작업을 시작하지 않았습니다.',
                                  'The Work did not start because Colvia could not verify that all Claude plugins and skills were off.'))
-    if 'scoped-git-process-group-mismatch' in (stopped.get('first_failure'),stopped.get('cleanup_failure')):
+    if (not mac_exit_unconfirmed
+            and 'scoped-git-process-group-mismatch' in (reason, stopped.get('cleanup_failure'))):
         lines.append(ui_text('실행한 프로그램의 종료를 확인할 수 없습니다. 작업 사본을 보존하고 작업 상태를 확인하세요.',
                              'Colvia could not verify shutdown. Keep the Work copy and check the Work status.'))
+    if ('scoped-git-process-group-mismatch' in (reason, stopped.get('cleanup_failure'))
+            and stopped.get('registered_reaped') is True and stopped.get('execution_status') == 'unknown'):
+        lines.append(ui_text('기록된 프로세스는 종료됐지만 실행 그룹이 달라 Work 전체의 종료는 확인할 수 없습니다.',
+                             'The tracked processes ended, but a process group mismatch prevented Colvia from confirming that the entire Work ended.'))
     if stopped.get('cleanup_failure'):
         lines.append(ui_text('정리 실패 · ', 'Cleanup failed · ')+stopped['cleanup_failure'])
     return '\n'.join(lines)
@@ -468,6 +568,15 @@ def pseudonym_limit_outcome_lines(action=None):
                     'No new copy or names were approved. Earlier approvals remain available.'), action)
 
 
+def pseudonym_target_message():
+    return ui_text(
+        '가명 Work의 결과는 프로젝트 최상위 폴더에 Markdown 파일 하나로 지정하세요. '
+        'summary.md처럼 짧은 영문 이름과 소문자 .md 확장자를 사용하세요. 본문은 한국어로 작성해도 됩니다.',
+        'Choose one Markdown file in the project root for the pseudonymous Work. '
+        'Use a short name with English letters and a lowercase .md extension, such as summary.md. '
+        'The contents can be in Korean.')
+
+
 def pseudonym_source_path_message(code):
     retry = ui_text(
         '같은 요청에서 프로젝트 밖에 있는 실제 파일을 다시 선택하세요. 필요한 경우 원본을 기기의 동기화되지 않은 로컬 NTFS 폴더에 별도로 저장해 선택하세요. 원문이나 경로를 채팅에 보내지 마세요.',
@@ -475,7 +584,7 @@ def pseudonym_source_path_message(code):
     return '\n'.join((failure(code), *pseudonym_limit_outcome_lines(retry)))
 
 
-def pseudonym_limit_message(reason, *, detail=None):
+def pseudonym_limit_message(reason, *, detail=None, chat=False):
     from .pseudonym_limits import COPY_LIMIT, MAX_PDF_PAGES, SOURCE_LIMIT
 
     reasons = {
@@ -520,8 +629,8 @@ def pseudonym_limit_message(reason, *, detail=None):
             '원본이 이동했는지, 이 기기에서 열 권한이 있는지 확인하세요. 동기화 위치에서 원본을 열 수 없다면 기기의 일반 로컬 폴더에 별도로 저장해 같은 요청에서 선택하세요.',
             'Check whether the file moved or you have permission to open it. If it will not open from its sync location, save a separate copy to a regular local folder and choose it in the same request.'),
         'source-unsupported': ui_text(
-            '지원 형식으로 내보낸 뒤 이 기기에서 선택하세요. HWP·HWPX는 텍스트를 선택할 수 있는 PDF로 내보낼 수 있습니다.',
-            'Export it in a supported format and choose that file on this device. For HWP or HWPX, use a PDF with selectable text.'),
+            '지원 형식으로 저장한 뒤 이 기기에서 선택하세요. HWP·HWPX는 Word(.docx)로 저장하세요.',
+            'Save the file in a supported format and choose it on this device. Save HWP and HWPX files as Word (.docx).'),
         'source-unreadable': ui_text(
             '문서를 열어 내용을 확인한 뒤 UTF-8 또는 다른 지원 형식으로 저장해 다시 선택하세요.',
             'Check the contents in your document editor, save as UTF-8 or another supported format, and choose it again.'),
@@ -553,12 +662,25 @@ def pseudonym_limit_message(reason, *, detail=None):
             '파일이 손상됐거나 본문과 쪽 위치를 읽을 수 없습니다. 원래 문서에서 텍스트를 선택할 수 있는 PDF로 다시 내보내세요.',
             'The file may be damaged or its text and page locations may be unreadable. Export a new PDF with selectable text from the original document.'),
     }
+    if chat:
+        return '\n'.join(lines)
     if reason in actions:
         return '\n'.join((*lines, *pseudonym_limit_outcome_lines(actions[reason])))
     if reason == 'pdf-no-text':
         action = ui_text('텍스트를 선택할 수 있도록 PDF를 다시 내보내거나 Word 원본을 새 Work에서 선택하세요.', 'Export a PDF with selectable text or choose the Word original in a new Work.')
         return '\n'.join((*lines, *pseudonym_limit_outcome_lines(action)))
     return '\n'.join((*lines, *pseudonym_limit_outcome_lines()))
+
+
+def _preview_changes(plan):
+    lines = []
+    labels = {'modify':ui_text('수정', 'Modify'),'add':ui_text('추가', 'Add'),'delete':ui_text('삭제', 'Delete')}
+    renamed = set(plan['renames'])|set(plan['renames'].values())
+    lines.extend(ui_text('이름 변경 · ', 'Rename · ')+display_path(source)+' → '+display_path(destination)
+                 for source,destination in sorted(plan['renames'].items()))
+    lines.extend(labels[change]+' · '+display_path(path) for path,change in sorted(plan['changes'].items())
+                 if path not in renamed)
+    return lines
 
 
 def human(value):
@@ -606,6 +728,18 @@ def human(value):
             work = _printable(value['work'])
             commands = [f'{command} {work}' for command in value['existing'].values()]
             return '\n'.join([ui_text('이미 기록한 Work입니다. 아래 명령으로 기존 Work를 확인하세요.', 'This Work already exists. Use the commands below to check it.'), *commands])
+        if state == 'ordinary-unavailable':
+            return ui_text('일반 Work를 준비할 수 없습니다. ', 'Colvia cannot prepare ordinary Work. ') + value['reason']['message']
+        if state == 'ordinary-proposed':
+            proposal = value['proposal']
+            lines = [ui_text('기본 제안 · 일반 Work', 'Default proposal · Ordinary Work')]
+            if proposal['title']:
+                lines.append(_printable(proposal['title']))
+            lines.extend(_preview_changes(proposal))
+            lines.extend([value['direct_edit_notice'], value['plan_wait_notice'], ui_text(
+                '편집할 파일과 검사 방법을 확인한 뒤 ordinary plan으로 계획을 기록하세요.',
+                'Check the files and how to verify the result. Then use ordinary plan to record the plan.')])
+            return '\n'.join(lines)
         if state=='pseudonym-owner-selection-required':
             return value['reason']['message']
         if state in ('protected-unavailable','ordinary-choice-required'):
@@ -623,13 +757,8 @@ def human(value):
         if state=='protected-inputs-required':
             return ui_text('보호 Work를 확인할 정보가 필요합니다. ', 'Colvia needs the following information for protected Work. ')+', '.join(value['missing'])
         plan = value['proposal']
-        labels = {'modify':ui_text('수정', 'Modify'),'add':ui_text('추가', 'Add'),'delete':ui_text('삭제', 'Delete')}
-        lines = [ui_text('기본 제안 · 보호 Work', 'Default proposal · Protected Work'), _printable(plan['title']), ui_text('승인할 파일 변경', 'File changes to approve')]
-        renamed = set(plan['renames'])|set(plan['renames'].values())
-        lines.extend(ui_text('이름 변경 · ', 'Rename · ')+display_path(source)+' → '+display_path(destination)
-                     for source,destination in sorted(plan['renames'].items()))
-        lines.extend(labels[change]+' · '+display_path(path) for path,change in sorted(plan['changes'].items())
-                     if path not in renamed)
+        lines = [ui_text('보호 Work 미리보기', 'Protected Work preview'), _printable(plan['title']), ui_text('승인할 파일 변경', 'File changes to approve')]
+        lines.extend(_preview_changes(plan))
         if plan['new_directories']:
             lines.append(ui_text('반영할 때 만들 상위 폴더', 'Parent folders to create when applying the result'))
             lines.extend(display_path(path) for path in plan['new_directories'])
@@ -641,11 +770,19 @@ def human(value):
         else:
             lines.append(ui_text('검사 명령 · ', 'Check command · ')+' '.join(display_path(arg) for arg in plan['check_command']))
             lines.append(ui_text('검사 입력 · ', 'Check inputs · ')+', '.join(display_path(path) for path in plan['check_inputs']))
+        if check := value.get('sign_in_check'):
+            lines.append(check['notice'])
         if value.get('login') == 'not-checked':
-            lines.append(ui_text(
-                '시작 전 · 보호 Work 전용 로그인 상태는 확인하지 않았습니다. 아직 로그인하지 않았다면 연결한 폴더의 PowerShell에서 먼저 실행하고 직접 로그인하세요.',
-                'Before starting · Colvia has not checked your dedicated protected Work sign-in. If needed, run this in PowerShell in the connected folder and sign in yourself.'))
-            lines.append(r'.\colvia.cmd '+value['login_command'])
+            if value.get('login_launcher') == './colvia':
+                lines.append(ui_text(
+                    '전용 로그인 상태는 확인하지 않았습니다. 아직 로그인하지 않았다면 연결한 폴더의 터미널에서 아래 명령을 실행하고 직접 로그인하세요.',
+                    'Colvia has not checked your dedicated sign-in. If needed, run this command in Terminal in the connected folder and sign in yourself.'))
+                lines.append('./colvia '+value['login_command'])
+            else:
+                lines.append(ui_text(
+                    '시작 전 · 보호 Work 전용 로그인 상태는 확인하지 않았습니다. 아직 로그인하지 않았다면 연결한 폴더의 PowerShell에서 먼저 실행하고 직접 로그인하세요.',
+                    'Before starting · Colvia has not checked your dedicated protected Work sign-in. If needed, run this in PowerShell in the connected folder and sign in yourself.'))
+                lines.append(r'.\colvia.cmd '+value['login_command'])
         if version := plan.get('agent_version_preview'):
             lines.append(ui_text('현재 Claude · ', 'Current Claude · ')+_printable(version)+ui_text(' · 실제 버전은 시작할 때 확인해 기록합니다.', ' · Colvia verifies and records the version at start.'))
         if plan.get('readonly_node_inputs'):
@@ -688,6 +825,8 @@ def human(value):
         return '\n'.join(lines)
     if value.get('kind')=='scoped-git-work':
         info = []
+        if check := value.get('sign_in_check'):
+            info.append(check['notice'])
         if restored := value.get('review_restoration'):
             label = {
                 'saved': ui_text('저장됨', 'Saved'),
@@ -716,6 +855,8 @@ def human(value):
             info.append(ui_text('승인한 삭제·이름 변경 계획을 확인했습니다. 파일 본문 편집 0건.', 'Verified the approved deletion and rename plan. No file contents were edited.'))
         if value.get('submission') and value.get('provider_policy_status') == 'unconfirmed':
             info.append(ui_text('Codex 최종 판정 미확인', 'Codex final verdict unconfirmed'))
+            info.append(ui_text('최종 응답에 대한 Codex의 안전 정책 승인은 확인되지 않았습니다.',
+                                'Colvia could not confirm safety approval for the final Codex response.'))
             if value.get('state') == 'submission':
                 info.append(ui_text('이 검토판의 변경을 확인한 뒤 수락 여부를 결정하세요.', 'Review the changes before deciding whether to accept this revision.'))
         if value.get('interruption'):
@@ -1086,6 +1227,8 @@ def human(value):
         if planned:lines.append(ui_text('계획한 검사: ', 'Planned checks: ')+', '.join(map(_printable, planned)))
         if unresolved:lines.append(ui_text('확인이 남은 항목: ', 'Checks still open: ')+', '.join(unresolved))
         if value.get('current_matches') is False:lines.append(ui_text('검토 후 파일이 바뀌었습니다. 바뀐 내용을 먼저 확인해 주세요.', 'Files changed after review. Check the changes first.'))
+        elif value.get('current_unavailable') == 'wrong-workspace' and value.get('review_guidance'):
+            lines.append(value['review_guidance'])
         elif value.get('current_matches') is None:lines.append(ui_text('현재 파일을 확인하지 못했습니다. 기록된 결과와 파일 상태를 대조한 뒤 결정해 주세요.', 'Current files could not be verified. Compare them with the recorded result before deciding.'))
         elif planned:
             command = 'ordinary review ' + _printable(value['work'])
@@ -1222,7 +1365,7 @@ MESSAGES={
  'project-reconnect-or-move-review-required':'이 폴더는 이전 프로젝트와 일치합니다. 백업 기록을 복원하고 재연결을 확인하세요. 폴더를 옮겼다면 이동 기록을 확인하세요.',
  'instance-rebind-not-pending':'재연결을 기다리는 복원 기록이 없습니다. 대상 폴더와 백업을 확인하고 기록을 복원한 뒤 재연결을 미리 보세요.',
  'scoped-git-release-unqualified':'이 설치 환경에서 확인된 보호 Work 실행 방법이 없습니다. 설치판의 지원 환경을 확인해 주세요.',
- 'scoped-git-mac-claude-login-required':'평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.',
+ 'scoped-git-mac-claude-login-required':'에이전트에게 Claude 로그인을 확인해 달라고 요청하세요. 로그인 안내가 나오면 평소 Claude Code에서 직접 로그인하세요.',
  'scoped-git-mac-claude-install-layout-unsupported':'Mac 가명 Work는 Claude Code의 공식 네이티브 설치 경로가 필요합니다. 설치 방식을 확인해 주세요.',
  'scoped-git-mac-claude-version-unsupported':'Claude Code를 2.1.340 이상으로 업데이트한 뒤 새 Work를 시작해 주세요.',
  'scoped-git-mac-native-port-unavailable':'이 Mac 설치판에 확인된 보호 Work 실행 구성요소를 찾을 수 없습니다. 지원이 확인된 설치판에서 작업 계획을 다시 시작해 주세요.',
@@ -1262,6 +1405,8 @@ MESSAGES={
  'protected-tool-bundled-input-unavailable':'이 설치판의 Windows 보호 도구를 확인하지 못했습니다. 설치판을 점검한 뒤 미리보기를 다시 실행하세요.',
  'scoped-git-agent-cli-unverified':'선택한 CLI가 이 설치판에서 확인한 실행 파일과 일치하지 않습니다. 확인한 버전의 실행 파일을 선택한 뒤 다시 확인하세요.',
  'scoped-git-agent-login-required':'보호 Work에 Claude 구독 로그인이 필요합니다. 검증된 Claude Code를 열어 기존 계정으로 로그인한 뒤 새 보호 Work를 시작하세요.',
+ 'scoped-git-codex-workspace-routing-failed':'Codex가 ChatGPT 작업 공간에 연결하지 못했습니다. 인터넷 연결과 서비스 상태를 확인한 뒤 새 Work를 시작하세요.',
+ 'scoped-git-codex-account-unverified':'Codex가 보호 Work용 계정을 확인하지 못했습니다. 전용 Codex에서 ChatGPT 개인 구독을 확인한 뒤 새 Work를 시작하세요.',
  'scoped-git-codex-login-required':'보호 Work용 Codex 로그인이 필요합니다. 전용 환경의 Codex 로그인에서 ChatGPT로 로그인하고, 터미널에 Logged in using ChatGPT가 표시되면 새 보호 Work를 시작하세요.',
  'scoped-git-codex-managed-policy-unconfirmed':'이 실행에 적용되는 Codex 관리 정책을 확인하지 못해 목표를 보내기 전에 멈췄습니다. Colvia 전용 Codex 환경을 확인한 뒤 보호 Work를 다시 시작하세요.',
  'scoped-git-codex-managed-policy-unsupported':'이 실행에 적용되는 Codex 정책 요구는 보호 Work에서 지원하지 않습니다. 개인 구독용 Codex 환경을 선택하거나 관리자에게 문의한 뒤 다시 시작하세요.',
@@ -1398,7 +1543,7 @@ _ENGLISH_FAILURE = {
     'project-reconnect-or-move-review-required': 'This folder matches a previous project. Restore its backup and review reconnecting it, or review the recorded move if the folder moved.',
     'instance-rebind-not-pending': 'There is no restored project waiting to reconnect. Verify the folder and restore the intended backup before previewing reconnection.',
     'scoped-git-release-unqualified': 'This installation does not have a verified way to run protected Work. Check the supported environments for this release.',
-    'scoped-git-mac-claude-login-required': 'Check your usual Claude Code sign-in, then start a new Work.',
+    'scoped-git-mac-claude-login-required': 'Ask your agent to check your usual Claude Code sign-in. Sign in yourself if prompted.',
     'scoped-git-mac-claude-install-layout-unsupported': 'Pseudonym Work on Mac requires the official native Claude Code installation. Check how Claude Code was installed.',
     'scoped-git-mac-claude-version-unsupported': 'Update Claude Code to 2.1.340 or later, then start a new Work.',
     'scoped-git-mac-native-port-unavailable': 'Colvia could not find the verified protected Work components in this Mac installation. Start a new plan with a supported Colvia release.',
@@ -1804,6 +1949,18 @@ def known_failure(code):
 
 
 def failure(code):
+    if code == 'copy-document-too-large':
+        return ui_text('본문이 비어 있거나 처리 한도를 넘었습니다. 본문을 확인하고, 내용이나 표시가 많으면 문서를 나누세요.',
+                       'The document is empty or exceeds a processing limit. Check the text and split the document if it has too much text or too many marks.')
+    if code == 'copy-permanent-mask':
+        return ui_text('보호된 값은 이렇게 바꿀 수 없습니다. 가림 상태를 확인하고 다른 부분을 선택하세요.',
+                       'This edit is unavailable for a protected value. Check the mask and select another part of the text.')
+    if code == 'copy-selection-crosses-line':
+        return ui_text('한 줄에서 바꿀 글을 선택하세요. 여러 줄은 한 줄씩 바꾸세요.',
+                       'Select text on one line. Edit multiple lines one at a time.')
+    if code == 'support-work-requires-project':
+        return ui_text('Work를 진단하려면 --work와 함께 --project-root에 프로젝트 폴더의 절대 경로를 지정하세요.',
+                       'To diagnose a Work, use --work with --project-root and the absolute path to the project folder.')
     if code in ('scoped-git-recorded-review-unproven', 'scoped-git-mac-pseudonym-recorded-seal-unproven',
                 'scoped-git-codex-recorded-seal-unproven'):
         return ui_text('승인 범위와 실행 기록을 대조하지 못해 중단했습니다. 편집 사본과 검토판을 보존하세요. '
@@ -1823,9 +1980,9 @@ def failure(code):
         return ui_text(
             '함께 검사한 폴더에서 적용 대상 외의 파일도 바뀌었습니다. 파일을 보존하고 반영 상태부터 확인하세요. '
             '아직 적용 전이라면 취소 가능 여부를 확인하세요. 일부가 반영됐다면 새로 실행하지 말고 기존 적용 기록을 확인하세요.',
-            'Other files in the checked folder changed. Keep your edits and check what was applied. '
-            'If nothing was applied, check whether you can cancel. If any files were applied, '
-            'inspect the original application record before continuing. Do not start another run.')
+            'Files outside scope changed. Keep your edits and check what was applied. '
+            'If none, see if you can cancel. '
+            'Otherwise, do not rerun. Review the original application record.')
     if code == 'outside-scope-change' and ui_language() == 'en':
         return 'Check changes outside the approved scope. Keep the original files and your edits. If you moved an outside file to the output path, create a separate result and check the approved path.'
     if message := specific(code):
@@ -1942,6 +2099,11 @@ def failure(code):
                        'The cached uninstall helper differs from its recorded hash. Keep it and follow the official Windows recovery instructions.')
     if code in _MACOS_NOTICE_GUIDANCE:
         return macos_notice_failure(code)
+    if code == 'invalid-guide-topic':
+        topics = ', '.join(TOPIC_NAMES)
+        return ui_text(
+            f'다음 안내 중 하나를 선택하세요: {topics}. JSON 출력을 원하면 guide 앞에 --json을 붙이세요.',
+            f'Choose a guide topic ({topics}). For JSON output, put --json before guide.')
     if ui_language() == 'en' and code in _PSEUDONYM_FAILURE_EN:
         return _PSEUDONYM_FAILURE_EN[code]
     if ui_language() == 'en':
@@ -1987,8 +2149,6 @@ def failure(code):
             return f'{label} 설정이 이 Work의 보호 조건과 충돌해 Claude를 실행하지 않았습니다. 관리자에게 보호 조건과의 호환 여부를 확인해 달라고 요청해 주세요.'
         if code == prefix + 'unverified':
             return f'{label} 설정의 적용 상태를 확인하지 못해 Claude를 실행하지 않았습니다. 관리자에게 해당 관리 상태를 확인해 달라고 요청한 뒤 다시 시도해 주세요.'
-    if code == 'invalid-guide-topic':
-        return '다음 안내 중 하나를 선택하세요: ' + ', '.join(TOPIC_NAMES) + '. JSON 출력을 원하면 guide 앞에 --json을 붙이세요.'
     recovery={
         'composition-dependency-duplicate':'이 하위 결과는 이미 명시한 선행 조건입니다. 중복 관계를 해제한 뒤 하위 Work로 연결하세요.',
         'dependency-operation-conflict':'이 작업 식별자로 다른 변경이 기록돼 있습니다. 관계 변경 이력을 확인하세요.',

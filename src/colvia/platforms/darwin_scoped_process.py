@@ -77,12 +77,15 @@ class DarwinScopedProcess:
         self._owned = False
         self._bound = False
         self._observations_ok = True
+        self._group_check_failed = False
         self._finished = False
 
     def _check_group(self):
         root_pid = self._process.pid
-        require(not self._known.mismatch and all(row.get('pgid') == root_pid for row in self._known.values()),
-                'scoped-git-process-group-mismatch')
+        if (self._group_check_failed or self._known.mismatch
+                or any(row.get('pgid') != root_pid for row in self._known.values())):
+            self._group_check_failed = True
+            raise RecordError('scoped-git-process-group-mismatch')
 
     def observe(self):
         require(self._bound and self._observations_ok and not self._finished,
@@ -146,8 +149,10 @@ class DarwinScopedProcess:
                 raise
         finally:
             self._processes.close_io(self._process)
-        require(self._bound and self._observations_ok,'scoped-git-process-observation-unavailable')
-        self._check_group()
+        # A known group violation still allows validating the registered-process
+        # stop report. Other observation failures leave that report unconfirmed.
+        require(self._bound and (self._observations_ok or self._group_check_failed),
+                'scoped-git-process-observation-unavailable')
         expected = [
             {'pid':child,'birth':row['birth'],'absent':True}
             for child,row in sorted(self._known.items()) if child!=pid
@@ -159,6 +164,13 @@ class DarwinScopedProcess:
                 type(outcome.get('children')) is list and outcome['children']==expected and
                 all(type(row['pid']) is int and row['absent'] is True for row in outcome['children']),
                 'scoped-git-session-closure-unproven')
+        # A complete stop receipt for registered processes is useful for
+        # diagnosis, but it cannot repair an earlier group violation.
+        try:
+            self._check_group()
+        except RecordError as error:
+            error._colvia_registered_reaped = True
+            raise
         evidence = {
             'launch_sha256':self._policy.launch_sha256,
             'policy_sha256':self._policy.policy_sha256,

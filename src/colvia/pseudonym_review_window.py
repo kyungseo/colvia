@@ -1,6 +1,7 @@
 """A single owner-only native review window, over private anonymous pipes."""
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ from .pseudonym_intake import INTAKE_ERROR
 from .darwin_ui_brand import EDIT_MENU_PRELUDE, icon_prelude
 from .pseudonym_owner_selection import WINDOWS_TEXT_CUE
 from .ui_language import ui_language
+from .windows_window_transport import windows_window_transport, write_window_program
 
 
 WINDOW_ERROR = "scoped-git-pseudonym-review-window-unavailable"
@@ -25,7 +27,9 @@ colviaInstallEditMenu(app);
 var input = $.NSFileHandle.fileHandleWithStandardInput;
 var output = $.NSFileHandle.fileHandleWithStandardOutput;
 var pending = '', reply, fields, boxes, buttons, controls, focusOrder, window, capture = null;
-var readyHint, previewScroll, previewButton, scrollVerified, observation, selectionCount, scrollHint, previewState, previousScroll;
+var ignoredClick=null, running=false, shown=false;
+var readyHint, previewScroll, previewButton, scrollVerified, observation, selectionCount, scrollHint;
+var readingPositions=new Map();
 var activeFrame, activeScroll, userSize, renderedSize, layingOut=false, resizePending=false;
 function checkEnd() {
     if (!previewButton || !previewScroll || scrollVerified) return;
@@ -49,7 +53,8 @@ function unlockPreview() {
 function nextRequest() {
     while (pending.indexOf('\n') === -1) {
         var bytes = input.availableData;
-        if (!bytes.length) return null;
+        // JXA may bridge the zero length as the truthy string "0".
+        if (!Number(bytes.length)) return null;
         pending += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes,4));
     }
     var end = pending.indexOf('\n'), line = pending.slice(0,end);
@@ -60,9 +65,13 @@ function send(value) {
     output.writeData($(JSON.stringify(value)+'\n').dataUsingEncoding(4));
 }
 function closeReview() {
+    if (reply) return false;
     var dismiss=buttons.some(function(button) {return button[0]==='discard';}) ? 'discard' : 'cancel';
-    reply = {action:dismiss, values:[], selected:[]};
-    app.stopModal;
+    rememberReading();
+    var checked=activeFrame && Number.isInteger(activeFrame.selectedCount) ?
+        boxes.map(function(box) {return Number(box.state)===1;}) : [];
+    reply = {action:dismiss, values:[], selected:checked};
+    if (running) app.stop(null);
     return false;
 }
 ObjC.registerSubclass({
@@ -94,16 +103,33 @@ ObjC.registerSubclass({
         'choose:': {types:['void',['id']], implementation:function(sender) {
             if (reply || !sender.enabled) return;
             var action = buttons[sender.tag][0];
-            if (previewState) {
-                previousScroll={key:previewState.key, depth:previewState.top-previewState.scroll.contentView.bounds.origin.y};
+            // A second mouse-up can land on a newly rendered confirmation.
+            // AppKit can keep that event current during a later accessibility action.
+            var event=app.currentEvent;
+            if (!event.isNil() && Number(event.type)===2 && event.windowNumber===window.windowNumber &&
+                Number(event.clickCount)>1 && (!ignoredClick || !event.isEqual(ignoredClick))) {
+                ignoredClick=event;
+                return;
             }
+            rememberReading();
             reply = {action:action,
                      values:fields.map(function(field) {
                          var editor=field.currentEditor;
                          return ObjC.unwrap(editor.isNil() ? field.stringValue : editor.string);
                      }),
                      selected:boxes.map(function(b) {return Number(b.state) === 1;})};
-            app.stopModal;
+            try {
+                if (action==='accept' && activeFrame.cards) {
+                    var busy=text('처리 중…','Processing…');
+                    controls.forEach(function(button) {button.enabled=false;});
+                    sender.title=busy;
+                    sender.accessibilityHelp=busy;
+                    if (scrollHint) scrollHint.stringValue=busy;
+                    window.contentView.displayIfNeeded;
+                }
+            } finally {
+                if (running) app.stop(null);
+            }
         }},
         'control:textView:doCommandBySelector:': {types:['bool',['id','id',':']],
             implementation:function(control,editor,command) {
@@ -164,8 +190,9 @@ function placeButtons(view, width, frame) {
         return !frame.editor || frame.editor.footer.indexOf(action(control))>=0;
     });
     var automatic=shown.some(function(b) {return action(b)==='locations';});
-    var priorities=automatic ? ['next','locations'] :
-        ['accept','next','save','apply','recheck','back','find','add','names','changes','reset','close'];
+    var nameChoices=Number.isInteger(frame.selectedCount);
+    var priorities=nameChoices ? ['apply'] : automatic ? ['next','locations'] :
+        ['accept','next','open','save','apply','recheck','back','find','add','names','changes','reset','close'];
     var primary;
     for (var index=0; index<priorities.length && !primary; index++)
         primary=shown.find(function(control) {return action(control)===priorities[index];});
@@ -175,34 +202,71 @@ function placeButtons(view, width, frame) {
             primary.bezelColor=$.NSColor.controlAccentColor;
         primary.font=$.NSFont.systemFontOfSizeWeight(13,0.23);
     }
-    var primaryLeft=primary && automatic && action(primary)==='locations';
-    var right=[dismiss,primaryLeft ? undefined : primary].filter(Boolean);
-    var left=shown.filter(function(control) {return right.indexOf(control)<0;});
-    var edge=width-24, rightX=edge, rightY=14;
-    right.slice().reverse().forEach(function(control) {
-        var size=actionWidth(control,width-48);
-        if (rightX-size<24) { rightY+=36; rightX=edge; }
-        control.frame=$.NSMakeRect(rightX-size,rightY,size,30);
-        rightX-=size+8;
-    });
-    var x=24, y=14;
-    left.forEach(function(control) {
-        var size=actionWidth(control,width-48);
-        // If the lower row is crowded, spend the next row on editing, not the body.
-        if (x+size>(y===rightY ? rightX : y<rightY ? 24 : edge)) {
-            y=Math.max(y+36,rightY+36); x=24;
+    var edge=width-24, slot=(width-56)/2, split=false;
+    var dismissWidth=dismiss ? actionWidth(dismiss,slot) : 0;
+    var primaryWidth=primary ? actionWidth(primary,slot) : 0;
+    if (nameChoices && primary) {
+        var originalTitle=ObjC.unwrap(primary.title);
+        var most=frame.selectedCount+frame.rows.filter(function(row) {return row[2] && !row[1];}).length;
+        primary.title=nameApplyTitle(most);
+        var maxWidth=primary.fittingSize.width;
+        primary.title=nameApplyTitle(0);
+        primaryWidth=Math.min(width-48,Math.ceil(Math.max(maxWidth,primary.fittingSize.width))+4);
+        primary.title=originalTitle;
+        dismissWidth=dismiss ? Math.min(width-48,Math.ceil(dismiss.fittingSize.width)+4) : 0;
+        split=dismissWidth+primaryWidth+8>width-48;
+    }
+    if (dismiss) dismiss.frame=$.NSMakeRect(24,split ? 50 : 14,dismissWidth,30);
+    if (primary) {
+        var size=primaryWidth;
+        primary.frame=$.NSMakeRect(edge-size,14,size,30);
+        // Keep the right edge usable even while the window is tracking a drag.
+        primary.autoresizingMask=$.NSViewMinXMargin;
+    }
+    var x=24, y=split ? 50 : 14;
+    shown.filter(function(control) {return control!==dismiss && control!==primary;}).forEach(function(control) {
+        if (action(control)==='names' && control.fittingSize.width+12>width-48) {
+            control.accessibilityLabel=ObjC.unwrap(control.title);
+            control.title=text('이름 바꾸기','Change names');
         }
+        var size=actionWidth(control,width-48);
+        if (x===24 || x+size>edge) { y+=36; x=24; }
         control.frame=$.NSMakeRect(x,y,size,30);
         x+=size+8;
     });
     shown.sort(function(a,b) {
         return b.frame.origin.y-a.frame.origin.y || a.frame.origin.x-b.frame.origin.x;
     });
-    return {order:shown,top:Math.max(y,rightY)+30};
+    return {order:shown,top:y+30};
+}
+function nameApplyTitle(count) {
+    var amount=String(count).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+    var english=count===1 ? 'Add 1 selected name' : 'Add '+amount+' selected names';
+    return text('선택한 이름 '+amount+'개 추가',english);
+}
+function localSelections() {
+    return boxes.filter(function(box) {return box.enabled && Number(box.state)===1;}).length;
+}
+function allSelectedNames(frame, selected) {
+    var initial=frame.rows.filter(function(row) {return row[2] && row[1];}).length;
+    return frame.selectedCount-initial+selected;
 }
 function showCount() {
     if (!selectionCount) return;
-    var selected=boxes.filter(function(box) {return box.enabled && Number(box.state)===1;}).length;
+    var selected=localSelections();
+    if (Number.isInteger(activeFrame.selectedCount)) {
+        var count=allSelectedNames(activeFrame,selected);
+        var index=buttons.findIndex(function(action) {return action[0]==='apply';});
+        var apply=controls[index];
+        apply.title=nameApplyTitle(count);
+        apply.accessibilityLabel=apply.title;
+        apply.enabled=count>0;
+        apply.bezelColor=apply.enabled ? $.NSColor.controlAccentColor : $();
+        selectionCount.stringValue=text(
+            '이 페이지의 이름 '+boxes.length+'개 중 '+selected+'개 선택 · 추가 전',
+            'On this page: '+selected+' of '+boxes.length+' names selected');
+        return;
+    }
     selectionCount.stringValue=text(
         '이 화면의 '+boxes.length+'곳 중 '+selected+'곳 선택 · 반영 전',
         selected+' of '+boxes.length+' selected · Not applied yet');
@@ -334,20 +398,12 @@ function renderEditor(view,frame,width,height,footer,errorField) {
             top=columns ? Math.max(top,end) : end+12;
         });
     }
-    // Determine the initial height from the layout. After a manual resize the
-    // viewport keeps the chosen height while the body remains scrollable.
-    var fit=top+4+bottom+24;
-    if (!userSize && fit<height) {
-        height=Math.max(Math.min(height,345),fit);
-        available=height-bottom-24;
-        window.setContentSize($.NSMakeSize(width,height));
-        scroll.setFrameSize($.NSMakeSize(bodyWidth,available));
-    }
     body.frame=$.NSMakeRect(0,0,visibleWidth,Math.max(available,top+4));
     scroll.documentView=body;
     activeScroll=scroll;
     scroll.contentView.scrollToPoint($.NSMakePoint(0,0));
     scroll.reflectScrolledClipView(scroll.contentView);
+    scroll.autoresizingMask=$.NSViewWidthSizable | $.NSViewHeightSizable;
     view.addSubview(scroll);
     if (fields[errorField])
         body.scrollRectToVisible(fields[errorField].frame);
@@ -396,29 +452,36 @@ function cardsView(frame,width,available,compact,tail) {
     if (tail) label(content,tail,inset,y-6,width-2*inset,12,0,$.NSColor.secondaryLabelColor);
     return {view:content,firstChange:firstChange};
 }
+function contentSize() {
+    return window.contentRectForFrameRect(window.frame).size;
+}
+function scheduleReviewLayout() {
+    if (resizePending) return;
+    resizePending=true;
+    controller.performSelectorWithObjectAfterDelayInModes('resumeResize:',null,0.05,
+        $([$.NSDefaultRunLoopMode,$.NSEventTrackingRunLoopMode]));
+}
 function resizeReview() {
-    if (!window || layingOut || window.inLiveResize || !activeFrame || reply) return;
-    var size=window.contentView.bounds.size;
+    if (!window || !activeFrame || reply) return;
+    var size=contentSize();
     if (renderedSize && size.width===renderedSize.width && size.height===renderedSize.height) return;
-    userSize=size;
+    // AppKit may still be tracking the edge in the final resize notification.
+    // Never replace an active field editor or resize the window from this callback.
+    if (layingOut || (window.inLiveResize && fields.length)) {
+        scheduleReviewLayout();
+        return;
+    }
     var editors=fields.map(function(field) {return field.currentEditor;});
     if (editors.some(function(editor) {return !editor.isNil() && editor.hasMarkedText;})) {
-        // Wait for the field editor to release marked text before replacing the controls.
-        if (!resizePending) {
-            resizePending=true;
-            controller.performSelectorWithObjectAfterDelayInModes('resumeResize:',null,0.08,
-                $([$.NSDefaultRunLoopMode,$.NSModalPanelRunLoopMode]));
-        }
+        scheduleReviewLayout();
         return;
     }
     var frame=activeFrame, first=window.firstResponder;
     var fieldIndex=editors.findIndex(function(editor) {return !editor.isNil() && editor.isEqual(first);});
     var buttonIndex=controls.findIndex(function(control) {return control.isEqual(first);});
     var selection=fieldIndex>=0 ? editors[fieldIndex].selectedRange : undefined;
-    var offset=activeScroll ? activeScroll.contentView.bounds.origin : undefined;
+    rememberReading();
     var verified=scrollVerified;
-    if (previewState && offset)
-        previousScroll={key:previewState.key,depth:previewState.top-offset.y,resizing:true};
     frame=Object.assign({},frame,{
         inputs:frame.inputs.map(function(item,index) {
             return [item[0],ObjC.unwrap(editors[index].isNil() ? fields[index].stringValue : editors[index].string),item[2]];
@@ -427,18 +490,35 @@ function resizeReview() {
             return [row[0],boxes[index] ? Number(boxes[index].state)===1 : row[1],row[2]];
         })
     });
+    if (Number.isInteger(activeFrame.selectedCount))
+        frame.selectedCount=allSelectedNames(activeFrame,localSelections());
     render(frame);
     if (verified && previewButton) unlockPreview();
-    if (offset && activeScroll && !previewState) {
-        var clip=activeScroll.contentView;
-        clip.scrollToPoint(clip.constrainScrollPoint(offset));
-        activeScroll.reflectScrolledClipView(clip);
-        checkEnd();
-    }
     var preferred=fieldIndex>=0 ? fields[fieldIndex] : buttonIndex>=0 ? controls[buttonIndex] : window.initialFirstResponder;
     if (preferred && preferred.canBecomeKeyView) window.makeFirstResponder(preferred);
     if (selection && fields[fieldIndex] && !fields[fieldIndex].currentEditor.isNil())
         fields[fieldIndex].currentEditor.selectedRange=selection;
+}
+function readingDepth(scroll) {
+    var clip=scroll.contentView, document=scroll.documentView;
+    var top=Math.max(0,document.bounds.size.height-clip.bounds.size.height);
+    return {clip:clip, top:top, flipped:document.isFlipped};
+}
+function rememberReading() {
+    if (!activeScroll || !activeFrame.readingKey) return;
+    var place=readingDepth(activeScroll), y=place.clip.bounds.origin.y;
+    if (!readingPositions.has(activeFrame.readingKey) && readingPositions.size>=128)
+        readingPositions.delete(readingPositions.keys().next().value);
+    readingPositions.set(activeFrame.readingKey,place.flipped ? y : place.top-y);
+}
+function restoreReading(frame) {
+    if (!activeScroll || !frame.readingKey || !readingPositions.has(frame.readingKey) ||
+        Number.isInteger(frame.errorField)) return;
+    var place=readingDepth(activeScroll), depth=readingPositions.get(frame.readingKey);
+    var point=$.NSMakePoint(0,place.flipped ? depth : place.top-depth);
+    place.clip.scrollToPoint(place.clip.constrainScrollPoint(point));
+    activeScroll.reflectScrolledClipView(place.clip);
+    checkEnd();
 }
 function render(frame) {
     layingOut=true;
@@ -446,7 +526,16 @@ function render(frame) {
     activeScroll=undefined;
     try {
         var view=renderFrame(frame);
-        renderedSize=view.bounds.size;
+        // The root can stretch before the manual child layout catches up.
+        var laidOut=view.bounds.size;
+        renderedSize={width:laidOut.width,height:laidOut.height};
+        window.contentView=view;
+        bindFocus(fields[frame.errorField]);
+        restoreReading(frame);
+        checkEnd();
+        var actual=contentSize();
+        if (actual.width!==renderedSize.width || actual.height!==renderedSize.height)
+            scheduleReviewLayout();
         return view;
     } finally {
         layingOut=false;
@@ -454,9 +543,10 @@ function render(frame) {
 }
 function renderFrame(frame) {
     var screen=$.NSScreen.mainScreen.visibleFrame.size;
-    var width=userSize ? userSize.width : Math.min(frame.editor ? 930 : 850,screen.width-32);
+    var size=window ? contentSize() : userSize;
+    var width=size ? size.width : Math.min(frame.editor ? 930 : 850,screen.width-32);
     var screenHeight=Math.min(665,screen.height-48);
-    var maxHeight=userSize ? userSize.height : screenHeight;
+    var maxHeight=size ? size.height : screenHeight;
     var contentWidth=width-48;
     var view=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,width,maxHeight));
     if (observation) $.NSNotificationCenter.defaultCenter.removeObserverNameObject(
@@ -501,12 +591,12 @@ function renderFrame(frame) {
         },24);
     }
     var height=Math.min(maxHeight,Math.max(frame.cards ? 420 : 224,header+footer.top+(showSelection ? 39 : 12)+Math.max(frame.cards ? 148 : 75,bodyHeight)));
-    if (frame.editor || userSize) height=maxHeight;
+    if (frame.editor || size) height=maxHeight;
     // Keep a usable scrolling area after the actual button rows and scroll guidance.
     var bodyMinimum=frame.cards ? Math.max(184,cardIntroHeight(frame,contentWidth-16)+100) :
         frame.editor ? 166 : 0;
     var minimumHeight=Math.min(screenHeight,Math.max(224,footer.top+bodyMinimum));
-    height=Math.max(height,minimumHeight);
+    if (!size) height=Math.max(height,minimumHeight);
     var compact=(frame.requireEnd || frame.cards || (!frame.inputs.length && !frame.rows.length)) &&
         (height < header+footer.top+(frame.cards ? 168 : 112) ||
          (frame.cards && width<540 && bodyHeight>height));
@@ -515,20 +605,19 @@ function renderFrame(frame) {
     if (!window) {
         window=$.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(rect,11,2,false);
         window.releasedWhenClosed=false;
+        window.restorable=false;
+        window.collectionBehavior=0;
         window.center;
         window.delegate=controller;
         window.autorecalculatesKeyViewLoop=false;
+        window.contentMinSize=$.NSMakeSize(Math.min(420,width),Math.min(height,370));
     }
-    window.contentMinSize=$.NSMakeSize(Math.min(420,width),minimumHeight);
-    window.setContentSize(rect.size);
     window.title=frame.heading || text('Colvia · 가명 사본','Colvia · Pseudonym copy');
-    window.contentView=view;
     if (frame.editor) {
         var errorField=Number.isInteger(frame.errorField) && frame.errorField>=0 &&
             frame.errorField<frame.inputs.length ? frame.errorField : -1;
         renderEditor(view,frame,width,height,footer,errorField);
         focusOrder=focusOrder.concat(footer.order);
-        bindFocus(fields[errorField]);
         return view;
     }
     var y=height-22;
@@ -557,7 +646,7 @@ function renderFrame(frame) {
         selectionCount=label(view,text('선택을 확인해 주세요.','Review the selection.'),24,bottom+20,contentWidth,12,0.23,secondary);
         bottom+=27;
     }
-    var available=compact ? y-bottom : Math.max(86,y-bottom);
+    var available=Math.max(1,y-bottom);
     var scroll=$.NSScrollView.alloc.initWithFrame($.NSMakeRect(24,bottom,contentWidth,available));
     scroll.hasVerticalScroller=true;
     scroll.drawsBackground=false;
@@ -580,15 +669,9 @@ function renderFrame(frame) {
         }
         var visible=scroll.contentView.bounds.size.height;
         var topOffset=Math.max(0,content.view.bounds.size.height-visible);
-        var key=JSON.stringify(frame.cards.map(function(card) {return card[0];}));
-        var edited=frame.changedCards && frame.changedCards.some(Boolean);
-        var preserved=previousScroll && previousScroll.key===key && (!edited || previousScroll.resizing);
-        if (previousScroll) previousScroll.resizing=false;
-        var yOffset=preserved ? Math.max(0,Math.min(topOffset,topOffset-previousScroll.depth)) : topOffset;
-        if (preserved && content.firstChange!==null) yOffset=Math.max(yOffset,content.firstChange-visible);
+        var yOffset=content.firstChange===null ? topOffset : Math.max(0,Math.min(topOffset,content.firstChange-visible));
         scroll.contentView.scrollToPoint($.NSMakePoint(0,yOffset));
         scroll.reflectScrolledClipView(scroll.contentView);
-        previewState={key:key,scroll:scroll,top:topOffset};
     } else if (frame.rows.length) {
         var fullHeight=Math.max(available-2,rowsHeight);
         var rows=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,rowWidth,fullHeight));
@@ -620,6 +703,13 @@ function renderFrame(frame) {
         display.textContainer.widthTracksTextView=true;
         display.autoresizingMask=2; display.textContainerInset=$.NSMakeSize(12,10);
         display.font=$.NSFont.systemFontOfSize(14);
+        if (frame.privateResult) {
+            display.richText=false; display.selectable=false;
+            display.automaticLinkDetectionEnabled=false;
+            display.continuousSpellCheckingEnabled=false;
+            display.grammarCheckingEnabled=false;
+            window.restorable=false;
+        }
         display.string=frame.body || '';
         scroll.documentView=display;
         if (!fields.length) focusOrder.push(display);
@@ -654,6 +744,7 @@ function renderFrame(frame) {
             scroll.reflectScrolledClipView(scroll.contentView);
         }
     }
+    scroll.autoresizingMask=$.NSViewWidthSizable | $.NSViewHeightSizable;
     view.addSubview(scroll);
     activeScroll=scroll;
     footer.order.forEach(function(control) {
@@ -665,7 +756,6 @@ function renderFrame(frame) {
             control.accessibilityHelp=frame.scrollHint || '';
         }
     });
-    bindFocus();
     if (previewButton) {
         observation=scroll.contentView;
         observation.postsBoundsChangedNotifications=true;
@@ -685,6 +775,7 @@ function run(args) {
     if (args.length) capture=args[0];
     var frame;
     while ((frame=nextRequest()) !== null) {
+        if (frame.privateResult && capture !== null) throw Error('Private display only');
         var view=render(frame);
         if (capture !== null) {
             view.appearance=$.NSAppearance.appearanceNamed('NSAppearanceNameAqua');
@@ -698,10 +789,17 @@ function run(args) {
             return;
         }
         reply=null;
-        app.activateIgnoringOtherApps(true);
-        window.makeKeyAndOrderFront(null);
+        // This process owns a single window. Do not start a modal session or
+        // reorder the window on every page: AppKit also tracks the resize edge.
+        if (!shown) {
+            app.activateIgnoringOtherApps(true);
+            window.makeKeyAndOrderFront(null);
+            shown=true;
+        }
         window.makeFirstResponder(window.initialFirstResponder);
-        app.runModalForWindow(window);
+        restoreReading(frame);
+        running=true;
+        try { app.run; } finally { running=false; }
         send(reply || {action:'cancel', values:[], selected:[]});
         if (!reply || reply.action === 'cancel') break;
     }
@@ -717,6 +815,84 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 function Review-Text($ko,$en) { if ($colviaLanguage -eq 'ko') { $ko } else { $en } }
 """
+# The message filter observes the OS's queue timestamp before WinForms dispatches
+# a button click. Reflection.Emit keeps the small native bridge in memory on 5.1.
+_WINDOWS_MOUSE = r"""
+function NewReviewMessageFilter([type]$contract,[type]$message,[type]$callback) {
+    $name=[Reflection.AssemblyName]::new('ColviaReviewInput')
+    $run=[Reflection.Emit.AssemblyBuilderAccess]::Run
+    $domain=[AppDomain]::CurrentDomain
+    $assembly=if ($domain.PSObject.Methods['DefineDynamicAssembly']) {
+        $domain.DefineDynamicAssembly($name,$run)
+    } else {[Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($name,$run)}
+    $type=$assembly.DefineDynamicModule('ColviaReviewInput').DefineType('ColviaReviewInput','Public')
+    $type.AddInterfaceImplementation($contract)
+    foreach ($name in @('GetMessageTime','GetMessagePos')) {
+        $api=$type.DefinePInvokeMethod($name,'user32.dll','Public,Static,PinvokeImpl','Standard',
+            [int],[type[]]@(),'Winapi','Auto')
+        $api.SetImplementationFlags($api.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    $field=$type.DefineField('Dispatch',$callback,'Public')
+    $signature=$contract.GetMethod('PreFilterMessage')
+    $method=$type.DefineMethod('PreFilterMessage','Public,Virtual,Final',[bool],
+        [type[]]@($signature.GetParameters()[0].ParameterType))
+    $il=$method.GetILGenerator()
+    $il.Emit([Reflection.Emit.OpCodes]::Ldarg_0)
+    $il.Emit([Reflection.Emit.OpCodes]::Ldfld,$field)
+    $il.Emit([Reflection.Emit.OpCodes]::Ldarg_1)
+    $il.Emit([Reflection.Emit.OpCodes]::Ldobj,$message)
+    $il.Emit([Reflection.Emit.OpCodes]::Callvirt,$callback.GetMethod('Invoke'))
+    $il.Emit([Reflection.Emit.OpCodes]::Ret)
+    $type.DefineMethodOverride($method,$signature)
+    return [Activator]::CreateInstance($type.CreateType())
+}
+function ReviewMouseDown($state,$handle,$time,$x,$y,$interval,$width,$height) {
+    $state.release=$null; $state.press=$null; $state.swallow=$false
+    if (!$handle) {return $false}
+    $last=$state.last
+    if ($last -and (([long]$time-[long]$last.time) -band 0xffffffffL) -le $interval -and
+        2*[Math]::Abs($x-$last.x) -le $width -and 2*[Math]::Abs($y-$last.y) -le $height) {
+        $state.swallow=$true
+        return $true
+    }
+    $state.press=@{handle=$handle; time=$time; x=$x; y=$y}
+    return $false
+}
+function ReviewMouseUp($state,$handle) {
+    $suppress=$state.swallow; $state.swallow=$false
+    if ($state.press -and $state.press.handle -eq $handle) {$state.release=$state.press}
+    $state.press=$null
+    return $suppress
+}
+function ReviewMouseActivated($state,$handle) {
+    if ($state.release -and $state.release.handle -eq $handle) {
+        $state.last=$state.release; $state.release=$null
+    }
+}
+function StartReviewMouseFilter($form,$state) {
+    $callback=[Func[Windows.Forms.Message,bool]]
+    $filter=NewReviewMessageFilter ([Windows.Forms.IMessageFilter]) ([Windows.Forms.Message]) $callback
+    $native=$filter.GetType()
+    $filter.Dispatch=({param($message)
+        $state.release=$null
+        if ($message.Msg -eq 0x0202) {return ReviewMouseUp $state $message.HWnd}
+        if ($message.Msg -notin @(0x0201,0x0203)) {return $false}
+        $control=[Windows.Forms.Control]::FromHandle($message.HWnd)
+        if ($control -isnot [Windows.Forms.Button] -or $control.FindForm() -ne $form) {
+            return ReviewMouseDown $state $null 0 0 0 0 0 0
+        }
+        $time=$native::GetMessageTime()
+        $packed=$native::GetMessagePos()
+        $x=$packed -band 0xffff
+        if ($x -ge 32768) {$x-=65536}
+        $extent=[Windows.Forms.SystemInformation]::DoubleClickSize
+        $interval=[Windows.Forms.SystemInformation]::DoubleClickTime
+        return ReviewMouseDown $state $message.HWnd $time $x ($packed -shr 16) $interval $extent.Width $extent.Height
+    }).GetNewClosure()
+    [Windows.Forms.Application]::AddMessageFilter($filter)
+    $filter
+}
+"""
 _WINDOWS_UI = r"""
 [Windows.Forms.Application]::EnableVisualStyles()
 $form=[Windows.Forms.Form]::new()
@@ -724,9 +900,6 @@ $form.StartPosition='CenterScreen'
 $form.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
 $form.AutoScaleMode='Dpi'
 $form.Font=[Windows.Forms.SystemInformation]::MenuFont
-$script:sized=$false
-$form.add_ResizeBegin({$script:startSize=$form.Size})
-$form.add_ResizeEnd({if ($script:startSize -ne $form.Size) {$script:sized=$true}})
 $contrast=[Windows.Forms.SystemInformation]::HighContrast
 $brand=[Drawing.SystemColors]::Highlight
 $alert=[Drawing.SystemColors]::WindowText
@@ -760,9 +933,8 @@ $form.add_Shown({param($sender,$event)
     $sender.MinimumSize=[Drawing.Size]::new([Math]::Min(540,$w),[Math]::Min(376,$h))
     $sender.SetBounds($area.Left + [int](($area.Width-$w)/2),$area.Top + [int](($area.Height-$h)/2),$w,$h)
 })
-# Keep the user's size once adjusted. Size a fresh frame for its content.
 function FitWindow($f) {
-    if ($script:sized -or $form.WindowState -ne 'Normal') {return}
+    if ($form.Visible) {return}
     $a=[Windows.Forms.Screen]::FromControl($form).WorkingArea
     $h=if ($f.editor) {
         if ($null -ne $f.errorField) {492} else {420}
@@ -776,36 +948,37 @@ function FitWindow($f) {
     $h=[Math]::Min($a.Height,[int]($h*$scale)+$size.Height)
     $form.SetBounds($a.Left+[int](($a.Width-$w)/2),$a.Top+[int](($a.Height-$h)/2),$w,$h)
 }
-# Measure each native button once per width. Wrapping is based on the available
-# line, not on a nested FlowLayoutPanel's unconstrained preferred height.
 function FitActions($bar) {
     $width=$form.ClientSize.Width
     if ($width -lt 100 -or $bar.Tag -eq "$width/$($form.Font.Height)") {return}
     $bar.Tag="$width/$($form.Font.Height)"
-    $gap=8; $pad=23; $limit=$width-$pad
-    $x=$pad; $y=10; $h=0; $end=0
+    $x=23; $y=8; $limit=$width-23; $h=0
     $bar.SuspendLayout()
     try {
         foreach ($c in $bar.Controls) {
+            if ($c.Tag -eq 'names') {$c.Text=$c.AccessibleName}
             $size=$c.GetPreferredSize([Drawing.Size]::Empty)
-            $c.Size=$size
+            $max=if ($c.Name -and $null -eq $frame.selectedCount) {($width-54)/2} else {$width-46}
+            if ($c.Tag -eq 'names' -and $size.Width -gt $max) {
+                $c.Text=Review-Text '이름 바꾸기' 'Change names'
+                $size=$c.GetPreferredSize([Drawing.Size]::Empty)
+            }
+            $c.Size=[Drawing.Size]::new([Math]::Min($max,$size.Width),$size.Height)
             $h=[Math]::Max($h,$c.Height)
-            if ($c.Name -eq 'end') {$end+=$c.Width+$gap}
         }
         foreach ($c in $bar.Controls) {
-            if ($c.Name -eq 'end') {continue}
-            if ($x -gt $pad -and $x+$c.Width -gt $limit) {$x=$pad; $y+=$h+$gap}
+            if ($c.Name) {continue}
+            if ($x -gt 23 -and $x+$c.Width -gt $limit) {$x=23; $y+=$h+8}
             $c.Location=[Drawing.Point]::new($x,$y)
-            $x+=$c.Width+$gap
+            $x+=$c.Width+8
         }
-        if ($x -gt $pad -and $x+$end-$gap -gt $limit) {$y+=$h+$gap}
-        $x=$limit
-        foreach ($c in $bar.Controls) {
-            if ($c.Name -ne 'end') {continue}
-            if ($x-$c.Width -lt $pad) {$x=$limit; $y+=$h+$gap}
-            $x-=$c.Width
-            $c.Location=[Drawing.Point]::new($x,$y)
-            $x-=$gap
+        if ($x -gt 23) {$y+=$h+8}
+        $exit=$bar.Controls['dismiss']
+        $main=$bar.Controls['primary']
+        if ($exit) {$exit.Location=[Drawing.Point]::new(23,$y)}
+        if ($main) {
+            if ($exit -and $exit.Width+$main.Width+8 -gt $width-46) {$y+=$h+8}
+            $main.Location=[Drawing.Point]::new($limit-$main.Width,$y)
         }
         $bar.Height=$y+$h+14
     } finally { $bar.ResumeLayout($true) }
@@ -815,7 +988,6 @@ function FitFrame {
     $view=$form.Controls[0]
     FitActions $form.Controls[1]
     $form.PerformLayout()
-    # Leave space for every fixed row if the client area is too short.
     $min=$view.Padding.Vertical
     foreach ($c in $view.Controls) {
         $min+=$c.Margin.Vertical
@@ -864,6 +1036,7 @@ function Button($id,$text,$access='') {
         if ($sender.Tag -in @('add','find') -and ('ColviaTextCue' -as [type])) {
             foreach ($field in $fields) { if ([ColviaTextCue]::HasComposition($field.Handle)) {return} }
         }
+        ReviewMouseActivated $mouseState $sender.Handle
         $script:answer=$sender.Tag
     })
     $c
@@ -918,6 +1091,7 @@ function Items($heading,$items) {
     $list=Flow 'TopDown'
     $list.AutoSize=$false; $list.WrapContents=$false; $list.AutoScroll=$true
     $list.AccessibleName=$heading
+    $script:viewports+=,$list
     $list.add_SizeChanged({param($sender,$e)
         $w=[Math]::Max(80,$sender.ClientSize.Width-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth-6)
         foreach ($item in $sender.Controls) {
@@ -961,6 +1135,12 @@ function Items($heading,$items) {
 function Document($frame) {
     $body=[Windows.Forms.RichTextBox]::new()
     $body.ReadOnly=$true; $body.DetectUrls=$false; $body.ShortcutsEnabled=$true
+    if ($frame.privateResult) {
+        $body.ShortcutsEnabled=$false
+        $body.EnableAutoDragDrop=$false
+        $body.ContextMenuStrip=[Windows.Forms.ContextMenuStrip]::new()
+        $body.add_SelectionChanged({if ($this.SelectionLength) {$this.DeselectAll()}})
+    }
     $body.Dock='Fill'; $body.BackColor=$paper; $body.ForeColor=$ink
     $body.ScrollBars='Vertical'; $body.BorderStyle='None'
     $body.Margin=[Windows.Forms.Padding]::new(12,10,12,10)
@@ -1028,7 +1208,6 @@ function FitNames($pane,$paired) {
 }
 function FitEditor($panel) {
     if ($panel.Controls.Count -ne 2 -or $panel.ClientSize.Width -le 0) {return}
-    # Base the breakpoint on the current native font, including larger text.
     $stacked=$panel.ClientSize.Width -lt 42*$panel.Font.Height
     if ($null -ne $panel.Tag -and $panel.Tag -eq $stacked) {return}
     $panel.Tag=$stacked
@@ -1117,17 +1296,20 @@ function Editor($g,$frame) {
     $inside.add_SizeChanged({param($sender,$e) FitEditor $sender})
     Row $g $inside $true
 }
+$mouseState=@{last=$null; press=$null; release=$null; swallow=$false}
+$mouseFilter=StartReviewMouseFilter $form $mouseState
 try {
-    $previous=$null
-    while ($null -ne ($frameJson=[Console]::ReadLine())) {
+    $positions=[ordered]@{}
+    while ($null -ne ($frameJson=$reader.ReadLine())) {
         $frame=ConvertFrom-Json -InputObject $frameJson
         $form.SuspendLayout()
         $form.AcceptButton=$null; $form.CancelButton=$null
-        while ($form.Controls.Count) {$form.Controls[0].Dispose()}
+        $prior=@($form.Controls)
         $form.Text=Review-Text 'Colvia · 가명 사본' 'Colvia · Pseudonym copy'
         FitWindow $frame
         $root=Layout
         $root.AutoScroll=$true
+        $script:viewports=@($root)
         $root.Padding=[Windows.Forms.Padding]::new(19,14,19,6)
         $head=Layout
         $head.AutoSize=$true
@@ -1141,7 +1323,7 @@ try {
         if ($null -eq $frame.errorField -and $frame.hint) { Row $head (Label $frame.hint $form.Font) }
         if ($frame.progress) { Row $head (Label $frame.progress $bold) }
         Row $root $head
-        $script:fields=@(); $boxes=@(); $body=$null
+        $script:fields=@(); $boxes=@(); $body=$null; $countLabel=$null
         if ($frame.editor) {
             Editor $root $frame
         } else {
@@ -1150,6 +1332,7 @@ try {
                 $surface=Card
                 $list=Flow 'TopDown'
                 $list.AutoSize=$false; $list.WrapContents=$false; $list.AutoScroll=$true
+                $script:viewports+=,$list
                 foreach ($row in $frame.rows) {
                     $check=[Windows.Forms.CheckBox]::new()
                     $check.Checked=$row[1]; $boxes+=$check
@@ -1169,14 +1352,6 @@ try {
                 if ($frame.selection) {
                     $countLabel=Label '' $form.Font
                     Row $root $countLabel
-                    $choices=@($boxes | Where-Object {$_.Parent -eq $list})
-                    $format=Review-Text '이 화면의 {0}곳 중 {1}곳 선택 · 반영 전' '{1} of {0} selected · Not applied yet'
-                    $updateCount={
-                        $n=@($choices | Where-Object {$_.Enabled -and $_.Checked}).Count
-                        $countLabel.Text=$format -f $choices.Count,$n
-                    }.GetNewClosure()
-                    foreach ($box in $choices) {$box.add_CheckedChanged($updateCount)}
-                    & $updateCount
                 }
             } else {
                 $body=Document $frame
@@ -1195,7 +1370,9 @@ try {
         }
         $ids=@($frame.actions | ForEach-Object {$_[0]})
         $script:dismiss=if ('discard' -in $ids) {'discard'} else {'cancel'}
-        $primary=@('accept','next','save','apply','find','add','close') | Where-Object {$_ -in $ids} | Select-Object -First 1
+        $primary=if ($null -ne $frame.selectedCount) {'apply'} else {
+            @('accept','next','open','save','apply','find','add','close') | Where-Object {$_ -in $ids} | Select-Object -First 1
+        }
         $preview=$null; $scrollHint=$null
         $foot=[Windows.Forms.Panel]::new()
         $foot.Dock='Bottom'; $foot.TabIndex=1
@@ -1207,8 +1384,8 @@ try {
             $button.AutoSize=$false
             $button.TabIndex=$foot.Controls.Count
             if ($action[0] -in @($primary,$dismiss)) {
-                $button.Name='end'
-                $button.TabIndex=if ($action[0] -eq $primary) {101} else {100}
+                $button.Name=if ($action[0] -eq $dismiss) {'dismiss'} else {'primary'}
+                $button.TabIndex=if ($action[0] -eq $dismiss) {100} else {101}
             }
             $foot.Controls.Add($button)
             if ($action[0] -eq $dismiss) {$form.CancelButton=$button; $button.DialogResult='None'}
@@ -1220,6 +1397,38 @@ try {
                 } else {Accent $button}
             }
         }
+        if ($countLabel) {
+            $choices=@($boxes | Where-Object {$_.Parent -eq $list})
+            $addNames=if ($null -ne $frame.selectedCount) {$foot.Controls['primary']}
+            $format=if ($addNames) {
+                Review-Text '이 페이지의 이름 {0}개 중 {1}개 선택 · 추가 전' 'On this page: {1} of {0} names selected'
+            } else {
+                Review-Text '이 화면의 {0}곳 중 {1}곳 선택 · 반영 전' '{1} of {0} selected · Not applied yet'
+            }
+            $outside=[int]$frame.selectedCount-@($choices | Where-Object {$_.Checked}).Count
+            $addFormat=Review-Text '선택한 이름 {0:N0}개 추가' 'Add {0:N0} selected names'
+            $addOne=Review-Text '선택한 이름 1개 추가' 'Add 1 selected name'
+            $updateCount={
+                $n=@($choices | Where-Object {$_.Enabled -and $_.Checked}).Count
+                $countLabel.Text=$format -f $choices.Count,$n
+                if ($addNames) {
+                    $count=$outside+$n
+                    $caption=if ($count -eq 1) {$addOne} else {
+                        [string]::Format([Globalization.CultureInfo]::InvariantCulture,$addFormat,$count)
+                    }
+                    $addNames.Text=$addNames.AccessibleName=$caption
+                    $addNames.Enabled=$count -gt 0
+                    if (!$contrast) {
+                        $addNames.BackColor=if ($addNames.Enabled) {$brand} else {$paper}
+                        $addNames.ForeColor=if ($addNames.Enabled) {[Drawing.Color]::White} else {$ink}
+                    }
+                    $foot.Tag=$null
+                    FitActions $foot
+                }
+            }.GetNewClosure()
+            foreach ($box in $choices) {$box.add_CheckedChanged($updateCount)}
+            & $updateCount
+        }
         if ($frame.below) {Row $root (Label $frame.below $form.Font)}
         if (($preview -and $frame.scrollHint) -or $frame.readyHint) {
             $message=if ($preview) {$frame.scrollHint} else {$frame.readyHint}
@@ -1227,6 +1436,7 @@ try {
             $scrollHint.TextAlign='MiddleRight'
             Row $root $scrollHint
         }
+        foreach ($old in $prior) {$old.Dispose()}
         $form.Controls.Add($root)
         $form.Controls.Add($foot)
         FitActions $foot
@@ -1237,20 +1447,23 @@ try {
         if ($fields.Count) {
             $focus=if ($null -eq $frame.errorField) {0} else {[int]$frame.errorField}
             $fields[$focus].Select()
-            $fields[$focus].Parent.ScrollControlIntoView($fields[$focus])
             if ($null -ne $frame.errorField) {
+                $fields[$focus].Parent.ScrollControlIntoView($fields[$focus])
                 $fields[$focus].SelectAll()
             }
-        } elseif ($preview -and !$frame.cards -and $body) {
-            $body.Select()
-        } elseif ($frame.cards -and $body) {
-            $body.Select()
-            $key=($frame.cards | ForEach-Object {$_[0]}) -join '|'
-            if ($previous -and $previous[0] -ceq $key) {
-                $position=[Math]::Min($body.TextLength,$previous[1])
-                if ($body.Tag -ge 0) {$position=[Math]::Min($position,$body.Tag)}
-                $body.Select($position,0); $body.ScrollToCaret()
+        } elseif ($body -and ($preview -or $frame.cards)) {$body.Select()}
+        $key=$frame.readingKey
+        if ($key -and $positions.Contains($key) -and $null -eq $frame.errorField) {
+            $saved=$positions[$key]
+            for ($i=0;$i -lt $viewports.Count;$i++) {
+                if ($i -lt $saved[1].Count) {$viewports[$i].AutoScrollPosition=$saved[1][$i]}
             }
+            if ($body -and $saved[0] -gt 0) {
+                $body.Select($body.TextLength,0); $body.ScrollToCaret()
+                $body.Select([Math]::Min($body.TextLength,$saved[0]),0); $body.ScrollToCaret()
+            }
+        } elseif ($frame.cards -and $body.Tag -gt 0) {
+            $body.Select($body.Tag,0); $body.ScrollToCaret()
         }
         while (!$script:answer) {
             [Windows.Forms.Application]::DoEvents()
@@ -1278,34 +1491,35 @@ try {
             }
             Start-Sleep -Milliseconds 15
         }
-        if ($frame.cards) {
-            $previous=@($key,$body.GetCharIndexFromPosition([Drawing.Point]::new(1,1)))
+        if ($key) {
+            $position=if ($body) {$body.GetCharIndexFromPosition([Drawing.Point]::new(1,1))} else {0}
+            $offsets=@(foreach ($pane in $viewports) {
+                $p=$pane.AutoScrollPosition
+                [Drawing.Point]::new(-$p.X,-$p.Y)
+            })
+            if (!$positions.Contains($key) -and $positions.Count -ge 128) {$positions.RemoveAt(0)}
+            $positions[$key]=@($position,$offsets)
         }
         $reply=@{action=$script:answer;values=@($fields | ForEach-Object {$_.Text});selected=@($boxes | ForEach-Object {$_.Checked})}
         [Console]::WriteLine((ConvertTo-Json -Compress -InputObject $reply))
         if ($script:answer -eq 'cancel') {break}
     }
 } finally {
+    [Windows.Forms.Application]::RemoveMessageFilter($mouseFilter)
     $form.Dispose(); $bold.Dispose(); $title.Dispose(); $entryFont.Dispose()
     if ($icon) {$icon.Dispose()}
 }
 """
 
 
-_WINDOWS = _WINDOWS_SETUP + WINDOWS_TEXT_CUE + _WINDOWS_UI
-_WIN32_COMMAND_LIMIT = 32767  # UTF-16 code units including the terminating NUL.
+_WINDOWS = _WINDOWS_SETUP + WINDOWS_TEXT_CUE + _WINDOWS_MOUSE + _WINDOWS_UI
 
 
 def _windows_review_command(command):
-    # PowerShell receives exactly one static program via CreateProcess, never
-    # shell-expanded arguments. Only JSON frames travel over the private pipe.
     language = ui_language()
-    require(language in ('ko', 'en') and command[-2] == '-EncodedCommand', WINDOW_ERROR)
+    require(language in ('ko', 'en'), WINDOW_ERROR)
     source = "$colviaLanguage = '" + language + "'\n" + _WINDOWS
-    launch = [*command[:-2], '-Command', source]
-    units = len(subprocess.list2cmdline(launch).encode('utf-16-le')) // 2 + 1
-    require(units <= _WIN32_COMMAND_LIMIT, WINDOW_ERROR)
-    return launch
+    return windows_window_transport(command, source, WINDOW_ERROR)
 
 
 def _mac_review_script():
@@ -1323,25 +1537,49 @@ def _launch():
 
 def _review_frame(frame):
     """Provide accessible guidance for scrolling through restoration locations too."""
+    if frame.get('privateResult'):
+        require(not any(frame.get(key) for key in ('editor','inputs','rows','cards','requireEnd'))
+                and set(dict(frame['actions'])) <= {'prev','next','cancel'}, INTAKE_ERROR)
     if 'errorField' in frame:
         index = frame['errorField']
         require(type(index) is int and 0 <= index < len(frame['inputs'])
                 and type(frame.get('hint')) is str and frame['hint'].strip(), INTAKE_ERROR)
+    if 'selectedCount' in frame:
+        count = frame['selectedCount']
+        require(type(count) is int and count >= 0 and frame.get('selection') is True
+                and bool(frame['rows']) and not frame.get('editor')
+                and count >= sum(row[1] is True and row[2] is True for row in frame['rows'])
+                and {'apply', 'none', 'discard'} <= set(dict(frame['actions'])), INTAKE_ERROR)
     if frame.get('requireEnd'):
         # A blocked restoration can expose only dismissal. No alternative
         # primary may bypass a required end-of-document check.
         ids = [key for key, _ in frame['actions'] if key not in ('cancel', 'discard')]
         require(not frame.get('editor') and not frame.get('rows') and not frame.get('inputs')
                 and (not ids or (sum(k in ('accept', 'next') for k in ids) == 1
-                                 and set(ids) <= {'names', 'find', 'auto', 'missing', 'changes',
+                                 and set(ids) <= {'names', 'find', 'suggestions', 'auto', 'missing', 'changes',
                                                   'undo', 'prev', 'details', 'next', 'accept'})),
                 INTAKE_ERROR)
     if (frame.get('requireEnd') and not frame.get('scrollHint')
             and any(action in ('next', 'accept') for action, _ in frame['actions'])):
         hint = ('아래로 스크롤해 마지막 위치까지 확인하세요.' if ui_language() == 'ko'
                 else 'Scroll down to review the last location.')
-        return dict(frame, scrollHint=hint)
-    return frame
+        frame=dict(frame, scrollHint=hint)
+    if frame.get('privateResult'):
+        return frame
+    if frame.get('editor'):
+        content = ('editor', frame['editor']['kind'])
+    elif frame.get('cards') and 'changedCards' in frame and not frame.get('requireEnd'):
+        # This private window belongs to one document. Reuse only the reading
+        # offset of a page with the same ordered source locations, never a gate.
+        content = ('preview locations', [label for label, _ in frame['cards']])
+    elif frame.get('cards'):
+        content = ('cards', frame['cards'])
+    elif frame.get('rows'):
+        content = ('rows', frame['heading'], [(label, enabled) for label, _, enabled in frame['rows']])
+    else:
+        content = ('body', frame['heading'], frame['body'])
+    key = hashlib.sha256(json.dumps(content, ensure_ascii=True).encode('ascii')).hexdigest()
+    return dict(frame, readingKey=key)
 
 
 @contextmanager
@@ -1369,6 +1607,7 @@ def local_window():
                         and type(reply['action']) is str
                         and reply['action'] in {'cancel', *(action for action,_ in frame['actions'])}
                         and type(reply['values']) is list and type(reply['selected']) is list
+                        and (not frame.get('privateResult') or not (reply['values'] or reply['selected']))
                         and (reply['action'] in ('cancel','discard') or
                              len(reply['values']) == len(frame['inputs']) and
                              len(reply['selected']) == len(frame['rows']))
@@ -1376,13 +1615,18 @@ def local_window():
                         and all(type(v) is bool for v in reply['selected']),INTAKE_ERROR)
                 return reply
             try:
+                write_window_program(command, child.stdin)
                 yield decide
             finally:
-                child.stdin.close()
                 try:
-                    child.wait(3)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+                    child.stdin.close()
+                except BrokenPipeError:
+                    pass
+                finally:
+                    try:
+                        child.wait(3)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
     except OSError:
         raise RecordError(WINDOW_ERROR) from None

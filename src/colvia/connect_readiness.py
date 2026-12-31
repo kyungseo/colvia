@@ -17,6 +17,9 @@ _STATES = {
     'unavailable': ('현재 환경에서 사용 불가', 'Unavailable on this device'),
 }
 _READINESS_REASONS = {
+    'protected-tool-claude-personal-login-required': (
+        '이 보호 Work에는 Claude Pro 또는 Max 개인 구독이 필요합니다. Colvia 전용 로그인에 사용한 계정을 확인하세요.',
+        'This protected Work requires a personal Claude Pro or Max subscription. Check the account used for the dedicated Colvia sign-in.'),
     'protected-tool-login-check-timeout': (
         '전용 로그인 상태 조회가 끝나지 않았습니다. 에이전트 업데이트나 보안 검사가 끝난 뒤 다시 미리보세요.',
         'The dedicated sign-in check did not finish. Preview again after the agent update or security scan completes.',
@@ -75,13 +78,23 @@ class ConnectionReadinessRefused(RecordError):
         self.readiness = readiness
 
 
-def _profiles(home):
-    platform = home.os_name, home.architecture
-    if platform in (('windows', 'x64'), ('windows', 'arm64')):
-        return (('codex', False), ('codex', True), ('claude-code', False))
-    if platform == ('macos', 'arm64'):
-        return (('claude-code', True),)
-    return (('codex', False), ('claude-code', False))
+def _profiles(entry, block):
+    # The release supplies define the combinations we can check. Never run
+    # a sign-in probe or recommend a download for a missing combination.
+    from .release_protected_tools import supply_for
+
+    platform = entry.home.os_name, entry.home.architecture
+    login_observations = {}
+    for agent in _AGENT_NAMES:
+        for pseudonym in (False, True):
+            base = {'agent': agent, 'pseudonym': pseudonym}
+            if supply_for((*platform, agent, pseudonym), entry=entry) is None:
+                yield dict(_unavailable(base, 'scoped-git-release-unqualified'), supported=False)
+            elif block:
+                yield dict(_unavailable(base, block), supported=True)
+            else:
+                row = _profile_readiness(entry, agent, pseudonym, login_observations=login_observations)
+                yield dict(row, supported=True)
 
 
 def _local_policy(home, agent):
@@ -154,12 +167,21 @@ def _windows_login(service, agent, images, program, directory, *, selected_codex
             require(type(value) is dict and type(value.get('loggedIn')) is bool, _LOGIN_UNKNOWN)
             if observed.code in (0, 1) and value['loggedIn'] is False:
                 return False
-            require(observed.code == 0 and value.get('configDirectory') == str(home), _LOGIN_UNKNOWN)
-            return value.get('authMethod') == 'claude.ai' and value.get('apiProvider') == 'firstParty'
+            # Reuse the launch check. A successful status command alone does
+            # not establish a qualifying subscription in this exact home.
+            from .platforms.windows_scoped_git import ScopedRunner
+
+            try:
+                ScopedRunner._verify_claude_auth(observed, home)
+            except RecordError as error:
+                if error.code == 'scoped-git-agent-login-required':
+                    raise RecordError('protected-tool-claude-personal-login-required') from None
+                raise RecordError(_LOGIN_UNKNOWN) from None
+            return True
     raise RecordError(_LOGIN_UNKNOWN)
 
 
-def _dedicated_login(service, agent, *, codex_observations=None):
+def _dedicated_login(service, agent, *, login_observations=None):
     from .platforms.observation_port import file_stamp
 
     service._release_catalog()
@@ -168,7 +190,7 @@ def _dedicated_login(service, agent, *, codex_observations=None):
         selected = service.current_verified_codex()
         require(selected is not None, _LOGIN_UNKNOWN)
         program = Path(selected['path'])
-        if codex_observations is None:
+        if login_observations is None:
             return _windows_login(service, agent, (), program, None, selected_codex=selected)
         # The two Windows Codex profiles report the same local account sign-in.
         # Each profile still verifies its release, tools and the selected image.
@@ -176,11 +198,11 @@ def _dedicated_login(service, agent, *, codex_observations=None):
         home_id = tuple(service.files.directory_identity(home))
         key = (home, home_id, program, selected['sha256'], selected['version'],
                selected['rg_sha256'], selected['rg_size'])
-        if key not in codex_observations:
+        if key not in login_observations:
             status = _windows_login(service, agent, (), program, None, selected_codex=selected)
             require(tuple(service.files.directory_identity(home)) == home_id, _LOGIN_UNKNOWN)
-            codex_observations[key] = status
-        return codex_observations[key]
+            login_observations[key] = status
+        return login_observations[key]
     packages, installed = service._choices()
     require(not service._existing_agent_required() or installed is not None, _LOGIN_UNKNOWN)
     _, name, relative = next(role for role in service.supply.roles if role[0] == 'agent')
@@ -190,7 +212,20 @@ def _dedicated_login(service, agent, *, codex_observations=None):
     directory = installed or service._folder(package)
     program = directory / relative
     if service.key[0] == 'windows':
-        return _windows_login(service, agent, package.images, program, directory)
+        if login_observations is None:
+            return _windows_login(service, agent, package.images, program, directory)
+        # Both Claude profiles verify their own tool selection. Share just the
+        # sign-in observation while this one connection preview is being built.
+        home = service._login_home()
+        home_id = tuple(service.files.directory_identity(home))
+        before = file_stamp(program)
+        key = (agent, home, home_id, program, before, package.images)
+        if key not in login_observations:
+            status = _windows_login(service, agent, package.images, program, directory)
+            require(tuple(service.files.directory_identity(home)) == home_id and
+                    file_stamp(program) == before, _LOGIN_UNKNOWN)
+            login_observations[key] = status
+        return login_observations[key]
 
     from .platforms.darwin_claude_pptx import environment
     from .platforms.darwin_claude_pptx_backend import claude_server_policy
@@ -229,7 +264,7 @@ def _tools_summary(value):
     return {key:value[key] for key in keys if key in value}
 
 
-def _profile_readiness(entry, agent, pseudonym, *, codex_observations=None):
+def _profile_readiness(entry, agent, pseudonym, *, login_observations=None):
     from .managed_scoped_git import qualified_profile
     from .protected_tools import setup_service
 
@@ -245,14 +280,19 @@ def _profile_readiness(entry, agent, pseudonym, *, codex_observations=None):
             if preview['state'] == 'space-required':
                 code = 'protected-tool-space-required'
                 value['reason'] = {'code':code, 'message':failure(code)}
-            return dict(value, state='setup-required', next_command=preview['prepare_command'])
+            return dict(value, state='setup-required', next_command=preview['recovery_command'])
         if preview['state'] == 'home-setup-required':
-            return dict(value, state='login-required', login='home-required', next_command=preview['prepare_command'],
+            return dict(value, state='login-required', login='home-required', next_command=preview['recovery_command'],
                         login_command=preview['login_command'])
         if preview['state'] == 'ready':
             if preview.get('authentication') == 'existing-claude-login':
                 return dict(value, state='ready', login='existing-claude-login', next_command='work preview')
-            if _dedicated_login(service, agent, codex_observations=codex_observations):
+            if preview.get('authentication') == 'dedicated-codex-login':
+                # A local credential file is not proof of a personal subscription.
+                if not service.login_present():
+                    return dict(value,state='login-required',login='required',next_command=preview['login_command'])
+                return dict(value,state='ready',login='not-checked',next_command='work preview')
+            if _dedicated_login(service, agent, login_observations=login_observations):
                 return dict(value, state='ready', login='confirmed-locally', next_command='work preview')
             return dict(value, state='login-required', login='required', next_command=preview['login_command'])
         return _unavailable(value, preview.get('error', 'protected-tool-source-unavailable'))
@@ -280,12 +320,7 @@ def preview_connection_readiness(entry, preview, git, *, git_error=None):
             require_windows_protection_build()
         except RecordError as error:
             block = error.code
-    codex_observations = {}
-    profiles = [
-        _unavailable({'agent':agent, 'pseudonym':pseudonym}, block)
-        if block else _profile_readiness(entry, agent, pseudonym, codex_observations=codex_observations)
-        for agent, pseudonym in _profiles(entry.home)
-    ]
+    profiles = list(_profiles(entry, block))
     return {'kind':'connection-readiness', 'os':entry.home.os_name, 'architecture':entry.home.architecture,
             'git':info, 'profiles':profiles}
 
@@ -303,20 +338,37 @@ def connection_readiness_lines(info):
             lines.append(ui_text('변경된 실행 파일의 버전은 출처를 확인한 뒤 조회하세요.', 'Verify the source of the changed executable before checking its version.'))
     if git.get('next_command'):
         lines.append(git['next_command'])
+    has_setup = any(row.get('next_command', '').startswith('manage protected-tools-')
+                    for row in info['profiles'])
+    if has_setup and info['os'] == 'macos':
+        lines.append(ui_text(
+            '터미널에서 아래 manage 명령 앞에 이 미리보기에 쓴 Colvia 실행 파일 경로를 붙이세요. 연결을 마친 뒤에는 프로젝트 폴더에서 ./colvia 뒤에 붙여도 됩니다.',
+            'In Terminal, put the path to the Colvia launcher you used for this preview before each manage command below. After connecting, you can also use ./colvia in the project folder.'))
+    if has_setup and info['os'] == 'windows':
+        lines.append(ui_text(
+            r'아래 manage로 시작하는 줄은 이 미리보기에 쓴 Colvia 실행 명령 뒤에 붙이세요. 연결을 마친 뒤에는 해당 폴더의 PowerShell에서 .\colvia.cmd 뒤에 붙여도 됩니다.',
+            r'Append each line starting with manage to the Colvia command you used for this preview. After connecting, you can also append it to .\colvia.cmd in PowerShell in the connected folder.'))
     for row in info['profiles']:
-        agent = _AGENT_NAMES[row['agent']] + (ui_text(' 가명 사본', ' pseudonym copy') if row['pseudonym'] else '')
-        lines.append(agent + ' · ' + ui_text(*_STATES[row['state']]))
+        mode = (ui_text('가명 사본', 'Pseudonymous copy') if row['pseudonym']
+                else ui_text('일반 보호 Work', 'Standard protected Work'))
+        agent = _AGENT_NAMES[row['agent']] + ' · ' + mode
+        if row.get('supported') is False:
+            lines.append(agent + ' · ' + ui_text('이 버전에서 지원하지 않음', 'Not supported in this release'))
+            continue
+        status = ui_text(*_STATES[row['state']])
+        if row.get('login') == 'not-checked':
+            status = ui_text('도구 준비됨 · 로그인 미확인', 'Tools ready · Sign-in not checked')
+        lines.append(agent + ' · ' + status)
         if 'reason' in row:
             lines.append(row['reason']['message'])
         if row.get('login') == 'existing-claude-login':
             lines.append(ui_text('평소 Claude Code 로그인을 사용합니다. 이 미리보기에서는 로그인 상태를 조회하지 않습니다.',
                                  'Colvia uses your regular Claude Code sign-in. This preview does not check the sign-in status.'))
-        elif row['state'] == 'ready':
+        elif row.get('login') == 'not-checked':
+            lines.append(ui_text('Colvia는 Work를 시작할 때 전용 로그인과 ChatGPT 개인 구독을 확인합니다.',
+                                 'Colvia checks your dedicated sign-in and personal ChatGPT subscription when the Work starts.'))
+        elif row.get('login') == 'confirmed-locally':
             lines.append(ui_text('전용 로그인 확인됨. 시작 시 보호 조건을 다시 확인합니다.', 'Dedicated sign-in verified. Colvia checks the protections again when the Work starts.'))
-        if row.get('login') == 'home-required':
-            lines.append(ui_text('전용 홈을 준비한 뒤 터미널에서 공식 로그인을 확인하세요.', 'Prepare the dedicated home, then verify the official sign-in from the terminal.'))
-        if 'login_command' in row:
-            lines.append(row['login_command'])
         if row['state'] == 'login-required':
             lines.append(ui_text('평소 에이전트 로그인은 유지됩니다.', 'Your regular agent sign-in is preserved.'))
         tools = row.get('tools', {})
@@ -332,4 +384,8 @@ def connection_readiness_lines(info):
             lines.append(ui_text(f'검색 도구 확인용 공식 ZIP · 최대 {maximum:,}바이트', f'Official search tool verification ZIP · up to {maximum:,} bytes'))
         if row.get('next_command'):
             lines.append(row['next_command'])
+        if row.get('login') == 'home-required':
+            lines.append(ui_text('위 명령으로 준비할 항목을 확인하세요. 준비를 승인하고 완료한 뒤 아래 명령으로 로그인하세요.',
+                                 'Use the command above to preview the setup. After you approve and complete setup, sign in with the command below.'))
+            lines.append(row['login_command'])
     return lines

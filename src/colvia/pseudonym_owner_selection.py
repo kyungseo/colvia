@@ -20,7 +20,10 @@ ObjC.import('AppKit');
 var activationAccessory = 1, widthSizable = 2;
 var firstAlertButton = 1000, modalOK = 1;
 var application = $.NSApplication.sharedApplication;
-application.setActivationPolicy(activationAccessory);
+// Use a regular application for the ordinary-chat picker, including its
+// native Go to Folder sheet and text editing responder chain.
+application.setActivationPolicy(request.sourceOnly ? 0 : activationAccessory);
+if (request.sourceOnly) application.finishLaunching;
 colviaInstallEditMenu(application);
 
 function ownerAlert(title, message, buttons, content, inputAction) {
@@ -97,7 +100,10 @@ function run() {
     if (request.pdf) formats.push("pdf");
     var picker = $.NSOpenPanel.openPanel;
     picker.title = text("Colvia · 원본 문서 선택","Colvia · Choose the original");
-    picker.message = scope + text("\n프로젝트 밖 원본을 선택하세요. 원본은 이 기기에서만 읽습니다.","\nChoose an original outside the project. It is read only on this device.");
+    picker.message = scope + (request.pickerHint ? "" : text("\n프로젝트 밖 원본을 선택하세요.","\nChoose an original outside the project.")) +
+        text("\n원본은 이 기기에서만 읽습니다. HWP·HWPX는 Word(.docx)로 저장한 뒤 선택하세요.",
+             "\nRead only on this device. Save HWP or HWPX files as Word (.docx) first.");
+    picker.allowsMultipleSelection = false;
     picker.prompt = text("파일 선택","Choose file");
     if (request.initialDirectory) picker.directoryURL = $.NSURL.fileURLWithPath(request.initialDirectory);
     picker.allowedFileTypes = $(formats);
@@ -261,7 +267,10 @@ if ($null -ne $request.prior) {
 }
 $chooser = [System.Windows.Forms.OpenFileDialog]::new()
 try {
-    $chooser.Title = (Owner-Text 'Colvia · 원본 문서 선택 · 이 기기에서만 읽습니다' 'Colvia · Choose the original · Read on this device')
+    $hint = if ($request.pickerHint) { $request.target } else {
+        Owner-Text '프로젝트 밖의 원본을 선택하세요.' 'Choose a file outside the project.'
+    }
+    $chooser.Title = "Colvia · $hint" + (Owner-Text ' · HWP·HWPX는 Word(.docx)로 저장하세요.' ' · Save HWP or HWPX as Word (.docx) first.')
     $chooser.Filter = (Owner-Text '지원 문서|*.pptx;*.docx;*.xlsx;*.md;*.txt;*.csv' 'Supported documents|*.pptx;*.docx;*.xlsx;*.md;*.txt;*.csv')
     if ($request.pdf) { $chooser.Filter += ';*.pdf' }
     if ($request.initialDirectory) { $chooser.InitialDirectory = $request.initialDirectory }
@@ -376,14 +385,37 @@ def _picker_start_directory(value):
         raise RecordError(error) from None
 
 
-def choose_source(work, target, prior, *, source_only=False, initial_directory=None):
+def choose_work_source(project, work, target, prior, *, initial_directory=None):
+    """Offer another choice for a project original without reading its bytes.
+
+    This is an early location hint only. Intake still verifies both roots,
+    the file identity and the binding before creating any approval.
+    """
+    retry = False
+    while True:
+        choice = choose_source(work, project_source_hint() if retry else target, prior, source_only=True,
+                               initial_directory=None if retry else initial_directory, picker_hint=retry)
+        if prior is not None or not isinstance(choice, (tuple, list)) or not choice or type(choice[0]) is not str:
+            return choice
+        path = Path(choice[0])
+        if not path.is_absolute() or '..' in path.parts or not path.is_relative_to(project):
+            return choice
+        retry = True
+
+
+def project_source_hint():
+    return _t('프로젝트 안의 원본은 AI가 읽을 수 있습니다. 프로젝트 밖에서 다시 선택하세요.',
+              'Project files may be visible to agents. Choose a file outside this project.')
+
+
+def choose_source(work, target, prior, *, source_only=False, initial_directory=None, picker_hint=False):
     # The CLI consumes the source path and labels on the owner's device.
     from .platforms.pdf_owner_text import available
 
     if initial_directory is not None:
         initial_directory = _picker_start_directory(initial_directory)
     return _local_decision({'work':work,'target':target,'prior':prior,'pdf':available(),
-                            'sourceOnly':source_only,'initialDirectory':initial_directory})
+                            'sourceOnly':source_only,'initialDirectory':initial_directory,'pickerHint':picker_hint})
 
 
 def confirm_restore(work, revision, submission, target, destination, partial):
@@ -397,7 +429,7 @@ def confirm_restore(work, revision, submission, target, destination, partial):
         '선택한 판의 바꾼 이름을 되돌려 아래 위치에 저장합니다. 원본과 검토판은 그대로입니다.',
         'Restore names in the selected revision and save it to the location below. The original and review stay as they are.')
     if partial:
-        hint+=_t(' 〔가림〕은 저장한 문서에도 그대로 남습니다.', ' The saved document keeps 〔가림〕 mask marks in place.')
+        hint+=_t(' 가린 내용은 저장한 문서에서도 가려진 채로 남습니다.', ' Masked text stays hidden in the saved document.')
     with local_window() as ask:
         details=False
         while True:
@@ -475,6 +507,7 @@ def review_restore_names(target, revision, text, matches, *, blocked):
 _MASK_KINDS = {
     'email':('이메일', 'Email'), 'phone':('전화번호', 'Phone number'), 'person':('이름', 'Name'), 'vendor':('업체', 'Company'),
     'bank':('계좌', 'Bank account'), 'business':('사업자 정보', 'Business identifier'), 'account':('계좌', 'Bank account'), 'quote':('견적 번호', 'Quote number'),
+    'secret':('비밀번호·토큰·키', 'Password, token or key'),
     'label-collision':('원본에도 있던 가명 표기', 'Pseudonym also present in the original'),
 }
 
@@ -499,6 +532,11 @@ def confirm_masks(driver, *, decide=_local_decision):
     if entries and not _review_automatic(entries,decide):
         return None
     selected = set(getattr(driver,'review_positions',()))
+    suggestions = getattr(driver, 'suggestions', ())
+    if suggestions:
+        _select_positions(suggestions, selected, decide, _t(
+            '비밀번호, 토큰이나 민감한 번호일 수 있어요. 가릴 위치를 고르세요.',
+            'Check for passwords, tokens or sensitive numbers. Choose which locations to mask.'))
     while True:
         try:
             preview = driver.preview(selected)
@@ -588,8 +626,6 @@ def _review_input(decide, heading, buttons, *, placeholder, value=''):
 
 
 def _manual_search(driver, selected, decide):
-    from ._copydesk.text_render import indices
-
     button,phrase = _review_input(decide,_t('가릴 문구를 한 줄로 정확히 입력하세요.', 'Enter the exact text to mask on one line.'),[_t('취소', 'Cancel'),_t(
         '찾기',
         'Find')],
@@ -600,6 +636,12 @@ def _manual_search(driver, selected, decide):
     if not hits:
         decide({'notice':_t('이 문구와 정확히 일치하는 위치가 없습니다.', 'No exact match for this text.')})
         return
+    _select_positions(hits, selected, decide)
+
+
+def _select_positions(hits, selected, decide, heading=''):
+    from ._copydesk.text_render import indices
+
     for first in range(0,len(hits),_PAGE_POSITIONS):
         last = min(len(hits),first+_PAGE_POSITIONS)
         page = hits[first:last]
@@ -610,7 +652,7 @@ def _manual_search(driver, selected, decide):
             body = '\n\n'.join(f'{number:,}. {"●" if positions[number] in selected else "○"} · {display_review_location(hit.location)} · {hit.passage}'
                               for number,hit in enumerate(page,first+1))
             buttons = [_t('미리보기', 'Preview'),_t('위치 선택', 'Select locations')] + ([_t('다음 위치', 'Next locations')] if last < len(hits) else [])
-            action = decide({'review':{'heading':_t(
+            action = decide({'review':{'heading':(heading+'\n' if heading else '')+_t(
                 '찾은 위치 {0:,}–{1:,} / {2:,}곳',
                 'Matches {0:,}–{1:,} of {2:,}').format(first + 1, last, len(hits)) + error,
                                        'body':body,'buttons':buttons}})

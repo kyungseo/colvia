@@ -52,7 +52,8 @@ def approved_pseudonym_goal_v1(goal, target, *, result_limit):
 def environment(scratch):
     account=pwd.getpwuid(os.getuid())
     env={'PATH':'/usr/bin:/bin','HOME':account.pw_dir,'USER':account.pw_name,'LOGNAME':account.pw_name,
-         'LANG':'en_US.UTF-8','TMPDIR':str(scratch),'NO_COLOR':'1','DISABLE_AUTOUPDATER':'1',
+         'LANG':'en_US.UTF-8','TMPDIR':str(scratch),'CLAUDE_CODE_TMPDIR':str(scratch),
+         'NO_COLOR':'1','DISABLE_AUTOUPDATER':'1',
          'DISABLE_TELEMETRY':'1','DISABLE_ERROR_REPORTING':'1','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC':'1'}
     return env
 

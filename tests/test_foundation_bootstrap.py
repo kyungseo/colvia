@@ -350,7 +350,9 @@ if ($ok -ne {expected}) {{throw 'preview {index}'}}
         self.assertIn("$confirmed = $status -eq 0 -and $reported",script)
         self.assertIn("$completed = $confirmed -and $managerArgs[0] -cne 'bootstrap-install-status'",script)
         self.assertIn("--windows-result-token $resultToken",script)
-        utf8 = script.index("& $python -X utf8 -I -B $manager")
+        utf8 = script.index('& $python -X utf8 -I -B $manager')
+        self.assertNotIn('colvia-install-verifier', script)
+        self.assertNotIn('CRYPTOGRAPHY_OPENSSL_NO_LEGACY', script)
         self.assertLess(script.index("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)"), utf8)
         self.assertLess(utf8, script.index("[Console]::OutputEncoding = $previousOutputEncoding"))
         self.assertLess(script.index("[Console]::OutputEncoding = $previousOutputEncoding"),
@@ -377,7 +379,20 @@ if ($ok -ne {expected}) {{throw 'preview {index}'}}
         self.assertLess(script.index('Update completion does not match'), script.index('Initialize-ColviaNotifications $homeItem.FullName'))
         self.assertIn('Initialize-ColviaNotifications (Join-Path $parent', script)
         start = script.index("if ($result.state -ceq 'enabled')")
-        self.assertIn('Colvia notification registration confirmed.', script[start:script.index('} catch', start)])
+        self.assertIn("Write-ColviaSetupMessage 'Colvia notification registration confirmed.", script[start:script.index('} catch', start)])
+        helper = script[script.index('function Write-ColviaSetupMessage'):script.index('function Initialize-ColviaNotifications')]
+        self.assertIn("$Host.Name -ceq 'ConsoleHost' -and [Environment]::UserInteractive", helper)
+        for stream, redirected, method in (('Out', 'Output', 'WriteLine'), ('Error', 'Error', 'WriteErrorLine')):
+            gate = helper.index('-not [Console]::Is' + redirected + 'Redirected')
+            display = helper.index('$Host.UI.' + method + '($Message)')
+            fallback = helper.index('[Console]::' + stream + '.WriteLine($Message)')
+            self.assertLess(gate, display)
+            self.assertLess(display, fallback)
+            self.assertIn('return', helper[display:fallback])
+        self.assertNotIn('OutputEncoding', helper)
+        self.assertIn("Write-ColviaSetupMessage -ToError 'Colvia is installed.", script)
+        self.assertIn("Write-ColviaSetupMessage -ToError 'Update complete.", script)
+        self.assertIn("Write-ColviaSetupMessage -ToError ('설치 준비 파일", script)
         self.assertIn("'bootstrap-resume-repair','bootstrap-uninstall-restore'", script)
         self.assertLess(script.index('New-ColviaStageDirectory $probe $acl -VerifyLocation -ProbeOnly'),
                         script.index("Receive-ColviaBundle 'https://"))

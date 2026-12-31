@@ -28,7 +28,7 @@ class ColdSignInTests(TestCase):
             'codex': ('login', 'CODEX_HOME', b'', b'Logged in using ChatGPT\n'),
             'claude-code': ('auth', 'CLAUDE_CONFIG_DIR', json.dumps(dict(
                 loggedIn=True, configDirectory=str(home), authMethod='claude.ai',
-                apiProvider='firstParty')).encode(), b''),
+                apiProvider='firstParty', subscriptionType='pro')).encode(), b''),
         }
         for agent, (action, home_key, stdout, stderr) in results.items():
             with self.subTest(agent=agent):
@@ -52,6 +52,35 @@ class ColdSignInTests(TestCase):
                     self.assertTrue(_windows_login(service, agent, (image,), program, home))
                 self.assertEqual([10, 30], observed)
                 self.assertEqual([], held)
+
+    def test_signed_in_windows_claude_must_also_qualify_at_launch(self):
+        from colvia.connect_readiness import _LOGIN_UNKNOWN, readiness_reason
+
+        home = Path('C:/synthetic-home')
+        service = SimpleNamespace(_login_home=lambda:home)
+        personal = 'protected-tool-claude-personal-login-required'
+        status = dict(loggedIn=True, configDirectory=str(home), authMethod='claude.ai', apiProvider='firstParty')
+        with patch('colvia.platforms.windows_scoped_git._agent_env', return_value={}), \
+             patch('colvia.connect_readiness._windows_login_status') as observe:
+            for extra, expected in (({}, personal), ({'subscriptionType':'other'}, personal),
+                                    ({'subscriptionType':'max', 'apiProvider':'other'}, personal),
+                                    ({'subscriptionType':'max', 'authMethod':'other'}, personal),
+                                    ({'subscriptionType':'pro', 'configDirectory':'other'}, _LOGIN_UNKNOWN),
+                                    ({'loggedIn':False}, False),
+                                    ({'subscriptionType':'pro'}, True), ({'subscriptionType':'max'}, True)):
+                with self.subTest(extra=extra):
+                    observe.return_value = SimpleNamespace(code=0, stdout=json.dumps(dict(status, **extra)).encode())
+                    if isinstance(expected, str):
+                        with self.assertRaises(RecordError) as rejected:
+                            _windows_login(service, 'claude-code', (), home/'claude.exe', home)
+                        self.assertEqual(expected, rejected.exception.code)
+                    else:
+                        self.assertIs(expected, _windows_login(service, 'claude-code', (), home/'claude.exe', home))
+        for language in ('ko', 'en'):
+            with patch('colvia.ui_language.language_status',return_value={'language':language}):
+                message = readiness_reason(personal)['message']
+                self.assertIn('Pro', message)
+                self.assertIn('Max', message)
 
     def test_second_timeout_reports_unconfirmed_without_attempting_login(self):
         with patch('colvia.platforms.windows_process.run', side_effect=RecordError('process-timeout')) as run:
