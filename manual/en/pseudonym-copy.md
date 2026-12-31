@@ -242,6 +242,9 @@ These requirements apply only when you ask an agent to create a file through pro
   - Use native Claude Code for Windows 2.1.333 or later. Pseudonymous Work with Claude Code requires a direct connection to the service. It cannot start on a network that requires a proxy. Consult your network administrator before changing any security settings.
   - If “Claude Code · Pseudonymous copy” shows “Dedicated sign-in required”, keep using your current Windows account. Finish setting up the tools, open a regular PowerShell window in the connected folder and run the sign-in command shown. Sign in again for Colvia with your usual personal Claude Pro or Max account. On this installation, Claude Code uses that sign-in for both standard protected Work and pseudonymized copies. If you see “Not supported in this release”, keep the original out of chat and check which agents support copies.
 - **Apple silicon Mac** — Use Claude Code 2.1.340 or later with your existing personal Claude Pro or Max sign-in. Colvia includes the Node.js checker and uses the macOS sandbox.
+  - When you request a result file, the plan includes a Claude Code sign-in check. After approval, your agent sends one short request just before starting. It counts toward your personal subscription usage. The request contains no document, name mapping or project path.
+  - If the check fails, the Work stays on hold. Sign in to your usual Claude Code only if prompted. Then tell your agent, “Continue with the approved plan.” You can reuse the plan if it is still valid.
+  - If a Work stops after it starts, ask your agent to check its status first. If Colvia recommends a new Work, review and approve the copy and scope again.
 
 If you want Codex on Mac to create a file, you can choose to [paste your reviewed copy into chat and ask for a file](#chat-file).
 

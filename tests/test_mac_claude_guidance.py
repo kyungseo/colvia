@@ -31,8 +31,8 @@ class MacClaudeGuidanceTests(unittest.TestCase):
         args = SimpleNamespace(group='scoped-git', action='start', work=WORK,
                                scoped_service=SimpleNamespace(failure_status=Mock(return_value=stopped)))
         for language, cause, guard, login, cleanup, expired, restart in (
-            ('ko', '인증을 거절했습니다', '아래 조회 명령', '평소 사용하던 Claude Code에서 다시 로그인', '정리 실패', '만료', '새 Work를 시작'),
-            ('en', 'rejected authentication', 'Use the status command', 'Sign in again in your usual Claude Code', 'Cleanup failed', 'expired', 'start a new Work'),
+            ('ko', '인증을 거절했습니다', '에이전트에게 작업 상태', '로그인 안내가 나오면', '정리 실패', '만료', '새 Work를 시작'),
+            ('en', 'rejected authentication', 'Ask your agent to check the Work status', 'Sign in yourself', 'Cleanup failed', 'expired', 'start a new Work'),
         ):
             with self.subTest(language=language), patch('colvia.ui_language.ui_language', return_value=language):
                 value = {'error': GROUP_MISMATCH}
@@ -56,13 +56,13 @@ class MacClaudeGuidanceTests(unittest.TestCase):
                                previous_review=None, pseudonym=copy, last_passed_step='claude-provider-initialized')
         for lang, guard, guidance, retry, restart in (
             ('ko', '이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. '
-                   '사본은 그대로 두고 아래 조회 명령으로 상태를 확인하세요.',
-             '승인한 작업 지시를 보내기 전에 멈췄습니다. 다시 로그인한 뒤 같은 일을 새 Work로 맡기세요. '
+                   '사본은 그대로 두고 에이전트에게 이 Work의 상태를 확인해 달라고 요청하세요.',
+             '승인한 작업 지시를 보내기 전에 멈췄습니다. 상태 확인 후 에이전트에게 “Claude 로그인을 확인하고 같은 일을 새 Work로 진행해 줘”라고 요청하세요. '
              '사본과 작업 범위는 다시 확인하고 승인해야 합니다.',
              '같은 일을 새 Work로', 'Mac을 재시동'),
             ('en', 'Colvia could not confirm that this Work ended. Do not restart this Work. '
-                   'Keep its copy and check the status with the command below.',
-             'Colvia stopped before sending the approved task. Sign in again, then start a new Work for the same task. '
+                   'Keep its copy and ask your agent to check this Work’s status.',
+             'Colvia stopped before sending the approved task. After checking the status, ask your agent to check your Claude sign-in and start a new Work for the same task. '
              'You will need to review and approve the copy and scope again.',
              'new Work for the same task', 'restart your Mac'),
         ):
@@ -115,8 +115,8 @@ class MacClaudeGuidanceTests(unittest.TestCase):
         windows = interruption('scoped-git-claude-usage-limited', first_failure_step='windows-claude-startup',
                                cleanup_failure=CLOSURE_UNPROVEN)
         for language, check, login, refused, windows_closure in (
-            ('ko', '로그인을 확인하지 못했습니다', '평소 Claude Code에서 로그인 상태를 확인', '인증을 거절했습니다', '종료 여부를 확인할 수 없습니다'),
-            ('en', 'could not verify the Claude Code sign-in', 'Check your usual Claude Code sign-in', 'rejected authentication', 'could not verify shutdown'),
+            ('ko', '로그인을 확인하지 못했습니다', '에이전트에게 로그인을 확인', '인증을 거절했습니다', '종료 여부를 확인할 수 없습니다'),
+            ('en', 'could not verify the Claude Code sign-in', 'check your usual Claude Code sign-in', 'rejected authentication', 'could not verify shutdown'),
         ):
             with self.subTest(language=language), patch('colvia.ui_language.ui_language', return_value=language):
                 display = human(dict(kind='scoped-git-work', work=WORK, state='start', interruption=stopped))

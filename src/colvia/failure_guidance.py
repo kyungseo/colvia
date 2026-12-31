@@ -163,8 +163,8 @@ _SPECIFIC.update({
         '가명 사본에 대한 Claude Code 도구 요청을 확인할 수 없습니다. 원본을 직접 보내지 마세요. Work 기록에서 사본 전달 및 편집 상태를 확인하세요.',
         'Colvia could not verify a Claude Code tool request for the pseudonymous copy. Do not send the original directly. Check copy delivery and edits in the Work record.'),
     MAC_CLAUDE_LOGIN_REQUIRED: (
-        'Claude Code의 로그인을 확인하지 못했습니다. 평소 사용하던 Claude Code에서 개인 계정의 로그인 상태를 확인하세요. 보호 Work에는 개인 구독이 필요하며 API 키는 지원하지 않습니다.',
-        'Colvia could not verify the Claude Code sign-in. Check your personal account sign-in in your usual Claude Code. Protected Work requires a personal subscription and does not support API keys.'),
+        'Claude Code의 로그인을 확인하지 못했습니다. 에이전트에게 로그인을 확인해 달라고 요청하세요. 안내가 나오면 평소 Claude Code에서 직접 로그인하세요. 보호 Work에는 개인 구독이 필요하며 API 키는 지원하지 않습니다.',
+        'Colvia could not verify the Claude Code sign-in. Ask your agent to check your usual Claude Code sign-in. Sign in yourself if prompted. Protected Work requires a personal subscription and does not support API keys.'),
     'scoped-git-claude-connection-failed': (
         'Claude Code에 연결하지 못했거나 연결이 끊겼습니다. 인터넷 연결과 Claude 서비스 상태를 확인하세요.',
         'The Claude Code connection failed or was interrupted. Check your internet connection and Claude service status.'),
@@ -396,10 +396,10 @@ def specific(code, *, stopped=None):
     if code == MAC_CLAUDE_LOGIN_REQUIRED and stopped:
         if stopped.get('first_failure_step') in ('darwin-active', 'claude-startup', 'claude-goal-send',
                                                   'claude-turn', 'claude-effects', 'claude-shutdown'):
-            return ui_text('Claude Code가 인증을 거절했습니다. 평소 사용하던 Claude Code에서 다시 로그인하세요.',
-                           'Claude Code rejected authentication. Sign in again in your usual Claude Code.')
-        return ui_text('Claude Code의 로그인을 확인하지 못했습니다. 평소 Claude Code에서 로그인 상태를 확인하세요.',
-                       'Colvia could not verify the Claude Code sign-in. Check your usual Claude Code sign-in.')
+            return ui_text('Claude Code가 인증을 거절했습니다. 로그인 안내가 나오면 평소 Claude Code에서 직접 로그인하세요.',
+                           'Claude Code rejected authentication. Sign in yourself in your usual Claude Code if prompted.')
+        return ui_text('Claude Code의 로그인을 확인하지 못했습니다. 에이전트에게 로그인을 확인해 달라고 요청하세요. 안내가 나오면 평소 Claude Code에서 직접 로그인하세요.',
+                       'Colvia could not verify the Claude Code sign-in. Ask your agent to check your usual Claude Code sign-in. Sign in yourself if prompted.')
     if code == 'scoped-git-pseudonym-copy-unproven' and stopped:
         status = stopped.get('pseudonym')
         state = status.get('copy') if isinstance(status, dict) else None

@@ -34,6 +34,13 @@ Use the command's `interruption` object or reopen the same Work with `--json ord
 
 For protected Work, report work-copy edits and original-project application separately. Use the supplied recovery command when application stopped. For a managed one-file Work use `managed view WORK` and, for a permission-pending publication, `managed permission-preview WORK`. Use `--json worker --destination WORKSPACE view APPLICATION` for an individual application or `--json group --destination WORKSPACE view GROUP` for grouped application. Keep the existing recovery conditions and owner decisions. If closure or application is unknown, read the status first and do not repeat the operation.
 
+For a Mac Claude sign-in failure, distinguish the **agent check before start**
+from an interrupted Work. If a start is already reserved, never retry it or
+repeat the check as a recovery step. Keep the copy and follow the existing
+status and closure instructions. Offer a separate Work only when Colvia says
+it is safe to do so. Review its copy and scope again and obtain new approval.
+A retry notice or a cleanup failure alone does not establish a sign-in problem.
+
 For a Windows Codex protected review, use `provider_policy_status` from `--json scoped-git view WORK`. If it is `unconfirmed`, show “Codex final decision unconfirmed” or “Codex 최종 판정 미확인” with the review and immediately before asking for acceptance. Explain that Colvia completed its protection checks. Show the changes for the person to review and wait for their explicit acceptance. Use the exact review and acceptance receipt returned by the launcher.
 
 For a pseudonym copy, read `pseudonym_status`. Report only the masking, delivery, restoration and V4 review states and allowed IDs. When masking is waiting, direct the person to the local review window. Keep sensitive content and private paths in the owner-only local view. A saved local restoration and a published V4 review are independent milestones.
@@ -388,11 +395,60 @@ For an individual Windows Claude protected Work, use its prepared subscription s
 
 The approved `scoped-git start WORK` call stays open until the protected session ends. This applies to Windows Claude and Codex and to the managed Mac Claude pseudonym route. In interactive Claude Code, start a long approved command with Bash `run_in_background: true` and keep its task ID. In Codex, keep the original command session and use its host-supported result or status operation. If the call is slow, yields a background task, or its status is uncertain, do not issue another start. Check the original task and `scoped-git view WORK` or the project status. A recent progress time is advisory. Keep the outer session open until the protected session closes and the result is collected. A closed outer conversation does not prove the protected session has ended. Keep existing cancellation and closure checks. Host limits in unattended environments are separate from this Work.
 
+### Check Claude Code sign-in on Mac before a pseudonym Work
+
+Only for the Mac Claude Code pseudonym route, follow the verified Work preview's
+`sign_in_check` immediately before starting. You, the agent, perform this step.
+Neither the preview nor the launcher automatically sends this extra request.
+Skip it for ordinary Work, chat copies, Codex and Windows.
+
+1. Include one short personal subscription request in the plan approval.
+   Confirm permission to execute now. Check the latest Work view for the same
+   approved plan or revision with no start reserved for this run. Use only the
+   current view's `sign_in_check` with an `approval_id`. This identifies the
+   approval. It does not establish consent or tell you whether someone already
+   used the check. If consent or prior use is unclear, stop and obtain fresh
+   permission for one check. Never run concurrent checks for the same approval.
+   Never send it on copy approval alone, deferred execution or cancellation.
+2. Use a trusted host with the same macOS account and verified native
+   `~/.local/bin/claude` as the Work. Use a fresh private empty directory
+   outside the project, with no inherited project instructions. Start with a
+   clean environment containing only the account's normal HOME, USER and
+   LOGNAME, system PATH, locale and private temporary directory. Disable
+   auto-updates, telemetry and auto memory. Never inherit API keys, tokens,
+   provider overrides, config redirects or the outer chat's login. Keep host
+   restrictions. With that same setup, privately check `auth status --json`.
+   Require a successful exit, `loggedIn=true`, Claude.ai authentication, a
+   first-party provider and a personal Pro or Max subscription. This alone
+   does not confirm a working session. Never read credentials yourself or
+   print account data. If sign-in is required, stop here and follow step 4.
+3. Run the verified executable once with the exact `sign_in_check.arguments`
+   array, preserving empty arguments, with closed stdin and a bounded timeout.
+   The only prompt is `OK`. Use no shell interpolation, project path, Work
+   details, files, mapping, tools, plugins, hooks, MCP servers or conversation
+   history. If isolation, account, approval or host permissions are uncertain,
+   stop before sending anything. Keep output private and retain only the outcome.
+4. Proceed immediately only on a clean exit with a single successful JSON result
+   (`type=result`, `subtype=success`, `is_error=false`, trimmed `result=OK`),
+   no tool use and no conflicting evidence. Confirm the same pending `approval_id`
+   and unchanged scope before starting. On explicit sign-in refusal, ask
+   the person to sign in directly
+   in their usual Claude Code. On timeout, network failure or an unclear reply,
+   report that the check was inconclusive. In both cases **do not start**.
+   Leave the approved plan intact. Never retry automatically or switch providers.
+   After the person signs in and asks to continue, verify the same pending
+   approval and personal sign-in again. Reuse the valid plan. If a paid check
+   was attempted or its outcome is unknown, count the request as used. Ask
+   before making another. Count one CLI invocation, even if it times out.
+   The provider may retry internally. If the scope or copy changed, preview again.
+
+### Start the approved protected Work
+
 After recording a protected plan as described in `guide plan`, read
 `scoped-git view WORK` for the exact plan and approval receipt. After approval,
 use `scoped-git approve WORK --receipt RECEIPT --statement DECISION` and run
-`scoped-git start WORK` only when execution itself was also authorized. Use the
-returned state and any existing operation to verify closure. Submit a closed
+`scoped-git start WORK` only when execution itself was also authorized and any
+required sign-in check succeeded. Use the returned state and any existing operation to verify closure. Submit a closed
 eligible result with `scoped-git submit WORK`, then open its review. If approval
 was for later, keep it recorded and wait for the person to proceed. Stay in the
 approved protected route when a tool, check or recovery fails.

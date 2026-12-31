@@ -161,8 +161,8 @@ _RESTART = {
         "보호 Work용 Codex에 로그인한 뒤 새 Work를 시작하세요.",
         "Sign in to Codex for protected Work, then start a new Work."),
     "scoped-git-mac-claude-login-required": (
-        "평소 사용하는 Claude Code에서 로그인을 확인한 뒤 새 Work를 시작하세요.",
-        "Check your usual Claude Code account and sign in if needed, then start a new Work."),
+        "에이전트에게 Claude 로그인을 확인해 달라고 요청하세요. 로그인 안내가 나오면 직접 로그인하세요.",
+        "Ask your agent to check your Claude Code sign-in. Sign in yourself if prompted."),
     "scoped-git-windows-claude-login-expired": (
         "같은 Windows 계정에서 보호 Work용 Claude Code에 다시 로그인한 뒤 새 Work를 시작하세요.",
         "In the same Windows account, sign in to Claude Code for protected Work again, then start a new Work."),

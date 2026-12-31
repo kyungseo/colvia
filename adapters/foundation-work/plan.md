@@ -34,7 +34,13 @@ eligible direct corrections still follow the startup guide.
   Without Git, see `guide management`. A preview never authorizes setup,
   plan recording or execution.
 - `protected-proposed`: show the actual changes, checks, protection, network
-  limits and compatibility notice. When `login` is `not-checked`, explain
+  limits and compatibility notice. For a Mac Claude Code pseudonym proposal,
+  include the returned `sign_in_check.notice` with the scope before asking for
+  approval. Explain that one short sign-in request uses the personal subscription
+  and carries no document, name mapping or project path. Include it in the same
+  approval as the task. Approval of the copy alone is insufficient. Wait for
+  permission to execute before performing the check in `guide work`.
+  When `login` is `not-checked`, explain
   that the preview did not check protected Work sign-in. Before recording
   the plan, use a current confirmation from the connection preview or
   the person who signed in for this provider in this installation. A tool
@@ -143,7 +149,8 @@ Do not prompt on routine documents. Do not ask for an attachment.
   one nonempty UTF-8 Markdown file up to 512 KiB. The owner reviews the
   content. Keep the same `--agent-kind` on both preview and plan. The preview
   shows whether the target is new, untracked, or already tracked. Present the
-  actual scope and ask for the usual Work approval before starting. A locally
+  actual scope, including any `sign_in_check.notice`, and ask for the usual Work
+  approval before starting. A locally
   approved preview is permission to use that copy within the approved Work.
   A checked result reaches the project only after acceptance of its review.
 - “이걸 바탕으로 구현 계획서도 만들어 줘” uses a separate Work for the new output.

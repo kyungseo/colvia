@@ -392,6 +392,9 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
         self.assertFalse(refused['protected'])
         self.assertEqual(refused['first_failure'],'scoped-git-tool-changed')
 
+    def test_agent_sign_in_pause_before_start_keeps_the_same_approval(self):
+        self.recorded_acceptance('new', builtin=True, sign_in_pause=True)
+
     def test_separate_approval_after_login_refusal_preserves_the_reserved_work(self):
         self.recorded_acceptance('new', builtin=True, login_refused=True)
 
@@ -400,7 +403,7 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
 
     def recorded_acceptance(self, mode, *, changed_preimage=False, builtin=False, login_refused=False,
                             continuity=False, legacy_first=False, fixed=False, cross_release=False,
-                            same_legacy_image=False, fixed_closed=False):
+                            same_legacy_image=False, fixed_closed=False, sign_in_pause=False):
         from colvia.platforms.darwin_claude_pptx_backend import HostTools
         from functools import partial
         from colvia import recorded_review
@@ -633,6 +636,20 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 expected='# 기관 A 요구사항\\n연락처 〔가림〕\\n'
                 with phase_remount(101):
                     self.assertEqual(service.approve('approve',work,planned['receipt'],'Approved')['state'],'approval')
+                if sign_in_pause:
+                    # The agent did not start Colvia after an inconclusive check.
+                    # Reopen the same approval after the person signs in.
+                    pending=service.view(work)
+                    self.assertEqual(pending['state'],'approval')
+                    check=pending['sign_in_check']
+                    self.assertEqual(len(check['approval_id']),64)
+                    self.assertEqual(check['subscription_requests'],1)
+                    configure_runner()
+                    self.assertEqual(service.view(work)['sign_in_check'],check)
+                    self.assertEqual(canonical_bytes(service.get(work)[1]['plan'].payload),saved)
+                    self.assertEqual((private/'names.json').read_bytes(),approved_names)
+                    self.assertEqual(current_target(),original)
+                    self.assertEqual(calls,[])
                 if fixed and not fixed_closed:
                     self.f.agent=self.f.install('2.1.351')
                     with self.assertRaisesRegex(RecordError,inplace.ERROR):
@@ -647,6 +664,8 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 configure_runner(None if legacy_first and not same_legacy_image else 'start')
                 with phase_remount(102):
                     self.assertEqual(start_after_owner_review(service,'start1',work,current_review=local_repeat)['state'],'session')
+                if sign_in_pause:
+                    self.assertNotIn('sign_in_check',service.view(work))
                 if continuity:
                     _,first_session=service.get(work)
                     old_start=legacy_first and not same_legacy_image or fixed_closed
@@ -744,6 +763,8 @@ class MacPseudonymToolRemountTests(unittest.TestCase):
                 with phase_remount(104):
                     revision=service.revise('revise',work,first['revise_receipt'],'Refine synthetic requirement')
                     self.assertEqual(revision['state'],'revision')
+                    if sign_in_pause:
+                        self.assertNotEqual(service.view(work)['sign_in_check']['approval_id'],check['approval_id'])
                 expected+='# 개정 2\\n검수 증빙 제출\\n'
                 if legacy_first:
                     # An old plan has no evidence that the original tool was

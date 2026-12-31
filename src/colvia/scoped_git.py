@@ -1425,6 +1425,15 @@ class ScopedGitWork:
         if revision is not None:
             result.update(revision=number,revision_request=revision.payload['statement'],
                           previous_submission=link(revision,'previous').sha256)
+        admission = plan.get('admission') or {}
+        if (state in ('plan','approval','revision') and plan.get('pseudonym_grant')
+                and (admission.get('os'), admission.get('architecture'), admission.get('agent'))
+                == ('macos','arm64','claude-code')):
+            from .work_start_preview import mac_claude_sign_in_check
+
+            result['sign_in_check'] = mac_claude_sign_in_check()
+            if state != 'plan':
+                result['sign_in_check']['approval_id'] = self.receipt('sign-in-check',work,head.ref)
         if state=='plan':
             result['receipt']=self.receipt('approve',work,head.ref)
         if 'abandoned' in c:

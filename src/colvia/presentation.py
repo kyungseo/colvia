@@ -382,13 +382,13 @@ def protected_interruption_message(stopped):
         lines.append(guidance[0] if ui_language() == 'ko' else failure(reason))
     if mac_exit_unconfirmed:
         if _separate_work_after_sign_in(stopped):
-            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. 사본은 그대로 두고 아래 조회 명령으로 상태를 확인하세요.',
-                                 'Colvia could not confirm that this Work ended. Do not restart this Work. Keep its copy and check the status with the command below.'))
-            lines.append(ui_text('승인한 작업 지시를 보내기 전에 멈췄습니다. 다시 로그인한 뒤 같은 일을 새 Work로 맡기세요. 사본과 작업 범위는 다시 확인하고 승인해야 합니다.',
-                                 'Colvia stopped before sending the approved task. Sign in again, then start a new Work for the same task. You will need to review and approve the copy and scope again.'))
+            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 이 Work를 다시 실행하지 마세요. 사본은 그대로 두고 에이전트에게 이 Work의 상태를 확인해 달라고 요청하세요.',
+                                 'Colvia could not confirm that this Work ended. Do not restart this Work. Keep its copy and ask your agent to check this Work’s status.'))
+            lines.append(ui_text('승인한 작업 지시를 보내기 전에 멈췄습니다. 상태 확인 후 에이전트에게 “Claude 로그인을 확인하고 같은 일을 새 Work로 진행해 줘”라고 요청하세요. 사본과 작업 범위는 다시 확인하고 승인해야 합니다.',
+                                 'Colvia stopped before sending the approved task. After checking the status, ask your agent to check your Claude sign-in and start a new Work for the same task. You will need to review and approve the copy and scope again.'))
         else:
-            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 아래 조회 명령으로 작업 상태를 확인하세요. 같은 요청을 다시 실행하지 마세요.',
-                                 'Colvia could not confirm that this Work ended. Use the status command below to check the Work. Do not repeat the same request.'))
+            lines.append(ui_text('이 Work의 종료를 확인하지 못했습니다. 에이전트에게 작업 상태를 확인해 달라고 요청하세요. 같은 요청을 다시 실행하지 마세요.',
+                                 'Colvia could not confirm that this Work ended. Ask your agent to check the Work status. Do not repeat the same request.'))
             if stopped.get('work_state') == 'start' and review == 'none':
                 lines.append(ui_text('이 Work와 작업 사본은 그대로 두세요. 같은 프로젝트에서 다른 작업은 별도 Work로 시작할 수 있습니다.',
                                      'Keep this Work and its copy. You can start a separate Work for a different task in the same project.'))
@@ -414,7 +414,7 @@ def protected_interruption_message(stopped):
     if policy_stop:
         restart = ui_text(*CODEX_MODERATION_STOP)
     elif reason == MAC_CLAUDE_LOGIN_REQUIRED:
-        restart = ui_text('로그인한 뒤 같은 일을 다시 맡기려면 새 Work를 시작하세요.', 'After signing in, start a new Work to repeat the same task.')
+        restart = ui_text('같은 일을 다시 맡기려면 에이전트에게 Claude 로그인을 확인하고 새 Work로 시작해 달라고 요청하세요.', 'To repeat the task, ask your agent to check your Claude sign-in and start a new Work.')
     elif reason == 'scoped-git-windows-claude-login-expired':
         restart = ui_text(
             '같은 Windows 계정에서 연결한 폴더를 일반 PowerShell로 열고 .\\colvia.cmd manage protected-tools-login claude-code 명령을 실행하세요. '
@@ -770,6 +770,8 @@ def human(value):
         else:
             lines.append(ui_text('검사 명령 · ', 'Check command · ')+' '.join(display_path(arg) for arg in plan['check_command']))
             lines.append(ui_text('검사 입력 · ', 'Check inputs · ')+', '.join(display_path(path) for path in plan['check_inputs']))
+        if check := value.get('sign_in_check'):
+            lines.append(check['notice'])
         if value.get('login') == 'not-checked':
             if value.get('login_launcher') == './colvia':
                 lines.append(ui_text(
@@ -823,6 +825,8 @@ def human(value):
         return '\n'.join(lines)
     if value.get('kind')=='scoped-git-work':
         info = []
+        if check := value.get('sign_in_check'):
+            info.append(check['notice'])
         if restored := value.get('review_restoration'):
             label = {
                 'saved': ui_text('저장됨', 'Saved'),
@@ -1361,7 +1365,7 @@ MESSAGES={
  'project-reconnect-or-move-review-required':'이 폴더는 이전 프로젝트와 일치합니다. 백업 기록을 복원하고 재연결을 확인하세요. 폴더를 옮겼다면 이동 기록을 확인하세요.',
  'instance-rebind-not-pending':'재연결을 기다리는 복원 기록이 없습니다. 대상 폴더와 백업을 확인하고 기록을 복원한 뒤 재연결을 미리 보세요.',
  'scoped-git-release-unqualified':'이 설치 환경에서 확인된 보호 Work 실행 방법이 없습니다. 설치판의 지원 환경을 확인해 주세요.',
- 'scoped-git-mac-claude-login-required':'평소 Claude Code에서 로그인 상태를 확인한 뒤 새 Work로 다시 시작해 주세요.',
+ 'scoped-git-mac-claude-login-required':'에이전트에게 Claude 로그인을 확인해 달라고 요청하세요. 로그인 안내가 나오면 평소 Claude Code에서 직접 로그인하세요.',
  'scoped-git-mac-claude-install-layout-unsupported':'Mac 가명 Work는 Claude Code의 공식 네이티브 설치 경로가 필요합니다. 설치 방식을 확인해 주세요.',
  'scoped-git-mac-claude-version-unsupported':'Claude Code를 2.1.340 이상으로 업데이트한 뒤 새 Work를 시작해 주세요.',
  'scoped-git-mac-native-port-unavailable':'이 Mac 설치판에 확인된 보호 Work 실행 구성요소를 찾을 수 없습니다. 지원이 확인된 설치판에서 작업 계획을 다시 시작해 주세요.',
@@ -1539,7 +1543,7 @@ _ENGLISH_FAILURE = {
     'project-reconnect-or-move-review-required': 'This folder matches a previous project. Restore its backup and review reconnecting it, or review the recorded move if the folder moved.',
     'instance-rebind-not-pending': 'There is no restored project waiting to reconnect. Verify the folder and restore the intended backup before previewing reconnection.',
     'scoped-git-release-unqualified': 'This installation does not have a verified way to run protected Work. Check the supported environments for this release.',
-    'scoped-git-mac-claude-login-required': 'Check your usual Claude Code sign-in, then start a new Work.',
+    'scoped-git-mac-claude-login-required': 'Ask your agent to check your usual Claude Code sign-in. Sign in yourself if prompted.',
     'scoped-git-mac-claude-install-layout-unsupported': 'Pseudonym Work on Mac requires the official native Claude Code installation. Check how Claude Code was installed.',
     'scoped-git-mac-claude-version-unsupported': 'Update Claude Code to 2.1.340 or later, then start a new Work.',
     'scoped-git-mac-native-port-unavailable': 'Colvia could not find the verified protected Work components in this Mac installation. Start a new plan with a supported Colvia release.',

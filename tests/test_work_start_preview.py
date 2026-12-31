@@ -442,7 +442,25 @@ class ManagedPreviewTests(TextAutoCases):
                         if os_name=='macos' and agent=='claude-code':
                             self.assertNotIn('login_command',result)
                             self.assertNotIn('login',result)
+                            check = result['sign_in_check']
+                            self.assertEqual((check['by'],check['when'],check['subscription_requests']),
+                                             ('agent','before-start',1))
+                            self.assertNotIn('approval_id',check)
+                            self.assertNotIn('sign_in_check',plan)
+                            flags = check['arguments']
+                            self.assertEqual(flags[-1],'OK')
+                            self.assertIn('--safe-mode',flags)
+                            self.assertIn('--no-session-persistence',flags)
+                            for flag, setting in (('--max-turns','1'),('--tools',''),('--setting-sources',''),
+                                                  ('--permission-mode','dontAsk'),('--output-format','json')):
+                                self.assertEqual(flags[flags.index(flag)+1],setting)
+                            for lang, phrase in [('ko','개인 구독 사용량'),('en','personal subscription usage')]:
+                                with patch('colvia.ui_language.ui_language',return_value=lang):
+                                    preview = self.managed('work','preview',self.work_name,*args)
+                                    self.assertIn(phrase,human(preview))
+                                    self.assertNotIn('--print',human(preview))
                             continue
+                        self.assertNotIn('sign_in_check',result)
                         expected = 'manage protected-tools-login '+agent+(' --pseudonym' if masked else '')
                         self.assertEqual(result['login'],'not-checked')
                         self.assertEqual(result['login_command'],expected)

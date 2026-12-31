@@ -13,6 +13,23 @@ from .ui_language import ui_text
 from .work import ordinary_scope, work_key
 
 
+def mac_claude_sign_in_check():
+    # The outer agent performs this check after consent. Preview and approval
+    # never launch Claude or add a paid request to a direct CLI invocation.
+    return {
+        'by': 'agent', 'when': 'before-start', 'subscription_requests': 1,
+        'notice': ui_text(
+            '작업을 승인하면 시작 직전에 에이전트가 Claude Code에 짧은 요청을 한 번 보내 로그인을 확인합니다. 개인 구독 사용량에 포함됩니다.',
+            'After approval, your agent sends Claude Code one short request just before starting to check your sign-in. It counts toward your personal subscription usage.'),
+        'arguments': [
+            '--print', '--safe-mode', '--output-format', 'json', '--max-turns', '1',
+            '--no-session-persistence', '--setting-sources', '', '--permission-mode', 'dontAsk',
+            '--tools', '', '--no-chrome', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+            '--disable-slash-commands', '--system-prompt', 'Reply with OK only.', 'OK',
+        ],
+    }
+
+
 def _require_file_paths(root, names, additions, *, require_new=False):
     # A directory is not a file selection. Do not traverse it as a Git pathspec.
     import stat
@@ -318,6 +335,8 @@ def preview_work_start(entry, authority, store, workspace, args):
             result['login_launcher'] = './colvia'
         result.update(login='not-checked',
                       login_command='manage protected-tools-login '+protected_tool_arguments(key[2], pseudonym))
+    if pseudonym and key == ('macos','arm64','claude-code'):
+        result['sign_in_check'] = mac_claude_sign_in_check()
     network={'tools':'work-only','checker':'blocked'}
     return dict(result,state='protected-proposed',recommended='protected',proposal=proposal,network=network,
                 compatibility_notice='first-protected-record-blocks-older-writers',
