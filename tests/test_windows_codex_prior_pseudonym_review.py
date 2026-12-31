@@ -75,7 +75,9 @@ class WindowsPriorPseudonymReview(TestCase):
         # The common owner approval tests establish whether this field may be set.
         # Here we consume precisely the resulting grant to exercise the Windows
         # callback. An initial hash by itself never authorizes reading prior bytes.
-        if case not in ('no-prior-approval','empty-target'):
+        no_prior = case in ('no-prior-approval','no-prior-missing-digest','no-prior-null-part',
+                            'no-prior-wrong-part','empty-target')
+        if not no_prior:
             work.previous_result_sha256 = digest(initial)
         edits = FileEditCalls(channel,_THREAD,target,editor.read,editor,arm64=architecture=='arm64',
                               pseudonym_work=work,namespace='colvia')
@@ -116,8 +118,15 @@ class WindowsPriorPseudonymReview(TestCase):
             yield request
             self.assertEqual(replies[-1]['id'],request['id'])
             result = replies[-1]['result']['contentItems']
-            yield fixture.notice('item/completed',item=dict(
-                fixture.notification(name,ident,args,done=True,result=result),namespace='colvia'))
+            done = dict(fixture.notification(name,ident,args,done=True,result=result),namespace='colvia')
+            if replies[-1]['result']['success'] is False:
+                self.assertIn(case, ('wrong-part','wrong-sha','pending-edit','stale-after-edit',
+                                     'combined-corrections'))
+                refusal = json.loads(result[0]['text'])
+                self.assertEqual(refusal['status'], 'edit_rejected' if name==EDIT_TOOL else 'read_rejected')
+                self.assertNotIn('markdown', refusal)
+                done.update(status='failed',success=False)
+            yield fixture.notice('item/completed',item=done)
 
         def result():
             return json.loads(replies[-1]['result']['contentItems'][0]['text'])
@@ -148,13 +157,25 @@ class WindowsPriorPseudonymReview(TestCase):
             self.assertEqual(ready['before_sha256'],digest(initial))
             self.assertEqual(ready['markdown'],_COPY)
             self.assertNotIn(_PRIOR.decode(),str(ready))
-            if case in ('no-prior-approval','empty-target'):
+            if no_prior:
                 self.assertNotIn('previous_result_sha256',ready)
+                if case=='no-prior-missing-digest':
+                    del old_request['sha256']
+                elif case=='no-prior-null-part':
+                    old_request['part'] = None
+                elif case=='no-prior-wrong-part':
+                    old_request['part'] = 999999
                 target_reached = True
                 yield from exchange('read_result',old_request)
                 self.fail('read without prior approval returned')
             self.assertEqual(ready['previous_result_sha256'],digest(initial))
             request = dict(ids,sha256=ready['previous_result_sha256'])
+            if case=='combined-corrections':
+                yield from exchange('read_result',ids)
+                self.assertIs(replies[-1]['result']['success'], False)
+                self.assertEqual(result()['reason'], 'invalid_digest')
+                self.assertEqual(result()['sha256'], request['sha256'])
+                request = dict(ids,sha256=result()['sha256'])
             if case=='direct-read':
                 target_reached = True
                 yield from exchange('colvia_read_approved_file',{'file_id':'approved-file'})
@@ -186,8 +207,19 @@ class WindowsPriorPseudonymReview(TestCase):
                 request['sha256']='0'*64
             elif case=='revoked':
                 driver.ready=lambda:False
-            if case in ('wrong-sha','other-copy','wrong-part','tampered','not-safe',
-                        'unconfirmed-edit','pending-edit','wrong-prior-pin','revoked','other-turn'):
+            if case in ('wrong-sha','wrong-part','pending-edit'):
+                yield from exchange('read_result',request)
+                self.assertFalse(replies[-1]['result']['success'])
+                if case == 'pending-edit':
+                    target_reached = True
+                    last_admitted = len(replies)
+                    yield fixture.notice('turn/completed',turn={'id':_TURN,'status':'completed','error':None,
+                                         'itemsView':'summary','items':[]})
+                    return
+                self.assertEqual(result()['sha256'], digest(initial))
+                request = old_request
+            if case in ('other-copy','tampered','not-safe',
+                        'unconfirmed-edit','wrong-prior-pin','revoked','other-turn'):
                 target_reached = True
                 yield from exchange('read_result',request,turn='outside' if case=='other-turn' else _TURN)
                 self.fail('unsafe read returned')
@@ -226,17 +258,31 @@ class WindowsPriorPseudonymReview(TestCase):
                 return
             # No fixture-supplied edit anchor: derive it from the tool response.
             anchor = before.splitlines()[0]
-            yield from exchange(EDIT_TOOL,dict(file_id=ready['file_id'],
-                                before_sha256=request['sha256'],old_text=anchor,
-                                new_text='# Additional title\n\n'+anchor))
+            edit = dict(file_id=ready['file_id'], before_sha256=request['sha256'],
+                        old_text=anchor, new_text='# Additional title\n\n'+anchor)
+            if case=='combined-corrections':
+                for overrides,reason in (({'before_sha256':'0'*64}, 'stale_before'),
+                                         ({'old_text':'absent heading'}, 'old_text_mismatch')):
+                    yield from exchange(EDIT_TOOL,dict(edit,**overrides))
+                    self.assertIs(replies[-1]['result']['success'], False)
+                    self.assertEqual(result()['reason'], reason)
+                    self.assertEqual(result()['before_sha256'], digest(initial))
+                    self.assertEqual(editor.current, initial)
+                    self.assertEqual((edits.receipts,editor.children), ([],[]))
+                    self.assertNotEqual(channel.work_progress.get('stage'), 'approved-edit-completed')
+                    edit['before_sha256'] = result()['before_sha256']
+            yield from exchange(EDIT_TOOL,edit)
             self.assertEqual(editor.current,_CHANGED)
             self.assertEqual(len(edits.receipts),1)
-            current = replies[-1]['result']['contentItems'][0]['text'].rsplit(maxsplit=1)[-1]
+            current = result()['after_sha256']
             self.assertEqual(current,digest(_CHANGED))
-            if case=='stale-after-edit':
+            if case in ('stale-after-edit','combined-corrections'):
                 target_reached = True
                 yield from exchange('read_result',request)
-                self.fail('stale version returned')
+                self.assertIs(replies[-1]['result']['success'], False)
+                self.assertEqual(result()['reason'], 'stale_digest')
+                self.assertEqual(result()['sha256'], current)
+                current = result()['sha256']
             yield from exchange('read_result',dict(ids,sha256=current))
             page = result()
             sections = [page['markdown']]
@@ -253,20 +299,28 @@ class WindowsPriorPseudonymReview(TestCase):
         iterator = peer()
         channel.frames = SimpleNamespace(get=lambda timeout:next(iterator))
         with patch.object(work,'verify_selected_source'):
-            if case=='success':
+            if case in ('success','wrong-sha','wrong-part','stale-after-edit','combined-corrections'):
                 outcome = _turn_result(channel,1,_THREAD,None,launch=launch,
                                        read_projection=editor.read,edit_calls=calls,owned_check=architecture=='x64')
                 self.assertEqual(outcome[3],{str(target):digest(_CHANGED)})
                 self.assertEqual(work.finish(digest(_CHANGED))['edit_sha256'],digest(_CHANGED))
                 self.assertEqual(len(calls.closed_digest(editor.children)),64)
+                if case=='combined-corrections':
+                    self.assertEqual(channel.work_progress['read_corrections'], ['invalid_digest','stale_digest'])
+                    self.assertEqual(channel.work_progress['edit_corrections'], ['stale_before','old_text_mismatch'])
+                    self.assertEqual(sum(r['result']['success'] is False for r in replies), 4)
+                    self.assertEqual(len(editor.children), 1)
+                    self.assertEqual(len(outcome[1]), int(architecture=='x64'))
             else:
                 with self.assertRaises(RecordError):
                     _turn_result(channel,1,_THREAD,None,launch=launch,
                                  read_projection=editor.read,edit_calls=calls,owned_check=architecture=='x64')
                 self.assertTrue(target_reached, 'refusal occurred before the intended event')
                 self.assertEqual(len(replies),last_admitted + int(case=='read-only'))
-                self.assertEqual(len(edits.receipts),int(case=='stale-after-edit'))
-                expected = _CHANGED if case=='stale-after-edit' else b'Changed independently' if case=='tampered' else initial
+                self.assertEqual(len(edits.receipts),0)
+                if no_prior:
+                    self.assertNotIn('read_corrections', channel.work_progress)
+                expected = b'Changed independently' if case=='tampered' else initial
                 self.assertEqual(editor.current,expected)
                 if case in ('before-delivery','pending-review','prepare-send-failed'):
                     self.assertIsNone(work.delivered)
@@ -278,11 +332,23 @@ class WindowsPriorPseudonymReview(TestCase):
             with self.subTest(architecture=architecture):
                 self.run_case(architecture,'success')
 
+    def test_read_corrections_release_no_content_before_the_correct_request(self):
+        for architecture in ('arm64','x64'):
+            for case in ('wrong-sha','wrong-part','stale-after-edit'):
+                with self.subTest(architecture=architecture,case=case):
+                    self.run_case(architecture,case)
+
+    def test_two_read_and_two_edit_corrections_close_in_one_verified_turn(self):
+        for architecture in ('arm64','x64'):
+            with self.subTest(architecture=architecture):
+                self.run_case(architecture,'combined-corrections')
+
     def test_prior_review_refuses_unapproved_or_inconsistent_reads(self):
-        cases = ('no-prior-approval','empty-target','before-delivery','pending-review','prepare-send-failed',
-                 'read-send-failed','duplicate-call','duplicate-request','direct-read','direct-shell','wrong-sha','other-copy',
-                 'wrong-part','tampered','not-safe','unconfirmed-edit','pending-edit','wrong-prior-pin',
-                 'revoked','other-turn','stale-after-edit','read-only')
+        cases = ('no-prior-approval','no-prior-missing-digest','no-prior-null-part','no-prior-wrong-part',
+                 'empty-target','before-delivery','pending-review','prepare-send-failed',
+                 'read-send-failed','duplicate-call','duplicate-request','direct-read','direct-shell','other-copy',
+                 'tampered','not-safe','unconfirmed-edit','pending-edit','wrong-prior-pin',
+                 'revoked','other-turn','read-only')
         for architecture in ('arm64','x64'):
             for case in cases:
                 with self.subTest(architecture=architecture,case=case):

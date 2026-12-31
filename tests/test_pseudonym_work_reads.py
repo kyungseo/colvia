@@ -348,7 +348,8 @@ class PseudonymReadTests(unittest.TestCase):
             calls.request(frame,TURN)
 
         def end(tool, ident, args):
-            item = notification(tool,ident,args,done=True,result=wire[-1]['result']['contentItems'])
+            response, = (row for row in wire if row['id'] == ident+'-request')
+            item = notification(tool,ident,args,done=True,result=response['result']['contentItems'])
             calls.notification('item/completed',dict(item,namespace='colvia'))
 
         start('prepare_copy','prepare',IDS)
@@ -361,9 +362,17 @@ class PseudonymReadTests(unittest.TestCase):
         edit_args={'file_id':'approved-file','before_sha256':digest(INITIAL),'new_text':RESULT}
         start(EDIT_TOOL,'write',edit_args)
         call(EDIT_TOOL,'write',edit_args)
-        with self.assertRaises(RecordError):
-            start(READ_RESULT,'unfinished-write',dict(IDS,sha256=digest(RESULT.encode())))
+        overlap = dict(IDS,sha256=digest(RESULT.encode()))
+        start(READ_RESULT,'unfinished-write',overlap)
+        call(READ_RESULT,'unfinished-write',overlap)
+        self.assertFalse(wire[-1]['result']['success'])
+        items = wire[-1]['result']['contentItems']
+        refusal = json.loads(items[0]['text'])
+        self.assertEqual(refusal['reason'],'edit_pending')
+        self.assertNotIn('markdown',refusal)
         end(EDIT_TOOL,'write',edit_args)
+        done = notification(READ_RESULT,'unfinished-write',overlap,done=True,result=items)
+        calls.notification('item/completed',dict(done,namespace='colvia',status='failed',success=False))
         with self.assertRaises(RecordError):
             start(EDIT_TOOL,'write',edit_args)
         args=dict(IDS,sha256=digest(RESULT.encode()))
@@ -382,7 +391,7 @@ class PseudonymReadTests(unittest.TestCase):
         start(READ_RESULT,'tampered',args)
         with self.assertRaises(RecordError):
             call(READ_RESULT,'tampered',args)
-        self.assertEqual(len(wire),3)
+        self.assertEqual(len(wire),4)
 
     @unittest.skipUnless(os.name=='posix','Mac host fixture uses the POSIX file adapter')
     def test_mac_host_result_requires_completed_edit_latest_hash_and_same_file(self):

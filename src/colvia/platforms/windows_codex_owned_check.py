@@ -141,7 +141,7 @@ class OwnedCheckCalls:
             result = self.edits.request(frame, turn)
             if self._request is None:
                 self._early_requests.add(request)
-            if params.get("tool") == EDIT_TOOL:
+            if params.get("tool") == EDIT_TOOL and result is not False:
                 mark_work(self.channel, stage="approved-edit-completed")
             return result
         watch_work(self.channel, 'check-request')

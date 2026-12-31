@@ -4,16 +4,24 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 
-from ..codec import RecordError, canonical_list_digest, require
+from ..codec import RecordError, canonical_bytes, canonical_list_digest, require
 from ..execution import schema
 from .windows_codex_file_editor import (
     EDIT_ANCHOR_BYTES, EDIT_BYTES, EDIT_TOOL, EXPANDED_EDIT_BYTES, FileEditBinding, FileEditReceipt,
 )
-from .windows_codex_startup_channel import watch_work
-from .windows_pseudonym_work import (EDIT_SIZE_ERROR, EMPTY_EDIT_SHA256, PSEUDONYM_EDIT_LIMIT,
-                                     PSEUDONYM_RESULT_LIMIT, RESULT_SIZE_ERROR, SINGLE_EDIT_FILE_ID)
+from .windows_codex_startup_channel import mark_work, watch_work
+from .windows_pseudonym_work import (EMPTY_EDIT_SHA256, PSEUDONYM_EDIT_LIMIT,
+                                     PSEUDONYM_RESULT_LIMIT, SINGLE_EDIT_FILE_ID)
 
 _ERROR = 'scoped-git-codex-file-callback-unproven'
+_MAX_EDIT_CORRECTIONS = 2
+_CORRECTIONS = {
+    'stale_before': 'Use the before_sha256 in this response.',
+    'old_text_mismatch': 'Copy one exact, unique old_text from the current output file.',
+    'edit_too_large': (f'Keep old_text within {EDIT_ANCHOR_BYTES} UTF-8 bytes and '
+                       f'old_text plus new_text within {PSEUDONYM_EDIT_LIMIT} UTF-8 bytes.'),
+    'result_too_large': f'Shorten the output to at most {PSEUDONYM_RESULT_LIMIT} UTF-8 bytes.',
+}
 _FIELDS = {'file_id','before_sha256','new_text'}
 _READ_TOOL = 'colvia_read_approved_file'
 _READ_PAGE_BYTES = 2048
@@ -58,8 +66,9 @@ def _utf8(value):
     return raw
 
 
-def _edit_arguments(value, file_id, *, channel, stage, partial, replacement_limit=EDIT_BYTES,
-                    segment_limit=EDIT_ANCHOR_BYTES, size_error=_ERROR, allow_empty_anchor=False):
+def _edit_arguments(value, file_id, *, channel, stage, partial, pseudonym=False):
+    # Defer only pseudonym size checks until the matching, authorized request.
+    # Both notifications must still bind the exact same arguments.
     watch_work(channel, stage + '-fields')
     require(type(value) is dict and (value.keys() == _FIELDS or
             (partial and value.keys() == _FIELDS | {'old_text'})), _ERROR)
@@ -72,28 +81,50 @@ def _edit_arguments(value, file_id, *, channel, stage, partial, replacement_limi
     replacement = _utf8(value['new_text'])
     if 'old_text' not in value:
         require(bool(replacement), _ERROR)
-        require(len(replacement) <= replacement_limit, size_error)
+        require(pseudonym or len(replacement) <= EDIT_BYTES, _ERROR)
         return before, None, replacement
     watch_work(channel, stage + '-anchor')
     anchor = _utf8(value['old_text'])
     if anchor == b'':
-        require(allow_empty_anchor and before == EMPTY_EDIT_SHA256 and bool(replacement), _ERROR)
-        require(len(replacement) <= replacement_limit, size_error)
-        return before, anchor, replacement
-    require(len(anchor) <= EDIT_ANCHOR_BYTES, _ERROR)
-    require(len(anchor) + len(replacement) <= segment_limit, size_error)
+        require(pseudonym and before == EMPTY_EDIT_SHA256 and bool(replacement), _ERROR)
+    require(pseudonym or len(anchor) + len(replacement) <= EDIT_ANCHOR_BYTES, _ERROR)
     return before, anchor, replacement
+
+
+def _replace_unique(current, anchor, replacement):
+    start = current.find(anchor)
+    if start < 0 or current.find(anchor, start + 1) >= 0:
+        return None
+    return current[:start] + replacement + current[start + len(anchor):]
 
 
 def _anchored_replacement(current, anchor, replacement, *, limit=EXPANDED_EDIT_BYTES,
                           error=_ERROR, size_error=None):
     require(type(current) is bytes and len(current) <= limit and b'\0' not in current, error)
-    start = current.find(anchor)
-    require(start >= 0 and current.find(anchor, start + 1) < 0, error)
-    raw = current[:start] + replacement + current[start + len(anchor):]
+    raw = _replace_unique(current, anchor, replacement)
     require(bool(raw), error)
     require(len(raw) <= limit, size_error or error)
     return raw
+
+
+def _pseudonym_replacement(current, expected, before, anchor, replacement):
+    require(type(current) is bytes and len(current) <= PSEUDONYM_RESULT_LIMIT and b'\0' not in current
+            and sha256(current).hexdigest() == expected, _ERROR)
+    if before != expected:
+        return None, 'stale_before'
+    anchor_size = len(anchor or b'')
+    if anchor_size > EDIT_ANCHOR_BYTES or anchor_size + len(replacement) > PSEUDONYM_EDIT_LIMIT:
+        return None, 'edit_too_large'
+    if anchor == b'':
+        require(current == b'', _ERROR)
+    elif anchor is not None:
+        replacement = _replace_unique(current, anchor, replacement)
+        if replacement is None:
+            return None, 'old_text_mismatch'
+        require(bool(replacement), _ERROR)
+        if len(replacement) > PSEUDONYM_RESULT_LIMIT:
+            return None, 'result_too_large'
+    return replacement, None
 
 
 def _call_id(value):
@@ -140,9 +171,9 @@ class FileEditCalls:
         require(type(partial) is bool and (not partial or preimage_sha256 is not None), _ERROR)
         self.partial = partial
         self.partial_edit = partial or pseudonym_work is not None
-        self.replacement_limit = PSEUDONYM_EDIT_LIMIT if pseudonym_work is not None else EDIT_BYTES
-        self.segment_limit = PSEUDONYM_EDIT_LIMIT if pseudonym_work is not None else EDIT_ANCHOR_BYTES
-        self.size_error = EDIT_SIZE_ERROR if pseudonym_work is not None else _ERROR
+        self._corrections = []
+        self._needs_edit = False
+        self._edit_reply = None
         self._read_offsets = set()
         require(not arm64 or pseudonym_work is not None or preimage_sha256 is not None, _ERROR)
         self.bound_worker = arm64 or pseudonym_work is not None or partial
@@ -164,6 +195,10 @@ class FileEditCalls:
     @property
     def pending(self):
         return self.writing or bool(self._reads)
+
+    @property
+    def settled(self):
+        return not self.pending and len(self.receipts) + len(self._corrections) == len(self.seen)
 
     def read_notification(self, method, item):
         watch_work(self.channel, 'approved-read-identity')
@@ -256,9 +291,7 @@ class FileEditCalls:
         ident = _call_id(item.get('id'))
         before, anchor, replacement = _edit_arguments(
             item.get('arguments'), self.file_id, channel=self.channel, stage='edit-notification-arguments',
-            partial=self.partial_edit, allow_empty_anchor=self.pseudonym_work is not None,
-            replacement_limit=self.replacement_limit, segment_limit=self.segment_limit,
-            size_error=self.size_error)
+            partial=self.partial_edit, pseudonym=self.pseudonym_work is not None)
         binding = (ident,before,anchor,replacement)
         if method=='item/started':
             watch_work(self.channel, 'edit-notification-start-binding')
@@ -271,10 +304,41 @@ class FileEditCalls:
         watch_work(self.channel, 'edit-notification-completion-binding')
         require(method=='item/completed' and self._edit_pending == binding, _ERROR)
         watch_work(self.channel, 'edit-notification-completion-result')
-        require(item.get('status')=='completed' and item.get('success') is True and
-                len(self.receipts)==len(self.seen),_ERROR)
-        self._edit_pending = None
-        return True
+        require(len(self.receipts) + len(self._corrections) == len(self.seen), _ERROR)
+        success = True
+        if self.pseudonym_work is not None:
+            require(self._edit_reply is not None, _ERROR)
+            success, items = self._edit_reply
+            require((success and 'contentItems' not in item) or item.get('contentItems') == items, _ERROR)
+        require(item.get('status') == ('completed' if success else 'failed')
+                and item.get('success') is success, _ERROR)
+        self._edit_pending = self._edit_reply = None
+        self._needs_edit = not success
+        return success
+
+    def _pseudonym_reply(self, request, success, payload):
+        items = [{'type':'inputText','text':canonical_bytes(payload).decode('utf-8')}]
+        self.channel._send({'jsonrpc':'2.0','id':request,'result':{'success':success,'contentItems':items}})
+        self._edit_reply = success, items
+
+    def _reject_edit(self, request, turn, expected, reason):
+        # Only preflight calls this path. Never convert worker or receipt errors to retries.
+        watch_work(self.channel, 'edit-correction-limit')
+        require(len(self._corrections) < _MAX_EDIT_CORRECTIONS, _ERROR)
+        watch_work(self.channel, 'edit-correction-' + reason.replace('_', '-'))
+        work = self.pseudonym_work
+        if not self._needs_edit:  # Corrective requests already revalidated the approval before preflight.
+            work.verify_delivery(self.thread, turn)
+        work.authorize_edit(self.thread, turn, self.target)
+        require(self.channel.thread_id == self.thread and self.channel.work_turn_id == turn
+                and sha256(self.read_projection(self.target)).hexdigest() == expected, _ERROR)
+        self._corrections.append(reason)
+        mark_work(self.channel, edit_corrections=list(self._corrections))
+        self._pseudonym_reply(request, False, {
+            'status':'edit_rejected', 'reason':reason, 'before_sha256':expected,
+            'guidance':'File unchanged. ' + _CORRECTIONS[reason] + ' Correct the edit and submit it again.',
+        })
+        return False
 
     def request(self, frame, turn):
         fields={'id','method','params'}
@@ -297,31 +361,38 @@ class FileEditCalls:
         ident = _call_id(params['callId'])
         before, anchor, replacement = _edit_arguments(
             params['arguments'], self.file_id, channel=self.channel, stage='edit-arguments',
-            partial=self.partial_edit, allow_empty_anchor=self.pseudonym_work is not None,
-            replacement_limit=self.replacement_limit, segment_limit=self.segment_limit,
-            size_error=self.size_error)
+            partial=self.partial_edit, pseudonym=self.pseudonym_work is not None)
         require(self._edit_pending == (ident,before,anchor,replacement)
-                and len(self.receipts)+1 == len(self.seen), _ERROR)
+                and len(self.receipts) + len(self._corrections) + 1 == len(self.seen), _ERROR)
         watch_work(self.channel, 'edit-preimage')
-        if self.approved_read:
-            expected = self.receipts[-1][1].after if self.receipts else self.preimage_sha256
-            require(before == expected, _ERROR)
-        current = self.read_projection(self.target)
-        require(sha256(current).hexdigest() == before, _ERROR)
-        if anchor == b'':
-            require(current == b'', _ERROR)
-        elif anchor is not None:
-            limit = PSEUDONYM_RESULT_LIMIT if self.pseudonym_work is not None else EXPANDED_EDIT_BYTES
-            size_error = RESULT_SIZE_ERROR if self.pseudonym_work is not None else _ERROR
-            replacement = _anchored_replacement(current, anchor, replacement, limit=limit, size_error=size_error)
+        work = self.pseudonym_work
+        if work is not None:
+            # This route handles edits only. Reserve the call before attempting a write.
+            require(len(self.requests) + 1 == len(self.seen), _ERROR)
+            self.requests.add(request)
+            if self._needs_edit:
+                work.verify_delivery(self.thread, turn)
+            expected = self.receipts[-1][1].after if self.receipts else work.initial
+            replacement, reason = _pseudonym_replacement(
+                self.read_projection(self.target), expected, before, anchor, replacement)
+            if reason is not None:
+                return self._reject_edit(request, turn, expected, reason)
+        else:
+            if self.approved_read:
+                expected = self.receipts[-1][1].after if self.receipts else self.preimage_sha256
+                require(before == expected, _ERROR)
+            current = self.read_projection(self.target)
+            require(sha256(current).hexdigest() == before, _ERROR)
+            if anchor is not None:
+                replacement = _anchored_replacement(current, anchor, replacement)
         after = sha256(replacement).hexdigest()
         require(before != after, _ERROR)
-        self.requests.add(request)  # A failed or uncertain write is never retried in this turn.
+        if work is None:
+            self.requests.add(request)
         watch_work(self.channel, 'edit-native-proof')
         binding_sha = None
         if self.bound_worker:
             launch = self.editor.launch
-            work = self.pseudonym_work
             binding = FileEditBinding(launch.digest(),launch.work_sha256,self.thread,turn,ident,request,
                                       work.commitment if work is not None else None,str(self.target),before,after)
             binding_sha = binding.digest()
@@ -354,14 +425,24 @@ class FileEditCalls:
         self.receipts.append((ident,receipt))
         self._read_offsets.clear()
         watch_work(self.channel, 'edit-reply')
+        if work is not None:
+            # A confirmed local edit remains a fact even if the reply pipe closes.
+            mark_work(self.channel, stage='approved-edit-completed')
+            return self._pseudonym_reply(request, True, {
+                'status':'applied', 'after_sha256':after,
+                'guidance':'Use after_sha256 as sha256 for read_result or before_sha256 for the next edit.',
+            })
         self.channel._send({'jsonrpc':'2.0','id':request,'result':{'success':True,'contentItems':[
             {'type':'inputText','text':'Edit applied to approved copy. SHA-256 '+after}]}})
 
     def postimages(self):
         watch_work(self.channel, 'approved-file-turn-pending')
         require(not self.pending, _ERROR)
+        if self._needs_edit:
+            watch_work(self.channel, 'edit-correction-required')
+            raise RecordError(_ERROR)
         watch_work(self.channel, 'approved-file-postimage')
-        require(self.receipts and len(self.receipts) == len(self.seen), _ERROR)
+        require(self.receipts and self.settled, _ERROR)
         after = self.receipts[-1][1].after
         require(sha256(self.read_projection(self.target)).hexdigest()==after,_ERROR)
         return {str(self.target):after}

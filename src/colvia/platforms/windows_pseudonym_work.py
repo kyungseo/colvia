@@ -15,6 +15,15 @@ from ..pseudonym_approved_copy import CHANGED, read_approved
 from ..scoped_git_records import digest, pseudonym_target
 
 ERROR = 'scoped-git-pseudonym-copy-unproven'
+
+
+class ReadPartUnavailable(RecordError):
+    """A page outside the verified document is a correctable request."""
+
+    def __init__(self):
+        super().__init__(ERROR)
+
+
 SINGLE_EDIT_FILE_ID = 'approved-file'
 EMPTY_EDIT_SHA256 = sha256(b'').hexdigest()
 EDIT_SIZE_ERROR = 'scoped-git-pseudonym-edit-too-large'
@@ -342,7 +351,8 @@ class PseudonymWork:
 
     def read_part(self, thread, turn, part):
         self.verify_delivery(thread,turn)
-        require(type(part) is int and 1 <= part <= len(self.parts), ERROR)
+        if type(part) is not int or not 1 <= part <= len(self.parts):
+            raise ReadPartUnavailable()
         response = {'status':'section', 'copy_id':self.grant['copy_id'], 'part':part,
                     'parts':len(self.parts), 'markdown':self.parts[part-1]}
         require(_wire_safe(response), ERROR)
@@ -360,7 +370,8 @@ class PseudonymWork:
         self.check_text(text)
         response = {'status':'result', 'copy_id':self.grant['copy_id'], 'sha256':latest}
         parts = _copy_parts(text,response,limit=PSEUDONYM_RESULT_LIMIT)
-        require(type(part) is int and 1 <= part <= len(parts), ERROR)
+        if type(part) is not int or not 1 <= part <= len(parts):
+            raise ReadPartUnavailable()
         response.update(markdown=parts[part-1],part=part,parts=len(parts))
         if self._review_masks is not None:
             self.verify_delivery(thread,turn)

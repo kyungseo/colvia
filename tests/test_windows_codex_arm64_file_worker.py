@@ -664,6 +664,7 @@ def notice(method, **params):
 
 
 class PseudonymPort:
+    initial = digest(INITIAL)
     commitment = 'c'*64
     grant = {'project_id':'p','document_id':'d','copy_id':'c','result_id':'r'}
     copy = {'status':'ready','copy_id':'c','markdown':'anonymous','before_sha256':digest(INITIAL)}
@@ -751,9 +752,14 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
             yield frame
             reply = replies[-1]
             self.assertEqual(reply['id'], frame['id'])
-            self.assertTrue(reply['result']['success'])
+            rejected = stale_digest and ident == 'adjust'
+            self.assertIs(reply['result']['success'], not rejected)
             items = reply['result']['contentItems']
             end = dict(notification(tool, ident, args, done=True, result=items), namespace='colvia')
+            if rejected:
+                self.assertEqual(json.loads(items[0]['text'])['before_sha256'],digest(replacement.encode()))
+                self.assertEqual(editor.current, replacement.encode())
+                end.update(status='failed',success=False)
             yield notice('item/completed', item=end)
 
         def peer():
@@ -769,7 +775,7 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
             if empty_target:
                 edit['old_text'] = ''
             yield from exchange(EDIT_TOOL,'replace',edit)
-            after = replies[-1]['result']['contentItems'][0]['text'].rsplit(maxsplit=1)[-1]
+            after = json.loads(replies[-1]['result']['contentItems'][0]['text'])['after_sha256']
             self.assertEqual(after, digest(replacement.encode()))
             ids = {key:grant[key] for key in ('project_id','document_id','copy_id')}
             copy = exchange('prepare_copy','reread',dict(ids,part=1))
@@ -789,6 +795,11 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
                                 {'file_id':ready['file_id'],
                                  'before_sha256':ready['before_sha256'] if stale_digest else after,
                                  'old_text':'Next review','new_text':'Review confirmed'})
+            if stale_digest:
+                yield from exchange('read_result','unchanged',dict(ids,sha256=after))
+                self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],replacement)
+                yield from exchange(EDIT_TOOL,'corrected',{'file_id':ready['file_id'],
+                    'before_sha256':after,'old_text':'Next review','new_text':'Review confirmed'})
             yield from exchange('read_result','latest',dict(ids,sha256=digest(final.encode())))
             self.assertEqual(json.loads(replies[-1]['result']['contentItems'][0]['text'])['markdown'],final)
             answer = {'id':'final','type':'agentMessage','phase':'final_answer',
@@ -799,23 +810,17 @@ class Arm64FileWorkerReceiver(unittest.TestCase):
 
         frames = peer()
         channel.frames = SimpleNamespace(get=lambda timeout: next(frames))
-        if stale_digest:
-            with self.assertRaisesRegex(RecordError, 'scoped-git-codex-file-callback-unproven'):
-                _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
-                             edit_calls=calls)
-            self.assertEqual([reply['id'] for reply in replies], ['prepare-request','replace-request','reread-request','result-request'])
-            self.assertEqual(editor.current, replacement.encode())
-        else:
-            outcome = _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
-                                   edit_calls=calls)
-            self.assertEqual(outcome, (TURN, (), {}, {target:digest(final.encode())}))
-            self.assertEqual(editor.current, final.encode())
-            self.assertEqual(editor.binding.grant_sha256, work.commitment)
-            with self.assertRaises(RecordError):
-                calls.closed_digest(editor.children[:1])
-            self.assertEqual(len(calls.closed_digest(editor.children)), 64)
-            self.assertEqual([reply['id'] for reply in replies],
-                             ['prepare-request','replace-request','reread-request','result-request','adjust-request','latest-request'])
+        outcome = _turn_result(channel,1,THREAD,None,launch=editor.launch,read_projection=editor.read,
+                               edit_calls=calls)
+        self.assertEqual(outcome, (TURN, (), {}, {target:digest(final.encode())}))
+        self.assertEqual(editor.current, final.encode())
+        self.assertEqual(editor.binding.grant_sha256, work.commitment)
+        with self.assertRaises(RecordError):
+            calls.closed_digest(editor.children[:1])
+        self.assertEqual(len(calls.closed_digest(editor.children)), 64)
+        self.assertEqual([reply['id'] for reply in replies],
+                         ['prepare-request','replace-request','reread-request','result-request','adjust-request']
+                         + (['unchanged-request','corrected-request'] if stale_digest else []) + ['latest-request'])
         self.assertTrue(files.read.call_args_list)
         self.assertTrue(all(call.args == (root/'grant.json',8192) for call in files.read.call_args_list))
 

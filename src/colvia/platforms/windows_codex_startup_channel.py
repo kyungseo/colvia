@@ -50,6 +50,7 @@ _HOST_FAILURE_CHECKS = frozenset(('host.accept', 'host.peer', 'host.response',
                                  'host.stderr', 'host.pending-peers'))
 
 _SAFE_REFUSAL_CODES = frozenset((
+    'scoped-git-pseudonym-copy-unproven',
     _ERROR, _CLOSURE, _OPERATION_TIMEOUT, _CONNECTION_CLOSED, MODERATION_RESTRICTED,
     'scoped-git-codex-work-unproven',
     'scoped-git-codex-owned-check-unproven', 'scoped-git-codex-file-callback-unproven',
