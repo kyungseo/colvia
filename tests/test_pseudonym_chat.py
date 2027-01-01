@@ -235,7 +235,8 @@ class AttachedParticleTests(unittest.TestCase):
             with self.subTest(value=value):
                 mapping = {"⟦이름 A·aaaaaaaaaaaa⟧": value}
                 self.assertEqual(prepare_question(control, mapping, "ko"), control)
-                self.assertEqual(restored(control, mapping, "ko")[3], 0)
+                # Both compound names stay intact, with a location to review for each.
+                self.assertEqual(restored(control, mapping, "ko")[3], 2 if value == "Ann" else 0)
 
     def test_explicitly_masked_short_names_do_not_require_a_mapping(self):
         for language in ('ko', 'en'):
@@ -346,6 +347,29 @@ class ReopenedNameNoticeTests(unittest.TestCase):
                     self.assertNotIn(marker, hint)
                     if raw == '서한솔':
                         self.assertNotIn(raw, hint)
+
+    def test_manual_names_next_to_markup_or_in_filenames(self):
+        for language in ('ko', 'en'):
+            for name, spelling, match in (('Jo', '_Jo_', True), ('Jo', 'Jo.pdf', True),
+                                          ('Jo', 'minutes_Jo_v2.docx', True),
+                                          ('푸른들물류', '푸른들물류-제안서.pptx', True),
+                                          ('Go', 'We Go.', False), ('보고', '다음 보고.', False)):
+                with self.subTest(language=language, spelling=spelling):
+                    marker = '⟦Name A·000111222aaa⟧'
+                    copy = Approved('id', Path('.'), Path('memo.md'), '000111222aaa',
+                                    marker + '\n' + spelling, {marker:name})
+                    self.confirm(copy, language, match=match)
+
+    def test_a_warning_does_not_need_to_choose_between_labels(self):
+        source = 'Company: Juniper Shop\nCompany: JUNIPER SHOP\nExtra: Juniper SHOP'
+        doc = Document(source, 'en', kind='md')
+        for left, right, edit in reversed(doc.spans):
+            if edit.start > source.index('Extra:'):
+                doc.change('keep', units(doc.text[:left]), units(doc.text[:right]), False)
+        self.assertEqual({'Juniper Shop', 'JUNIPER SHOP'}, set(doc.mapping.values()))
+        self.assertIn('Juniper SHOP', doc.text)
+        copy = Approved('id', Path('.'), Path('memo.md'), doc.code, doc.text, doc.mapping)
+        self.confirm(copy, 'en', match=True)
 
     def test_manual_names_and_unrelated_markers(self):
         for language in ('ko', 'en'):

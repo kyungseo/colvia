@@ -70,7 +70,7 @@ class SelectionTests(unittest.TestCase):
         for lang in ('ko', 'en'):
             doc = Document('Do not distribute\nContract value: $200,000', lang)
             copy = SimpleNamespace(commitment='local', source=Path('fixture.md'),
-                                   text=doc.text, code=doc.code, source_current=True)
+                                   text=doc.text, code=doc.code, mapping=doc.mapping, source_current=True)
             store = SimpleNamespace(load=lambda *args, **kwargs: copy)
             pages = []
             steps = iter(['copy', 'cancel', 'reviewSave', 'back', 'cancel'])

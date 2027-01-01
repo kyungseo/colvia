@@ -63,8 +63,58 @@ _INSIDE = re.compile(rf"(?<={_LETTER}{_JOINER})(?={_LETTER})")
 _CONTINUES = re.compile(rf"(?<={_LETTER})(?!['’ʼ＇][sSｓＳ](?!\w)){_JOINER}{_LETTER}")
 
 
+# Underscores delimit names in filenames and markup. Preserve the old
+# expressions above when reconstructing the exact text of an older approval.
+WORD = r"(?:[^\W_]|[\u0300-\u036f])"
+_NON_HANGUL = rf"(?![\u1100-\u11ff\u3130-\u318f가-힣]){_LETTER}"
+_APOSTROPHE = r"['’ʼ＇]"
+_HYPHEN = r"[-‐‑－]"
+_JOINED_LEFT = re.compile(rf"(?:(?<={_NON_HANGUL}{_HYPHEN})(?={_NON_HANGUL})"
+                          rf"|(?<={_LETTER}{_APOSTROPHE})(?={_LETTER}))")
+_JOINED_RIGHT = re.compile(rf"(?:(?<={_NON_HANGUL}){_HYPHEN}{_NON_HANGUL}"
+                           rf"|(?<={_LETTER})(?!{_APOSTROPHE}[sSｓＳ](?!{WORD})){_APOSTROPHE}{_LETTER})")
+
+
 def compound_edge(text, first, last):
-    return bool(_INSIDE.match(text, first) or _CONTINUES.match(text, last))
+    return bool(_JOINED_LEFT.match(text, first) or _JOINED_RIGHT.match(text, last))
+
+
+def joined_name_spans(source, originals):
+    """Suggest possible variants without changing their spelling on restore."""
+    names = {key(n) for n in originals if n and '\n' not in n and '\r' not in n
+             and unicodedata.normalize('NFC', n)[-1].isalpha()}
+    if not names:
+        return
+    # A filename may omit the spaces in a registered name, or replace them
+    # with '_' or '-'. Require each word in full, preserving its order.
+    choices = []
+    for n in sorted(names, key=lambda n: (-len(n), n)):
+        words = n.split(' ')
+        if len(words) > 1 and all(w and w[0].isalpha() for w in words):
+            choices.append(r'[ _‐‑-]?'.join(map(re.escape, words)))
+        else:
+            choices.append(re.escape(n))
+    terms = '|'.join(choices)
+    view, offsets = comparison(source)
+    # Look ahead so a longer spelling cannot hide a second, overlapping name.
+    for m in re.finditer(rf'(?=({terms}))', view):
+        i, j = m.span(1)
+        if i not in offsets or j not in offsets:
+            continue
+        a, b = offsets[i], offsets[j]
+        before, after = view[max(0, i - 1):i], view[j:j + 1]
+        if before.isalpha() and before != 'ʼ':
+            continue
+        if (after and re.match(WORD, after) and not after.isnumeric() and after != 'ʼ'
+                and not KNOWN_END.match(view, j)
+                and not (takes_title(m[1]) and TITLE_END.match(view, j))):
+            continue
+        # Some symbols decompose to a base plus a combining mark. Never
+        # silently ignore the name after that mark or split the symbol.
+        if (m[1] not in names or before.isnumeric() or after.isnumeric()
+                or before == 'ʼ' or after == 'ʼ' or compound_edge(view, i, j)
+                or before and unicodedata.combining(before)):
+            yield a, b
 
 
 def _extra_particles():
@@ -85,6 +135,8 @@ def _extra_particles():
 
 
 EXTRA_PARTICLES = _extra_particles()
+_ENDINGS = SUFFIX + "|" + "|".join(key(p) for p in EXTRA_PARTICLES)
+KNOWN_END = re.compile(rf"(?:{_ENDINGS})(?!{WORD})")
 
 # Only fresh name checks opt in. Match the whole ending, without consuming
 # any of it or generating every title/particle combination as a separate word.
@@ -107,12 +159,13 @@ def _title_pattern():
 
 TITLE_PATTERN = _title_pattern()
 FOLDED_TITLE_PATTERN = unicodedata.normalize("NFD", TITLE_PATTERN)
-TITLE_END = re.compile("(?:" + TITLE_PATTERN + "|" + FOLDED_TITLE_PATTERN + r")(?![\w\u0300-\u036f])")
+TITLE_END = re.compile(rf"(?:{TITLE_PATTERN}|{FOLDED_TITLE_PATTERN})(?!{WORD})")
 
 
 def word_pattern(tokens, *, extra_particles=()):
     """Match whole spellings and trailing Korean particles in a key() view."""
-    word = r"[\w\u0300-\u036f]"
+    word = WORD if extra_particles else r"[\w\u0300-\u036f]"
+    inside, continues = (_JOINED_LEFT, _JOINED_RIGHT) if extra_particles else (_INSIDE, _CONTINUES)
     tokens = sorted(set(tokens) - {""}, key=len, reverse=True)
     if not tokens:
         return None
@@ -120,7 +173,7 @@ def word_pattern(tokens, *, extra_particles=()):
     if extra_particles:
         suffix += "|" + "|".join(re.escape(key(p)) for p in extra_particles)
     choices = "|".join(map(re.escape, tokens))
-    simple = (rf"(?:{choices})(?!{_CONTINUES.pattern})"
+    simple = (rf"(?:{choices})(?!{continues.pattern})"
               rf"(?=(?P<particle>{suffix})?(?!{word}))")
     # Try the original whole spellings before the title fallback. A registered
     # full name such as "Example Group" must win over a shorter registered name.
@@ -128,12 +181,12 @@ def word_pattern(tokens, *, extra_particles=()):
     if titled:
         fallback = rf"(?:{'|'.join(titled)})(?=(?P<title>{FOLDED_TITLE_PATTERN})(?!{word}))"
         simple = rf"(?:{simple}|{fallback})"
-    return re.compile(rf"(?<!{word})(?!{_INSIDE.pattern}){simple}")
+    return re.compile(rf"(?<!{word})(?!{inside.pattern}){simple}")
 
 
 def contains_label(view, label):
     """Compare a complete replacement label in a normalized source view."""
-    word = r"[\w\u0300-\u036f]"
+    word = WORD
     token = key(label)
     if token not in view:
         return False

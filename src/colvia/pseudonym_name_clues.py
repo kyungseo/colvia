@@ -5,7 +5,7 @@ from datetime import date
 import re
 from typing import Literal
 
-from ._copydesk.engine.copy_names import WIDTH, comparison, compound_edge, key, word_pattern
+from ._copydesk.engine.copy_names import WIDTH, WORD, comparison, compound_edge, joined_name_spans, key, word_pattern
 from .pseudonym_detection import _MD_FENCE, _markdown_fields
 from .pseudonym_rules import _DATE, is_name
 
@@ -448,8 +448,8 @@ def base_name_clues(original: str, *, kind='txt') -> tuple[Clue, ...]:
 
 _ORG_ABBREVIATION = re.compile(
     r'\([ \t]{0,4}(?:(?P<explicit>이하|약칭|(?i:hereafter|abbrev\.?))[ \t:]{1,8})?'
-    r'(?P<quote>["“\x27])?(?P<short>[A-Z]{2,10}|[가-힣]{2,10})'
-    r'(?(quote)["”\x27])[ \t]{0,4}\)')
+    r'(?P<quote>["“\x27])?(?P<short>[A-Z]{2,10}|[가-힣]{2,10}?)'
+    r'(?(quote)["”\x27])(?:[ \t]?(?:이)?라[ \t]?(?:한다|함|합니다|칭한다|칭함|칭합니다|부른다))?[ \t]{0,4}\)')
 _ORG_WORD = re.compile(r'[A-Za-zÀ-ÖØ-öø-ÿ가-힣][\w&.\x27-]*')
 _ORG_CONNECTORS = frozenset(('and', 'for', 'in', 'of', 'the'))
 _FORMAL_ORG_ENDINGS = _EN_ORG_ENDINGS | {
@@ -535,29 +535,42 @@ def _organization_forms(doc, text):
     if find:
         view = _english_name_view(text, doc.kind)
         view = _EMAIL.sub(lambda hit: ' ' * len(hit[0]), view)
-        for hit in word_pattern(find).finditer(view):
-            yield *hit.span(), 'possible-name'
+        # Particle matching uses decomposed Hangul. Keep English initials
+        # case-sensitive and return positions in the original text.
+        korean = {term for term in find if re.fullmatch(r'[가-힣]+', term)}
+        if find - korean:
+            for hit in word_pattern(find - korean).finditer(view):
+                yield *hit.span(), 'possible-name'
+        if korean:
+            folded, offsets = comparison(view)
+            for hit in word_pattern({key(term) for term in korean}).finditer(folded):
+                if hit.start() in offsets and hit.end() in offsets:
+                    yield offsets[hit.start()], offsets[hit.end()], 'possible-name'
 
 
 def attached_name_spans(source, originals):
+    """Keep source order so occupied fields can be skipped in one pass."""
+    originals = tuple(originals)
+    yield from sorted(set(_hangul_spans(source, originals)).union(joined_name_spans(source, originals)))
+
+
+def _hangul_spans(source, originals):
     """Flag a known prefix before Hangul without treating it as a word boundary."""
     if not re.search(r'[가-힣ᄀ-ᄒ]', source):
         return
-    from ._copydesk.engine.copy_names import EXTRA_PARTICLES, SUFFIX, TITLE_END, takes_title
+    from ._copydesk.engine.copy_names import KNOWN_END, TITLE_END, takes_title
     names = {key(name) for name in originals if name and name[-1].isalpha()
              and '\n' not in name and '\r' not in name}
     if not names:
         return
     # Match the longest spelling before testing the next syllable. Otherwise
     # a known full name could also turn its shorter prefix into a new alert.
-    endings = '|'.join(key(p) for p in EXTRA_PARTICLES)
-    ordinary = re.compile(r'(?:' + SUFFIX + '|' + endings + r')(?![\w\u0300-\u036f])')
     terms = '|'.join(map(re.escape, sorted(names, key=len, reverse=True)))
     view, offsets = comparison(source)
-    for hit in re.finditer(r'(?<![\w\u0300-\u036f])(?:' + terms + ')', view):
+    for hit in re.finditer(rf'(?<!{WORD})(?:{terms})', view):
         left, right = hit.span()
         # Known endings already follow the ordinary name and repeat rules.
-        if (not _HANGUL_START.match(view, right) or ordinary.match(view, right)
+        if (not _HANGUL_START.match(view, right) or KNOWN_END.match(view, right)
                 or (takes_title(hit[0]) and TITLE_END.match(view, right))
                 or left not in offsets or right not in offsets or compound_edge(view, left, right)):
             continue
@@ -584,7 +597,6 @@ def name_clues(doc, *, static: tuple[Clue, ...] | None = None) -> tuple[Clue, ..
         return static
     found = set(static)
     found.update(related)
-    found.update((i, j, 'possible-name') for i, j in attached)
     if latin:
         speaker_names = {value for value in latin if value.casefold() not in _SINGLE_HEADINGS}
         if speaker_names:
@@ -594,4 +606,8 @@ def name_clues(doc, *, static: tuple[Clue, ...] | None = None) -> tuple[Clue, ..
         if variants:
             found.update((*hit.span('name'), 'possible-name') for hit in pattern.finditer(text)
                          if hit['name'] in variants and _person(hit['name'], allow_single=True))
-    return _ordered(text, found)
+    # Compound edges exclude guesses, but an explicit registration still
+    # needs a visible review location even when it cannot be auto-edited.
+    ordered = set(_ordered(text, found))
+    ordered.update((i, j, 'possible-name') for i, j in attached)
+    return tuple(sorted(ordered))

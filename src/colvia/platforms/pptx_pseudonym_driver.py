@@ -6,7 +6,7 @@ from zipfile import BadZipFile
 
 from ..ui_language import ui_text as _t
 from .._copydesk.answer_names import LABEL
-from .._copydesk.engine.copy_names import EXTRA_PARTICLES, Name, PreviewError, key, validate_text, word_pattern
+from .._copydesk.engine.copy_names import EXTRA_PARTICLES, Name, PreviewError, joined_name_spans, key, validate_text, word_pattern
 from .._copydesk.engine.copy_office import (
     EXTRACTED_TEXT_LIMIT, READING_NOTES, VISIBLE_OMISSIONS, ExtractedTextLimit, extract_bytes,
 )
@@ -17,7 +17,7 @@ from .._copydesk.review_masks import MaskedCopy, selected_phrase, value_matches
 from .._copydesk.text_render import CsvStructureError, MarkdownStructureError, render
 from ..codec import RecordError, require
 from ..credentials import copy_secret_label, copy_secret_spans
-from ..pseudonym_result_names import UnresolvedReferences, references, restore_names
+from ..pseudonym_result_names import UnresolvedReferences, joined_label_spans, references, restore_names
 from ..scoped_git_records import LIMIT
 from ..pseudonym_limits import COPY_LIMIT, NAMES_COUNT, NAME_CHARACTERS, PSEUDONYM_RESULT_LIMIT
 
@@ -69,6 +69,10 @@ def _shape_note(notices, language):
     if language == 'ko':
         return f'〔원본 확인 · 글상자·도형의 글 {total}개 제외{detail}〕'
     return f'[Check the original · Text omitted from shapes or text boxes ({total}){detail}]'
+
+
+class JoinedName(RecordError):
+    """A possible registered spelling still needs masking in the local copy."""
 
 
 class MissingOriginalNames(RecordError):
@@ -181,6 +185,7 @@ class PptxDriver:
         self.manual_review = manual_review
         self.csv_headings = csv_headings
         self.office_notices = ()
+        self.pdf_notes = ()
         self.source_sections = ()
         self.replacements = ()
         self.replacement_origins = ()
@@ -281,6 +286,8 @@ class PptxDriver:
             if self._extracted is None:
                 self._extracted = self._extract_source()
             text, kind, slide_notes, omissions, self.office_notices, structure = self._extracted
+            if self.source_type == '.pdf':
+                self.pdf_notes = tuple((slide_notes or {}).values())
             replacements = [Name(value, label) for label, value in self.mapping.items()]
             selection = ('*','*') if kind == 'csv' else set()
             spans, display_sections = [], []
@@ -320,6 +327,16 @@ class PptxDriver:
             actual = set(protected)
             literal = {(match.start(),match.end()):match.group() for match in LABEL.finditer(body)
                        if match.group() in used and match.span() not in actual}
+            if used and not self._legacy_particles:
+                ends = [b for _, b in protected]
+                for i, j in joined_label_spans(body, used):
+                    if (i, j) in actual:
+                        continue
+                    # A new suffix such as -1 must never turn a replacement
+                    # into a different registered identifier.
+                    k = bisect_right(ends, i)
+                    require(k == len(ends) or protected[k][0] >= j, ERROR)
+                    literal[i,j] = body[i:j]
             detected = {(hit.start,hit.end) for hit in hits}
             for label in dict.fromkeys(literal.values()):
                 for hit in document.matches(label,protected=protected):
@@ -386,6 +403,8 @@ class PptxDriver:
         if copy_bytes > COPY_LIMIT:
             raise ReviewLimit(occurrences=len(self.hits),groups=len(self.groups()),
                               reason='copy',copy_bytes=copy_bytes)
+        if not self._legacy_particles and self.has_joined_name(copy):
+            raise JoinedName(ERROR)
         require(self._safe_text(copy,COPY_LIMIT,kind=self.document.kind,
                                 delivery=not self._legacy_particles), ERROR)
         return copy
@@ -449,6 +468,9 @@ class PptxDriver:
     def ready(self):
         return self.candidate is not None and self.review_status() in ('not-needed', 'confirmed')
 
+    def has_joined_name(self, text):
+        return next(joined_name_spans(text, self.mapping.values()), None) is not None
+
     def safe_for_agent(self, text):
         return self._safe_text(text, _MAX_TEXT, delivery=True)
 
@@ -478,6 +500,8 @@ class PptxDriver:
             short_names = delivery_names if delivery else saved_names
             if short_names and short_names.search(normalized):
                 return False
+            if delivery and self.has_joined_name(text):
+                return False
             return (not found
                     and not any(hit.kind == 'secret' for hit in
                                 value_matches(text,kind,copy_secret_label,copy_secret_spans))
@@ -490,7 +514,8 @@ class PptxDriver:
         require(self.ready() and self.safe_for_result(text), ERROR)
         try:
             result, _, _ = restore_names(text,self.names_in_copy,
-                                         input_size=len(text.encode('utf-8')),max_bytes=LIMIT)
+                                         input_size=len(text.encode('utf-8')),max_bytes=LIMIT,
+                                         approved_text=self.candidate if self.review_status() == 'confirmed' else None)
         except UnresolvedReferences:
             raise RecordError(ERROR) from None
         require(result is not None,ERROR)

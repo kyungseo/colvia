@@ -166,7 +166,10 @@ def recommendations(driver, original, untouched, *, include_names):
     if kind == 'xlsx' and driver._extracted and original.startswith(driver._extracted[0]):
         # A generated omission notice is not a cell in the validated stream.
         evidence = driver._extracted[0]
-    findings = tuple(detect(evidence, language=driver.language, kind=kind, limit_aliases=False))
+    # A proposed name must list the same occurrences that a new registration
+    # will replace. Keep the exact selection check when applying the proposal.
+    findings = tuple(detect(evidence, language=driver.language, kind=kind,
+                            limit_aliases=False, chat_names=include_names))
     for found in findings:
         raw = original[found.start:found.end]
         span = untouched((found.start, found.end))
@@ -182,7 +185,7 @@ def recommendations(driver, original, untouched, *, include_names):
         occupied = tuple((hit.start, hit.end) for hit in findings)
         detected_names = {key(' '.join(original[hit.start:hit.end].split()))
                           for hit in findings if hit.reversible and hit.kind in ('person', 'organization')}
-        for start, end, clue_kind in english_name_clues(original, kind=kind):
+        for start, end, clue_kind in english_name_clues(original, kind=kind, chat_names=include_names):
             raw = original[start:end]
             spelling = key(' '.join(raw.split()))
             if overlaps(occupied, (start, end)):

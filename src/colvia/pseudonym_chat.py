@@ -10,7 +10,7 @@ from unicodedata import normalize
 from . import pseudonym_export as exports, pseudonym_reply as replies
 from . import pseudonym_copy_editor as editor
 
-from ._copydesk.engine.copy_names import EXTRA_PARTICLES, WIDTH, comparison, key, word_pattern
+from ._copydesk.engine.copy_names import EXTRA_PARTICLES, WIDTH, comparison, joined_name_spans, key, word_pattern
 from .codec import RecordError, require
 from .pseudonym_chat_store import ERROR, ChatStore, ProjectSource, SourceUnavailable
 from .pseudonym_chat_window import window
@@ -117,21 +117,50 @@ def _registered_name(label, value):
     return full_name_spelling(value) and _person(value)
 
 
-def _has_visible_name(copy):
-    """Check only registered spellings outside complete labels and mask tokens."""
-    names = {label: value for label, value in copy.mapping.items() if _registered_name(label, value)}
-    if not names:
-        return False
-    marks = _COPY_MARK.finditer(copy.text)
-    mark = None
-    for left, right, _ in _known(copy.text, names):
-        while not mark or mark.end() <= left:
+_FILENAME_EDGES = frozenset('_＿-－‐‑*＊')
+
+
+def _filename_edge(text, start, end):
+    left, right = text[max(0, start-1):start], text[end:end+1]
+    # A sentence-ending period alone is not a file extension.
+    return (left in _FILENAME_EDGES or right in _FILENAME_EDGES
+            or right in ('.', '．') and text[end+1:end+2].isalnum()
+            or left in ('.', '．') and start > 1 and text[start-2].isalnum())
+
+
+def _visible_names(text, mapping, *, joined=False):
+    """A manual Name can denote an organization, abbreviation or short given name."""
+    if joined:
+        names = [v for label, v in mapping.items() if _MARKER.fullmatch(label) and
+                 label[1:].split(' ', 1)[0] in (*NAMES['name'], *NAMES['person'], *NAMES['organization'])]
+        spans = joined_name_spans(text, names)
+    else:
+        # Older copies could leave a manual short name in a filename or
+        # emphasis. Keep the stricter full-name check for ordinary prose.
+        registered = {k: v for k, v in mapping.items() if _registered_name(k, v)}
+        manual = {k: v for k, v in mapping.items() if k not in registered and _MARKER.fullmatch(k)
+                  and k[1:].split(' ', 1)[0] in NAMES['name'] and any(c.isalpha() for c in v)}
+        # A folded match can have several labels. A warning never has to
+        # choose one of them to perform a replacement.
+        registered_keys = {key(v) for v in registered.values()}
+        spans = ((i, j) for i, j, _ in _known(text, registered | manual)
+                 if key(text[i:j]) in registered_keys or _filename_edge(text, i, j))
+    marks = _COPY_MARK.finditer(text)
+    mark = next(marks, None)
+    for left, right in spans:
+        while mark and mark.end() <= left:
             mark = next(marks, None)
-            if not mark:
-                return True
-        if right <= mark.start():
-            return True
-    return False
+        if not mark or right <= mark.start():
+            yield left, right
+
+
+def _has_visible_name(copy, *, joined=False):
+    return next(_visible_names(copy.text, copy.mapping, joined=joined), None) is not None
+
+
+def _joined_warning():
+    return t('숫자나 기호가 붙거나 띄어쓰기가 바뀐 이름이 남아 있을 수 있습니다. 공유 전에 확인하세요.',
+             'A name may still appear with different spacing or next to a number or punctuation. Check before sharing.')
 
 
 def prepare_question(text, mapping, language, *, hidden=(), kept=()):
@@ -183,6 +212,7 @@ def restored(text, mapping, language, *, hidden=(), short=()):
     # Classify the local reply before restoring it. Mark a pasted original,
     # never flag a deliberate restoration as a provider disclosure.
     flags = [(i,j) for i,j,_ in _known(text,mapping,hidden)]
+    flags.extend(joined_name_spans(text, mapping.values()))
     flags.extend((d.start,d.end) for d in detect(text, language=language, chat_names=True) if d.locked)
     flags.extend((m.start,m.end) for m in (*unknown, *short))
     # Exclude only the local substitutions. An input warning can straddle
@@ -393,7 +423,12 @@ def _conversation(send, store, copy, question, restricted=False):
                 require(store.load(copy.commitment) == copy, ERROR)
                 hidden, kept = store.filters(copy)
                 body = prepare_question(phrase, copy.mapping, ui_language(), hidden=hidden, kept=kept)
-                if _copy(send, store, copy, body, verify_input, summary=_sharing_note(phrase, restricted)):
+                summary = _sharing_note(phrase, restricted)
+                warnings = [(i, j, 'warning') for i, j in _visible_names(body, copy.mapping, joined=True)]
+                if warnings:
+                    summary += _joined_warning()
+                if _copy(send, store, copy, body, verify_input, summary=summary,
+                         marks=marks_for(body, warnings) if warnings else None):
                     return 'copied', False
             else:
                 action = _reply(send, store, copy, phrase, verify_input)
@@ -513,6 +548,8 @@ def use(copy, store, send, *, draft=None, source=None):
         if draft is None and action in ('copy', 'reviewSave') and _has_visible_name(copy):
             sharing += '\n' + t('등록한 이름과 같은 표현이 남아 있습니다. 그대로 공유해도 되는지 확인하세요.',
                                'Some text matches a registered name. Check that you meant to leave it visible.')
+        elif action in ('copy', 'reviewSave') and _has_visible_name(copy, joined=True):
+            sharing += '\n' + _joined_warning()
         if action == 'reviewSave':
             prompt = frame('confirmSave', t('저장할 글', 'Text to save'),
                            sharing,

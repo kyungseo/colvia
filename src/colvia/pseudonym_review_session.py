@@ -9,14 +9,14 @@ from string import ascii_uppercase
 from unicodedata import normalize
 
 from ._copydesk.review_masks import MaskedCopy, Match, selected_phrase
-from .pseudonym_review_cards import card_pages, display_cards, location, source_sections
+from .pseudonym_review_cards import card_pages, display_cards, location, source_sections, title as section_title
 from .pseudonym_approved_copy import encode_word
 from ._copydesk.answer_names import LABEL
 from ._copydesk.engine.copy_names import PreviewError, key, validate_text
 from ._copydesk.engine.copy_office import LABELS, PRESENCE_ONLY, READING_NOTES, VISIBLE_OMISSIONS
 from .ui_language import ui_text as _t
 from .codec import RecordError, require
-from .platforms.pptx_pseudonym_driver import MissingOriginalNames, ReviewLimit
+from .platforms.pptx_pseudonym_driver import JoinedName, MissingOriginalNames, ReviewLimit
 from .pseudonym_intake import INTAKE_ERROR, MappingLimit, _mapping, encode_review_positions, render_review, review_positions
 from .pseudonym_owner_selection import display_review_location, mask_kind
 from .pseudonym_review_window import local_window
@@ -230,11 +230,30 @@ class Review:
         self._queries = OrderedDict()
         self._frame_number = 0
 
+    def _omissions(self, text, cards=None):
+        if self.source_type != '.pdf':
+            return _missing(text)
+        # PDF annotations already have a trusted page number. A matching line
+        # authored in the document is not evidence of an omission.
+        notes = self.driver.pdf_notes
+        if cards is None:
+            return [note for _, note in notes]
+        if not notes:
+            return []
+        by_note = {note: page for page, note in notes}
+        visible = set()
+        for label, body in cards:
+            page_title = label.partition(' · ')[0]
+            for line in body.splitlines():
+                if line in by_note and section_title('page', by_note[line]) == page_title:
+                    visible.add(line)
+        return [note for _, note in notes if note in visible]
+
     def source_review_notes(self):
         if self._notes_cache is not None and self._notes_cache[0] is self.driver:
             return self._notes_cache[1]
         groups={
-            'unread': [_display_omission(note) for note in _missing(self.driver.document.source)],
+            'unread': [_display_omission(note) for note in self._omissions(self.driver.document.source)],
             'omitted': [], 'reading': [],
         }
         for category,count,locations in self.driver.office_notices:
@@ -1072,7 +1091,7 @@ class Review:
                                    marker=self.driver.marker,budget=_PREVIEW_CHARACTERS))
             chunks=tuple(''.join(body for _,body in group) for group in cards)
             require(''.join(chunks)==preview,INTAKE_ERROR)
-            omissions=tuple(_display_omission(note) for note in _missing(preview))
+            omissions=tuple(_display_omission(note) for note in self._omissions(preview))
             cached=(self.driver,selection,preview,cards,chunks,omissions)
             self._preview_cache=cached
         return cached[2:5]
@@ -1106,6 +1125,15 @@ class Review:
         while True:
             try:
                 preview,cards,chunks=self._preview()
+            except JoinedName:
+                choice = self.ask(screen(
+                    _t('등록한 이름이 남아 있을 수 있습니다', 'A registered name may still be visible'),
+                    _t('이름에 숫자나 기호가 붙었거나 띄어쓰기가 바뀐 곳을 확인하세요. ‘가림 추천’이나 ‘직접 가리기’에서 가린 뒤 계속하세요.',
+                       'Check names with different spacing or adjacent numbers or punctuation. Use “Suggested masks” or “Mask text” to hide them before continuing.'),
+                    actions=self.edit_actions()))
+                if choice['action'] == 'cancel' or self.perform_edit(choice['action']) == 'cancel':
+                    return None
+                continue
             except ReviewLimit as error:
                 if error.reason!='copy':
                     raise
@@ -1127,7 +1155,7 @@ class Review:
                         label for label,body in all_cards.items() if self._card_contents.get(label)!=body)
                 self._card_contents=all_cards
             self.update_preview_sections(chunks)
-            notes=tuple(_display_omission(note) for note in _missing(chunks[self.page]))
+            notes=tuple(_display_omission(note) for note in self._omissions(chunks[self.page], cards[self.page]))
             intro = (_t('화면에 보이는 이름은 그대로 전달돼요. ‘이름 바꾸기’나 ‘직접 가리기’로 수정하세요.',
                         'Names still visible here will be sent as shown. Use “Change names” or “Mask text”.')
                      if self.editable_names else
