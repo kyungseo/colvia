@@ -341,10 +341,11 @@ class ReturnedNameTests(unittest.TestCase):
 
     def test_mixed_language_keeps_compound_edges_and_case_folding(self):
         driver = self.prepared("Ann", "Person A")
-        for value in ("ANN에게도", "ann께서도", "Ann님에게도", "Ａｎｎ에게만", "To Ann.", "Ann's report"):
+        for value in ("ANN에게도", "ann께서도", "Ann님에게도", "Ａｎｎ에게만", "To Ann.", "Ann's report",
+                      "Ann-Marie", "Jo-Ann"):
             with self.subTest(value=value):
                 self.assertFalse(driver.safe_for_result(value))
-        for value in ("Annex", "Joann에게도", "Anne에게도", "Ann-Marie", "Jo-Ann", "Annual planning",
+        for value in ("Annex", "Joann에게도", "Anne에게도", "Annual planning",
                       "Person A에게도", "Project announcement"):
             with self.subTest(value=value):
                 self.assertTrue(driver.safe_for_result(value))

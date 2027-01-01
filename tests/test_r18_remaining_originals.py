@@ -42,7 +42,8 @@ class RemainingOriginals(unittest.TestCase):
                         self.assertFalse(checks.pending or checks.indirect or checks.excluded)
                         self.assertEqual(1, checks.counts['kept'])
                         approved = SimpleNamespace(source=Path('synthetic.txt'), source_current=True,
-                                                   text=doc.text, code=doc.code, commitment='test-copy')
+                                                   text=doc.text, code=doc.code, commitment='test-copy',
+                                                   mapping=doc.mapping)
                         store = Mock(spec=['load', 'approve'])
                         store.load.return_value = approved
                         route_mode = 'clipboard' if route == 'copy' else 'confirmSave'

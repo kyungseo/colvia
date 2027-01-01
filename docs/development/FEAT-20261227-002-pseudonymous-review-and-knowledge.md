@@ -184,3 +184,33 @@ The first full regression run found four cases with generic recovery advice. The
 Three test modules described earlier behavior or used incomplete fixtures. The portal opens the search page directly. For directly registered documents with equal scores, it sorts by document identifier. The checks now require the search and scope controls, exact pagination and rejection of a change before a response is written. The native save-cancellation test uses the actual sheet layout and simulates two cancellations without opening a file picker. The installed-tool test now verifies refusal of the unqualified protected route on macOS. It does not enable that route.
 
 The initial failures remain in the test record. Language-dependent cases were repeated with the documented language, and host-dependent cases were checked under their own prerequisites. The focused checks supplement the original run. Skipped cases do not count as passes. Earlier installed Windows x64 trials verified two tools with a synthetic deliverable, local acceptance and name restoration. The updated ARM64 display, signed installation and protected Work on the new installation still require separate checks.
+
+### January 1, 2027 · Registered names in copies and results
+
+The Owner approved a bounded correction on main at 371469656154ef7c0cdf6c4481bdbb93a88838c8. The initial review reproduced visible registered names in emphasized text and filename strings inside documents. The scope covers chat copies, protected Work, local restoration, explicit Korean short forms for review and a missing English PDF omission notice. Existing saved copies remain unchanged.
+
+- Treat underscores and unambiguous Korean separators as boundaries. Point out ambiguous compounds, adjacent numbers and changed spacing in the local review. A protected copy with an unresolved registered spelling cannot proceed. A chat warning leaves the sharing decision to the reader.
+- Align suggested occurrences with the replacements shown for approval. Preserve the separate checks for returned originals, literal labels, approved context and repetition counts. A new directly joined filename reference needs the matching context in the approved copy. Older reviews without that copy keep their existing local checks. Reopening previously saved bytes still requires matching evidence.
+- Suggest explicit Korean short forms and their unambiguous repetitions for review without changing them. Keep the English abbreviation rules. Use extraction notes to explain a missing PDF image without changing text or offsets.
+
+The Driver accepted the review findings on missing occurrences, case variants, saved spelling evidence and Korean particles. A separate reviewer checked the resulting changes using synthetic Korean and English examples across seven input formats. The review included ambiguous names, unrelated words, earlier approvals, blocked results and local restoration. The selected source checks ran in normal and optimized modes. Additional isolated checks exercised the PDF worker, a second-revision handoff on each simulated Windows architecture and the earlier approval fixtures. An incomplete export fixture now supplies the copy mapping.
+
+These checks cover text read from documents. They do not rename files on disk or promise recognition of unregistered names, identifiers or image content. A matching word next to emphasis may still prompt review. No new native display, PowerShell, account or provider trial was part of this correction. The release decision and checks of the new signed installations remain separate.
+
+### January 1, 2027 · Repeated names in protected Work
+
+A second review found that a name masked in a contact field could stop the first preview when it appeared again in a filename or before a Korean title or particle. Protected Work now checks repeats of names it has already masked. The first pass still owns existing masks. Ambiguous matches require local review before delivery. The prompt describes the controls available in that review.
+
+Earlier approvals with a partial manual mask retain their reviewed text only when the saved source, positions and preview match. An old approval cannot authorize a newly detected original name in the outgoing text. The stored copy and restored file stay unchanged.
+
+Synthetic tests covered seven document formats in both languages, direct masking, withheld approval, legacy approvals and result checks. The saved-copy test now supplies the mapping held by the reviewed document. These checks used local fixtures. Native windows, live subscriptions and signed installation remain separate checks.
+
+### January 1, 2027 · Names next to letters
+
+When a Korean name touches English letters, review the name before sharing the copy. The same check covers Korean labels immediately before English names and known job titles before Korean names of at least three syllables. Review leaves the surrounding letters in place. A long name caught by the existing full-text check can now be masked before retrying the preview.
+
+Synthetic checks covered Korean and English prompts, selected ranges, file names written in documents, approval refusal and result checks. Previously approved text and local restorations retain their original spelling. Ordinary word fragments can still match an unrelated word. Check names with other spellings or unusual spacing before sharing. No live account or device test was performed for this change.
+
+### January 1, 2027 · Names beside other scripts
+
+A Korean name next to a Hanja title or Japanese kana can remain visible in a copy. The review now marks the name and preserves the adjacent text. Protected Work checks for the same unresolved name before delivery and in results. Hangul jamo stay in the same script, including decomposed and halfwidth forms. The checks do not identify every name inside a longer word.

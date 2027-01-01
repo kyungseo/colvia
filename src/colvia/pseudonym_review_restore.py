@@ -5,6 +5,7 @@ from hashlib import sha256
 
 from .codec import RecordError, canonical_bytes, decode_canonical, require
 from .platforms.windows_pseudonym_work import ERROR, PSEUDONYM_RESULT_LIMIT, inspect_grant
+from .pseudonym_approved_copy import read_approved
 from .pseudonym_intake import NAMES_LIMIT, _mapping
 from .pseudonym_result_names import UnresolvedReferences, restore_names
 from .scoped_git_records import LIMIT, PSEUDONYM_PLANS, digest, pseudonym_target
@@ -49,6 +50,8 @@ def _restored(files, root, grant, text, destination):
     require(sha256(names).hexdigest() == grant['names_sha256'], ERROR)
     mapping = decode_canonical(names)
     require(_mapping(mapping) == names, ERROR)
+    approved, _ = read_approved(files, root, grant)
+    approved_text = approved.decode('utf-8') if approved is not None else None
     # An existing local result (even a proof left by an interrupted save)
     # may commit to the exact bytes produced before particle correction.
     try:
@@ -59,11 +62,16 @@ def _restored(files, root, grant, text, destination):
         except FileNotFoundError:
             proof = None
     if proof is not None:
-        legacy, _, notes = restore_names(text,mapping,input_size=input_bytes,max_bytes=LIMIT,
-                                         correct_particles=False)
-        if legacy is not None and sha256(legacy).hexdigest().encode('ascii') == proof:
-            return legacy, notes
-    result, result_bytes, notes = restore_names(text,mapping,input_size=input_bytes,max_bytes=LIMIT)
+        # Earlier saves can predate either particle correction or stricter
+        # filename and chat-marker checks. Replay only bytes pinned by proof.
+        for correct in (False, True):
+            legacy, _, notes = restore_names(text,mapping,input_size=input_bytes,max_bytes=LIMIT,
+                                             correct_particles=correct,approved_text=approved_text,
+                                             replay_legacy=True)
+            if legacy is not None and sha256(legacy).hexdigest().encode('ascii') == proof:
+                return legacy, notes
+    result, result_bytes, notes = restore_names(text,mapping,input_size=input_bytes,max_bytes=LIMIT,
+                                                approved_text=approved_text)
     if result is None:
         raise _RestoreSizeLimit('restored-size',result_bytes,LIMIT)
     require(len(result) == result_bytes and bool(result), ERROR)

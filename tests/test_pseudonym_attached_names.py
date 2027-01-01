@@ -42,8 +42,9 @@ class AttachedNames(TestCase):
         span = pairs(doc.original, '누리별')[1]
         checks = ReviewChecks(doc)
         self.assertIn(span, checks.pending)
-        for name in ('누리', 'Ann'):
-            self.assertNotIn(pairs(doc.original, name)[-1], checks.pending)
+        # A Korean hyphen separates repeated names. A Latin suffix is still part of Annex.
+        self.assertEqual(checks.pending[pairs(doc.original, '누리')[-1]], 'repeat')
+        self.assertNotIn(pairs(doc.original, 'Ann')[-1], checks.pending)
         doc.undo()
         doc.undo()
         self.assertNotIn(span, ReviewChecks(doc).pending)
@@ -58,7 +59,7 @@ class AttachedNames(TestCase):
             names = ('유리', '여울빛', 'Ann')
             self.assertEqual([normalize('NFC', source[i:j])
                               for i, j in attached_name_spans(source, names)],
-                             ['여울빛', '여울빛', '유리'])
+                             ['여울빛', '여울빛', '유리', '유리'])
 
     def test_mask_keep_and_undo(self):
         doc = Document('여울빛. 여울빛길.', 'en')

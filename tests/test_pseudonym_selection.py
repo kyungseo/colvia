@@ -41,7 +41,7 @@ class LocalSelections(unittest.TestCase):
         doc.change('alias', *first(doc, 'HR'), True)
         short = selected(doc)
         self.assertEqual(f'{spring} {spring}은 {spring}과의 {spring}으로 새봄날 한새봄 {spring}님\n'
-                         f'{short} Chrome {short}도 hr HR_1 HRM', doc.text)
+                         f'{short} Chrome {short}도 hr {short}_1 HRM', doc.text)
         self.assertEqual({spring: '새봄', short: 'HR'}, doc.mapping)
         self.assertEqual(text, restore(doc))
 

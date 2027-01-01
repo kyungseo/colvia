@@ -33,7 +33,7 @@ class NameRecommendation:
 
 def category(kind):
     if kind == 'attached-name':
-        return ui_text('등록한 이름과 같은 부분', 'Text matching a registered name')
+        return ui_text('이름과 같은 부분', 'Text matching a name')
     if kind == 'possible-secret':
         return ui_text('민감한 번호 또는 코드', 'Potentially sensitive number or code')
     return kind_name(kind, ui_language())
@@ -166,7 +166,10 @@ def recommendations(driver, original, untouched, *, include_names):
     if kind == 'xlsx' and driver._extracted and original.startswith(driver._extracted[0]):
         # A generated omission notice is not a cell in the validated stream.
         evidence = driver._extracted[0]
-    findings = tuple(detect(evidence, language=driver.language, kind=kind, limit_aliases=False))
+    # A proposed name must list the same occurrences that a new registration
+    # will replace. Keep the exact selection check when applying the proposal.
+    findings = tuple(detect(evidence, language=driver.language, kind=kind,
+                            limit_aliases=False, chat_names=include_names))
     for found in findings:
         raw = original[found.start:found.end]
         span = untouched((found.start, found.end))
@@ -182,7 +185,7 @@ def recommendations(driver, original, untouched, *, include_names):
         occupied = tuple((hit.start, hit.end) for hit in findings)
         detected_names = {key(' '.join(original[hit.start:hit.end].split()))
                           for hit in findings if hit.reversible and hit.kind in ('person', 'organization')}
-        for start, end, clue_kind in english_name_clues(original, kind=kind):
+        for start, end, clue_kind in english_name_clues(original, kind=kind, chat_names=include_names):
             raw = original[start:end]
             spelling = key(' '.join(raw.split()))
             if overlaps(occupied, (start, end)):
@@ -198,13 +201,13 @@ def recommendations(driver, original, untouched, *, include_names):
 
     # A suffix can be part of another word. Offer only an optional location,
     # never another selected alias or an edit to an approved copy.
-    if include_names and driver.mapping:
+    if include_names and (driver.mapping or driver.masked_names):
         # Preserve complete fields and secrets, even if the relevant name
         # suggestion cannot be offered. Use original offsets for both lists.
         occupied = sorted((found.start, found.end) for found in findings)
         used = iter(occupied)
         current_field = next(used, None)
-        for start, end in attached_name_spans(evidence, driver.mapping.values()):
+        for start, end in attached_name_spans(evidence, (*driver.mapping.values(), *driver.masked_names)):
             while current_field and current_field[1] <= start:
                 current_field = next(used, None)
             if current_field and current_field[0] < end:

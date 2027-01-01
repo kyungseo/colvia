@@ -1,5 +1,6 @@
 """Identify result references against one approved pseudonym mapping."""
 
+from collections import Counter
 from dataclasses import dataclass
 import re
 from unicodedata import category, normalize
@@ -91,6 +92,49 @@ def _legacy_references(text, labels, first, last):
         yield Reference(start,end,label,resolved,needs_review)
 
 
+def joined_label_spans(text, labels):
+    """Locate exact registered spellings, including joins, and readable legacy variants."""
+    labels = set(labels)
+    for ref in _legacy_references(text, labels, 0, len(text)):
+        if ref.resolved or (ref.label in labels and text[ref.start:ref.end] == ref.label):
+            yield ref.span
+
+
+def _context(text, start, end):
+    # Preserve both sides, including punctuation, emphasis and filename suffixes.
+    left, right = start, end
+    while left and not text[left-1].isspace():
+        left -= 1
+    while right < len(text) and not text[right].isspace():
+        right += 1
+    return text[left:start], text[start:end], text[end:right]
+
+
+_FILE_JOIN = re.compile(r'[-_＿‐‑‒–−－]\S*[.．][A-Za-z0-9]')
+
+
+def _approved_joins(text, labels, found, approved_text, *, replay_legacy):
+    """Only an exact join in this approved Work can be sent to local review."""
+    remaining = None
+    for ref in found:
+        start, end = ref.span
+        # A Korean role can follow a separator. A filename must still match
+        # the approved copy, even if its first word looks like such a role.
+        if ref.resolved and not replay_legacy and _FILE_JOIN.match(text, end):
+            ref = Reference(start, end, ref.label, False)
+        if (not ref.resolved and ref.label in labels and text[start:end] == ref.label
+                and not (start and text[start-1].isalnum())
+                and not (end < len(text) and (text[end].isalnum() or category(text[end]).startswith('M')))):
+            if remaining is None:
+                remaining = Counter(_context(approved_text, a, b)
+                                    for a, b in joined_label_spans(approved_text, labels))
+            key = _context(text, start, end)
+            if remaining[key]:
+                remaining[key] -= 1
+                ref = Reference(start, end, ref.label, True, True)
+        yield ref
+
+
 def _markers(text):
     """Read whole markers. A nested or unfinished marker is never a lookup key."""
     depth = 0
@@ -105,6 +149,21 @@ def _markers(text):
                 yield start, edge.end()
     if depth:
         yield start, len(text)
+
+
+_COPY_CODE = re.compile(r'[ \t]*·[ \t]*(?:[0-9a-fA-F]{12}|[A-Za-z0-9…-]{1,32}⟧)')
+
+
+def _without_copy_codes(text, refs):
+    """A chat copy code must not make its inner name a Work lookup key."""
+    coded = ((a, b) for a, b in _markers(text) if text.find('·', a, b) != -1)
+    marker = next(coded, None)
+    for ref in refs:
+        while marker and marker[1] <= ref.start:
+            marker = next(coded, None)
+        if (marker and marker[0] <= ref.start) or _COPY_CODE.match(text, ref.end):
+            ref = Reference(ref.start, ref.end, ref.label, False)
+        yield ref
 
 
 def reply_markers(text):
@@ -187,11 +246,14 @@ def _particle_changes(text, matches, mapping):
 
 
 def restore_names(text, mapping, *, input_size, max_bytes, correct_particles=True, allow_unknown=False,
-                  substitutions=None):
+                  substitutions=None, approved_text=None, replay_legacy=False):
     """Restore verified spans without allocating a result beyond the byte limit."""
     # Preserve earlier approved copies' handling of literal brackets.
     if not allow_unknown and not any(label.startswith('⟦') for label in mapping):
-        found = tuple(_legacy_references(text, set(mapping), 0, len(text)))
+        legacy = _legacy_references(text, set(mapping), 0, len(text))
+        if approved_text is not None:
+            legacy = _approved_joins(text, mapping, legacy, approved_text, replay_legacy=replay_legacy)
+        found = tuple(legacy if replay_legacy else _without_copy_codes(text, legacy))
     else:
         found = tuple(references(text, mapping, local_reply=allow_unknown))
     unresolved = tuple(ref for ref in found if not ref.resolved)

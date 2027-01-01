@@ -6,6 +6,7 @@ import re
 from secrets import token_hex
 
 from ._copydesk.engine.copy_names import EXTRA_PARTICLES, PARTICLES, SUFFIX, TITLE_END, WIDTH, compound_edge, takes_title, key, validate_text
+from ._copydesk.engine.copy_names import WORD as _WORD
 from .codec import RecordError, require
 from .platforms.pptx_pseudonym_driver import PptxDriver
 from .pseudonym_detection import contains_private, detect, label_for, private_pattern
@@ -24,7 +25,6 @@ _NUMBERED_LINE = re.compile(r'(?m)^[ \t]*(\d{1,3})[.)][ \t]+[^\n]+')
 # A bulk edit applies to the same original spelling only. Use the detector's
 # particles in both common Hangul forms without folding the entire document
 # on every selection (different spellings must restore to their own bytes).
-_WORD = r'[\w\u0300-\u036f]'
 _EXTRA = '|'.join((*EXTRA_PARTICLES, *map(key, EXTRA_PARTICLES)))
 _END = (r'(?=(?:' + '|'.join((*PARTICLES, SUFFIX)) +
         r'|(?<=[^\W\d_]|[\u0300-\u036f])(?:' + _EXTRA + r'))?(?!' + _WORD + r'))')
