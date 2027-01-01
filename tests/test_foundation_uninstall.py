@@ -106,7 +106,10 @@ class UninstallTests(unittest.TestCase):
             transition.apply(operation=operation, receipt=prepared['receipt'], checkpoint=stop_during_aliases)
         with self.assertRaisesRegex(RecordError, 'uninstall-transition-pending'):
             RuntimeLease(self.home.slots)
-        transition.resume(operation=operation, receipt=prepared['receipt'])
+        result = transition.resume(operation=operation, receipt=prepared['receipt'])
+        self.assertEqual(result['state'], 'updated')
+        self.assertTrue(result['records_preserved'])
+        self.assertTrue(result['settings_preserved'])
         for name, content in rules.items():
             self.assertEqual((self.project/name).read_bytes(),content)
         self.assertEqual(count, self.trust.calls)

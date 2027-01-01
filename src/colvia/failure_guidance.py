@@ -115,6 +115,11 @@ _register('execution-resolution-observation-changed',
           'The state changed during verification. Check the operation record before repeating the request.')
 
 
+_register('stderr-limit-exceeded',
+          'Codex의 진단 출력이 64 KiB를 넘었습니다. 작업 사본을 보존하고 Work 상태에서 실행이 끝났는지 확인하세요. '
+          '종료를 확인하기 전에는 같은 요청을 다시 실행하지 마세요.',
+          'Codex diagnostic output exceeded 64 KiB. Keep the Work copy and check the Work status. '
+          'Do not repeat the request until you confirm the run has ended.')
 _register('cancelled deadline',
           '작업이 중단됐습니다. 다시 시작하기 전에 마지막으로 저장한 단계와 남아 있는 결과를 확인하세요.',
           'The operation stopped. Before restarting, check the last saved step and any available results.')

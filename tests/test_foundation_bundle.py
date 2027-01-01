@@ -637,6 +637,40 @@ class BundleTests(unittest.TestCase):
             self.assertFalse(self.kw['output'].exists())
 
 class WindowsRemovalScriptTests(unittest.TestCase):
+    def test_local_removal_guide_json_round_trips_through_an_ascii_console(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+
+        from colvia.cli import main
+
+        guide = bundle.windows_removal_guide('x64').decode('utf-8')
+        self.assertIn('시작 메뉴', guide)
+        entry = SimpleNamespace(guide=lambda _: guide)
+        with io.TextIOWrapper(io.BytesIO(), encoding='ascii', write_through=True) as output:
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(0, main(['--json', 'guide', 'local-removal'], entry=entry))
+            raw = output.buffer.getvalue()
+        self.assertIn(b'\\u', raw)
+        self.assertEqual({'guide': guide}, json.loads(raw))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, main(['--json', 'guide', 'maintenance'], entry=entry))
+        self.assertIn('시작 메뉴', output.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, main(['guide', 'local-removal'], entry=entry))
+        self.assertEqual(guide + '\n', output.getvalue())
+        for error, code in ((RecordError('managed-guide-changed'), 'managed-guide-changed'),
+                            (RuntimeError('synthetic failure'), 'command-outcome-unknown')):
+            with (self.subTest(code=code),
+                  io.TextIOWrapper(io.BytesIO(), encoding='ascii', write_through=True) as output,
+                  contextlib.redirect_stdout(output),
+                  patch.object(entry, 'guide', side_effect=error),
+                  patch('colvia.cli.failure', return_value='안내를 확인하세요.')):
+                self.assertEqual(2, main(['--json', 'guide', 'local-removal'], entry=entry))
+                reply = json.loads(output.buffer.getvalue())
+            self.assertEqual(code, reply['error'])
+            self.assertTrue(any('가' <= char <= '힣' for char in reply['message']))
+
     def test_generated_removal_functions_and_dispatch(self):
         """Execute only pure functions and argument construction, never a removal operation."""
         import shutil

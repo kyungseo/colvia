@@ -1791,6 +1791,21 @@ _ENVIRONMENT_FAILURE = {
     'installation-origin-invalid': (
         '설치 파일의 공식 배포 주소를 확인하지 못했습니다. 주소나 신뢰 설정을 직접 바꾸지 말고 이 계정에서 사용한 공식 설치 페이지를 확인하세요.',
         'Colvia could not verify the installation source. Check the official installation page used for this account and leave the source and trust settings in place.'),
+    'update-fetch-origin': (
+        'Colvia가 다운로드 서버 주소를 확인하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요.',
+        'Colvia could not verify the download server address. Check your network connection and try again.'),
+    'update-fetch-redirect': (
+        '다운로드 서버가 안내한 다음 주소를 확인할 수 없어 중단했습니다. 잠시 후 공식 설치 페이지에서 배포 상태를 확인하세요.',
+        'Colvia stopped because it could not verify the redirect from the download server. Check the release status on the official installation page later.'),
+    'invalid-update-delivery': (
+        'Colvia가 배포 파일의 다운로드 주소를 검증하지 못했습니다. 공식 설치 페이지에서 배포 상태를 확인하세요.',
+        'Colvia could not verify the download address for this release. Check the release status on the official installation page.'),
+    'update-channel-inconsistent': (
+        '배포 정보가 서로 일치하지 않아 중단했습니다. 기존 설치 파일을 그대로 두고 잠시 후 다시 확인하세요.',
+        'Colvia stopped because the release details do not match. Keep the existing installation files and check again later.'),
+    'installation-target-not-published': (
+        '이 버전의 설치 파일이 아직 배포 목록에 없습니다. 배포가 끝난 뒤 다시 설치를 시도하세요.',
+        'The installation file for this version is not listed yet. Try installing again once publication is complete.'),
     'update-target-unavailable': (
         '현재 배포 채널에서 이 설치에 맞는 서명된 갱신 대상을 찾지 못했습니다. 기존 설치판과 복구 자료를 보존하고 공식 배포 상태를 확인하세요.',
         'The current release channel did not provide a verified update target for this installation. Keep the installed version and recovery files, then check the official release.'),

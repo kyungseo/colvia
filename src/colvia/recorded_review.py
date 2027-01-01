@@ -58,7 +58,7 @@ def _release(entry, manifest):
 def _policy(release, key, *, pseudonym=False):
     # Existing combinations share the same sealed evidence format and pins.
     # A future release must explicitly qualify its own recorded reader.
-    require(release in ('0.7.0', '0.7.1'), _ERROR)
+    require(release in ('0.7.0', '0.7.1', '0.7.2'), _ERROR)
     if key == _MAC:
         return 'colvia-mac-claude-pptx', dict(_MAC_070)
     system, arch, agent = key
@@ -67,7 +67,7 @@ def _policy(release, key, *, pseudonym=False):
         return 'colvia-scoped-windows', dict(_WINDOWS_070[arch], minimum=(0, 172, 0))
     require(agent == 'claude-code', _ERROR)
     if pseudonym:
-        require(release == '0.7.1', _ERROR)
+        require(release in ('0.7.1', '0.7.2'), _ERROR)
         return WINDOWS_CLAUDE_COPY_PROFILES[arch], dict(_WINDOWS_070[arch])
     return f'windows-{arch}-direct-mxc-1.1.0-node-fixed-env-v3-expanded', dict(_WINDOWS_070[arch])
 

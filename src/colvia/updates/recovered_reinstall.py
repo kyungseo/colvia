@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from ..codec import METADATA_LIMIT, RecordError, canonical_bytes, decode_canonical, require
 from .package import descriptor
+from .release_targets import install_path
 from .reauthentication import forward_allowed, target_identity
 from .release_cleanup import _areas, _journals, _release_records
 from .slots import pointer
@@ -33,11 +34,10 @@ def _completion(files, area, before, after, *, recovery):
 def _check_history(home, removed, download, candidate):
     from ..manager_entry import update_configuration
 
-    files = home.files
     config = update_configuration(home)
     info = descriptor(download['custom'], channel=config['channel'], os_name=home.os_name,
                       architecture=home.architecture)
-    require(removed['recovery'] is None and download['path'] == config['target'] and
+    require(removed['recovery'] is None and download['path'] == install_path(config['target'], candidate.release) and
             info['sequence'] == candidate.sequence == removed['high_sequence'] and
             info['release'] == candidate.release and info['manifest_sha256'] == candidate.manifest_sha256,
             _CHANGED)
@@ -52,18 +52,25 @@ def _check_history(home, removed, download, candidate):
     require(len(updates) == 1, _CHANGED)
     child, plan = updates[0]
     name = plan['operation']
-    area = areas[name]
     before = plan['before']
     require(type(before['high_sequence']) is int and 0 < before['high_sequence'] < candidate.sequence and
             name != candidate.slot and plan['unchanged'] is False and 'uninstall' not in plan and
             plan['channel'] == config['channel'] and
             canonical_bytes(target_identity(plan['download'])) == canonical_bytes(target_identity(download)),
             _CHANGED)
+    _manager_history(home, removed, areas, completed, child, plan)
+
+
+def _manager_history(home, removed, areas, completed, child, plan):
+    "Require both completed manager transitions and their exact binding."
+    files = home.files
+    name, before = plan['operation'], plan['before']
+    area = areas[name]
     forward_allowed(home, name)
-    intent = dict(version=1, before=before, channel=plan['channel'], target=download['path'])
+    intent = dict(version=1, before=before, channel=plan['channel'], target=plan['download']['path'])
     require(files.read(area/'download-intent.json') == canonical_bytes(intent), _CHANGED)
     higher = dict(version=1, selected=plan['target'], recovery=removed['selected'],
-                  high_sequence=candidate.sequence)
+                  high_sequence=removed['high_sequence'])
     _completion(files, child, before, higher, recovery=False)
 
     repair = canonical_bytes(dict(version=1, before=higher, target=removed['selected']))
@@ -81,6 +88,7 @@ def _check_history(home, removed, download, candidate):
     # If cleanup was recorded, its receipts must still agree with that update.
     _, _, pending, _ = _journals(home, completed, operation_dirs=areas.values())
     require(not pending, 'release-cleanup-resume-required')
+    return recoveries[0]
 
 
 def require_recovered_download(home, removed, download, candidate):

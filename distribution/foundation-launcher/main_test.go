@@ -185,6 +185,11 @@ func TestSupportedPythonSharedBoundaryMatrix(t *testing.T) {
 		Arch    string `json:"architecture"`
 		Version string `json:"version"`
 		Allowed bool   `json:"allowed"`
+		Slot    *struct {
+			Release  string   `json:"release"`
+			Features []string `json:"features"`
+			Allowed  bool     `json:"allowed"`
+		} `json:"slot"`
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatal(err)
@@ -193,6 +198,12 @@ func TestSupportedPythonSharedBoundaryMatrix(t *testing.T) {
 		t.Fatal("incomplete boundary table")
 	}
 	for _, row := range rows {
+		if row.Slot != nil {
+			m := Manifest{OS: row.OS, Arch: row.Arch, PythonVersion: row.Version, Release: row.Slot.Release, Features: row.Slot.Features}
+			if got := slotPython(m, strings.Repeat("a", 64)); got != row.Slot.Allowed {
+				t.Errorf("slot %s/%s/%q: got %v want %v", row.OS, row.Arch, row.Version, got, row.Slot.Allowed)
+			}
+		}
 		if got := supportedPython(row.OS, row.Arch, row.Version); got != row.Allowed {
 			t.Errorf("%s/%s/%q: got %v want %v", row.OS, row.Arch, row.Version, got, row.Allowed)
 		}
@@ -236,6 +247,53 @@ func TestVerifiedCommandExactRuntimeVersion(t *testing.T) {
 				t.Fatalf("unsupported candidate accepted: %v", err)
 			}
 		})
+	}
+}
+
+func TestQualifiedPythonStillChecksPointerAndInventory(t *testing.T) {
+	root, slot := fixture(t)
+	path := filepath.Join(slot, "manifest.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Release, m.PythonVersion = "0.7.3", "3.14.11"
+	executable := filepath.Join(slot, m.Python)
+	body, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Features = append(m.Features, "qualified-python-v1:"+m.OS+":"+m.Arch+":"+m.PythonVersion+":"+sha(body))
+	raw, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifiedCommand(root, false, false); err == nil || err.Error() != "runtime-manifest-mismatch" {
+		t.Fatal("stale pointer did not block the new patch", err)
+	}
+	state, err := json.Marshal(Selection{Version: 1, Selected: Pointer{Slot: "one", Digest: sha(raw)}, High: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "runtime", "runtime.json"), state, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if command, err := verifiedCommand(root, false, false); err != nil || command[0] != executable {
+		t.Fatal("qualified executable unavailable", err)
+	}
+	body[0] ^= 1
+	if err := os.WriteFile(executable, body, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifiedCommand(root, true, false); err == nil || err.Error() != "runtime-file-mismatch" {
+		t.Fatal("changed interpreter accepted", err)
 	}
 }
 

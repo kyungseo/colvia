@@ -187,6 +187,7 @@ class CompleteRemoval:
         public_items = []
         additional = []
         scopes = {}
+        managed_folder_counts = {}
         projects = {p['project'] for p in plan['projects']}
         for path, item in plan['nodes'].items():
             if item.get('additional'):
@@ -218,7 +219,16 @@ class CompleteRemoval:
                 continue
             if top in DEDICATED_PROVIDER_HOMES and item['kind'] == 'directory' and item.get('read_only'):
                 special['read_only_directories'] += 1
-            if top not in DEDICATED_PROVIDER_HOMES or path == top:
+            parts = path.split('/', 3)
+            folder = None
+            if top == 'operations' and len(parts) > 1:
+                folder = top
+            elif top == 'authorities' and len(parts) == 4 and parts[2] == 'effects':
+                folder = '/'.join(parts[:3])
+            if folder is not None:
+                managed_folder_counts[folder] = (managed_folder_counts.get(folder, 0)
+                                                 + int(item['kind'] != 'directory'))
+            elif top not in DEDICATED_PROVIDER_HOMES or path == top:
                 public_items.append(path)
             if item['kind'] == 'directory':
                 continue
@@ -240,6 +250,11 @@ class CompleteRemoval:
         result = dict(state=state, operation=self.operation, projects=plan['projects'], account_file_counts=groups,
                       retained_preparation_paths=previous_preparations, permanent_account_items=sorted(public_items),
                       receipt=digest(plan) if ready else None)
+        if managed_folder_counts:
+            result['managed_folder_file_counts'] = dict(sorted(managed_folder_counts.items()))
+            result['managed_folders_message'] = ui_text(
+                'Colvia가 만든 파일은 이 폴더별로 개수를 표시합니다.',
+                'The preview counts files created by Colvia in each of these folders.')
         if any(special.values()):
             result['dedicated_items'] = special
             result['dedicated_warning'] = ui_text(

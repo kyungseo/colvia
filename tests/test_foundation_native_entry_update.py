@@ -35,7 +35,16 @@ class UpdateSummaryTests(unittest.TestCase):
                         self.assertIn('가명 사본' if language == 'ko' else 'pseudonymized copies', lines[2])
                         self.assertIn('Pro', lines[2])
                         self.assertIn('Max', lines[2])
-        self.assertIsNone(package_highlights('0.7.2', 'windows', 'arm64'))
+        self.assertIsNone(package_highlights('0.7.3', 'windows', 'arm64'))
+
+    def test_bridge_explains_the_second_update_check(self):
+        from colvia.updates.completion import package_highlights
+        for system, arch in (('macos', 'arm64'), ('windows', 'arm64'), ('windows', 'x64')):
+            result = package_highlights('0.7.2', system, arch)['highlights']
+            self.assertIn('한 번 더 확인', result['ko'][1])
+            self.assertIn('check for updates again', result['en'][1])
+            self.assertIn('signed', result['en'][0])
+            self.assertIn('서명', result['ko'][0])
 
 
 class NativeEntryTests(unittest.TestCase):

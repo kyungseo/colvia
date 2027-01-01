@@ -17,6 +17,79 @@ from colvia.updates.slots import RuntimeSlots, verify_payload
 from colvia.updates.space import SpaceError
 
 
+class RemovalPreviewOutputTests(unittest.TestCase):
+    def test_preview_failures_are_distinct_without_a_receipt_or_a_retry(self):
+        import io
+        import json
+        from contextlib import redirect_stdout, redirect_stderr
+        from colvia.manager_entry import main
+
+        locked = PermissionError(13, 'private path', 'hidden-name')
+        locked.winerror = 32
+        byte_lock = OSError(13, 'private path', 'hidden-name')
+        byte_lock.winerror = 33
+        cases = (
+            (RecordError('lifecycle-busy'), 'lifecycle-busy', '다른 작업', 'another operation'),
+            (locked, 'manager-access-unavailable', '파일', 'file'),
+            (byte_lock, 'manager-access-unavailable', '파일', 'file'),
+            (RecordError('notice-registration-changed'), 'notice-registration-changed', None, None),
+        )
+        for language in ('ko', 'en'):
+            for error, code, ko, en in cases:
+                with self.subTest(language=language, code=code):
+                    out, err = io.StringIO(), io.StringIO()
+                    lease = SimpleNamespace(selection={'selected': {}}, check=lambda: None)
+                    entry = SimpleNamespace(home=SimpleNamespace(os_name='windows'), lease=lease)
+                    with (patch('colvia.updates.initial_home.require_initial_completion'),
+                          patch.object(local, 'prepare') as prepare,
+                          patch.object(local, 'preview', side_effect=error) as run_once,
+                          patch('colvia.ui_language.language_status', return_value={'language': language}),
+                          redirect_stdout(out), redirect_stderr(err)):
+                        status = main(['--json', 'preview-local-removal', '--action', 'purge-preview',
+                                       '--operation', 'preview-01'], entry=entry)
+                    run_once.assert_called_once_with(entry, 'purge-preview', 'preview-01', exclude=False)
+                    prepare.assert_not_called()
+                    self.assertEqual((status, err.getvalue()), (2, ''))
+                    self.assertTrue(out.getvalue().isascii())
+                    value = json.loads(out.getvalue())
+                    self.assertEqual((value['error'], value['operation']), (code, 'preview-01'))
+                    self.assertNotIn('receipt', value)
+                    self.assertNotIn('hidden-name', value['message'])
+                    self.assertIn('제거를 시작하지 않았습니다' if language == 'ko' else 'Removal has not started',
+                                  value['message'])
+                    if ko:
+                        self.assertIn(ko if language == 'ko' else en, value['message'])
+                    if isinstance(error, OSError):
+                        self.assertEqual(value['diagnostic'], dict(errno=13, winerror=error.winerror))
+
+    def test_prepare_error_survives_legacy_console_without_preview_retry(self):
+        import io
+        import json
+        from contextlib import redirect_stdout, redirect_stderr
+        from colvia.manager_entry import main
+
+        for language in ('ko', 'en'):
+            lease = SimpleNamespace(selection={'selected': {}}, check=lambda: None)
+            entry = SimpleNamespace(home=SimpleNamespace(os_name='windows'), lease=lease)
+            out, err = io.StringIO(), io.StringIO()
+            with (self.subTest(language=language),
+                  patch('colvia.updates.initial_home.require_initial_completion'),
+                  patch.object(local, 'prepare', side_effect=RecordError('lifecycle-busy')) as prepare,
+                  patch.object(local, 'preview') as preview,
+                  patch('colvia.ui_language.language_status', return_value={'language': language}),
+                  redirect_stdout(out), redirect_stderr(err)):
+                status = main(['--json', 'prepare-local-removal', '--action', 'purge',
+                               '--operation', 'prepare-01'], entry=entry)
+                prepare.assert_called_once_with(entry, 'purge', 'prepare-01')
+                preview.assert_not_called()
+                self.assertEqual((status, err.getvalue()), (2, ''))
+                result = json.loads(out.getvalue().encode('ascii').decode('cp949'))
+                self.assertEqual((result['error'], result['operation']), ('lifecycle-busy', 'prepare-01'))
+                self.assertNotIn('receipt', result)
+                self.assertIn('제거를 시작하지 않았습니다' if language == 'ko' else 'Removal has not started',
+                              result['message'])
+
+
 @unittest.skipUnless(sys.platform == 'darwin', 'POSIX private account and file identity')
 class LocalRemovalTests(unittest.TestCase):
     def setUp(self):

@@ -28,15 +28,16 @@ class SetupMessages(unittest.TestCase):
             with self.subTest(architecture=arch, local_removal=local):
                 self.assertTrue(source.startswith('\ufeff#requires -Version 5.1'))
                 self.assertNotIn('Write-ColviaSetupMessage', render_windows_preflight(_bundle(arch, local)))
-                for name, count in (('Write-ColviaSetupMessage', 4), ('Initialize-ColviaNotifications', 2),
+                for name, count in (('Write-ColviaSetupMessage', 5), ('Initialize-ColviaNotifications', 2),
                                     ('Write-ColviaPreparationWarning', 3)):
                     self.assertEqual(1, source.count('function ' + name))
                     definition = source.index('function ' + name)
                     self.assertEqual(count + 1, source.count(name))
                     self.assertGreater(source.index(name), definition)
                 calls = re.findall(r'(?m)^[ \t]*Write-ColviaSetupMessage (.+)$', source)
-                self.assertEqual(4, len(calls))
-                self.assertEqual([False, True, True, True], [call.startswith('-ToError ') for call in calls])
+                self.assertEqual(5, len(calls))
+                self.assertEqual(1, sum('기존 앱 등록을 마무리' in call for call in calls))
+                self.assertEqual([False, True, True, True, True], [call.startswith('-ToError ') for call in calls])
                 self.assertTrue(all(re.search('[가-힣]', call) for call in calls))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS ConsoleHost PTY check')

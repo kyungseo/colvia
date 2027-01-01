@@ -14,11 +14,36 @@ from ..platforms.posix import snapshot,ObservationBudget
 from ..storage.files import platform_files
 from ..storage.sqlite import _token
 
+_PLATFORMS = (('macos','arm64'), ('windows','arm64'), ('windows','x64'))
+
+
 def supported_python_version(os_name,architecture,version):
-    """Exact candidate runtime versions, not arbitrary system-Python support."""
-    return ((os_name,architecture) in (('macos','arm64'),('windows','arm64'),('windows','x64')) and
+    """The builder still admits only the already qualified runtime versions."""
+    return ((os_name,architecture) in _PLATFORMS and
             (version in ('3.14.6','3.14.7') or
              ((os_name,architecture)==('macos','arm64') and version=='3.14.10')))
+
+
+def _slot_python(manifest, python_sha256):
+    """A later signed inventory can name one separately qualified patch.
+
+    This check does not qualify a build or relax the interpreter, SQLite or
+    inventory checks. Keep the native router and shared fixture in sync.
+    """
+    system, arch = manifest['os'], manifest['architecture']
+    version, release = manifest['python_version'], manifest['release']
+    marks = [f for f in manifest['features'] if f.startswith('qualified-python-')]
+    if not marks:
+        return supported_python_version(system, arch, version)
+    if (system, arch) not in _PLATFORMS or type(version) is not str:
+        return False
+    patch = re.fullmatch(r'3\.14\.([1-9][0-9]{0,2})', version)
+    floor = 10 if system == 'macos' else 7
+    return bool(patch and floor < int(patch[1]) <= 255 and
+                re.fullmatch(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', release) and
+                tuple(map(int, release.split('.'))) > (0, 7, 2) and
+                re.fullmatch('[0-9a-f]{64}', python_sha256) and
+                marks == [f'qualified-python-v1:{system}:{arch}:{version}:{python_sha256}'])
 
 
 @dataclass(frozen=True)
@@ -70,7 +95,7 @@ def verify_payload(location,slot,manifest_sha256,*,os_name,architecture,files=No
     _token(m['release'])
     require(m['os']==os_name and m['architecture']==architecture and
             (os_name,architecture) in (('macos','arm64'),('windows','arm64'),('windows','x64')),'slot-platform-unavailable')
-    require(supported_python_version(m['os'],m['architecture'],m['python_version']) and type(m['sqlite_version']) is str and
+    require(type(m['sqlite_version']) is str and
             re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',m['sqlite_version']),'slot-runtime-version')
     require(tuple(int(n) for n in m['sqlite_version'].split('.'))>=(3,37,0),'slot-sqlite-version')
     readers=_caps(m['read_capabilities']);writers=_caps(m['write_capabilities']);features=_caps(m['features'])
@@ -80,6 +105,7 @@ def verify_payload(location,slot,manifest_sha256,*,os_name,architecture,files=No
     indexed={e['path']:e for e in expected}
     for name in ('python','manager','product'):
         require(type(m[name]) is str and logical_path(m[name])==m[name] and m[name] in indexed,'slot-entry-missing')
+    require(_slot_python(m,indexed[m['python']]['sha256']),'slot-runtime-version')
     require(indexed[m['python']]['mode']=='100755','slot-python-not-executable')
     size=sum(e['size'] for e in expected)
     require(size<=4*1024**3,'slot-size-limit')

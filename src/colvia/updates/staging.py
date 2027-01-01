@@ -10,6 +10,7 @@ from zipfile import ZipFile
 from ..codec import RecordError, canonical_bytes, decode_canonical, require
 from ..platforms.owned_install_files import _info, move, present, remove_empty
 from .space import SpaceError, _available
+from .delivery import MAX_RELEASE_BYTES
 
 
 _ARCHIVE = 'download-owner.json'
@@ -18,7 +19,7 @@ _CODE = 'update-staging-unverified'
 _IDENTITY_FIELDS = ('path', 'length', 'sha256')
 _INTENTS = ('download-intent.json', 'install-intent.json')
 _PREPARED = ('release.json', 'prepared.json', 'completed.json', 'quarantine-intent.json')
-_LIMIT = 512 * 1024**2
+_LIMIT = MAX_RELEASE_BYTES
 _DIGEST = re.compile(r'[a-f0-9]{64}')
 
 

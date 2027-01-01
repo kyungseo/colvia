@@ -890,7 +890,7 @@ class ManagedPreviewTests(TextAutoCases):
     def test_previous_release_cannot_open_a_windows_claude_copy_or_offer_an_ordinary_fallback(self):
         before = self.scope_head()
         for arch in ('arm64', 'x64'):
-            for release in ('0.7.0', '0.7.2', None):
+            for release in ('0.7.0', '0.7.3', None):
                 with (self.subTest(arch=arch, release=release),
                       patch('colvia.managed_scoped_git.current_platform', return_value=('windows', arch)),
                       patch('colvia.platforms.windows_architecture.native_windows_architecture', return_value=arch),

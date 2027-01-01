@@ -47,8 +47,9 @@ class RecordedReview071Tests(TestCase):
                 old = history._policy('0.7.0', key)
                 current = history._policy('0.7.1', key)
                 self.assertEqual(current, old)
+                self.assertEqual(history._policy('0.7.2', key), current)
                 self.assertIsNot(current[1], old[1])
-                for release in ('0.6.4', '0.7.1-dev', '0.7.2', '0.7.10', None):
+                for release in ('0.6.4', '0.7.1-dev', '0.7.3', '0.7.10', None):
                     with self.assertRaisesRegex(RecordError, 'recorded-review-unproven'):
                         history._policy(release, key)
         for key in (('macos', 'arm64', 'codex'), ('macos', 'x64', 'claude-code'),

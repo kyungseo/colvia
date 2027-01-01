@@ -16,7 +16,7 @@ sys.path.insert(0, str(SEED / 'lib'))
 
 from colvia.codec import RecordError, canonical_bytes, require
 from colvia.managed_entry import current_platform
-from colvia.manager_entry import space_message
+from colvia.manager_entry import space_message, trust_failure
 from colvia.presentation import failure
 from colvia.storage.sqlite import _token
 from colvia.management import ManagerHome
@@ -34,6 +34,8 @@ from colvia.updates.windows_package import require_uninstall_version, synchroniz
 
 # build.py substitutes the SHA-256 of the reduced seed manifest.
 SEED_MANIFEST = '@SEED_MANIFEST@'
+# Only the separately built removal helper substitutes this marker.
+REMOVAL_ARCH = '@REMOVAL_ARCH@'
 DISK_ERRORS = frozenset(('update-space-insufficient', 'update-disk-full', 'package-space-unavailable'))
 
 
@@ -129,17 +131,36 @@ def existing(root, expected, files):
               '기록 보존 제거를 완료한 뒤 Colvia를 다시 설치하세요.', file=sys.stderr)
         return 1603
 
-    # The actual mutation is still run by the selected, verified installed manager,
-    # which refreshes and rechecks the exact approved digest before downloading.
-    target = {'path': expected['name'], 'length': expected['length'],
-              'sha256': expected['sha256'], 'custom': {'colvia': expected['descriptor']}}
-    approval = ReleaseUpdate(home, None, channel=expected['channel'])._expectation(selection, target)
-    command = existing_manager(root, os_name='windows', architecture=arch, files=files)
-    done = subprocess.run([*command[:-1], '--json', 'update', '--expected', approval],
-                          check=False, cwd=SEED, capture_output=True, encoding='utf-8')
-    status, result = report_upgrade(done)
-    if status:
-        return status
+    if installed_key < (0, 7, 2) < packaged_key:
+        # A rollback can leave the floor above the bridge release. Refresh
+        # trust from this home and require the exact current signed package.
+        from colvia.updates.bridge import upgrade_existing
+        try:
+            result = upgrade_existing(home, expected)
+        except RecordError as error:
+            if error.code in ('release-update-approval-changed', 'winget-exact-signed-target-unavailable'):
+                report_powershell('upgrade')
+            raise
+    else:
+        from colvia.updates.release_targets import latest_name
+        name = latest_name(expected['name']) if installed_key >= (0, 7, 2) else expected['name']
+        target = {'path': name, 'length': expected['length'],
+                  'sha256': expected['sha256'], 'custom': {'colvia': expected['descriptor']}}
+        approval = ReleaseUpdate(home, None, channel=expected['channel'])._expectation(selection, target)
+        if installed_key < (0, 7, 2) and packaged_key == (0, 7, 2):
+            # Older managers skip the registration check when the helper folder is absent.
+            from colvia.updates.windows_package import paths, registration_snapshot, verify_helper
+            registration = registration_snapshot(root)
+            if present(paths(root)[0]):
+                verify_helper(home)
+            else:
+                require(registration is None, 'winget-uninstaller-replacement-required')
+        command = existing_manager(root, os_name='windows', architecture=arch, files=files)
+        done = subprocess.run([*command[:-1], '--json', 'update', '--expected', approval],
+                              check=False, cwd=SEED, capture_output=True, encoding='utf-8')
+        status, result = report_upgrade(done)
+        if status:
+            return status
     _, state = home.slots.selection()
     slot = home.slots.verify(state['selected'])
     require(slot.manifest_sha256 == expected['descriptor']['manifest_sha256'],
@@ -171,7 +192,9 @@ def offer_agent_skills(home, target):
         with files.read_stream(launcher, native['size']) as stream:
             require(hashlib.file_digest(stream, 'sha256').hexdigest() == native['sha256'],
                     'winget-installed-manager-changed')
-            done = subprocess.run([str(launcher), 'agent-skills', 'offer'],
+            # Windows NUL can report isatty(). Use a read-only action even
+            # when a console is attached, leaving the interactive offer to the user.
+            done = subprocess.run([str(launcher), 'agent-skills', 'status'],
                                   stdin=subprocess.DEVNULL, check=False)
         if done.returncode == 0:
             return
@@ -229,6 +252,10 @@ def remove(root, expected):
 
 
 def main(root, exe, removing=False):
+    if REMOVAL_ARCH in ('x64', 'arm64'):
+        require(removing, 'winget-removal-only')
+        require(current_platform() == ('windows', REMOVAL_ARCH), 'winget-windows-architecture-mismatch')
+        return remove(root, {'architecture': REMOVAL_ARCH})
     expected = json.loads((STAGE / 'winget_target.json').read_text(encoding='utf-8'))
     require(current_platform() == ('windows', expected['architecture']),
             'winget-windows-architecture-mismatch')
@@ -278,7 +305,12 @@ def setup_status(args):
               '설치 정보가 예상과 다릅니다. 재시도 전에 설치 상태를 확인하세요.', file=sys.stderr)
         status = 1603
     except (RecordError, OSError, ValueError, IndexError) as error:
-        print(error, file=sys.stderr)
+        if isinstance(error, RecordError) and error.code in (
+                'update-fetch-origin', 'update-fetch-redirect', 'invalid-update-delivery',
+                'update-channel-inconsistent', 'installation-target-not-published'):
+            print(failure(error.code), file=sys.stderr)
+        else:
+            print(error, file=sys.stderr)
         if operation := getattr(error, 'operation', None):
             print('Recovery operation / 복구 실행', operation, file=sys.stderr)
         if isinstance(error, RecordError) and error.code == 'initial-install-recovery-required':
@@ -290,6 +322,14 @@ def setup_status(args):
             print('Check the update, then use its resume command. / 갱신 상태를 확인한 뒤 표시된 명령으로 재개하세요.',
                   manager_command('update-status', operation), sep='\n', file=sys.stderr)
         status = 112 if getattr(error, 'winerror', None) in (39, 112, 1295) else 1603
+    except Exception as error:
+        code = trust_failure(error)
+        if code is None:
+            raise
+        print(failure(code), file=sys.stderr)
+        if operation := getattr(error, 'operation', None):
+            print('Recovery operation / 복구 실행', operation, file=sys.stderr)
+        status = 1603
     return status
 
 

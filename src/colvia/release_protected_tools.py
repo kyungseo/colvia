@@ -246,7 +246,7 @@ WINDOWS_CLAUDE_COPY_EVIDENCE = {
 
 # Qualify a new runtime and its review reader together. Never infer trust
 # from a higher version number or from ordinary Work's installed tools.
-WINDOWS_COPY_RELEASES = ('0.7.1',)
+WINDOWS_COPY_RELEASES = ('0.7.1', '0.7.2')
 
 
 def qualified_windows_copy_release(release):

@@ -6,6 +6,7 @@ from ..codec import RecordError,canonical_bytes,decode_canonical,require
 from ..management import ManagerHome
 from ..storage.sqlite import _token
 from .trust import Trust
+from .release_targets import latest_name
 
 
 def home_pin(files, path, live):
@@ -28,10 +29,27 @@ def initial_target(trust, config):
     return getattr(trust, 'initial_name', None) or config['target']
 
 
+def release_trust(base, ordinary):
+    """Keep a post-bridge first-install intent distinct during recovery."""
+    name = latest_name(ordinary)
+    require(name != ordinary, 'installation-release-description-changed')
+
+    class ReleaseTrust(base):
+        initial_name = name
+        release_target = name
+    return ReleaseTrust
+
+
 def _catalog_pin(home, config, marker):
     from .winget_target import install_name
     require(type(marker) is dict and type(marker.get('version')) is int
-            and marker['version'] in (1, 2), 'initial-install-identity-changed')
+            and marker['version'] in (1, 2, 3), 'initial-install-identity-changed')
+    if marker['version'] == 3:
+        name = latest_name(config['target'])
+        require(name != config['target'] and marker.get('release_target') == name
+                and 'winget' not in marker, 'initial-install-identity-changed')
+        return None
+    require('release_target' not in marker, 'initial-install-identity-changed')
     if marker['version'] == 1:
         require('winget' not in marker, 'initial-install-identity-changed')
         return None
@@ -52,6 +70,8 @@ def recovery_trust_type(home, config, *, default=Trust):
         return default
     marker = decode_canonical(home.files.read(path))
     pin = _catalog_pin(home, config, marker)
+    if marker['version'] == 3:
+        return release_trust(default, config['target'])
     return default if pin is None else pinned_trust(pin)
 
 
@@ -84,6 +104,9 @@ def initialize_home(root,*,os_name,architecture,files,config,anchor,payload_dige
         pin = getattr(trust_type, 'initial_pin', None)
         if pin is not None:
             marker.update(version=2, winget=pin)
+            _catalog_pin(home, config, marker)
+        elif getattr(trust_type, 'release_target', None) is not None:
+            marker.update(version=3, release_target=trust_type.release_target)
             _catalog_pin(home, config, marker)
         files.create(stage/'initial-install.json',canonical_bytes(marker));checkpoint('identity-saved')
         area=stage/'operations'/operation;files.create_directory(area)
@@ -132,7 +155,10 @@ def initial_head(home,trust,config,anchor):
     fields = {'version','operation','final_root','identity','payload_sha256','config','anchor_sha256'}
     if pin is not None:
         fields.add('winget')
-    require(pin == getattr(trust, 'initial_pin', None) and set(marker) == fields and
+    if marker['version'] == 3:
+        fields.add('release_target')
+    require(marker.get('release_target') == getattr(trust, 'release_target', None) and
+            pin == getattr(trust, 'initial_pin', None) and set(marker) == fields and
             marker['final_root']==str(home.root) and
             matches_home(f,home.root,marker['identity']) and marker['config']==saved,'initial-install-identity-changed')
     require(marker['anchor_sha256']==hashlib.sha256(anchor).hexdigest()==trust.state()[1]['anchor_sha256'],'initial-install-anchor-changed')

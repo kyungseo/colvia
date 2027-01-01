@@ -29,6 +29,7 @@ class BootstrapBundle:
     manager:str
     expanded_length:int
     local_removal:str|None=None
+    recovery_bridge:bool=False
 
 
 def inspect_bundle(path):
@@ -65,7 +66,8 @@ def inspect_bundle(path):
             require(0 < index[removal_member]['size'] <= 128*1024, 'bootstrap-local-removal-invalid')
             removal = z.read(removal_member).decode('utf-8')
             require('\x00' not in removal, 'bootstrap-local-removal-invalid')
-        result=BootstrapBundle(info.st_size,digest.hexdigest(),hashlib.sha256(raw).hexdigest(),m['os'],m['architecture'],m['python'],m['manager'],expanded_length,removal)
+        result=BootstrapBundle(info.st_size,digest.hexdigest(),hashlib.sha256(raw).hexdigest(),m['os'],m['architecture'],
+                               m['python'],m['manager'],expanded_length,removal,m.get('release')=='0.7.2')
     after=path.stat();require((info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)==
                              (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns),'bootstrap-bundle-changed')
     return result
@@ -116,6 +118,12 @@ function New-ColviaPreflightNative {
     $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
     $method = $type.DefinePInvokeMethod('SetFileInformationByHandle', 'kernel32.dll', $flags, $convention, [bool],
         [Type[]]@([IntPtr], [int], [IntPtr], [uint32]), $winapi, $unicode)
+    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
+    $method = $type.DefinePInvokeMethod('RegOpenKeyExW', 'advapi32.dll', $flags, $convention, [int],
+        [Type[]]@([IntPtr], [string], [uint32], [uint32], [IntPtr].MakeByRefType()), $winapi, $unicode)
+    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
+    $method = $type.DefinePInvokeMethod('RegCloseKey', 'advapi32.dll', $flags, $convention, [int],
+        [Type[]]@([IntPtr]), $winapi, $unicode)
     $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor $preserve)
     return $type.CreateType()
 }
@@ -299,7 +307,8 @@ colvia_private_file() {
             *[0145][0145]) true;; *) false;;
         esac
 }
-if [ "$command" = bootstrap-install-or-update ]; then
+if [ "$command" = bootstrap-install-or-update ] ||
+   { [ "$command" = bootstrap-update-after-recovery ] && [ "$#" -eq 2 ]; }; then
     root="$parent/Colvia"
     # Search/read permission and a resolved parent are required even to decide
     # absence. A dangling link, unreadable location or partial home is not new.
@@ -308,6 +317,7 @@ if [ "$command" = bootstrap-install-or-update ]; then
     if [ -e "$root" ] || [ -L "$root" ]; then
         colvia_uid=$(/usr/bin/id -u)
         if [ -e "$root/uninstall.json" ] || [ -L "$root/uninstall.json" ]; then
+            [ "$command" = bootstrap-install-or-update ] || colvia_refuse_existing
             colvia_private_directory "$root" && colvia_private_file "$root/uninstall.json" || colvia_refuse_existing
         else
         launcher="$root/bin/colvia-manage"
@@ -325,10 +335,11 @@ if [ "$command" = bootstrap-install-or-update ]; then
         [ "${#expected}" -eq 64 ] || colvia_refuse_existing
         actual=$(/usr/bin/shasum -a 256 "$launcher") || colvia_refuse_existing
         [ "${actual%% *}" = "$expected" ] || colvia_refuse_existing
-        # Only the published 0.6.4 Mac runtime needs the pinned newer updater.
         installed=$("$launcher" --json status) || colvia_refuse_existing
         release=$(printf '%s' "$installed" | /usr/bin/plutil -extract release raw -expect string -) || colvia_refuse_existing
-        if [ "$release" = 0.6.4 ]; then
+        if [ "$command" = bootstrap-update-after-recovery ]; then
+            case "$release" in 0.7.0|0.7.1) :;; *) colvia_refuse_existing;; esac
+        elif [ "$release" = 0.6.4 ]; then
             command=bootstrap-mac-legacy-update
         elif "$launcher" update; then
             exit 0
@@ -338,6 +349,8 @@ if [ "$command" = bootstrap-install-or-update ]; then
             exit "$status"
         fi
         fi
+    elif [ "$command" = bootstrap-update-after-recovery ]; then
+        colvia_refuse_existing
     fi
 fi
 """
@@ -475,8 +488,9 @@ function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architect
         $command -isnot [Array] -or $command.Count -ne 10 -or
         $command[1] -cne '-I' -or $command[2] -cne '-B' -or $command[4] -cne '--management-root' -or
         $command[5] -ne $root -or $command[6] -cne '--runtime-slot' -or
-        $command[7] -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$' -or
-        $command[8] -cne '--runtime-manifest-sha256' -or $command[9] -cnotmatch '^[0-9a-f]{64}$') {
+        $command[7] -isnot [string] -or $command[7] -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,159}\z' -or
+        $command[8] -cne '--runtime-manifest-sha256' -or $command[9] -isnot [string] -or
+        $command[9] -cnotmatch '\A[0-9a-f]{64}\z') {
         throw 'Invalid installed runtime selection.'
     }
     $slot = Join-Path $root ('runtime\slots\' + $command[7])
@@ -486,6 +500,43 @@ function Get-ColviaInstalledCommand($HomeItem, [Type]$Native, [string]$Architect
             $path -ne [IO.Path]::GetFullPath($path)) { throw 'Invalid installed runtime path.' }
     }
     return $command
+}
+function Assert-ColviaRegistrationFolder([Type]$Native, [string]$Root) {
+    # A legacy manager can select the update before noticing an orphaned registration.
+    # Only ERROR_FILE_NOT_FOUND proves absence in the 64-bit view of HKEY_CURRENT_USER.
+    $path = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Colvia.Colvia'
+    $key = [IntPtr]::Zero
+    try {
+        $hkcu = [IntPtr](-2147483647)
+        $read64 = 0x20019 -bor 0x100  # KEY_READ | KEY_WOW64_64KEY
+        $status = $Native::RegOpenKeyExW($hkcu, $path, 0, $read64, [ref]$key)
+        if ($status -eq 2 -and $key -eq [IntPtr]::Zero) { return }
+        if ($status -ne 0 -or $key -eq [IntPtr]::Zero) { throw 'Could not read the Colvia app registration.' }
+        $folder = Get-Item -LiteralPath (Join-Path $Root 'winget') -Force -ErrorAction Stop
+        Assert-ColviaPrivateEntry $folder $true
+    } catch {
+        throw 'Update stopped. Check the Colvia app registration and its winget folder. / 업데이트를 중단했습니다. Colvia 앱 등록과 설치 위치의 winget 폴더를 확인하세요.'
+    } finally {
+        if ($key -ne [IntPtr]::Zero -and $Native::RegCloseKey($key) -ne 0) { throw 'Could not close the Colvia registration key.' }
+    }
+}
+function Read-ColviaUpdateProof($Lines, [string]$operation, $current) {
+    # ConvertFrom-Json may unwrap a single-item array. Check the outer shape
+    # before parsing, and require scalar fields before comparing their values.
+    $text = ($Lines -join [Environment]::NewLine).Trim()
+    if (-not $text.StartsWith('{')) { throw 'Invalid update status.' }
+    $proof = ConvertFrom-Json -InputObject $text -ErrorAction Stop
+    if ($proof.operation -isnot [string] -or $proof.operation -cnotmatch '\Aupdate-[0-9a-f]{32}\z' -or
+        $proof.operation -cne $operation -or $proof.state -isnot [string] -or
+        $proof.state -cnotmatch '\A(?:updated|current)\z' -or $proof.receipt -isnot [string] -or
+        $proof.receipt -cnotmatch '\A[0-9a-f]{64}\z' -or $proof.selected -isnot [bool] -or
+        -not $proof.selected -or $proof.target -isnot [pscustomobject] -or
+        $proof.target.slot -isnot [string] -or $proof.target.slot -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,159}\z' -or
+        $proof.target.slot -cne $current[7] -or $proof.target.manifest_sha256 -isnot [string] -or
+        $proof.target.manifest_sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $proof.target.manifest_sha256 -cne $current[9]) {
+        throw 'Update completion does not match the verified installation.'
+    }
+    return $proof
 }
 function Write-ColviaSetupMessage([string]$Message, [switch]$ToError) {
     # Windows PowerShell 5.1 can lose Korean text on a code-page 437 console.
@@ -614,6 +665,9 @@ def render(bundle,url):
         return f'''#!/bin/sh
 set -eu
 umask 077
+for argument do
+    if [ "$argument" = --update-after-recovery ] && [ "$1" != "$argument" ]; then exit 2; fi
+done
 {_mac_local_removal(bundle.local_removal)}command=bootstrap-install-or-update
 if [ "$#" -eq 1 ] && [ "$1" = --install-status ]; then
     command=bootstrap-install-status; set --
@@ -626,6 +680,26 @@ elif [ "$#" -ne 0 ]; then
     case "$operation" in ''|*[!A-Za-z0-9._-]*|[!A-Za-z0-9]*) echo 'Invalid installation operation.' >&2; exit 2;; esac
     [ "${{#operation}}" -le 160 ] || exit 2
     case "$action" in
+      --update-after-recovery)
+        # A partial activation can leave the installed launcher unavailable.
+        # Both forms must use this pinned bridge, never the operation archive.
+        {'true' if bundle.recovery_bridge else 'false'} || exit 2
+        case "$2" in *.*.*) :;; *) exit 2;; esac
+        rest=${{2#*.}}
+        for part in "${{2%%.*}}" "${{rest%%.*}}" "${{rest#*.}}"; do
+            case "$part" in ''|*[!0123456789]*|0?*) exit 2;; esac
+            [ "${{#part}}" -le 9 ] || exit 2
+        done
+        case "$2" in 0.[0123456].*|0.7.[012]) exit 2;; esac
+        command=bootstrap-update-after-recovery
+        if [ "$#" -eq 2 ]; then
+            set -- --release "$2"
+        elif [ "$#" -eq 4 ]; then
+            case "$3" in update-*) :;; *) exit 2;; esac
+            case "${{3#update-}}$4" in *[!0123456789abcdef]*) exit 2;; esac
+            [ "${{#3}}" -eq 39 ] && [ "${{#4}}" -eq 64 ] || exit 2
+            set -- --release "$2" --operation "$3" --receipt "$4"
+        else exit 2; fi;;
       --purge-preview|--purge|--resume-purge)
         case "$operation" in *[!a-z0-9-]*|[!a-z0-9]*) exit 2;; esac
         [ "${{#operation}}" -le 64 ] || exit 2
@@ -757,7 +831,7 @@ case "$command" in
     "$stage/runtime/{bundle.python}" -I -B "$stage/runtime/{bundle.manager}" "$command" --management-root "$parent/Colvia" --bootstrap-stage "$stage/runtime" --bootstrap-manifest-sha256 '{bundle.manifest_sha256}' "$@" || exit $?
     "$stage/runtime/{bundle.python}" -I -B -c 'import sys;from pathlib import Path;sys.path.insert(0,str(Path(sys.argv[1])/"runtime/lib"));from colvia.updates.purge_stage import clean_macos;clean_macos(*sys.argv[1:])' "$stage" '{bundle.sha256}' "$stage_identity" || {{ echo "Account operation succeeded; verify the remaining preparation directory: $stage" >&2; exit 4; }}
     exit 0;;
-  bootstrap-install-or-update|bootstrap-resume-install|bootstrap-retry-install|bootstrap-mac-legacy-update)
+  bootstrap-install-or-update|bootstrap-resume-install|bootstrap-retry-install|bootstrap-mac-legacy-update|bootstrap-update-after-recovery)
     set -- "$@" --cleanup-preparation '{bundle.sha256}' "$stage_identity";;
 esac
 if [ "$command" = bootstrap-install-or-update ] && [ ! -e "$parent/Colvia" ] && [ ! -L "$parent/Colvia" ]; then
@@ -769,8 +843,22 @@ exec "$stage/runtime/{bundle.python}" -I -B "$stage/runtime/{bundle.manager}" "$
     machine = {'arm64': '0xAA64', 'x64': '0x8664'}[bundle.architecture]
     local_parameters, local_dispatch = _windows_local_removal(bundle)
     return f'''\ufeff#requires -Version 5.1
-param([string]$ResumeInstall = '', [string]$RepairRuntime = '', [string]$ResumeRepair = '', [string]$RetryInstall = '', [string]$RefreshInstall = '', [string]$RollbackPreview = '', [string]$RollbackUpdate = '', [string]$Receipt = '', [string]$Renewal = '', [string]$RollbackReceipt = '', [string]$QuarantinePreview = '', [string]$ReplaceInstall = '', [switch]$InstallStatus, [string]$UninstallPreview = '', [string]$Uninstall = '', [string]$ResumeUninstall = '', [string]$RestoreUninstall = '', [switch]$ResumeReinstall, [string]$PurgePreview = '', [string]$Purge = '', [string]$ResumePurge = '', [switch]$ExcludeUnavailable, [switch]$NoAgentSkillsPrompt{local_parameters})
+param([string]$ResumeInstall = '', [string]$RepairRuntime = '', [string]$ResumeRepair = '', [string]$RetryInstall = '', [string]$RefreshInstall = '', [string]$RollbackPreview = '', [string]$RollbackUpdate = '', [string]$Receipt = '', [string]$Renewal = '', [string]$RollbackReceipt = '', [string]$QuarantinePreview = '', [string]$ReplaceInstall = '', [switch]$InstallStatus, [string]$UninstallPreview = '', [string]$Uninstall = '', [string]$ResumeUninstall = '', [string]$RestoreUninstall = '', [switch]$ResumeReinstall, [string]$PurgePreview = '', [string]$Purge = '', [string]$ResumePurge = '', [switch]$ExcludeUnavailable, [switch]$NoAgentSkillsPrompt{local_parameters}, [string]$UpdateAfterRecovery = '', [string]$ResumeUpdate = '')
 $managerArgs = @('bootstrap-install-or-update')
+$afterRecovery = $PSBoundParameters.ContainsKey('UpdateAfterRecovery') -or $PSBoundParameters.ContainsKey('ResumeUpdate')
+if ($afterRecovery) {{
+    if ({'$false' if bundle.recovery_bridge else '$true'} -or $args.Count -ne 0 -or
+        @($PSBoundParameters.Keys | Where-Object {{ $_ -notin @('UpdateAfterRecovery','ResumeUpdate','Receipt') }}).Count -or
+        $UpdateAfterRecovery -cnotmatch '\\A(?:0|[1-9][0-9]{{0,8}})(?:[.](?:0|[1-9][0-9]{{0,8}})){{2}}\\z' -or
+        [version]$UpdateAfterRecovery -le [version]'0.7.2') {{ throw 'Invalid update after recovery.' }}
+    $managerArgs = @('bootstrap-update-after-recovery', '--release', $UpdateAfterRecovery)
+    if ($PSBoundParameters.ContainsKey('ResumeUpdate') -or $PSBoundParameters.ContainsKey('Receipt')) {{
+        if ($ResumeUpdate -cnotmatch '\\Aupdate-[0-9a-f]{{32}}\\z' -or $Receipt -cnotmatch '\\A[0-9a-f]{{64}}\\z') {{
+            throw 'Invalid update operation or receipt.'
+        }}
+        $managerArgs += @('--operation', $ResumeUpdate, '--receipt', $Receipt)
+    }}
+}}
 if ($InstallStatus) {{
     if (@(@($ResumeInstall, $RepairRuntime, $ResumeRepair, $RetryInstall, $RefreshInstall, $RollbackPreview, $RollbackUpdate, $QuarantinePreview, $ReplaceInstall) | Where-Object {{ $_ -ne '' }}).Count -gt 0) {{ throw 'Choose one recovery action.' }}
     $managerArgs = @('bootstrap-install-status')
@@ -860,7 +948,7 @@ $archiveLease = $null
 try {{
     try {{ $locked = $lease.WaitOne(0) }} catch [Threading.AbandonedMutexException] {{ $locked = $true }}
     if (-not $locked) {{ throw 'Another Colvia installation is preparing the same package. / 같은 설치 준비가 이미 진행 중입니다.' }}
-if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
+if ($managerArgs[0] -ceq 'bootstrap-install-or-update' -or ($afterRecovery -and $ResumeUpdate -eq '')) {{
     $removedHome = $false
     try {{
         $homeItem = Get-ColviaExistingHome (Join-Path $parent 'Colvia')
@@ -876,7 +964,19 @@ if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
     }} catch {{
         throw ('Existing Colvia installation cannot be verified. Keep its files and use the explicit Colvia installation recovery procedure. ' + $_.Exception.Message)
     }}
-    if ($null -ne $homeItem -and -not $removedHome) {{
+    if ($afterRecovery) {{
+        if ($null -eq $homeItem -or $removedHome) {{ throw 'A recovered installation is required.' }}
+        $statusArgs = @($installed[1..9]) + @('--json', 'status')
+        $statusOutput = & $installed[0] @statusArgs
+        if ($LASTEXITCODE -ne 0) {{ throw 'Installed status command failed.' }}
+        $statusText = ($statusOutput -join [Environment]::NewLine).Trim()
+        $prior = ConvertFrom-Json -InputObject $statusText -ErrorAction Stop
+        if (-not $statusText.StartsWith('{{') -or $prior.release -isnot [string] -or
+            $prior.release -cnotmatch '\\A0[.]7[.][01]\\z') {{
+            throw 'A recovered installation is required.'
+        }}
+    }} elseif ($null -ne $homeItem -and -not $removedHome) {{
+        Assert-ColviaRegistrationFolder $native $homeItem.FullName
         if ($null -ne (Get-ColviaStageItem $stage)) {{
             try {{ Clear-ColviaPreparation $true }} catch {{ Write-ColviaPreparationWarning }}
         }}
@@ -895,15 +995,27 @@ if ($managerArgs[0] -ceq 'bootstrap-install-or-update') {{
             $confirmationArgs = @($current[1..9]) + @('--json', 'update-status', $operation)
             $proofOutput = & $current[0] @confirmationArgs
             if ($LASTEXITCODE -ne 0) {{ throw 'Update status command failed.' }}
-            $proof = ConvertFrom-Json -InputObject ($proofOutput -join [Environment]::NewLine)
-            if ($proof.operation -cne $operation -or $proof.state -cnotin @('updated','current') -or
-                $proof.receipt -cnotmatch '^[0-9a-f]{{64}}$' -or $proof.selected -isnot [bool] -or
-                -not $proof.selected -or $proof.target.slot -cne $current[7] -or
-                $proof.target.manifest_sha256 -cne $current[9]) {{
-                throw 'Update completion does not match the verified installation.'
-            }}
+            $proof = Read-ColviaUpdateProof $proofOutput $operation $current
         }} catch {{
             throw ('Colvia could not confirm the update result. Check update-status for the same operation before retrying. / Colvia 갱신 결과를 확인하지 못했습니다. 같은 실행의 update-status를 확인한 뒤 재시도하세요. ' + $operation)
+        }}
+        # A legacy manager can activate the bridge but cannot publish its new removal helper.
+        if ({'$true' if bundle.recovery_bridge else '$false'} -and $proof.state -ceq 'updated' -and
+            $current[9] -ceq '{bundle.manifest_sha256}' -and $installed[9] -cne $current[9]) {{
+            try {{
+                $finishArgs = @($current[1..9]) + @('--json', 'update-finish-registration', $operation, '--receipt', $proof.receipt)
+                $finishOutput = & $current[0] @finishArgs
+                if ($LASTEXITCODE -ne 0) {{ throw 'Application registration did not finish.' }}
+                $finishText = ($finishOutput -join [Environment]::NewLine).Trim()
+                $finish = ConvertFrom-Json -InputObject $finishText -ErrorAction Stop
+                if (-not $finishText.StartsWith('{{') -or $finish.state -isnot [string] -or
+                    $finish.state -cnotmatch '\\A(?:finished|skipped)\\z') {{
+                    throw 'Application registration could not be verified.'
+                }}
+            }} catch {{
+                Write-ColviaSetupMessage -ToError 'Colvia was updated. Check the existing app registration with the command below. / 업데이트가 끝났습니다. 아래 명령으로 기존 앱 등록을 마무리하세요.'
+                [Console]::Error.WriteLine(('& (Join-Path ([Environment]::GetFolderPath(''LocalApplicationData'')) ''Colvia\\bin\\colvia-manage.exe'') update-finish-registration ' + $operation + ' --receipt ' + $proof.receipt))
+            }}
         }}
         Initialize-ColviaNotifications $homeItem.FullName $native '{bundle.architecture}' $current
         # An installed manager can finish the update while its archive remains.
@@ -969,17 +1081,40 @@ $manager = Join-Path $runtime '{bundle.manager}'
 $resultToken = [Guid]::NewGuid().ToString('N')
 $resultLine = 'colvia-bootstrap-result:' + $resultToken
 $reported = $false
+$noticeCommand = $null
 $previousOutputEncoding = [Console]::OutputEncoding
 try {{
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     & $python -X utf8 -I -B $manager @managerArgs --management-root (Join-Path $parent 'Colvia') --bootstrap-stage $runtime --bootstrap-manifest-sha256 '{bundle.manifest_sha256}' --windows-result-token $resultToken | ForEach-Object {{
-        if ([string]$_ -ceq $resultLine) {{ $reported = $true }} else {{ Write-Output $_ }}
+        if ($afterRecovery -and ([string]$_).StartsWith('colvia-bootstrap-result:', [StringComparison]::Ordinal)) {{
+            $marker = [regex]::Match([string]$_, '\\A' + $resultLine + ':(update-[0-9a-f]{{32}}):([0-9a-f]{{64}})\\z')
+            if ($reported -or -not $marker.Success) {{ throw 'Invalid update result.' }}
+            $reportedOperation = $marker.Groups[1].Value
+            $reportedReceipt = $marker.Groups[2].Value
+            $reported = $true
+        }} elseif (-not $afterRecovery -and [string]$_ -ceq $resultLine) {{ $reported = $true }}
+        else {{ Write-Output $_ }}
     }}
     $status = $LASTEXITCODE
 }} finally {{
     [Console]::OutputEncoding = $previousOutputEncoding
 }}
 $confirmed = $status -eq 0 -and $reported
+if ($confirmed -and $afterRecovery) {{
+    if ($ResumeUpdate -ne '' -and ($reportedOperation -cne $ResumeUpdate -or $reportedReceipt -cne $Receipt)) {{
+        throw 'Update result does not match the requested operation.'
+    }}
+    $root = Join-Path $parent 'Colvia'
+    $current = @(Get-ColviaInstalledCommand (Get-ColviaExistingHome $root) $native '{bundle.architecture}')
+    $confirmationArgs = @($current[1..9]) + @('--json', 'update-status', $reportedOperation)
+    $proofOutput = & $current[0] @confirmationArgs
+    if ($LASTEXITCODE -ne 0) {{ throw 'Update status command failed.' }}
+    $proof = Read-ColviaUpdateProof $proofOutput $reportedOperation $current
+    if ($proof.state -cne 'updated' -or $proof.receipt -cne $reportedReceipt -or $proof.target.slot -cne $reportedOperation) {{
+        throw 'Update completion does not match the verified installation.'
+    }}
+    $noticeCommand = $current
+}}
 # A read-only status check must leave a verified archive available for recovery.
 $completed = $confirmed -and $managerArgs[0] -cne 'bootstrap-install-status'
 if (-not $confirmed) {{ throw 'Colvia could not confirm the result. Keep the verified package and check installation or recovery status before retrying. / Colvia 처리 결과를 확인하지 못했습니다. 검증된 설치 파일을 보존하고 재시도 전에 설치 또는 복구 상태를 확인하세요.' }}
@@ -1000,9 +1135,9 @@ if (-not $confirmed) {{ throw 'Colvia could not confirm the result. Keep the ver
     }}
 }}
 if ($confirmed -and $managerArgs[0] -cin @('bootstrap-install-or-update','bootstrap-resume-install',
-        'bootstrap-retry-install','bootstrap-replace-install','bootstrap-reinstall-resume',
+        'bootstrap-retry-install','bootstrap-replace-install','bootstrap-reinstall-resume','bootstrap-update-after-recovery',
         'bootstrap-repair-runtime','bootstrap-resume-repair','bootstrap-uninstall-restore')) {{
-    Initialize-ColviaNotifications (Join-Path $parent 'Colvia') $native '{bundle.architecture}' $null
+    Initialize-ColviaNotifications (Join-Path $parent 'Colvia') $native '{bundle.architecture}' $noticeCommand
 }}
 if ($confirmed -and ($freshInstall -or $managerArgs[0] -cin @('bootstrap-resume-install', 'bootstrap-retry-install'))) {{
     Show-ColviaAgentSkills (-not $NoAgentSkillsPrompt) (Join-Path $parent 'Colvia') $native '{bundle.architecture}'

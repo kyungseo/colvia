@@ -7,7 +7,7 @@ release trust are separate steps. The output is not a publicly qualified asset.
 from pathlib import Path
 import hashlib,os,stat,zipfile
 from colvia.guide_topics import GUIDE_FILES, LOCAL_REMOVAL_SCRIPTS
-from colvia.codec import canonical_bytes,require
+from colvia.codec import RecordError,canonical_bytes,require
 from colvia.tree import canonical_entries
 from colvia.worker_state import path_namespace
 from colvia.updates.bootstrap import inspect_bundle
@@ -187,12 +187,31 @@ $managerArgs = @(('bootstrap-' + $Action), '--operation', $Operation)
     return (options + _windows_parent_check(machine) + render_windows_local_removal(architecture)).encode('utf-8')
 
 
+def _check_uninstall_helper(path, record, architecture, manifest):
+    # Recheck the built PE and its actual embedded archive, including the
+    # removal-only entry. An installer for this same ZIP would be circular.
+    import importlib.util
+    from colvia.updates.removal_seed import inside_seed
+
+    checker = Path(__file__).resolve().parents[1] / 'scripts/winget/package_checks.py'
+    spec = importlib.util.spec_from_file_location('winget_package_checks', checker)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    projected = dict(manifest, features=[f for f in manifest['features'] if f != 'winget-uninstall-v2'],
+                     inventory=[e for e in manifest['inventory'] if inside_seed(e['path'])])
+    try:
+        module.inspect_removal(path, record, architecture, canonical_bytes(projected))
+    except (TypeError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        raise RecordError('bundle-uninstaller-mismatch') from error
+
+
 def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,licenses,output,
              release,sequence,os_name,architecture,python_entry,python_version,sqlite_version,notice_app=None,
              document_assets=False,windows_notice_entry=None,windows_group_runner=None,windows_group_runner_license=None,
              windows_protected_mxc=None,windows_protected_node=None,windows_codex_archive=None,
              windows_codex_verification_archive=None,pdf_wheels=None,windows_arm64_group=False,
-             macos_protected_node=None,macos_protected_node_license=None):
+             macos_protected_node=None,macos_protected_node_license=None,
+             windows_uninstall_entry=None,windows_uninstall_record=None):
     source,runtime,verifier,native_entry,anchor,output=map(Path,(source,runtime,verifier,native_entry,anchor,output))
     _token(release);require(type(sequence) is int and sequence>0,'bundle-sequence-invalid')
     require((os_name,architecture) in (('macos','arm64'),('windows','arm64'),('windows','x64')),'bundle-platform-unavailable')
@@ -231,6 +250,10 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
             if path.is_dir():continue
             if python_only and path.suffix!='.py':continue
             add(prefix+'/'+relative.as_posix(),path)
+    # Keep the source attribution in the same verified inventory as the product.
+    require(os.path.lexists(source/'NOTICE'), 'bundle-notices-required')
+    add('NOTICE', source/'NOTICE')
+    require(identities['NOTICE'][2] > 0 and not identities['NOTICE'][-1] & 0o111, 'bundle-notice-invalid')
     if os_name == 'macos':
         from colvia.release_protected_tools import MAC_PPTX_NODE_PATH, MAC_PPTX_NODE_LICENSE
 
@@ -339,6 +362,14 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
     if windows_notice_entry is not None:
         require(os_name=='windows','bundle-notice-platform')
         add('native/colvia-notice.exe',windows_notice_entry)
+    helper = 'native/colvia-uninstall.exe'
+    require((windows_uninstall_entry is None) == (windows_uninstall_record is None),
+            'bundle-uninstaller-record-required')
+    if windows_uninstall_entry is not None:
+        require(os_name == 'windows', 'bundle-uninstaller-platform')
+        require(isinstance(windows_uninstall_record, dict), 'bundle-uninstaller-record-required')
+        add(helper, windows_uninstall_entry)
+        require(0 < identities[helper][2] <= 48 * 1024**2, 'bundle-uninstaller-size')
     if notice_app is not None:
         from colvia.updates.notice_app import PARTS,PREFIX
         require(os_name=='macos','bundle-notice-platform')
@@ -444,6 +475,9 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
             with path.open('rb') as stream:
                 if name=='native/colvia-notice.exe':
                     check_windows_receiver(stream,architecture)
+                if name == helper:
+                    require(_windows_pe_subsystem(stream, architecture, invalid='bundle-uninstaller-invalid',
+                            wrong_architecture='bundle-uninstaller-architecture') == 3, 'bundle-uninstaller-subsystem')
                 if branded_windows and name == executable:
                     check_windows_launcher(stream, architecture)
                 if name == bundled_node_path:
@@ -454,7 +488,7 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
                 while raw:=stream.read(1024*1024):h.update(raw);size+=len(raw);require(size<=1024**3,'bundle-file-limit')
             require(_identity(path)==identities[name] and size==identities[name][2],'bundle-input-changed')
             mode='100755' if name == bundled_node_path or identities[name][-1]&0o111 else '100644'
-        if name in (executable,'runtime/'+python_entry,'native/colvia-notice.exe'):require(mode=='100755','bundle-executable-required')
+        if name in (executable,'runtime/'+python_entry,'native/colvia-notice.exe',helper):require(mode=='100755','bundle-executable-required')
         total+=size;require(total<=4*1024**3,'bundle-size-limit')
         inventory.append(dict(path=name,kind='regular',size=size,sha256=h.hexdigest(),mode=mode))
     indexed_inputs={row['path']:row for row in inventory}
@@ -500,9 +534,23 @@ def assemble(*,source,runtime,verifier,native_entry,anchor,configuration,guides,
                 'bundle-protected-node-license-identity')
     for name,raw in worker_members.items():require(indexed_inputs['lib/'+name]['sha256']==hashlib.sha256(raw).hexdigest(),'bundle-worker-source-drift')
     for name,(path,digest) in captured.items():require(_identity(path)==identities[name] and hashlib.sha256(path.read_bytes()).hexdigest()==digest,'bundle-input-changed')
-    caps=sorted(runtime_capabilities());manifest=canonical_bytes(dict(version=1,release=release,sequence=sequence,os=os_name,architecture=architecture,
+    features = ['official-execution', 'managed-uninstall']
+    if notice_app is not None or os_name == 'windows':
+        features.append('native-notices')
+    if os_name == 'windows':
+        features.append('winget-uninstall-v1')
+    if windows_uninstall_entry is not None:
+        features.append('winget-uninstall-v2')
+    if windows_arm64_group:
+        features.append('windows-arm64-group-v1')
+    caps=sorted(runtime_capabilities());description=dict(version=1,release=release,sequence=sequence,os=os_name,architecture=architecture,
         python='runtime/'+python_entry,python_version=python_version,sqlite_version=sqlite_version,
-        manager='manager.py',product='product.py',read_capabilities=caps,write_capabilities=caps,features=sorted(['official-execution','managed-uninstall']+(['native-notices'] if notice_app is not None or os_name=='windows' else [])+(['winget-uninstall-v1'] if os_name=='windows' else [])+(['windows-arm64-group-v1'] if windows_arm64_group else [])),inventory=canonical_entries(inventory)))
+        manager='manager.py',product='product.py',read_capabilities=caps,write_capabilities=caps,features=sorted(features),inventory=canonical_entries(inventory))
+    if windows_uninstall_entry is not None:
+        require(indexed_inputs[helper]['sha256'] == windows_uninstall_record.get('exe_sha256'),
+                'bundle-uninstaller-identity')
+        _check_uninstall_helper(inputs[helper], windows_uninstall_record, architecture, description)
+    manifest=canonical_bytes(description)
     require(len(manifest)<=4*1024**2,'bundle-manifest-limit')
     generated['manifest.json']=manifest;indexed={e['path']:e for e in inventory}
     # Preserve incomplete output on any failure for diagnosis; never publish an

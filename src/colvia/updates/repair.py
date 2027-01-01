@@ -25,7 +25,17 @@ class RecoveryManager:
         preview=self.preview();require(receipt==preview['receipt'],'recovery-review-changed')
         from ..agent_skills import after_activation
 
+        if self.home.os_name == 'windows':
+            from .windows_package import check_activation
+            check_activation(self.home, self.target)
         result = self.home.update(operation=operation, target=self.target, expected_selection=self.expected,
                                   recovery=True, expected_states=preview['review']['states'])
+        if self.home.os_name == 'windows':
+            from .windows_package import synchronize_after_activation
+            with self.home.files.exclusion(self.home.root/'management.lock'):
+                with self.home.files.exclusion(self.home.slots.root/'runtime.lock'):
+                    require(self.home.slots.selection()[1]['selected'] == self.target, 'runtime-selection-changed')
+                    if status := synchronize_after_activation(self.home):
+                        result['registration'] = status
         after_activation(self.home, result)
         return result

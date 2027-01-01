@@ -49,7 +49,7 @@ def _recorder(home):
 
 def _check_first_install(home, config, slot, record, native):
     """Check a Windows setup receipt offline, even after its ZIP has been retired."""
-    from .initial_home import (check_initial_download, initial_head, initial_intent,
+    from .initial_home import (check_initial_download, initial_head, initial_intent, initial_target,
                                recovery_trust_type)
     from .installation import configuration
     from .reauthentication import forward_allowed
@@ -64,7 +64,7 @@ def _check_first_install(home, config, slot, record, native):
         # Older ordinary installs can predate the first-install journal.
         intent = area / 'install-intent.json'
         if files.exists(intent):
-            require(decode_canonical(files.read(intent)) == initial_intent(slot.slot, config['target']),
+            require(decode_canonical(files.read(intent)) == initial_intent(slot.slot, initial_target(kind, config)),
                     'uninstall-release-receipt-changed')
         return
 
@@ -131,7 +131,9 @@ class Uninstall:
         if self.home.os_name == 'windows' and not release:
             _check_first_install(self.home, config, slot, record, native)
         else:
-            require(download['path'] == config['target'], 'uninstall-release-receipt-changed')
+            from .release_targets import install_path
+            require(download['path'] == install_path(config['target'], slot.release),
+                    'uninstall-release-receipt-changed')
         require(info['manifest_sha256'] == slot.manifest_sha256
                 and info['sequence'] == slot.sequence and info['release'] == slot.release,
                 'uninstall-release-receipt-changed')
@@ -171,12 +173,16 @@ class Uninstall:
         require(self._bin_inventory(self.root) == (dirs | set(files)) - {'bin', 'entry.json', 'receiver.json'},
                 'uninstall-extra-installed-file')
         nodes = []
+        changed = set()
         for name, (expected, executable) in sorted(files.items()):
             path = self.root / name
             observed = saved_capture(f, path)
             mode = '100755' if executable and h.os_name != 'windows' else '100644'
-            require(observed['sha256'] == _sha(expected) and observed['mode'] == mode,
-                    'uninstall-owned-file-changed')
+            require(observed['mode'] == mode, 'uninstall-owned-file-changed')
+            if observed['sha256'] != _sha(expected):
+                require(slot.release == '0.7.2' and selection['recovery'] is None and
+                        selection['high_sequence'] > slot.sequence, 'uninstall-owned-file-changed')
+                changed.add(name)
             nodes.append(dict(path=name, snapshot=observed))
         # Empty descendants are relocated after their children. In particular,
         # the retained receiver executable never remains in a recognized .app.
@@ -196,6 +202,10 @@ class Uninstall:
         plan = dict(version=1, operation=operation, home=saved_directory(f, self.root, 'uninstall-intent-changed'),
                     selected=selection, target_sha256=target_hash, trust=receipt, records=states,
                     notice=notice, nodes=nodes)
+        if changed:
+            from .recovered_entry import recovered_entry
+            plan['recovered_entry_sha256'] = recovered_entry(
+                h, slot, selection, config, native, changed, nodes, notice)
         from ..agent_skills import removal_plan
         if (skills := removal_plan(h)) is not None:
             plan['agent_skills'] = skills
@@ -265,7 +275,7 @@ class Uninstall:
         self._validate_paths(plan)
         return raw, area, value
 
-    def _position(self, area, node, index):
+    def _position(self, area, node, index, *, verified_slots=None):
         old, held = self.root / node['path'], area / 'retired' / str(index)
         live = present(old)
         require(live != present(held), 'uninstall-file-position-unknown')
@@ -273,8 +283,10 @@ class Uninstall:
         checked_capture(self.f, path, node['snapshot'], 'uninstall-owned-file-changed')
         if 'slot' in node:
             pointer = node['slot']
-            verify_payload(path, pointer['slot'], pointer['manifest_sha256'], files=self.f,
-                           os_name=self.home.os_name, architecture=self.home.architecture)
+            verified = verify_payload(path, pointer['slot'], pointer['manifest_sha256'], files=self.f,
+                                      os_name=self.home.os_name, architecture=self.home.architecture)
+            if verified_slots is not None:
+                verified_slots.append(verified)
         return old if live else None
 
     def apply(self, operation, receipt, *, resume=False, checkpoint=lambda _: None):
@@ -303,7 +315,17 @@ class Uninstall:
             require(not present(area / 'restore-removal.json'), 'uninstall-restore-pending')
             require(self.home.slots.selection()[1] == plan['selected'] and self.home.requirements()[2] == plan['records'],
                     'uninstall-state-changed')
-            locations = [self._position(area, node, index) for index, node in enumerate(plan['nodes'])]
+            # The slot can be live or held. Check evidence before further removal,
+            # never while restoring the exact nodes that were already moved.
+            verified_slots = []
+            locations = [self._position(area, node, index, verified_slots=verified_slots)
+                         for index, node in enumerate(plan['nodes'])]
+            guard = None
+            if 'recovered_entry_sha256' in plan:
+                from .recovered_entry import entry_guard
+                require(len(verified_slots) == 1 and
+                        verified_slots[0].slot == plan['selected']['selected']['slot'], 'uninstall-state-changed')
+                guard = entry_guard(self.home, verified_slots[0], plan)
             expected = {node['path'] for node, location in zip(plan['nodes'], locations)
                         if location is not None and node['path'].startswith('bin/')}
             require(self._bin_inventory(self.root) == expected, 'uninstall-extra-installed-file')
@@ -315,6 +337,8 @@ class Uninstall:
                 if live is not None:
                     checkpoint('uninstall-before-move')
                     require(self._position(area, node, index) == live, 'uninstall-state-changed')
+                    if guard:
+                        guard()
                     move(self.f, live, area / 'retired' / str(index),
                          checked_capture(self.f, live, node['snapshot'], 'uninstall-owned-file-changed'),
                          verified_tree='slot' in node)
@@ -323,7 +347,11 @@ class Uninstall:
                             for index, node in enumerate(plan['nodes'])), 'uninstall-not-complete')
             from ..agent_skills import remove_reviewed
 
+            if guard:
+                guard()
             retained_skills = remove_reviewed(self.home, plan.get('agent_skills'))
+            if guard and plan.get('agent_skills'):
+                guard()
             done = canonical_bytes(dict(version=1, intent_sha256=_sha(marker)))
             path = area / 'uninstall-complete.json'
             if present(path):

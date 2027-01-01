@@ -33,10 +33,13 @@ class WindowsProtectedSupplyTests(unittest.TestCase):
             entry = SimpleNamespace(home=SimpleNamespace(os_name='windows', architecture=arch),
                                     lease=SimpleNamespace(verified=SimpleNamespace(release='0.7.2')))
             profile = WINDOWS_CLAUDE_COPY_PROFILES[arch]
+            self.assertIsNotNone(supply.supply_for((*key, True), entry=entry))
+            _require_copy_release(entry, key, profile)
+            entry.lease.verified.release = '0.7.3'
             self.assertIsNone(supply.supply_for((*key, True), entry=entry))
             with self.assertRaises(RecordError):
                 _require_copy_release(entry, key, profile)
-            with patch.object(supply, 'WINDOWS_COPY_RELEASES', ('0.7.1','0.7.2')):
+            with patch.object(supply, 'WINDOWS_COPY_RELEASES', ('0.7.1','0.7.2','0.7.3')):
                 self.assertIsNotNone(supply.supply_for((*key, True), entry=entry))
                 _require_copy_release(entry, key, profile)
 

@@ -1,7 +1,7 @@
 """Installed files needed by both offline removal and the package setup helper."""
 
 VENDOR = {'tuf', 'urllib3', 'cryptography', 'securesystemslib', 'cffi', 'pycparser'}
-SEED_FILES = {'installation.json', 'manager.py', 'product.py', 'LICENSE', 'THIRD_PARTY_NOTICES.md'}
+SEED_FILES = {'installation.json', 'manager.py', 'product.py', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'}
 
 
 def inside_seed(name):

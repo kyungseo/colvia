@@ -103,7 +103,7 @@ class Receiver(TestCase):
         class LateDiagnostics(Pipes):
             def eof(self):
                 if not self.job.closed:
-                    for chunk in (b'x' * 32768, b'x' * 32768, b'x'):
+                    for chunk in (b'private-synthetic-diagnostic'.ljust(32768), b'x' * 32768, b'x'):
                         self.queues[self.outputs[1]].put(chunk)
                 super().eof()
 
@@ -117,6 +117,48 @@ class Receiver(TestCase):
         self.assertEqual(channel.work_progress['first_refusal'], {
             'stage': 'receive-transport', 'code': 'stderr-limit-exceeded',
         })
+        self.assertNotIn('private-synthetic-diagnostic', json.dumps(channel.work_progress))
+
+    def test_diagnostic_limit_guidance_for_a_saved_refusal(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        from colvia.presentation import failure, protected_interruption_message
+        from colvia.scoped_git_interruption import observation
+
+        receipt = {'version': 2, 'stage': 'preflight', 'turn_request': 'not-written',
+                   'first_refusal': {'stage': 'receive-transport', 'code': 'stderr-limit-exceeded'}}
+        directory = Path('synthetic-edit')
+        saved = json.dumps(receipt).encode()
+
+        def read(path, limit):
+            if path == directory / 'codex-start-steps.json':
+                self.assertLessEqual(len(saved), limit)
+                return saved
+            raise FileNotFoundError
+
+        head = NS(ref=NS(kind='scoped-git.start', sha256='a' * 64), payload={})
+        service = NS(authority=NS(root=Path('synthetic'), files=NS(read=read)),
+                     edit_root=lambda _: directory, closed_start_evidence=Mock(side_effect=FileNotFoundError))
+        status = observation(service, head, {'start': head, 'plan': NS(payload={'title': 'Test'})}, 'test')
+        self.assertEqual(status['first_failure'], 'stderr-limit-exceeded')
+        self.assertEqual(status['first_failure_step'], 'receive-transport')
+        self.assertEqual(status['execution_status'], 'unknown')
+        self.assertEqual(status['next_action'], 'check-work-status')
+        for language, cause, keep, caution in (
+            ('ko', '진단 출력이 64 KiB', '작업 사본을 보존', '종료를 확인하기 전에는'),
+            ('en', 'diagnostic output exceeded 64 KiB', 'Keep the Work copy', 'Do not repeat the request until'),
+        ):
+            with (self.subTest(language=language),
+                  patch('colvia.ui_language.ui_language', return_value=language),
+                  patch('colvia.presentation.ui_language', return_value=language)):
+                for message in (failure(status['first_failure']), protected_interruption_message(status)):
+                    self.assertIn(cause, message)
+                    self.assertIn(keep, message)
+                    self.assertIn(caution, message)
+                    self.assertIn('Work', message)
+                pending = dict(status, cleanup_failure='scoped-git-session-closure-unproven')
+                warning = '다시 실행하지 마세요' if language == 'ko' else 'do not rerun the task'
+                self.assertIn(warning, protected_interruption_message(pending))
 
     def test_natural_or_racing_failure_is_refused_even_after_a_valid_reply(self):
         for job_mode, exit_code in (('complete', 1), ('complete', 7), ('running', 7)):
