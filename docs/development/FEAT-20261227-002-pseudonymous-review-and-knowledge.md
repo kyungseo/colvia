@@ -196,3 +196,11 @@ The Owner approved a bounded correction on main at 371469656154ef7c0cdf6c4481bdb
 The Driver accepted the review findings on missing occurrences, case variants, saved spelling evidence and Korean particles. A separate reviewer checked the resulting changes using synthetic Korean and English examples across seven input formats. The review included ambiguous names, unrelated words, earlier approvals, blocked results and local restoration. The selected source checks ran in normal and optimized modes. Additional isolated checks exercised the PDF worker, a second-revision handoff on each simulated Windows architecture and the earlier approval fixtures. An incomplete export fixture now supplies the copy mapping.
 
 These checks cover text read from documents. They do not rename files on disk or promise recognition of unregistered names, identifiers or image content. A matching word next to emphasis may still prompt review. No new native display, PowerShell, account or provider trial was part of this correction. The release decision and checks of the new signed installations remain separate.
+
+### January 1, 2027 · Repeated names in protected Work
+
+A second review found that a name masked in a contact field could stop the first preview when it appeared again in a filename or before a Korean title or particle. Protected Work now checks repeats of names it has already masked. The first pass still owns existing masks. Ambiguous matches require local review before delivery. The prompt describes the controls available in that review.
+
+Earlier approvals with a partial manual mask retain their reviewed text only when the saved source, positions and preview match. An old approval cannot authorize a newly detected original name in the outgoing text. The stored copy and restored file stay unchanged.
+
+Synthetic tests covered seven document formats in both languages, direct masking, withheld approval, legacy approvals and result checks. The saved-copy test now supplies the mapping held by the reviewed document. These checks used local fixtures. Native windows, live subscriptions and signed installation remain separate checks.

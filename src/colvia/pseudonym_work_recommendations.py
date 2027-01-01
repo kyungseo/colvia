@@ -33,7 +33,7 @@ class NameRecommendation:
 
 def category(kind):
     if kind == 'attached-name':
-        return ui_text('등록한 이름과 같은 부분', 'Text matching a registered name')
+        return ui_text('이름과 같은 부분', 'Text matching a name')
     if kind == 'possible-secret':
         return ui_text('민감한 번호 또는 코드', 'Potentially sensitive number or code')
     return kind_name(kind, ui_language())
@@ -201,13 +201,13 @@ def recommendations(driver, original, untouched, *, include_names):
 
     # A suffix can be part of another word. Offer only an optional location,
     # never another selected alias or an edit to an approved copy.
-    if include_names and driver.mapping:
+    if include_names and (driver.mapping or driver.masked_names):
         # Preserve complete fields and secrets, even if the relevant name
         # suggestion cannot be offered. Use original offsets for both lists.
         occupied = sorted((found.start, found.end) for found in findings)
         used = iter(occupied)
         current_field = next(used, None)
-        for start, end in attached_name_spans(evidence, driver.mapping.values()):
+        for start, end in attached_name_spans(evidence, (*driver.mapping.values(), *driver.masked_names)):
             while current_field and current_field[1] <= start:
                 current_field = next(used, None)
             if current_field and current_field[0] < end:

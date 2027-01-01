@@ -170,6 +170,22 @@ def _secret_matches(body, kind, replacements):
                         hit.kind, hit.location, hit.passage)
 
 
+def _repeat_masks(document, hits, protected, seeds):
+    """Extend only names already masked in this Work. Keep earlier masks intact."""
+    if not seeds:
+        return
+    matcher = word_pattern(seeds, extra_particles=EXTRA_PARTICLES)
+    # Read the same decoded fields as the first pass, including escaped cells.
+    suggestions = ((seeds, matcher), {}, None)
+    occupied = sorted((*protected, *((hit.start, hit.end) for hit in hits)))
+    for hit in document.matches(suggestions=suggestions, protected=protected):
+        if hit.kind not in ('person', 'vendor'):
+            continue
+        index = bisect_right(occupied, hit.start, key=lambda pair: pair[1])
+        if index == len(occupied) or occupied[index][0] >= hit.end:
+            yield hit
+
+
 class PptxDriver:
     def __init__(self, source, mapping, checkpoint, review=None, *, source_type='.pptx',
                  owner_confirm=None, manual_review=False, csv_headings=False, language="ko"):
@@ -199,6 +215,7 @@ class PptxDriver:
         self._extracted = None
         self._legacy_omissions = False
         self._legacy_particles = False
+        self.masked_names = ()
 
     def _extract_source(self, *, legacy=False):
         slide_notes, omissions, notices, structure = None, False, (), None
@@ -281,7 +298,7 @@ class PptxDriver:
         candidate._render()
         return candidate
 
-    def _render(self):
+    def _render(self, *, extend_masks=True):
         try:
             if self._extracted is None:
                 self._extracted = self._extract_source()
@@ -322,6 +339,14 @@ class PptxDriver:
             if len(body.encode('utf-8')) > EXTRACTED_TEXT_LIMIT:
                 raise ReviewLimit()
             hits = list(document.matches(protected=protected))
+            seeds = {}
+            for hit in hits:
+                if hit.kind in ('person', 'vendor'):
+                    name = selected_phrase(body[hit.start:hit.end], document.kind)
+                    seeds.setdefault(key(name), set()).add(hit.kind)
+            self.masked_names = tuple(seeds)
+            if extend_masks:
+                hits.extend(_repeat_masks(document, hits, protected, seeds))
             # A literal spelling that looks like a registered alias cannot
             # safely survive into a result the owner might later restore.
             actual = set(protected)
@@ -469,7 +494,8 @@ class PptxDriver:
         return self.candidate is not None and self.review_status() in ('not-needed', 'confirmed')
 
     def has_joined_name(self, text):
-        return next(joined_name_spans(text, self.mapping.values()), None) is not None
+        originals = (*self.mapping.values(), *self.masked_names)
+        return next(joined_name_spans(text, originals), None) is not None
 
     def safe_for_agent(self, text):
         return self._safe_text(text, _MAX_TEXT, delivery=True)

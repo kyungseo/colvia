@@ -73,7 +73,7 @@ def render_review(source, source_type, names, stored, *, manual_review, csv_head
     from .platforms.pptx_pseudonym_driver import MissingOriginalNames, PptxDriver, ReviewLimit
     from .ui_language import ui_language
 
-    def rendered(language, extracted=None, *, legacy=False):
+    def projection(language, extracted, *, legacy, extend_masks):
         def reader():
             return PptxDriver(source,names,lambda:None,source_type=source_type,language=language,
                               manual_review=manual_review,csv_headings=csv_headings,owner_confirm=owner_confirm)
@@ -87,15 +87,26 @@ def render_review(source, source_type, names, stored, *, manual_review, csv_head
             prior._extracted = driver._extracted
             prior._legacy_particles = True
             try:
-                prior._render()
+                prior._render(extend_masks=extend_masks)
             except MissingOriginalNames:
                 pass
             else:
                 if stored[:32] == encode_review_positions(prior.document.source, ()):
                     return prior
             driver._extracted = prior._extracted
-        driver._render()
+        driver._render(extend_masks=extend_masks)
         return driver
+
+    def rendered(language, extracted=None, *, legacy=False):
+        current = projection(language, extracted, legacy=legacy, extend_masks=True)
+        # Earlier owners could have manually hidden only part of a repeat.
+        # Reuse that projection only for the same source, positions and preview.
+        if (stored is not None and preview_sha256 and current.masked_names
+                and review_positions(stored, current.document.source) and not matches_preview(current)):
+            prior = projection(language, current._extracted, legacy=False, extend_masks=False)
+            if prior.document.source == current.document.source and matches_preview(prior):
+                return prior
+        return current
 
     def matches_preview(driver):
         spans = review_positions(stored,driver.document.source)

@@ -1126,11 +1126,17 @@ class Review:
             try:
                 preview,cards,chunks=self._preview()
             except JoinedName:
+                actions = self.edit_actions()
+                hint = (_t('이름에 숫자나 기호가 붙었거나 띄어쓰기가 바뀐 곳을 확인하세요. ‘가림 추천’이나 ‘직접 가리기’에서 가린 뒤 계속하세요.',
+                           'Check names with different spacing or adjacent numbers or punctuation. Use “Suggested masks” or “Mask text” to hide them before continuing.')
+                        if 'suggestions' in dict(actions) else
+                        _t('이름에 숫자나 기호가 붙었거나 띄어쓰기가 바뀐 곳을 확인하세요. ‘직접 가리기’로 가린 뒤 계속하세요.',
+                           'Check names with different spacing or adjacent numbers or punctuation. Use “Mask text” to hide them before continuing.'))
                 choice = self.ask(screen(
-                    _t('등록한 이름이 남아 있을 수 있습니다', 'A registered name may still be visible'),
-                    _t('이름에 숫자나 기호가 붙었거나 띄어쓰기가 바뀐 곳을 확인하세요. ‘가림 추천’이나 ‘직접 가리기’에서 가린 뒤 계속하세요.',
-                       'Check names with different spacing or adjacent numbers or punctuation. Use “Suggested masks” or “Mask text” to hide them before continuing.'),
-                    actions=self.edit_actions()))
+                    (_t('이름이 남아 있을 수 있습니다', 'A name may still be visible')
+                     if self.driver.masked_names else
+                     _t('등록한 이름이 남아 있을 수 있습니다', 'A registered name may still be visible')),
+                    hint, actions=actions))
                 if choice['action'] == 'cancel' or self.perform_edit(choice['action']) == 'cancel':
                     return None
                 continue
