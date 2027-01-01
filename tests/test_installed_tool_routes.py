@@ -125,7 +125,6 @@ class InstalledToolRouteTests(TestCase):
     def test_windows_copy_login_uses_the_verified_release_and_dedicated_personal_profile(self):
         for architecture in ('x64', 'arm64'):
             entry = self.windows_entry(architecture)
-            entry.lease.verified.release = '0.7.1'
             fixed = SUPPLIES[('windows', architecture, 'claude-code', False)].packages[0]
             installed = replace(fixed, version='2.1.353' if architecture == 'x64' else '2.1.345', url='')
             location = entry.home.root / 'current-claude'
@@ -141,16 +140,26 @@ class InstalledToolRouteTests(TestCase):
                   patch('colvia.platforms.windows_scoped_git._agent_env', return_value={}),
                   patch('colvia.protected_tools.run', return_value=SimpleNamespace(returncode=0)) as run):
                 flags = ('claude-code', '--pseudonym')
-                result = self.manage(entry, 'protected-tools-login', *flags)
-                self.assertEqual(result['state'], 'login-command-completed')
-                held.assert_called_once()
-                run.assert_called_once_with([str(location/'claude.exe'), 'auth', 'login', '--claudeai'],
-                                            cwd=config, env={'CLAUDE_CONFIG_DIR':str(config)}, timeout=300)
-                for version in ('0.7.0', '0.7.2', None):
-                    entry.lease.verified.release = version
-                    with self.assertRaises(RecordError):
-                        self.manage(entry, 'protected-tools-login', *flags)
-                run.assert_called_once()
+                for version in ('0.7.1', '0.7.2'):
+                    with self.subTest(release=version):
+                        entry.lease.verified.release = version
+                        held.reset_mock()
+                        run.reset_mock()
+                        result = self.manage(entry, 'protected-tools-login', *flags)
+                        self.assertEqual(result['state'], 'login-command-completed')
+                        held.assert_called_once()
+                        run.assert_called_once_with(
+                            [str(location/'claude.exe'), 'auth', 'login', '--claudeai'],
+                            cwd=config, env={'CLAUDE_CONFIG_DIR':str(config)}, timeout=300)
+                held.reset_mock()
+                run.reset_mock()
+                for version in ('0.7.0', '0.7.3', None):
+                    with self.subTest(release=version):
+                        entry.lease.verified.release = version
+                        with self.assertRaises(RecordError):
+                            self.manage(entry, 'protected-tools-login', *flags)
+                        held.assert_not_called()
+                        run.assert_not_called()
 
     def test_changed_search_member_requires_one_preparation_before_reuse(self):
         from io import BytesIO
