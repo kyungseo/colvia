@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -16,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from package_checks import (
-    ENTRY, GOARCH, check_entry_import, check_target, digest, inspect_setup,
+    ENTRY, GOARCH, MACHINE, SETUP_MANIFEST, check_entry_import, check_target, digest, inspect_setup,
     official_config, read_pins, require, setup_name,
 )
 
@@ -69,6 +70,27 @@ def make_seed(package, verified, pin, destination, canonical_bytes):
                 target_expanded_bytes=verified.expanded_length)
 
 
+def manifest_object(arch):
+    """A one-section Windows COFF resource object for Go's internal linker."""
+    # Each 16-byte directory has one numeric entry. The high bit points to a
+    # child directory. The leaf points to the 16-byte resource data entry.
+    def directory(ident, child):
+        return struct.pack('<IIHHHHII', 0, 0, 0, 0, 0, 1, ident, child)
+
+    tree = directory(24, 0x80000000 | 24) + directory(1, 0x80000000 | 48) + directory(0, 72)
+    leaf = struct.pack('<IIII', 88, len(SETUP_MANIFEST), 65001, 0)
+    contents = tree + leaf + SETUP_MANIFEST
+    contents += bytes(-len(contents) % 4)
+    # Relocate OffsetToData to the final RVA of the XML (IMAGE_REL_*_ADDR32NB).
+    relocation = struct.pack('<IIH', len(tree), 0, {'x64': 3, 'arm64': 2}[arch])
+    start = 20 + 40  # COFF header and one section header
+    reloc = start + len(contents)
+    header = struct.pack('<HHIIIHH', MACHINE[arch], 1, 0, reloc + len(relocation), 1, 0, 0)
+    section = struct.pack('<8sIIIIIIHHI', b'.rsrc', 0, 0, len(contents), start, reloc, 0, 1, 0, 0x40300040)
+    symbol = struct.pack('<8sIhHBB', b'.rsrc', 0, 1, 0, 3, 0)
+    return header + section + contents + relocation + symbol + struct.pack('<I', 4)
+
+
 def build(source, packages, pins_file, output):
     source = source.resolve()
     output = output.resolve()
@@ -100,14 +122,17 @@ def build(source, packages, pins_file, output):
         for name in ('setup.go', 'system_windows.go'):
             shutil.copyfile(HERE/name, stage/name)
         shutil.copyfile(source/'distribution/foundation-launcher/root_windows.go', stage/'root_windows.go')
+        # Build the package: Go omits .syso inputs when given a list of .go files.
+        (stage/'go.mod').write_text('module colvia/setup\n\ngo 1.22\n', encoding='ascii')
         for arch, (package, bundle) in inputs.items():
             row = make_seed(package, bundle, pins[arch], stage/'seed.zip', canonical_bytes)
+            (stage/'setup.syso').write_bytes(manifest_object(arch))
             exe = stage/setup_name(version, arch)
             tuning = {'GOAMD64': 'v1'} if GOARCH[arch] == 'amd64' else {'GOARM64': 'v8.0'}
             row['toolchain'] = dict(go=toolchain, python=sys.version.split()[0], tuning=tuning)
             subprocess.run(
                 ['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
-                 '-o', str(exe), 'setup.go', 'system_windows.go', 'root_windows.go'],
+                 '-o', str(exe), '.'],
                 cwd=stage, check=True,
                 env={**variables, **tuning, 'GOOS': 'windows', 'GOARCH': GOARCH[arch], 'CGO_ENABLED': '0'},
             )
