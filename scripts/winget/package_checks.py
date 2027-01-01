@@ -95,6 +95,46 @@ def seed_inside(raw, length):
     raise ValueError('Cannot locate the exact embedded seed.')
 
 
+# This installer and its registered uninstaller both require a standard user.
+# Embed the privilege declaration as RT_MANIFEST, not as an adjacent file.
+SETUP_MANIFEST = b'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Colvia.Setup" version="1.0.0.0" processorArchitecture="*"/>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+'''
+
+
+def check_setup_manifest(raw, pe):
+    """Check the linked PE32+ resource directory and the exact privilege declaration."""
+    error = 'Missing or invalid Colvia setup execution manifest.'
+    optional = pe + 24
+    count, = struct.unpack_from('<H', raw, pe + 6)
+    size, = struct.unpack_from('<H', raw, pe + 20)
+    table = optional + size
+    require(size >= 136 and table + count * 40 <= len(raw), error)
+    require(struct.unpack_from('<I', raw, optional + 108)[0] >= 3, error)
+    rva, length = struct.unpack_from('<II', raw, optional + 128)
+    sections = [i for i in range(table, table + 40 * count, 40) if raw[i:i+8] == b'.rsrc\0\0\0']
+    require(len(sections) == 1 and rva != 0, error)
+    virtual_size, base, stored, start = struct.unpack_from('<IIII', raw, sections[0] + 8)
+    require(base == rva and 88 <= length == virtual_size <= stored and
+            start >= table + count * 40 and start + stored <= len(raw), error)
+    data = raw[start:start + length]
+    # Single-entry directories: RT_MANIFEST, process manifest ID 1, neutral language.
+    for pos, ident, child in ((0, 24, 0x80000018), (24, 1, 0x80000030), (48, 0, 72)):
+        require(struct.unpack_from('<HHII', data, pos + 12) == (0, 1, ident, child), error)
+    payload, n, _, reserved = struct.unpack_from('<IIII', data, 72)
+    require(payload == base + 88 and reserved == 0 and n == len(SETUP_MANIFEST)
+            and data[88:88+n] == SETUP_MANIFEST, error)
+
+
 def inspect_setup(path, row, arch, pin):
     require(path.name == row['exe'] == setup_name(pin['release'], arch), 'Wrong setup filename.')
     raw = path.read_bytes()
@@ -106,6 +146,7 @@ def inspect_setup(path, row, arch, pin):
             and struct.unpack_from('<H', raw, offset + 4)[0] == MACHINE[arch]
             and struct.unpack_from('<H', raw, offset + 24)[0] == 0x20B,
             'Wrong native PE architecture.')
+    check_setup_manifest(raw, offset)
     seed = seed_inside(raw, row['seed_bytes'])
     target = json.loads(seed['winget_target.json'])
     require(target == row['target'], 'Embedded target differs from the build report.')
