@@ -159,8 +159,8 @@ def _has_visible_name(copy, *, joined=False):
 
 
 def _joined_warning():
-    return t('숫자나 기호가 붙거나 띄어쓰기가 바뀐 이름이 남아 있을 수 있습니다. 공유 전에 확인하세요.',
-             'A name may still appear with different spacing or next to a number or punctuation. Check before sharing.')
+    return t('다른 글자나 숫자, 기호가 붙거나 띄어쓰기가 바뀐 이름이 남아 있을 수 있습니다. 공유 전에 확인하세요.',
+             'A name may still appear with different spacing or next to letters, numbers or punctuation. Check before sharing.')
 
 
 def prepare_question(text, mapping, language, *, hidden=(), kept=()):

@@ -204,3 +204,9 @@ A second review found that a name masked in a contact field could stop the first
 Earlier approvals with a partial manual mask retain their reviewed text only when the saved source, positions and preview match. An old approval cannot authorize a newly detected original name in the outgoing text. The stored copy and restored file stay unchanged.
 
 Synthetic tests covered seven document formats in both languages, direct masking, withheld approval, legacy approvals and result checks. The saved-copy test now supplies the mapping held by the reviewed document. These checks used local fixtures. Native windows, live subscriptions and signed installation remain separate checks.
+
+### January 1, 2027 · Names next to letters
+
+When a Korean name touches English letters, review the name before sharing the copy. The same check covers Korean labels immediately before English names and known job titles before Korean names of at least three syllables. Review leaves the surrounding letters in place. A long name caught by the existing full-text check can now be masked before retrying the preview.
+
+Synthetic checks covered Korean and English prompts, selected ranges, file names written in documents, approval refusal and result checks. Previously approved text and local restorations retain their original spelling. Ordinary word fragments can still match an unrelated word. Check names with other spellings or unusual spacing before sharing. No live account or device test was performed for this change.

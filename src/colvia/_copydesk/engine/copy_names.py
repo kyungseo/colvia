@@ -79,6 +79,9 @@ def compound_edge(text, first, last):
     return bool(_JOINED_LEFT.match(text, first) or _JOINED_RIGHT.match(text, last))
 
 
+_HANGUL = re.compile(r'[\u1100-\u11ff\u3130-\u318f가-힣]')
+
+
 def joined_name_spans(source, originals):
     """Suggest possible variants without changing their spelling on restore."""
     names = {key(n) for n in originals if n and '\n' not in n and '\r' not in n
@@ -103,15 +106,22 @@ def joined_name_spans(source, originals):
             continue
         a, b = offsets[i], offsets[j]
         before, after = view[max(0, i - 1):i], view[j:j + 1]
-        if before.isalpha() and before != 'ʼ':
+        # Check just the name. Preserve the adjacent role, abbreviation
+        # or label and never split an ordinary word at an arbitrary prefix.
+        left = (('a' <= before <= 'z' and _HANGUL.match(m[1]))
+                or (_HANGUL.match(before) and 'a' <= m[1][0] <= 'z')
+                or (_TITLE_BEFORE.search(view, max(0, i - _TITLE_WINDOW), i)
+                    and takes_title(m[1])))
+        right = 'a' <= after <= 'z' and _HANGUL.match(m[1][-1])
+        if before.isalpha() and before != 'ʼ' and not left:
             continue
-        if (after and re.match(WORD, after) and not after.isnumeric() and after != 'ʼ'
+        if (not right and after and re.match(WORD, after) and not after.isnumeric() and after != 'ʼ'
                 and not KNOWN_END.match(view, j)
                 and not (takes_title(m[1]) and TITLE_END.match(view, j))):
             continue
         # Some symbols decompose to a base plus a combining mark. Never
         # silently ignore the name after that mark or split the symbol.
-        if (m[1] not in names or before.isnumeric() or after.isnumeric()
+        if (left or right or m[1] not in names or before.isnumeric() or after.isnumeric()
                 or before == 'ʼ' or after == 'ʼ' or compound_edge(view, i, j)
                 or before and unicodedata.combining(before)):
             yield a, b
@@ -160,6 +170,9 @@ def _title_pattern():
 TITLE_PATTERN = _title_pattern()
 FOLDED_TITLE_PATTERN = unicodedata.normalize("NFD", TITLE_PATTERN)
 TITLE_END = re.compile(rf"(?:{TITLE_PATTERN}|{FOLDED_TITLE_PATTERN})(?!{WORD})")
+_PREFIXES = tuple(key(p) for p in (*_TITLES, "담당"))
+_TITLE_BEFORE = re.compile(rf"(?<!{WORD})(?:{'|'.join(_PREFIXES)})$")
+_TITLE_WINDOW = max(map(len, _PREFIXES)) + 1
 
 
 def word_pattern(tokens, *, extra_particles=()):

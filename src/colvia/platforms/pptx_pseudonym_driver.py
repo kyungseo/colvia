@@ -430,8 +430,17 @@ class PptxDriver:
                               reason='copy',copy_bytes=copy_bytes)
         if not self._legacy_particles and self.has_joined_name(copy):
             raise JoinedName(ERROR)
-        require(self._safe_text(copy,COPY_LIMIT,kind=self.document.kind,
-                                delivery=not self._legacy_particles), ERROR)
+        safe = self._safe_text(copy, COPY_LIMIT, kind=self.document.kind,
+                               delivery=not self._legacy_particles)
+        if not safe and not self._legacy_particles:
+            # The existing full-string check also rejects long names inside
+            # a word. Let the owner mask those names before retrying preview.
+            names = {key(n) for n in (*self.mapping.values(), *self.masked_names)}
+            exact = names.intersection(self.forbidden) - self._short_names
+            view = key(copy)
+            if any(name in view for name in exact):
+                raise JoinedName(ERROR)
+        require(safe, ERROR)
         return copy
 
     def prepare(self):
