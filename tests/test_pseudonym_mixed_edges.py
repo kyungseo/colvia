@@ -96,3 +96,23 @@ class MixedNameEdges(TestCase):
         self.assertIn(d.marker + '외 2곳', masked)
         self.assertTrue(d.safe_for_agent(masked))
         self.assertFalse(d.safe_for_result(name + '외 2곳'))
+
+    def test_other_scripts_beside_hangul_names(self):
+        for language in ('ko', 'en'):
+            for occurrence in ('前윤가온 대표', '윤가온外 2명', '윤가온氏', 'ア윤가온',
+                               '윤가온ア', '보고_前윤가온_v2.pdf', '윤가온中', '前윤가온氏'):
+                with self.subTest(lang=language, term=occurrence), patch(
+                        'colvia.ui_language.ui_language', return_value=language):
+                    self.check_review(language, '윤가온', occurrence)
+        for occurrence in ('前윤가온', '윤가온氏', 'ア윤가온'):
+            with self.subTest(term=occurrence):
+                self.check_review('ko', '윤가온', occurrence, automatic=True)
+
+    def test_short_name_offsets_and_jamo(self):
+        for form in ('NFC', 'NFD'):
+            text = normalize(form, '前김철 / 김철氏 / ア김철 / 김철ア')
+            self.assertEqual([normalize('NFC', text[a:b]) for a,b in joined_name_spans(text, ['김철'])],
+                             ['김철'] * 4)
+        for jamo in ('ㄱ', '\u1100', '\ua960', '\ud7b0', '\uffa1'):
+            text = f'{jamo}윤가온 윤가온{jamo} 첫윤가온 Annex'
+            self.assertFalse(list(joined_name_spans(text, ['윤가온', 'Ann'])))

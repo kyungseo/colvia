@@ -79,7 +79,12 @@ def compound_edge(text, first, last):
     return bool(_JOINED_LEFT.match(text, first) or _JOINED_RIGHT.match(text, last))
 
 
-_HANGUL = re.compile(r'[\u1100-\u11ff\u3130-\u318f가-힣]')
+# Include decomposed, compatibility, extended and halfwidth jamo.
+_HANGUL = re.compile(r'[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f가-힣\ud7b0-\ud7ff\uffa0-\uffdc]')
+
+
+def _other_letter(c):
+    return c.isalpha() and not _HANGUL.match(c)
 
 
 def joined_name_spans(source, originals):
@@ -108,11 +113,12 @@ def joined_name_spans(source, originals):
         before, after = view[max(0, i - 1):i], view[j:j + 1]
         # Check just the name. Preserve the adjacent role, abbreviation
         # or label and never split an ordinary word at an arbitrary prefix.
-        left = (('a' <= before <= 'z' and _HANGUL.match(m[1]))
-                or (_HANGUL.match(before) and 'a' <= m[1][0] <= 'z')
+        left = ((_other_letter(before) and _HANGUL.match(m[1]))
+                or (_HANGUL.match(before) and _other_letter(m[1][0]))
                 or (_TITLE_BEFORE.search(view, max(0, i - _TITLE_WINDOW), i)
                     and takes_title(m[1])))
-        right = 'a' <= after <= 'z' and _HANGUL.match(m[1][-1])
+        # Hangul after a non-Korean name still uses the particle rules.
+        right = _other_letter(after) and _HANGUL.match(m[1][-1])
         if before.isalpha() and before != 'ʼ' and not left:
             continue
         if (not right and after and re.match(WORD, after) and not after.isnumeric() and after != 'ʼ'

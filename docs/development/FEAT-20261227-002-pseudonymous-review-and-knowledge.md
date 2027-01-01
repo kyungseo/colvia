@@ -210,3 +210,7 @@ Synthetic tests covered seven document formats in both languages, direct masking
 When a Korean name touches English letters, review the name before sharing the copy. The same check covers Korean labels immediately before English names and known job titles before Korean names of at least three syllables. Review leaves the surrounding letters in place. A long name caught by the existing full-text check can now be masked before retrying the preview.
 
 Synthetic checks covered Korean and English prompts, selected ranges, file names written in documents, approval refusal and result checks. Previously approved text and local restorations retain their original spelling. Ordinary word fragments can still match an unrelated word. Check names with other spellings or unusual spacing before sharing. No live account or device test was performed for this change.
+
+### January 1, 2027 · Names beside other scripts
+
+A Korean name next to a Hanja title or Japanese kana can remain visible in a copy. The review now marks the name and preserves the adjacent text. Protected Work checks for the same unresolved name before delivery and in results. Hangul jamo stay in the same script, including decomposed and halfwidth forms. The checks do not identify every name inside a longer word.
