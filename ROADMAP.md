@@ -26,7 +26,7 @@ We start with one person managing a project over time. We want to extend that co
 
 | Scope | Goal | Where this stands |
 | --- | --- | --- |
-| One person and a project | Carry approved scope and results across chats and tools | Foundation of the 0.7 Preview |
+| One person and a project | Carry approved scope and results across chats and tools | Foundation of Colvia 0.7 |
 | Agents with distinct roles | Coordinate responsibilities and handoffs across implementation, review, testing and documentation | A direction for parallel work |
 | A project team | Bring individual results together and identify the revision the team signs off on | A proposed collaboration model |
 | Multiple projects and an organization | Apply consistent rules for authority, policy, audit and knowledge management across teams | An optional service under consideration |
@@ -37,7 +37,7 @@ Release order and timing remain open. See the [reference guide](manual/en/refere
 
 ### Sustaining a long project on your own
 
-In the 0.7 Preview, Colvia records each assignment as a Work. Open the connected project on the same device under the same account and you can find plans, revision requests and accepted revisions across Codex, Claude Code, desktop apps and terminals. Chat transcripts stay with their respective tools.
+Colvia 0.7 records each assignment as a Work. Open the connected project on the same device under the same account and you can find plans, revision requests and accepted revisions across Codex, Claude Code, desktop apps and terminals. Chat transcripts stay with their respective tools.
 
 **Project records should outlast an AI session.** Colvia stores status, scope approvals, submissions and checks in a local SQLite database for each project. It saves a decision and its link to the accepted revision in one transaction. You can identify what you accepted after a session ends or its context resets, with no separate server to run. Keep a backup of these local records alongside your project files in case you replace or lose your device.
 
@@ -76,7 +76,7 @@ We’d first test whether an organization can receive an exported submission wit
 
 ### Control over sensitive information
 
-People need to review what they give to an AI service and what they put in a repository. In the 0.7 Preview, [pseudonymous copies](manual/en/pseudonym-copy.md) let you review what a separate worker receives. [Checks before a Git commit](manual/en/git.md#credential-coverage) look for known patterns such as exposed keys and tokens.
+People need to review what they give to an AI service and what they put in a repository. In Colvia 0.7, [pseudonymous copies](manual/en/pseudonym-copy.md) let you review what a separate worker receives. [Checks before a Git commit](manual/en/git.md#credential-coverage) look for known patterns such as exposed keys and tokens.
 
 Areas for improvement include keeping names and aliases consistent across documents, distinguishing people with identical names, detecting internal addresses and hostnames, comparing extracted content with the original and selecting which sections to share.
 

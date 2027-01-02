@@ -30,7 +30,7 @@ Give your agent a [pseudonymized copy](#privacy) of a sensitive document, then r
 - **What if the agent needs to edit the source data, too?** The agent explains which files need to change and why, then asks you to approve the wider scope.
 - **What if other files in the same folder change too?** In an ordinary Work, Colvia excludes changes outside the approved scope when it can separate them from the result. If Colvia shows a [list of exclusions](manual/en/work.md#review), you must confirm that those changes should stay out before you can accept the result. Colvia stops submission if it cannot separate the changes or detects signs that a file moved across the approved boundary. Untracked files ignored by Git may be missing from the list.
 - **The report is ready. Do the totals match the original inquiries?** Review the checks the agent reported with the submission. If there’s no record of a comparison, ask “Can you check the counts against the source data?” before accepting the report.
-- **Do you have to explain the separate refund table again in a new chat?** The next agent can look up the plan, revision requests and accepted revision, including any reasons you recorded.
+- **Do you have to explain the separate refund table again in a new chat?** Open a new chat in the same project and ask, “Why did we separate refund requests?” Your agent can look up the reasons you recorded in the plan, revision requests and accepted revision in Colvia. These records stay on your device even if you turn off or clear agent memory.
 
 One agent is enough. Open the same project on the same device and user account to use those records across Codex and Claude Code, whether you work in a desktop app or a command-line interface (CLI).
 
@@ -179,7 +179,8 @@ You can work without Git or a separate database server. The records use local di
 
 <a id="work-with-a-request-for-proposals-without-attaching-the-original-to-chat"></a>
 
-- **Get a finished document.** Your agent writes from the copy you approve. Compare revisions, restore names in the one you want, and save it separately.
+- **Hide names, ask your question, then restore the names in the reply.** Ask your agent for a pseudonymized copy for chat. Review it in Colvia, paste it into your usual chat and ask the agent to keep the alias markers intact. Open the same copy in Colvia, select `Restore names in a reply` and paste the reply. Colvia replaces matching markers with the original names. Masked values stay hidden.
+- **You can also ask for a finished document.** Your agent writes from the copy you approve. Compare revisions, restore names in the one you want, and save it separately.
 - **Keep Korean particles and titles.** Once Colvia identifies 한나래 as a name, it replaces just the name in 한나래에게도, 한나래씨가, and 한나래팀장님은. When restoring names, it also adjusts particles. For example, 기관 A는 becomes 푸른섬상점은.
 - **Review ambiguous matches.** When a name might be part of another word, Colvia may leave it visible and flag it for review. Choose which occurrences to replace together. You can undo the whole change in one step.
 
@@ -226,7 +227,7 @@ If the check cannot finish, Colvia also stops the commit. Fix the problem, revie
 
 **Months ago, you decided to cut retries from five to three. Did the code you accepted actually make that change?**
 
-As you work, Colvia keeps the project’s plans, revision requests, submissions and acceptance records. Include a reason in a request and you can find it later. Even if you’ve forgotten the filename or the conversation, start with a word you remember, like “retries.”
+Colvia stores project records on this device, separately from your agent’s memory. Even if you clear that memory or switch agents, you can search the portal for “retries” to find plans, revision requests, submissions and acceptance records that mention it. The portal can’t find details that stayed in chat and never made it into Colvia or a document you included in the search.
 
 > Open this project’s knowledge portal.
 
