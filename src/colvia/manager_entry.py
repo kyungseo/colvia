@@ -13,6 +13,7 @@ from .project_setup import ProjectSetup
 from .connection_boundary import ConnectionBoundaryError
 from .connect_plan import LIMIT as CONNECT_PLAN_LIMIT, save_plan
 from .updates.release import ReleaseUpdate
+from .updates.release_targets import latest_name
 from .updates.trust import Trust,_url,_target
 from .updates.fetch import https_fetcher
 from .updates.space import SpaceError
@@ -252,6 +253,9 @@ def parser(*,bound=False):
     update=commands.add_parser('update');update.add_argument('--operation',default=None)
     update.add_argument('--expected',help='Use the exact signed target from update-check')
     inspect=commands.add_parser('update-status');inspect.add_argument('operation')
+    finish = commands.add_parser('update-finish-registration', help='Finish an existing Windows app registration after an update')
+    finish.add_argument('operation')
+    finish.add_argument('--receipt', required=True, action=RuntimeOptionOnce)
     commands.add_parser('update-cleanup-preview', help='Review completed release payloads eligible for removal')
     cleanup=commands.add_parser('update-cleanup', help='Apply or resume reviewed release payload cleanup')
     cleanup_mode = cleanup.add_mutually_exclusive_group(required=True)
@@ -464,9 +468,13 @@ def run(args,entry):
         try:
             trust=Trust(home.root/'trust',metadata_url=config['metadata_url'],target_url=config['target_url'],
                         fetcher=metadata_only(fetcher,config['metadata_url']),files=home.files)
-            return ReleaseUpdate(home,trust,channel=config['channel']).check(config['target'])
+            return ReleaseUpdate(home,trust,channel=config['channel']).check(latest_name(config['target']))
         finally:
             fetcher.close()
+    if args.command == 'update-finish-registration':
+        from .updates.windows_package import finish_registration
+        require(home.os_name == 'windows', 'bootstrap-platform-unavailable')
+        return finish_registration(home, args.operation, args.receipt, entry.lease.selection['selected'])
     if args.command in ('update-cleanup-preview','update-cleanup'):
         from .updates.release_cleanup import ReleaseCleanup
 
@@ -591,7 +599,7 @@ def run(args,entry):
                 if expected is not None:
                     import re
                     require(re.fullmatch('[0-9a-f]{64}',expected) is not None,'release-update-approval-invalid')
-                preview = release.prepare(operation=operation,target=config['target'],expected=expected)
+                preview = release.prepare(operation=operation,target=latest_name(config['target']),expected=expected)
                 result = release.apply(operation=operation,receipt=preview['receipt'])
                 if detail := preview.get('staging'):
                     result['staging'] = detail
@@ -678,15 +686,21 @@ def _bootstrap_complete(args):
 
 def main(argv=None,*,entry=None):
     argv=list(sys.argv[1:] if argv is None else argv)
-    if entry is None and argv and argv[0]=='bootstrap-mac-legacy-update':
-        p=argparse.ArgumentParser(prog='colvia Mac update',allow_abbrev=False)
+    if entry is None and argv and argv[0] in ('bootstrap-mac-legacy-update', 'bootstrap-update-after-recovery'):
+        advancing = argv[0] == 'bootstrap-update-after-recovery'
+        p=argparse.ArgumentParser(prog='colvia update after recovery' if advancing else 'colvia Mac update',
+                                  allow_abbrev=False)
+        if advancing:
+            p.add_argument('--release', required=True, action=RuntimeOptionOnce)
         p.add_argument('--management-root',required=True,type=Path,action=RuntimeOptionOnce)
         p.add_argument('--bootstrap-stage',required=True,type=Path,action=RuntimeOptionOnce)
         p.add_argument('--bootstrap-manifest-sha256',required=True,action=RuntimeOptionOnce)
         p.add_argument('--operation',action=RuntimeOptionOnce)
         p.add_argument('--receipt',action=RuntimeOptionOnce)
         p.add_argument('--cleanup-preparation',nargs=2,action=RuntimeOptionOnce)
-        a=p.parse_args(argv[1:])
+        a=_bootstrap_args(p, argv[1:]) if advancing else p.parse_args(argv[1:])
+        if advancing and (a.operation is None) != (a.receipt is None):
+            p.error('resume requires the operation and receipt together')
         from .management import ManagerHome
         if a.cleanup_preparation and not _mac_preparation_binding(a):
             p.error('invalid preparation cleanup binding')
@@ -708,7 +722,9 @@ def main(argv=None,*,entry=None):
             verified_home = home
             with ui_scope(home):
                 if receipt is None:
-                    print(ui_text('Mac 갱신 실행 ID · ', 'Mac update operation ID · ')+operation, flush=True)
+                    label = (ui_text('갱신 실행 ID · ', 'Update operation ID · ') if advancing else
+                             ui_text('Mac 갱신 실행 ID · ', 'Mac update operation ID · '))
+                    print(label + operation, flush=True)
                 else:
                     print(ui_text('갱신 준비 완료. 중단되면 이 영수증을 사용하세요.',
                                   'Update prepared. Keep this receipt in case the update stops.'), flush=True)
@@ -727,8 +743,14 @@ def main(argv=None,*,entry=None):
                     cleanup_warning()
 
         try:
-            result=mac_legacy_update(a.management_root,a.bootstrap_stage,a.bootstrap_manifest_sha256,
-                                     resume_operation=a.operation,receipt=a.receipt,announce=announce)
+            if advancing:
+                from .updates.bridge import after_recovery
+                result = after_recovery(a.management_root, a.bootstrap_stage, a.bootstrap_manifest_sha256,
+                                        release=a.release, resume_operation=a.operation, receipt=a.receipt,
+                                        announce=announce)
+            else:
+                result=mac_legacy_update(a.management_root,a.bootstrap_stage,a.bootstrap_manifest_sha256,
+                                         resume_operation=a.operation,receipt=a.receipt,announce=announce)
         except Exception as exc:
             code=(exc.code if isinstance(exc,RecordError) else trust_failure(exc))
             if code is None and not isinstance(exc,OSError):raise
@@ -738,6 +760,19 @@ def main(argv=None,*,entry=None):
                                   'The update receipt did not match. This retry did not apply the update.'))
                 else:
                     print(failure(code or 'update-unavailable'))
+                if advancing:
+                    if verified_home is not None and (op := getattr(exc, 'operation', None)):
+                        print(ui_text('다시 실행하기 전에 갱신 상태를 확인하세요.',
+                                      'Check update status before retrying.'))
+                        print(_manager_command(verified_home, '--json', 'update-status', op))
+                        if saved := getattr(exc, 'prepared_receipt', None):
+                            print(ui_text('준비 완료 상태일 때만 같은 0.7.2 설치기로 재개하세요.',
+                                          'Resume with the same 0.7.2 installer only if the status is prepared.'))
+                            if verified_home.os_name == 'windows':
+                                print('-UpdateAfterRecovery', a.release, '-ResumeUpdate', op, '-Receipt', saved)
+                            else:
+                                print(join(['--update-after-recovery', a.release, op, saved]))
+                    return 2
                 if operation:=getattr(exc,'operation',None):
                     print(ui_text('갱신 실행 ID · ', 'Update operation ID · ')+operation)
                     print(ui_text('아래 명령으로 상태를 확인하세요. 준비가 끝났으면 영수증을 사용해 같은 설치기로 재개하세요.',
@@ -757,8 +792,14 @@ def main(argv=None,*,entry=None):
         with ui_scope(home):
             if completion:=result.get('completion'):
                 print_completion(completion)
+            elif advancing:
+                print(ui_text('업데이트를 완료했습니다.', 'The update finished.'), a.release)
             else:
                 print(ui_text('Mac용 Colvia 업데이트를 완료했습니다.', 'Colvia for Mac was updated.'))
+            if advancing and result.get('registration', {}).get('state') == 'winget-registration-deferred':
+                print(ui_text('설치 앱 등록을 복구하려면 현재 판의 공식 WinGet 설치기를 다시 실행하세요.',
+                              'Run the official WinGet installer for this version to repair its app registration.'),
+                      file=sys.stderr)
             _report_retention(result)
             if a.operation and a.cleanup_preparation and result['state'] == 'updated':
                 try:
@@ -766,6 +807,9 @@ def main(argv=None,*,entry=None):
                 except (OSError, ValueError, OverflowError):
                     cleanup_warning()
             clean_current_preparation()
+        if advancing and a.windows_result_token is not None:
+            print('colvia-bootstrap-result:' + a.windows_result_token + ':' + result['operation'] + ':'
+                  + result['receipt'], flush=True)
         return 0
     if entry is None and argv and argv[0] in ('bootstrap-connect-repair-prepare','bootstrap-connect-repair-preview','bootstrap-connect-repair-apply','bootstrap-connect-repair-resume'):
         p=argparse.ArgumentParser(prog='colvia connection recovery',allow_abbrev=False)
@@ -870,7 +914,17 @@ def main(argv=None,*,entry=None):
                           file=sys.stderr)
             if isinstance(result, dict) and (detail := result.get('staging')):
                 print(update_staging_note(detail))
-            print(ui_text('Colvia 실행환경을 복구했습니다. 기존 기록과 설정은 그대로 유지했습니다.', 'The Colvia runtime was restored. Existing records and settings were preserved.') if repairing else ui_text('Colvia 실행환경을 준비했습니다. 사용할 프로젝트 폴더를 연결해 주세요.', 'Colvia is ready. Connect the project folder you want to use.'))
+            if repairing:
+                print(ui_text('Colvia 실행환경을 복구했습니다. 기존 기록과 설정은 그대로 유지했습니다.',
+                              'The Colvia runtime was restored. Existing records and settings were preserved.'))
+            elif isinstance(result, dict) and result.get('state') == 'updated':
+                print(ui_text('Colvia를 다시 설치했습니다. 이전에 연결한 폴더는 다시 연결할 필요가 없습니다. 기존 폴더를 열어 작업을 이어가세요.',
+                              'Colvia was reinstalled. You do not need to reconnect linked folders. Resume work by opening the same folder.'))
+            elif isinstance(result, dict) and result.get('state') == 'installed':
+                print(ui_text('Colvia 실행환경을 준비했습니다. 사용할 프로젝트 폴더를 연결해 주세요.',
+                              'Colvia is ready. Connect the project folder you want to use.'))
+            else:
+                print(ui_text('Colvia 설치 상태를 확인하세요.', 'Check the Colvia installation status.'))
             if a.offer_agent_skills and isinstance(result, dict) and result.get('state') == 'installed':
                 # Finish the optional offer while its preparation modules still exist.
                 try:
@@ -1045,6 +1099,13 @@ def _managed_command(args, entry, resources):
                 print(ui_text('갱신이 준비됐습니다. 같은 실행을 재개할 수 있습니다.',
                               'The update is prepared. You can resume the same operation.'))
             print(_manager_command(entry.home, 'update-resume', args.operation, '--receipt', result['receipt']))
+        elif args.command == 'update-finish-registration':
+            if result['state'] == 'finished':
+                print(ui_text('기존 Windows 앱 등록과 제거 도우미를 확인했습니다.',
+                              'Verified the existing Windows app registration and removal helper.'))
+            else:
+                print(ui_text('기존 Windows 앱 등록이 없어 변경하지 않았습니다.',
+                              'No Windows app registration was present. No changes were made.'))
         elif args.command=='update-status':print(ui_text('갱신 상태: ', 'Update state · ')+result['state']+ui_text(' — 확인할 실행: ', ' · Operation ')+args.operation+ui_text('; 재개 정보는 --json으로 확인하세요.', ' · Use --json for details on resuming.'))
         elif args.command=='notice-send':
             if result['notification']!='emitted':
@@ -1307,6 +1368,13 @@ def _managed_command(args, entry, resources):
                           'invalid-store-id', 'uninstall-operation-limit', 'purge-operation-id'):
                 message = ui_text('요청 형식을 확인하고 새 제거 미리보기를 요청하세요.',
                                   'Check the request format and ask for a fresh removal preview.')
+            elif args.command == 'preview-local-removal' and code == 'lifecycle-busy':
+                message = ui_text('Colvia에서 다른 작업이 끝나면 제거 목록을 다시 확인하세요.',
+                                  'Colvia is finishing another operation. Preview removal again when it finishes.')
+            elif (args.command == 'preview-local-removal' and isinstance(exc, OSError)
+                  and getattr(exc, 'winerror', None) in (32, 33)):
+                message = ui_text('파일을 사용 중인 작업이 끝나면 제거 목록을 다시 확인하세요.',
+                                  'A file is in use. Preview removal again after the operation finishes.')
             elif code == 'windows-final-path-mismatch':
                 message = ui_text('Windows가 요청한 위치와 실제 경로가 다릅니다. 시작 메뉴에서 일반 PowerShell을 열어 상태와 제거 목록을 다시 확인하세요. 그 창에서 목록을 보여 주고 새로 승인받으세요.',
                                   'Windows resolved a different path. Open standard PowerShell from Start. Check status and preview removal there. Get approval again for that preview.')
@@ -1351,7 +1419,9 @@ def _managed_command(args, entry, resources):
                 and (isinstance(exc, SpaceError)
                      or code in ('release-update-recovery-required', 'manager-update-followup-required'))):
             message += '\n' + _manager_command(getattr(entry, 'home', None), '--json', 'update-status', operation)
-        print(json.dumps(result,ensure_ascii=False) if args.json else message);return 2
+        # Keep removal failures as readable as the successful JSON on legacy consoles.
+        removal_json = args.command in ('prepare-local-removal', 'preview-local-removal')
+        print(json.dumps(result,ensure_ascii=removal_json) if args.json else message);return 2
 
     except Exception as exc:
         code=trust_failure(exc)

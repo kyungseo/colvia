@@ -135,8 +135,7 @@ def check_setup_manifest(raw, pe):
             and data[88:88+n] == SETUP_MANIFEST, error)
 
 
-def inspect_setup(path, row, arch, pin):
-    require(path.name == row['exe'] == setup_name(pin['release'], arch), 'Wrong setup filename.')
+def _native_seed(path, row, arch):
     raw = path.read_bytes()
     require(len(raw) == row['exe_bytes'] and sha256(raw).hexdigest() == row['exe_sha256'],
             'Setup bytes differ from the build report.')
@@ -147,7 +146,46 @@ def inspect_setup(path, row, arch, pin):
             and struct.unpack_from('<H', raw, offset + 24)[0] == 0x20B,
             'Wrong native PE architecture.')
     check_setup_manifest(raw, offset)
-    seed = seed_inside(raw, row['seed_bytes'])
+    return seed_inside(raw, row['seed_bytes'])
+
+
+def removal_entry(arch, seed_hash):
+    return (ENTRY.read_bytes().replace(b'@SEED_MANIFEST@', seed_hash.encode('ascii'))
+            .replace(b'@REMOVAL_ARCH@', arch.encode('ascii')))
+
+
+def inspect_removal(path, row, arch, projected):
+    """Match the precise reduced payload of the final signed inventory."""
+    require(path.name == row['exe'] == 'colvia-uninstall.exe' and
+            arch == row['architecture'] and 0 < row['exe_bytes'] <= 48 * 1024**2,
+            'Wrong removal helper.')
+    seed = _native_seed(path, row, arch)
+    digest = sha256(projected).hexdigest()
+    require(row['seed_manifest_sha256'] == digest and seed['payload/manifest.json'] == projected and
+            seed['winget_entry.py'] == removal_entry(arch, digest),
+            'Removal entry or projected manifest differs.')
+    manifest = json.loads(projected)
+    require(manifest['os'] == 'windows' and manifest['architecture'] == arch and
+            manifest['python'] == 'runtime/python.exe' and 'winget-uninstall-v1' in manifest['features'],
+            'The helper needs a compatible Windows runtime.')
+    official_config(json.loads(seed['payload/installation.json']), arch)
+    expected = {'winget_entry.py', 'payload/manifest.json'}
+    entries = manifest['inventory']
+    expected.update('payload/' + item['path'] for item in entries)
+    require(len(entries) + 2 == len(expected) == row['seed_members'] and set(seed) == expected and
+            'payload/lib/colvia/updates/windows_package.py' in seed and
+            not any(name.startswith(('payload/native/', 'payload/lib/pdf_deps/')) for name in seed),
+            'Unexpected removal payload.')
+    for item in entries:
+        payload = seed['payload/' + item['path']]
+        require(len(payload) == item['size'] and sha256(payload).hexdigest() == item['sha256'],
+                'Removal seed member differs from its inventory.')
+    return seed
+
+
+def inspect_setup(path, row, arch, pin):
+    require(path.name == row['exe'] == setup_name(pin['release'], arch), 'Wrong setup filename.')
+    seed = _native_seed(path, row, arch)
     target = json.loads(seed['winget_target.json'])
     require(target == row['target'], 'Embedded target differs from the build report.')
     check_target(target, arch, pin)

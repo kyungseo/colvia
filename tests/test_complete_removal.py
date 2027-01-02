@@ -2,13 +2,14 @@
 from contextlib import closing
 import os
 import multiprocessing
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from colvia.codec import RecordError
 from colvia.project_setup import ProjectSetup
 from colvia.ui_language import set_ui_preference, ui_scope
-from colvia.updates.purge import CompleteRemoval
+from colvia.updates.purge import CompleteRemoval, digest
 from colvia.updates.lease import RuntimeLease
 import test_foundation_uninstall as uninstall_fixture
 
@@ -23,6 +24,46 @@ def run_until_checkpoint(root, receipt, stage, resume):
     result = purge.apply(receipt, resume=resume, exclude=not resume, checkpoint=interrupt)
     if result['state'] != 'account-removed':
         raise AssertionError(result['state'])
+
+
+class RemovalPreviewTests(unittest.TestCase):
+    def test_only_verified_effects_and_operations_are_counted_in_each_folder(self):
+        project = '00000000-0000-4000-8000-000000000001'
+        effects = f'authorities/{project}/effects'
+        directory = {'kind': 'directory'}
+        file = {'kind': 'file'}
+        unrecorded = {'kind': 'file', 'additional': True}
+        plan = dict(projects=[dict(project=project, state='detached')], notice=None, nodes={
+            'operations': directory,
+            'operations/restore': directory,
+            'operations/restore/completed.json': file,
+            'operations/restore/기타.txt': unrecorded,
+            f'{effects}': directory,
+            f'{effects}/connect-0': directory,
+            f'{effects}/connect-0/000000.original': file,
+            f'{effects}/connect-0/000001.original': file,
+            f'{effects}/사용자.txt': unrecorded,
+            'ui-language.json': file,
+        })
+        with patch('colvia.updates.purge.standard_account'):
+            removal = CompleteRemoval(Path('/synthetic/Colvia'), None, 'windows', 'x64', 'test-cleanup')
+        for language, message in (('ko', 'Colvia가 만든 파일'), ('en', 'files created by Colvia')):
+            with (self.subTest(language=language),
+                  patch.object(removal, '_home'), patch.object(removal, '_locks'),
+                  patch.object(removal, '_plan', return_value=plan),
+                  patch('colvia.updates.purge.present', return_value=False),
+                  patch.object(Path, 'iterdir', return_value=[]),
+                  patch('colvia.ui_language.ui_language', return_value=language)):
+                preview = removal.preview()
+            self.assertEqual({effects: 2, 'operations': 1}, preview['managed_folder_file_counts'])
+            self.assertIn(message, preview['managed_folders_message'])
+            self.assertEqual(sorted([f'{effects}/사용자.txt', 'operations/restore/기타.txt']),
+                             preview['unrecorded_items'])
+            self.assertEqual(sorted([effects, f'{effects}/사용자.txt', 'operations',
+                                     'operations/restore/기타.txt', 'ui-language.json']),
+                             preview['permanent_account_items'])
+            self.assertEqual(6, preview['account_file_counts']['other_account_files'])
+            self.assertEqual(digest(plan), preview['receipt'])
 
 
 @unittest.skipUnless(os.name=='posix' and __import__('sys').platform=='darwin', 'APFS installation fixtures')

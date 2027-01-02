@@ -6,6 +6,38 @@ from colvia.manager_entry import main,parser,run,finish,update_configuration
 import test_foundation_managed_entry as managed_fixture
 
 class ManagementOutputLanguageTests(unittest.TestCase):
+    def test_reinstall_does_not_request_a_second_connection(self):
+        root = Path.cwd()
+        args = ['bootstrap-install-or-update', '--management-root', str(root),
+                '--bootstrap-stage', str(root / 'stage'), '--bootstrap-manifest-sha256', '1' * 64]
+        for language, first, resumed in (('ko', '연결해 주세요', '기존 폴더'),
+                                         ('en', 'Connect the project', 'Resume work')):
+            for state in ('installed', 'updated', 'unknown'):
+                with (self.subTest(language=language, state=state),
+                      patch('colvia.ui_language.ui_language', return_value=language),
+                      patch('colvia.updates.installation.bootstrap', return_value={'state': state}),
+                      contextlib.redirect_stdout(io.StringIO()) as output):
+                    self.assertEqual(main(args), 0)
+                    self.assertEqual(first in output.getvalue(), state == 'installed')
+                    self.assertEqual(resumed in output.getvalue(), state == 'updated')
+                    no_repeat = '다시 연결할 필요가 없습니다' if language == 'ko' else 'do not need to reconnect'
+                    self.assertEqual(no_repeat in output.getvalue(), state == 'updated')
+
+    def test_mac_reinstall_keeps_connected_projects_out_of_first_install_setup(self):
+        args = ['bootstrap-install-or-update', '--management-root', 'home',
+                '--bootstrap-stage', 'stage', '--bootstrap-manifest-sha256', '1' * 64,
+                '--offer-agent-skills']
+        with (patch('colvia.manager_entry.sys.platform', 'darwin'),
+              patch('colvia.ui_language.ui_language', return_value='en'),
+              patch('colvia.updates.installation.bootstrap',
+                    return_value=dict(state='updated', records_preserved=True, settings_preserved=True)),
+              patch('colvia.updates.bootstrap.offer_macos_agent_skills') as offer,
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(main(args), 0)
+            offer.assert_not_called()
+            self.assertIn('do not need to reconnect', output.getvalue())
+            self.assertNotIn('Connect the project', output.getvalue())
+
 
     def test_windows_bootstrap_terminal_proof_is_printed_only_on_return(self):
         from contextlib import redirect_stderr, redirect_stdout
@@ -249,6 +281,25 @@ class ManagerEntryTests(unittest.TestCase):
         with patch('colvia.manager_entry.update_configuration',return_value=config),patch('colvia.manager_entry.https_fetcher',return_value=fetcher),patch('colvia.manager_entry.Trust'),patch('colvia.manager_entry.ReleaseUpdate',return_value=release):
             self.assertEqual('updated',self.call('update-resume','old-attempt','--receipt','exact-receipt')['state'])
         release.prepare.assert_not_called();release.resume.assert_called_once_with(operation='old-attempt',receipt='exact-receipt');fetcher.close.assert_called_once()
+
+    def test_registration_followup_only_dispatches_for_the_current_windows_entry(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from colvia.manager_entry import parser, run
+
+        op, receipt = 'update-' + '1'*32, 'a'*64
+        args = parser(bound=True).parse_args(['--json','update-finish-registration',op,'--receipt',receipt])
+        entry = SimpleNamespace(home=SimpleNamespace(os_name='windows'),
+                                lease=SimpleNamespace(check=Mock(), selection={'selected': self.one}))
+        with patch('colvia.updates.windows_package.finish_registration', return_value={'state':'skipped'}) as finish, \
+                patch('colvia.manager_entry.https_fetcher') as fetch, patch('colvia.manager_entry.ReleaseUpdate') as updates:
+            self.assertEqual(run(args,entry), {'state':'skipped'})
+            entry.home.os_name = 'macos'
+            with self.assertRaises(RecordError):
+                run(args,entry)
+            finish.assert_called_once_with(entry.home, op, receipt, self.one)
+            fetch.assert_not_called()
+            updates.assert_not_called()
 
     def test_release_cleanup_routes_without_network_and_requires_receipt(self):
         from unittest.mock import MagicMock

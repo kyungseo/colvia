@@ -44,6 +44,21 @@ Colvia checks for a newer version at the address verified during installation. I
 
 Before updating, Colvia creates recovery copies of registered records and compares their required capabilities with those declared by the new runtime. This compatibility check does not run every user workflow. Returning to a compatible previous runtime does not roll work history back.
 
+### Updating from 0.7.0 or 0.7.1
+
+The installed manager updates you to 0.7.2 first. If a later release is available, run the update again with the new manager.
+
+On Windows, the 0.7.2 PowerShell installer also replaces the removal helper for an existing app registration. If prompted to finish registration, run the displayed command while 0.7.2 is selected. If you updated directly with the older manager, use `colvia-manage --json update-status OPERATION_ID` to confirm completion and find the `receipt` value. Then run `colvia-manage update-finish-registration OPERATION_ID --receipt RECEIPT`. Use the operation ID and receipt from that same update. This step does not download the app again.
+
+### Updating after restoring an older version from 0.7.2
+
+Use this procedure only if you restored 0.7.0 or 0.7.1 from 0.7.2. Recovery preserves the highest installed sequence. If you have installed a release above 0.7.2, follow the recovery instructions for that release. Once a newer release is available, add the following arguments to the official 0.7.2 installation script. Replace `VERSION` with the current release number above 0.7.2. If the update stopped after preparation, use the operation ID and receipt you received.
+
+| Platform | Start | Resume a prepared update |
+| --- | --- | --- |
+| macOS | `--update-after-recovery VERSION` | `--update-after-recovery VERSION OPERATION_ID RECEIPT` |
+| Windows PowerShell | `-UpdateAfterRecovery VERSION` | `-UpdateAfterRecovery VERSION -ResumeUpdate OPERATION_ID -Receipt RECEIPT` |
+
 <a id="update-space" name="update-space"></a>
 
 ### I need more space to update

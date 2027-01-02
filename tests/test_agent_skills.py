@@ -1,19 +1,21 @@
 """Account-local first-connection registration and exact-plan removal."""
 from contextlib import redirect_stdout
 from hashlib import sha256
-from io import StringIO
-from pathlib import Path
+from io import BytesIO, StringIO, TextIOWrapper
+from pathlib import Path, PureWindowsPath
+from runpy import run_path
+from subprocess import DEVNULL
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from colvia.agent_skills import ASSET, RECORD, AgentSkills, after_activation, render_status, verified_skill
-from colvia.codec import RecordError
+from colvia.codec import RecordError, canonical_bytes
 from colvia.connect_plan import preview_lines
 from colvia.management import ManagerHome
-from colvia.manager_entry import parser, run
+from colvia.manager_entry import main, parser, run
 from colvia.updates.lease import RuntimeLease
 
 import test_complete_removal as complete
@@ -231,6 +233,47 @@ class InstalledSkillTests(unittest.TestCase):
         self.assertFalse(item.home.root.exists())
 
 
+class InstallerSkillTests(unittest.TestCase):
+    def test_windows_setup_shows_status_and_leaves_manual_offer_on_failure(self):
+        entry_path = Path(__file__).resolve().parents[1]/'scripts'/'winget'/'entry.py'
+        with patch.object(sys, 'path', list(sys.path)):
+            setup = run_path(str(entry_path))
+
+        root = PureWindowsPath('C:/Users/Test/AppData/Local/Colvia')
+        runtime = root/'runtime'
+        slot = runtime/'slots'/'fixture'
+        launcher = root/'bin'/'colvia-manage.exe'
+        launcher_bytes = b'fixture executable'
+        native_entry = 'native/colvia.exe'
+        config = canonical_bytes({'native_entry': native_entry})
+        manifest = canonical_bytes({'inventory': [
+            {'path': 'installation.json', 'sha256': sha256(config).hexdigest()},
+            {'path': native_entry, 'mode': '100755', 'size': len(launcher_bytes),
+             'sha256': sha256(launcher_bytes).hexdigest()},
+        ]})
+        records = {slot/'manifest.json': manifest, slot/'installation.json': config}
+        target = {'slot': 'fixture', 'manifest_sha256': sha256(manifest).hexdigest()}
+        files = Mock(spec_set=['read', 'private_directory', 'read_stream'])
+        files.read.side_effect = lambda path, limit: records[path]
+        files.read_stream.side_effect = lambda path, limit: BytesIO(launcher_bytes)
+        home = SimpleNamespace(root=root, slots=SimpleNamespace(root=runtime), files=files)
+
+        for returncode in (0, 1):
+            with (self.subTest(returncode=returncode),
+                  patch.object(setup['subprocess'], 'run', return_value=SimpleNamespace(returncode=returncode)) as run_child,
+                  redirect_stdout(StringIO()) as output):
+                setup['offer_agent_skills'](home, target)
+
+                run_child.assert_called_once_with([str(launcher), 'agent-skills', 'status'],
+                                                  stdin=DEVNULL, check=False)
+                if returncode == 0:
+                    self.assertEqual(output.getvalue(), '')
+                else:
+                    lines = output.getvalue().splitlines()
+                    self.assertIn('첫 연결 Skill은 나중에 선택할 수 있습니다.', lines[0])
+                    self.assertTrue(lines[-1].endswith(" 'agent-skills' 'offer'"))
+
+
 class SummaryTests(unittest.TestCase):
     def test_text_preview_never_prints_embedded_instructions(self):
         basis = {'root': '/한글/project name', 'locator_root': '/한글/metadata',
@@ -243,6 +286,52 @@ class SummaryTests(unittest.TestCase):
                 for value in ('project name', 'metadata', 'Git', 'AGENTS.md', 'CLAUDE.md', 'plan.json', '0'*64, 'decision'):
                     self.assertIn(value, lines)
                 self.assertNotIn('PRIVATE-PROJECT-INSTRUCTIONS', lines)
+
+    def test_noninteractive_windows_offer_matches_localized_status(self):
+        profile = PureWindowsPath("C:/Users/O'Brien 한글")
+        root = profile/'AppData'/'Local'/'Colvia'
+        files = Mock(spec_set=['read'])
+        files.read.side_effect = FileNotFoundError
+        slots = SimpleNamespace(selection=lambda: (None, {'selected': {'slot': 'fixture'}}))
+        home = SimpleNamespace(root=root, os_name='windows', files=files, slots=slots)
+        entry = SimpleNamespace(home=home, lease=Mock(spec_set=['check']))
+
+        class TerminalOutput(TextIOWrapper):
+            def isatty(self):
+                return True
+
+        expected = (
+            ('ko', '채팅에서 바로 연결하기(권장)', '선택 대기',
+             '나중에 첫 연결 Skill을 사용하려면 아래 명령을 실행하세요.'),
+            ('en', 'Connect from chat (recommended)', 'Choice available',
+             'Run the command below to use the connection Skill later.'),
+        )
+        for language, heading, choice, later in expected:
+            with (self.subTest(language=language),
+                  patch('colvia.ui_language.ui_language', return_value=language),
+                  patch('colvia.updates.initial_home.require_initial_completion'),
+                  patch('colvia.agent_skills.profile_for', return_value=profile),
+                  patch('colvia.agent_skills.present', return_value=False),
+                  patch.object(AgentSkills, 'reconcile') as reconcile,
+                  patch('sys.stdin', StringIO()),
+                  patch('builtins.input') as question):
+                outputs = {}
+                for action in ('offer', 'status'):
+                    with (BytesIO() as buffer,
+                          TerminalOutput(buffer, encoding='utf-8', newline='\n') as terminal,
+                          redirect_stdout(terminal)):
+                        self.assertEqual(main(['agent-skills', action], entry=entry), 0)
+                        terminal.flush()
+                        outputs[action] = buffer.getvalue().decode('utf-8').splitlines()
+
+                self.assertEqual(outputs['offer'], outputs['status'])
+                for line in (heading, choice, later):
+                    self.assertIn(line, outputs['offer'])
+                self.assertEqual(outputs['offer'][-1],
+                                 r"& 'C:\Users\O''Brien 한글\AppData\Local\Colvia\bin\colvia-manage.exe' agent-skills offer")
+                question.assert_not_called()
+                reconcile.assert_not_called()
+        self.assertTrue(files.read.called)
 
     def test_later_offer_is_an_absolute_shell_command(self):
         state = {'choice': 'unset', 'locations': []}

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -227,11 +228,55 @@ func localPlatform() (string, string, error) {
 
 // Keep the exact platform/version matrix aligned with updates/slots.py.
 // Both implementations consume the shared boundary fixture in their tests.
-func supportedPython(platform, arch, version string) bool {
-	supportedPlatform := (platform == "macos" && arch == "arm64") ||
+func runtimePlatform(platform, arch string) bool {
+	return (platform == "macos" && arch == "arm64") ||
 		(platform == "windows" && (arch == "arm64" || arch == "x64"))
-	return supportedPlatform && (version == "3.14.6" || version == "3.14.7" ||
+}
+
+func supportedPython(platform, arch, version string) bool {
+	return runtimePlatform(platform, arch) && (version == "3.14.6" || version == "3.14.7" ||
 		(platform == "macos" && arch == "arm64" && version == "3.14.10"))
+}
+
+func afterBridge(release string) bool {
+	fields := strings.Split(release, ".")
+	if len(fields) != 3 {
+		return false
+	}
+	var parts [3]int
+	for i, field := range fields {
+		n, err := strconv.Atoi(field)
+		if err != nil || len(field) > 9 || n < 0 || strconv.Itoa(n) != field {
+			return false
+		}
+		parts[i] = n
+	}
+	return parts[0] > 0 || parts[1] > 7 || (parts[1] == 7 && parts[2] > 2)
+}
+
+// A later release can bind one qualified patch to this exact executable.
+// The manifest digest and all inventory files must still verify.
+func slotPython(m Manifest, pythonSHA string) bool {
+	var mark string
+	for _, feature := range m.Features {
+		if strings.HasPrefix(feature, "qualified-python-") {
+			if mark != "" {
+				return false
+			}
+			mark = feature
+		}
+	}
+	if mark == "" {
+		return supportedPython(m.OS, m.Arch, m.PythonVersion)
+	}
+	floor := 7
+	if m.OS == "macos" {
+		floor = 10
+	}
+	patch, err := strconv.Atoi(strings.TrimPrefix(m.PythonVersion, "3.14."))
+	return err == nil && floor < patch && patch <= 255 && m.PythonVersion == "3.14."+strconv.Itoa(patch) &&
+		runtimePlatform(m.OS, m.Arch) && afterBridge(m.Release) && digestPattern.MatchString(pythonSHA) &&
+		mark == "qualified-python-v1:"+m.OS+":"+m.Arch+":"+m.PythonVersion+":"+pythonSHA
 }
 
 func verifiedCommand(root string, manager, repair bool) ([]string, error) {
@@ -289,7 +334,7 @@ func verifiedCommand(root string, manager, repair bool) ([]string, error) {
 		return nil, err
 	}
 	if manifest.Version != 1 || manifest.Sequence < 1 || manifest.Sequence > selection.High || manifest.OS != platform || manifest.Arch != arch ||
-		!supportedPython(manifest.OS, manifest.Arch, manifest.PythonVersion) || len(manifest.Inventory) == 0 || len(manifest.Inventory) > 100000 {
+		len(manifest.Inventory) == 0 || len(manifest.Inventory) > 100000 {
 		return nil, errors.New("runtime-manifest-unsupported")
 	}
 	expected := map[string]Entry{}
@@ -311,6 +356,9 @@ func verifiedCommand(root string, manager, repair bool) ([]string, error) {
 		if _, ok := expected[name]; !ok {
 			return nil, errors.New("runtime-entry-missing")
 		}
+	}
+	if !slotPython(manifest, expected[manifest.Python].SHA) {
+		return nil, errors.New("runtime-manifest-unsupported")
 	}
 	if expected[manifest.Python].Mode != "100755" {
 		return nil, errors.New("runtime-python-not-executable")

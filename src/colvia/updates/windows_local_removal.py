@@ -442,6 +442,9 @@ function Invoke-ColviaInstalledRemoval([Type]$Port, [Type]$Native, [string]$Root
         $process.WaitForExit()
         if ($process.ExitCode -ne 0) {
             if ($output.Trim()) { [Console]::Error.WriteLine($output.Trim()) }
+            if ($PreviewOnly) {
+                throw ('local-removal-preview-failed (exit code {0})' -f $process.ExitCode)
+            }
             throw 'local-removal-prepare-failed'
         }
         if ($PreviewOnly) {
@@ -643,7 +646,11 @@ if ($localRequest -and -not $OnlineRemovalRecovery) {
             -Action $action -Operation $managerArgs[2] -Receipt $Receipt -Proof $LocalRemovalProof `
             -ProofSha256 $LocalRemovalProofSha256 -ExcludeUnavailable:$ExcludeUnavailable
     } catch {
-        [Console]::Error.WriteLine(('Colvia local removal stopped. Check operation state before using official recovery. / 로컬 제거가 중단되었습니다. 공식 복구 전에 실행 상태를 확인하세요. {0}' -f $_.Exception.Message))
+        if ($action -cin @('uninstall-preview', 'purge-preview')) {
+            [Console]::Error.WriteLine(('Colvia could not show the removal preview. Removal has not started. / 제거 목록을 표시할 수 없습니다. 제거를 시작하지 않았습니다. {0}' -f $_.Exception.Message))
+        } else {
+            [Console]::Error.WriteLine(('Colvia local removal stopped. Check operation state before using official recovery. / 로컬 제거가 중단되었습니다. 공식 복구 전에 실행 상태를 확인하세요. {0}' -f $_.Exception.Message))
+        }
         exit 2
     }
     if ($result -isnot [int]) { throw 'local-removal-result-unconfirmed' }

@@ -7,6 +7,8 @@ import re
 
 from ..codec import require
 from .package import descriptor
+from .delivery import MAX_RELEASE_BYTES
+from .release_targets import install_path
 from .trust import Trust
 
 
@@ -20,7 +22,7 @@ def install_name(pin):
     }, _UNAVAILABLE)
     arch = pin['architecture']
     require(arch in ('x64', 'arm64') and pin['name'] == f'colvia-windows-{arch}.zip'
-            and type(pin['length']) is int and 0 < pin['length'] <= 512 * 1024 * 1024
+            and type(pin['length']) is int and 0 < pin['length'] <= MAX_RELEASE_BYTES
             and type(pin['sha256']) is str and re.fullmatch('[0-9a-f]{64}', pin['sha256']), _UNAVAILABLE)
     signed = descriptor({'colvia': pin['descriptor']}, channel=pin['channel'],
                         os_name='windows', architecture=arch)
@@ -41,7 +43,7 @@ def require_target(expected, name, length, sha256, custom):
 def pinned_trust(expected, *, initial=True):
     """Bind both new downloads and offline activation to the exact setup bytes."""
     alias = install_name(expected)
-    target_name = alias if initial else expected['name']
+    target_name = alias if initial else install_path(expected['name'], expected['descriptor']['release'])
 
     class PinnedTrust(Trust):
         initial_pin = expected if initial else None

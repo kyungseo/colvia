@@ -51,6 +51,16 @@ MAC_STARTUP_071 = (
 )
 
 
+TRANSITION_072 = (
+    '이제 새 버전의 설치 파일을 다른 저장소에서도 받을 수 있습니다. Colvia가 서명된 다운로드 주소와 파일을 확인합니다.',
+    'Colvia can now get updates from another storage location. It verifies the signed download address and the package.',
+)
+NEXT_072 = (
+    '0.7.0이나 0.7.1에서 갱신했다면 업데이트를 한 번 더 확인하세요. 0.7.2보다 새 버전이 있으면 이어서 설치할 수 있습니다.',
+    'If you updated from 0.7.0 or 0.7.1, check for updates again. You can then install a newer version if one is available.',
+)
+
+
 def package_highlights(release, os_name, architecture):
     """Short bilingual excerpts of the release notes for this package."""
     if release == '0.7.0':
@@ -61,6 +71,8 @@ def package_highlights(release, os_name, architecture):
             rows += (MAC_STARTUP_071,)
         elif os_name == 'windows':
             rows += (WINDOWS_COPY_071,)
+    elif release == '0.7.2':
+        rows = (TRANSITION_072, NEXT_072)
     else:
         return None
     return dict(release=release, os=os_name, architecture=architecture,

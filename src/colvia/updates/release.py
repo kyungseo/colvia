@@ -292,7 +292,7 @@ class ReleaseUpdate:
     def _activate(self,plan,activation_operation,checkpoint,*,prepared_attempt=None):
         if self.home.os_name == "windows":
             from .windows_package import check_activation
-            check_activation(self.home, plan["target"])
+            check_activation(self.home, plan["target"], download=plan["download"])
         def guard():
             self._reinstall_guard(plan['operation'],plan)
             forward_allowed(self.home,plan['operation']);self.trust.activation_check(plan['download'])

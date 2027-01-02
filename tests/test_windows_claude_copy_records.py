@@ -223,7 +223,11 @@ class WindowsClaudeCopyRecordsTests(TestCase):
     def test_release_architecture_and_original_evidence_are_mandatory(self):
         f = Fixture()
         chain = f.round()
-        for release in ('0.7.0','0.7.2',None):
+        for release in ('0.7.1', '0.7.2'):
+            f.entry.lease.verified.release = release
+            self.check(f, chain)
+            history.require_submit_release(f.entry, chain['plan'].payload)
+        for release in ('0.7.0','0.7.3',None):
             f.entry.lease.verified.release = release
             with self.subTest(release=release), self.assertRaises(RecordError):
                 self.check(f, chain)

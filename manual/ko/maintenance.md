@@ -44,6 +44,21 @@ Colvia는 설치할 때 확인한 배포 주소에서 새 버전을 확인합니
 
 업데이트 전에 등록된 기록의 복구본을 남기고, 기록에 필요한 기능과 새 런타임이 선언한 기능을 대조합니다. 이 호환성 확인이 모든 사용자 작업을 실제로 실행해 보는 것은 아닙니다. 이전 런타임으로 돌아갈 때도 작업 이력을 과거로 되돌리지 않습니다.
 
+### 0.7.0 또는 0.7.1에서 넘어갈 때
+
+관리 도구로 업데이트하면 먼저 0.7.2가 설치됩니다. 이후 버전이 공개됐다면 새 관리 도구에서 업데이트를 한 번 더 실행하세요.
+
+Windows에서 기존 앱 등록을 사용 중이라면 0.7.2 PowerShell 설치 스크립트가 갱신 후 제거 도우미도 교체합니다. 등록을 마무리하라는 안내가 나오면 0.7.2가 선택된 상태에서 화면에 나온 명령을 실행하세요. 이전 관리 도구에서 직접 갱신했다면 `colvia-manage --json update-status OPERATION_ID`로 해당 갱신의 완료 상태와 `receipt` 값을 확인하고 `colvia-manage update-finish-registration OPERATION_ID --receipt RECEIPT`를 실행하세요. 같은 갱신의 실행 ID와 확인값만 사용하세요. 앱을 다시 내려받지 않습니다.
+
+### 0.7.2에서 이전 버전으로 복구한 뒤 업데이트하려면
+
+이 절차는 0.7.2에서 0.7.0 또는 0.7.1로 복구한 경우에만 사용하세요. 복구해도 설치한 최고 순번은 유지됩니다. 더 높은 판을 설치한 적이 있다면 해당 판의 복구 안내를 따르세요. 0.7.2보다 높은 새 버전이 공개되면 공식 0.7.2 설치 스크립트에 아래 인수를 붙이세요. `VERSION`에는 현재 공개된 새 버전 번호를 넣으세요. 준비가 끝난 뒤 중단됐다면 안내받은 실행 ID와 확인값을 함께 사용하세요.
+
+| 환경 | 새로 시작 | 준비한 업데이트 재개 |
+| --- | --- | --- |
+| macOS | `--update-after-recovery VERSION` | `--update-after-recovery VERSION OPERATION_ID RECEIPT` |
+| Windows PowerShell | `-UpdateAfterRecovery VERSION` | `-UpdateAfterRecovery VERSION -ResumeUpdate OPERATION_ID -Receipt RECEIPT` |
+
 <a id="update-space" name="update-space"></a>
 
 ### 업데이트할 공간이 부족해요

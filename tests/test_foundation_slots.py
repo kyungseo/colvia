@@ -26,11 +26,51 @@ class SlotTests(unittest.TestCase):
         return dict(slot=name,manifest_sha256=hashlib.sha256(raw).hexdigest())
     def test_shared_native_python_version_boundary_matrix(self):
         from colvia.updates.slots import supported_python_version
+        from colvia.updates.slots import _slot_python
         rows=json.loads((Path(__file__).parent/'fixtures/foundation-runtime-versions.json').read_text())
         self.assertGreaterEqual(len(rows),40)
         for row in rows:
             with self.subTest(**row):
                 self.assertEqual(row['allowed'],supported_python_version(row['os'],row['architecture'],row['version']))
+
+                if 'slot' in row:
+                    m = dict(os=row['os'], architecture=row['architecture'], python_version=row['version'],
+                             release=row['slot']['release'], features=row['slot']['features'])
+                    self.assertEqual(row['slot']['allowed'], _slot_python(m, 'a'*64))
+
+    def test_qualified_patch_retains_inventory_binding_and_recovery(self):
+        from colvia.codec import decode_canonical
+        root = self.manager.root/'slots/two'
+        path = root/'manifest.json'
+        document = decode_canonical(path.read_bytes())
+        document.update(release='0.7.3', python_version='3.14.11')
+
+        def save():
+            raw = canonical_bytes(document)
+            path.write_bytes(raw)
+            return dict(slot='two', manifest_sha256=hashlib.sha256(raw).hexdigest())
+
+        old, before = self.manager.selection()
+        missing = save()
+        with self.assertRaisesRegex(RecordError, 'slot-runtime-version'):
+            self.manager.activate(missing, expected_selection=old, read_requirements=[])
+        self.assertEqual(before, self.manager.selection()[1])
+        python = root/'python'
+        digest = hashlib.sha256(python.read_bytes()).hexdigest()
+        document['features'].append('qualified-python-v1:macos:arm64:3.14.11:'+digest)
+        candidate = save()
+        with self.assertRaisesRegex(RecordError, 'slot-manifest-mismatch'):
+            self.manager.verify(missing)
+        activated = self.manager.activate(candidate, expected_selection=old, read_requirements=[])
+        self.assertEqual(self.one, activated['recovery'])
+        self.assertEqual(str(python), self.manager.launch(read_requirements=[])[0])
+        python.write_bytes(b'badpython')
+        with self.assertRaisesRegex(RecordError, 'slot-inventory-mismatch'):
+            self.manager.launch(read_requirements=[])
+        raw, _ = self.manager.selection()
+        recovered = self.manager.activate(self.one, expected_selection=raw, read_requirements=[], recovery=True)
+        self.assertEqual(self.one, recovered['selected'])
+        self.assertEqual(2, recovered['high_sequence'])
 
     def test_cli_and_app_select_same_isolated_runtime_without_path(self):
         with patch.dict('os.environ',{'PATH':'/wrong/python'}):

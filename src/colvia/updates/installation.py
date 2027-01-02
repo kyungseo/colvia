@@ -15,6 +15,7 @@ from ..storage.files import platform_files
 from ..storage.sqlite import _token
 from .slots import verify_payload,pointer
 from .trust import BootstrapArchive,Trust,_url,_target
+from .release_targets import install_path
 from .fetch import https_fetcher
 from .space import windows_write_space
 from .package import stage_archive,_portable,descriptor
@@ -70,7 +71,7 @@ def mac_legacy_update(root, stage, digest, *, resume_operation=None, receipt=Non
             # target, channel, manifest, length and archive hash.
             archive=BootstrapArchive(stage.parent/'bundle.zip',digest,slot.release,slot.sequence,
                                      saved['channel'],'macos','arm64')
-            preview=service.prepare(operation=operation,target=saved['target'],bootstrap_archive=archive)
+            preview=service.prepare(operation=operation,target=install_path(saved['target'],slot.release),bootstrap_archive=archive)
             prepared_receipt = preview['receipt']
             announce(home, operation, prepared_receipt)
             result=service.apply(operation=operation,receipt=prepared_receipt,checkpoint=checkpoint)
@@ -379,7 +380,7 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
                 plan,review=service._read(run)
                 result=service.resume(operation=run,receipt=review)
             else:
-                preview=service.prepare(operation=run,target=own['target'],bootstrap_archive=replacement_archive)
+                preview=service.prepare(operation=run,target=install_path(own['target'],slot.release),bootstrap_archive=replacement_archive)
                 result=service.apply(operation=run,receipt=preview['receipt'])
             return _retire_install_archive(home,run,result)
         finally:
@@ -440,7 +441,7 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
                     require(plan.get('replacement') is True,'runtime-repair-operation-required')
                     result=service.resume(operation=repair_operation,receipt=receipt)
                 else:
-                    preview=service.prepare(operation=repair_operation,target=own['target'],bootstrap_archive=replacement_archive)
+                    preview=service.prepare(operation=repair_operation,target=install_path(own['target'],slot.release),bootstrap_archive=replacement_archive)
                     result=service.apply(operation=repair_operation,receipt=preview['receipt'])
                 return _retire_install_archive(home,repair_operation,result)
             finally:fetcher.close()
@@ -457,8 +458,13 @@ def bootstrap(root,stage,digest,*,launch=os.execv,resume_operation=None,repair_o
         if inspect_initial:return service.status(anchor=anchor)
         result=service.resume(operation=resume_operation,renewal=renewal)
         return _retire_install_archive(home,resume_operation,result)
+    from .initial_home import release_trust
+    from .bridge import preflight_install
+    if not getattr(trust_type, 'initial_pin', None) and install_path(config['target'],slot.release) != config['target']:
+        trust_type = release_trust(trust_type, config['target'])
     fetcher=https_fetcher(metadata_url=config['metadata_url'],target_url=config['target_url'])
     try:
+        preflight_install(trust_type, config, slot, anchor, fetcher, stage)
         home,trust,operation=initialize_home(root,os_name=os_name,architecture=architecture,files=files,
             config=config,anchor=anchor,payload_digest=digest,fetcher=fetcher,trust_type=trust_type)
         try:

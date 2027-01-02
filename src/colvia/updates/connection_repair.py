@@ -256,6 +256,7 @@ def bootstrap_connection_repair(root,stage,digest_value,*,connection,release_ope
     from .installation import configuration
     from .trust import Trust
     from .release import ReleaseUpdate
+    from .release_targets import install_path
     from .fetch import https_fetcher
     from .initial_home import initial_head, recovery_trust_type
     files=platform_files();os_name,architecture=current_platform();root=Path(root);stage=Path(stage)
@@ -282,7 +283,8 @@ def bootstrap_connection_repair(root,stage,digest_value,*,connection,release_ope
             complete=decode_canonical(files.read(home.root/'operations'/first/'completed.json'))
             require(complete['version']==1 and complete['selection']['selected'] is not None,'connect-repair-initial-install-incomplete')
         release=ReleaseUpdate(home,trust,channel=own['channel'])
-        if prepare:release.prepare(operation=release_operation,target=own['target'])
+        if prepare:
+            release.prepare(operation=release_operation, target=install_path(own['target'], slot.release))
         plan,_=release._read(release_operation)
         service=ConnectionRepair(home,trust,slot,plan,connection=connection,git=_RepairGit(home),
                                  authenticate=authenticate,renewal=renewal)

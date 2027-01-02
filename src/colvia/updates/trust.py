@@ -15,6 +15,8 @@ from ..platforms.windows_architecture import native_windows_architecture
 from ..storage.files import platform_files
 from .space import require_space, write_space
 from .package import descriptor
+from .release_targets import validate_target, bundle_chunks
+from .delivery import MAX_RELEASE_BYTES
 
 PINNED_TUF='7.0.1'
 ROLES=('root','timestamp','snapshot','targets')
@@ -169,7 +171,7 @@ class Trust:
         require(info is not None,'update-target-unavailable')
         require(target in updater._trusted_set.targets.targets,'delegated-update-target-unavailable')
         require(info.length<=max_bytes and 'sha256' in info.hashes,'update-target-limit')
-        return info
+        return validate_target(updater._trusted_set, target, info)
 
     def inspect(self,target):
         _target(target)
@@ -178,7 +180,7 @@ class Trust:
             now=self.clock_ns()
             require(type(now) is int and now>=state['verified_ns'],'update-clock-rollback')
             updater,_=self._refresh(state,transient=True)
-            info=self._target_info(updater,target,512*1024*1024)
+            info=self._target_info(updater,target,MAX_RELEASE_BYTES)
             return dict(path=target,length=info.length,sha256=info.hashes['sha256'],
                         custom=info.unrecognized_fields.get('custom'))
 
@@ -208,10 +210,10 @@ class Trust:
         stream.seek(0)
         return stream
 
-    def stage(self,target,*,destination,max_bytes=512*1024*1024,cancelled=lambda:False,already_present=lambda _:False,staging=None,bootstrap=None):
+    def stage(self,target,*,destination,max_bytes=MAX_RELEASE_BYTES,cancelled=lambda:False,already_present=lambda _:False,staging=None,bootstrap=None):
         _target(target);destination=Path(destination)
         require(destination.is_absolute() and not destination.exists(),'update-stage-exists')
-        require(type(max_bytes) is int and 0<max_bytes<=2*1024**3,'update-size-limit')
+        require(type(max_bytes) is int and 0<max_bytes<=MAX_RELEASE_BYTES,'update-size-limit')
         with self.files.exclusion(self.root/'update.lock'):
             old,state=self.state();now=self.clock_ns()
             require(type(now) is int and now>=state['verified_ns'],'update-clock-rollback')
@@ -242,13 +244,8 @@ class Trust:
                         if staging is not None:
                             staging.download_created(description, stream)
                         if source is None:
-                            name=self._download_name(target,info)
-                            if updater._trusted_set.root.consistent_snapshot:
-                                parent,sep,base=name.rpartition('/');name=parent+sep+next(iter(info.hashes.values()))+'.'+base
-                            url=self.target_url+name
-                            fetch_target=getattr(type(self.fetcher),'fetch_target',None)
-                            chunks=iter(fetch_target(self.fetcher,url,length=info.length,cancelled=cancelled)
-                                        if fetch_target is not None else self.fetcher.fetch(url))
+                            chunks=iter(bundle_chunks(self.fetcher, updater._trusted_set, info,
+                                                      self._download_name(target, info), self.target_url, cancelled))
                         else:
                             chunks=iter(lambda: source.read(1024*1024), b'')
                         try:
@@ -346,4 +343,4 @@ class Trust:
 
     def _cached_info(self, trusted, target):
         info=trusted.targets.targets.get(target);require(info is not None,'update-target-unavailable')
-        return info
+        return validate_target(trusted, target, info)

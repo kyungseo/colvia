@@ -175,7 +175,7 @@ class CombinedBootstrapRouteTests(unittest.TestCase):
         files.read.side_effect = lambda path, *_: canonical_bytes(manifest) if path.name == 'manifest.json' else b'anchor'
         seed = SimpleNamespace(python='/synthetic/python.exe', release='0.7.0', sequence=101)
         config = {'anchor': 'trust/root.json', 'channel': 'preview', 'metadata_url': 'https://example.invalid/metadata/',
-                  'target_url': 'https://example.invalid/targets/'}
+                  'target_url': 'https://example.invalid/targets/', 'target': 'colvia-windows-x64.zip'}
         home, trust = object(), object()
         verifier = object()
         for reuse in (True, False):

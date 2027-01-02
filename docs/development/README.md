@@ -10,6 +10,7 @@ Use the [document language guide](document-ownership.md#document-language) when 
 
 - [Interface guidelines](interface-guidelines.md) — Design and verify notifications, Work details, pseudonymous copy review and local knowledge search.
 
+- [Distribution transition in 0.7.2](FEAT-20261227-001-distribution-transition.md)
 - [0.7.1 document review and knowledge citations](FEAT-20261227-002-pseudonymous-review-and-knowledge.md)
 - [0.7.1 preparation and Windows Claude Code pseudonymous Work](FEAT-20261226-001-windows-claude-pseudonym-and-071.md)
 - [0.7 design and verification](preview-070-design-and-verification.md) — Current Work, protection, knowledge, installation and maintenance boundaries.

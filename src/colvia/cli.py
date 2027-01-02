@@ -3,7 +3,7 @@ import argparse,json,sys,uuid,time
 from pathlib import Path
 
 from .adapters.git import Git,read_file
-from .guide_topics import TOPIC_NAMES
+from .guide_topics import LOCAL_REMOVAL_GUIDE, TOPIC_NAMES
 from .codec import RecordError,require
 from .maps import command_map_reads
 from .planning import Planning,page_heads
@@ -962,6 +962,7 @@ def _notify_after(entry, store, workspace, args, value):
 def main(argv=None,*,entry=None):
     command_parser = parser(managed=entry is not None)
     args, extras = command_parser.parse_known_args(argv)
+    ascii_guide = args.group == 'guide' and args.topics == [LOCAL_REMOVAL_GUIDE]
     open_saved = (args.group, getattr(args, 'action', None)) == ('scoped-git', 'open-restored')
     if open_saved and (extras or args.operation is not None or args.finish_plain_work):
         return _emit_open_saved(args)
@@ -1053,7 +1054,7 @@ def main(argv=None,*,entry=None):
             require(not extras and len(args.topics) <= 1, 'invalid-guide-topic')
             topic = args.topics[0] if args.topics else None
             value = entry.guide(topic)
-            print(json.dumps(dict(guide=value),ensure_ascii=False) if args.json else value)
+            print(json.dumps(dict(guide=value), ensure_ascii=ascii_guide) if args.json else value)
             return 0
         if entry is not None and args.group=='execution' and args.action=='readiness':
             value=entry.document_execution_readiness()
@@ -1525,7 +1526,7 @@ def main(argv=None,*,entry=None):
         work_error(args,value,error=exc)
         if code == 'access-denied' and not value['message'].startswith(guidance):
             value['message'] = guidance + '\n' + value['message']
-        print(json.dumps(value,ensure_ascii=False) if args.json else human(value))
+        print(json.dumps(value, ensure_ascii=ascii_guide) if args.json else human(value))
         _notify_after(entry, store, workspace, args, value)
         return 2
     except Exception as exc:
@@ -1550,7 +1551,7 @@ def main(argv=None,*,entry=None):
         if getattr(exc, 'retained_check_copies', None):
             value['retained_check_copies'] = exc.retained_check_copies
         work_error(args,value,error=exc)
-        print(json.dumps(value,ensure_ascii=False) if args.json else human(value))
+        print(json.dumps(value, ensure_ascii=ascii_guide) if args.json else human(value))
         _notify_after(entry, store, workspace, args, value)
         return 2
     finally:

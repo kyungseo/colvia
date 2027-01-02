@@ -386,16 +386,17 @@ class ConnectionReadinessTests(TestCase):
     def test_windows_copy_requires_a_qualified_release_before_an_account_probe(self):
         for arch in ('x64', 'arm64'):
             self.entry.home.architecture = arch
-            for version in ('0.7.0', '0.7.1', '0.7.2', None):
+            for version in ('0.7.0', '0.7.1', '0.7.2', '0.7.3', None):
+                supported = version in ('0.7.1', '0.7.2')
                 self.entry.lease = SimpleNamespace(verified=SimpleNamespace(release=version))
                 with (self.subTest(architecture=arch, release=version),
                       patch('colvia.platforms.windows_architecture.require_windows_protection_build'),
                       patch('colvia.git_registration.registration_readiness', return_value={}),
                       patch('colvia.connect_readiness._profile_readiness', return_value={'state':'ready'}) as probe):
                     info = preview_connection_readiness(self.entry, {'plan':{'topology':{'kind':'git'}}}, None)
-                    self.assertIs(info['profiles'][-1]['supported'], version == '0.7.1')
-                    self.assertEqual(probe.call_count, 4 if version == '0.7.1' else 3)
-                    self.assertEqual(('claude-code', version == '0.7.1'), probe.call_args.args[1:])
+                    self.assertIs(info['profiles'][-1]['supported'], supported)
+                    self.assertEqual(probe.call_count, 4 if supported else 3)
+                    self.assertEqual(('claude-code', supported), probe.call_args.args[1:])
 
     def test_no_probe_for_missing_release_combinations(self):
         self.entry.home.os_name, self.entry.home.architecture = 'macos', 'arm64'
