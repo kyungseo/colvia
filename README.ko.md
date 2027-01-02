@@ -63,6 +63,21 @@
 </details>
 
 <details>
+<summary>Mac · Apple Silicon · Homebrew</summary>
+
+Homebrew를 이미 사용한다면 위 터미널 명령 대신 아래 명령을 차례로 실행하세요. `brew install`은 설치 도우미를 추가하고, `colvia-setup`은 현재 Mac 계정에 Colvia를 설치합니다.
+
+```sh
+brew tap colvia/tap
+brew install colvia/tap/colvia-setup
+colvia-setup
+```
+
+`brew upgrade`와 `brew uninstall`은 설치 도우미에만 적용됩니다. [Colvia 업데이트](https://github.com/colvia/homebrew-tap#업데이트) · [Colvia 제거](https://github.com/colvia/homebrew-tap#제거)
+
+</details>
+
+<details>
 <summary>Windows 11 · x64 · PowerShell</summary>
 
 ```powershell
