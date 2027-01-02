@@ -66,6 +66,21 @@ Installation and updates take a few minutes and can take more than five minutes 
 </details>
 
 <details>
+<summary>Mac · Apple Silicon · Homebrew</summary>
+
+If you already use Homebrew, run these commands in order instead of the Terminal command above. `brew install` adds the setup helper. `colvia-setup` installs Colvia for your macOS account.
+
+```sh
+brew tap colvia/tap
+brew install colvia/tap/colvia-setup
+colvia-setup
+```
+
+`brew upgrade` and `brew uninstall` manage only the setup helper. [Update Colvia](https://github.com/colvia/homebrew-tap#update) · [Remove Colvia](https://github.com/colvia/homebrew-tap#remove)
+
+</details>
+
+<details>
 <summary>Windows 11 · x64 · PowerShell</summary>
 
 ```powershell
